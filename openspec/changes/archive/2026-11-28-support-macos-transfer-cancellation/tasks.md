@@ -12,7 +12,9 @@
 
 ## 3. Mac 真实闭环
 
-- [ ] 3.1 在明确新源码的 Mac 开发输入完成推荐/已选 Runtime 的受影响成功/普通失败、真实 HTTP Transfer 及 FFmpeg 活动中取消→slot=false/resources_released=true→正常 quit；保留必要负例、旧失败及 Resolve PASS，记录方法/实际 App 哈希/未知项，不重复 UI 和媒体全矩阵。
+- [x] 3.1 在明确新源码的 Mac 开发输入完成推荐/已选 Runtime 的受影响成功/普通失败、真实 HTTP Transfer 及 FFmpeg 活动中取消→slot=false/resources_released=true→正常 quit；保留必要负例、旧失败及 Resolve PASS，记录方法/实际 App 哈希/未知项，不重复 UI 和媒体全矩阵。
+
+完成依据为 d55802df 的正式默认App四组业务原件。三组取消包含本次receipt、实际settlement、slot=false/resources_released=true、workspace清理及App实际exit0。首HTTP外部runner等待顺序的超时原件保留，同一operation在parent reap后completed/success。主报告SHA256为8f4f9a30bf270fc6fd515ddf9a46ea1d24c2545643ff730ca948ab6e794cd98c，本轮回读记录见D:/Ameow-handoffs/0.5.3-final-20261128/MAC-D558-VERIFICATION.json。此结论不代表已制作最终新候选或已获公开授权。
 
 ## Workflow follow-up
 
