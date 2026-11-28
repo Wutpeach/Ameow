@@ -1,7 +1,7 @@
 {
-  "version": "0.5.2",
+  "version": "0.5.3",
   "extensionId": "icedkidcbbbijndplfofcbhikohlcool",
-  "sourceSha256": "4a603c00681284d1f1d9feefe7ee77fa0e9fe21785adc522ea28adb27aa3e191",
+  "sourceSha256": "8e4ffdd0693eae66478ff6de48e201afdc4f89138778e31bccafdbafdaa60723",
   "capabilities": [
     "session_sync_v1",
     "page_tools_v1",

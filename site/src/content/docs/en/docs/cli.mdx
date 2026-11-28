@@ -107,7 +107,7 @@ task='INSTANCE:JOB'
 </TabItem>
 </Tabs>
 
-In 0.5.2, if no instance is available, `submit` starts the adjacent ordinary app through the stable entry on Windows. The desktop instance still owns the tasks. Other task and status commands do not start the app. Use `--no-start` to disable automatic startup when submitting.
+If no instance is available, `submit` and `inspect` can start the adjacent ordinary app through the stable entry on Windows. The desktop instance owns the tasks. Other task and status commands do not start the app. Use `--no-start` to disable automatic startup.
 
 | Command | Purpose |
 | --- | --- |
@@ -132,9 +132,9 @@ Starting with 0.5.2, the complete Windows portable package also serves as the in
 To build from source now, use a separate directory as described in [CLI developer resources](../developer/#cli). Ordinary control does not require `dev-tools`. The separate `ameow-cli dev` entry requires a debug build with `--features dev-tools`; release builds explicitly reject that feature. It is not a setting you can enable in a distributed release.
 
 
-## 0.5.3 development build: agent workflow
+## Agent workflow
 
-These examples require a 0.5.3 development build containing these features. The released 0.5.2 package does not provide media inspection, precise clipping, or the maintenance commands below. Use matching desktop and CLI builds and replace the example paths and URL with real values.
+These examples require 0.5.3 or later; 0.5.2 does not support media queries, precise clips or these maintenance commands. Use a matching desktop app and CLI, and replace the example paths and URLs.
 
 ~~~powershell
 $Cli = 'D:/Apps/Ameow/ameow-cli.exe'

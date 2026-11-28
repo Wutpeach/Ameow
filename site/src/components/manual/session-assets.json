@@ -1,9 +1,9 @@
 {
-  "productCodeHead": "48d3d74e5990490e77f158491fdf3af249beda93",
-  "popupBuildHead": "48d3d74e5990490e77f158491fdf3af249beda93",
+  "productCodeHead": "77316a6479eb7f93637a670e16c77a50742d1bc9",
+  "popupBuildHead": "77316a6479eb7f93637a670e16c77a50742d1bc9",
   "productPr": null,
   "popup": "Current compact product popup, with synthetic transport and in-memory diagnostics.",
-  "sourceSha256": "4a603c00681284d1f1d9feefe7ee77fa0e9fe21785adc522ea28adb27aa3e191",
+  "sourceSha256": "8e4ffdd0693eae66478ff6de48e201afdc4f89138778e31bccafdbafdaa60723",
   "previousCandidate": {
     "captureExeSha256": "14cdd01acb36d940fbdd4bdfce07566d5659c3b4e7a1ce099c4ce8ae830a021a",
     "revision": "c617b99bb2e0ac48b71ced51a50396c5b37ffe20",
@@ -101,8 +101,8 @@
     {
       "packagePath": "popup.js",
       "sitePath": "site/public/manual/browser/vendor/popup.js",
-      "bytes": 202969,
-      "sha256": "cd47b7330c0bc36981d1559c4c8953140f52cac919d3c5c698a9e8f0b1f91822"
+      "bytes": 202977,
+      "sha256": "082c23a5b6130138b17b09719d06e9d76e2e009f9549991fed2768255fbde0d3"
     },
     {
       "packagePath": "ameow-cat.svg",
@@ -120,7 +120,7 @@
       "packagePath": "build.json",
       "sitePath": "site/public/manual/browser/vendor/build.json",
       "bytes": 291,
-      "sha256": "f8b045c28171d3c2b9f3858de05139889cbfbe6103df83b107870df1f5b353eb"
+      "sha256": "5a4ab725b540ba73685d7676f24251392477c8f6f108d5789cc7804f92161095"
     },
     {
       "packagePath": "page.css",
