@@ -852,7 +852,8 @@ function getDomain2(url, options) {
 // src/page-core.mjs
 var PAGE_ORIGINS = {
   "www.youtube.com": "https://www.youtube.com/*",
-  "www.bilibili.com": "https://www.bilibili.com/*"
+  "www.bilibili.com": "https://www.bilibili.com/*",
+  "www.xiaohongshu.com": "https://www.xiaohongshu.com/*"
 };
 function pageHost(value) {
   try {

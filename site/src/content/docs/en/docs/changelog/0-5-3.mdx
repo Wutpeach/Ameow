@@ -1,0 +1,70 @@
+---
+title: "v0.5.3"
+sidebar:
+  label: "v0.5.3 · 2026-11-28"
+---
+
+2026-11-28 · [GitHub Release](https://github.com/Wutpeach/Ameow/releases/tag/v0.5.3)
+
+This release makes standard SDR videos easier to use in editing software, improves browser clipping, command-line tools and component diagnostics, refines installation and removal on Windows, and fixes a Mac issue that could prevent Ameow from quitting after cancelling some videos.
+
+## Download and install
+
+| Platform and file | Purpose |
+| --- | --- |
+| Windows x64 · `Ameow_0.5.3_windows_x64_installer.exe` | Complete installer, recommended for most users. Open Ameow from the Start menu after installation. |
+| Windows x64 · `Ameow-0.5.3-windows-x64-portable.zip` | Complete portable app. Extract the whole ZIP and run `Ameow.exe` in its root folder; keep the folder structure together. |
+| Apple Silicon Mac · `Ameow-0.5.3-macos-arm64.zip` | Extract the ZIP, move `Ameow.app` to Applications and open it from Finder. Requires macOS 13 or later. |
+
+The complete Windows portable ZIP also serves as the in-app update payload. The two `ameow-update-*.json` files are used by the app and normally do not need to be downloaded manually. Intel Mac and Linux builds are not available.
+
+On first use, choose a save location and follow the prompts to prepare download components online. Try ordinary links directly. To use page clipping or an existing browser session, configure the browser extension from Components.
+
+## Upgrading
+
+- **Windows 0.5.2:** Check for updates in About and restart when prompted. Alternatively, quit Ameow, run the 0.5.3 installer and select the existing installation folder.
+- **Windows 0.5.1:** Quit Ameow, run the 0.5.3 installer and select the existing installation folder. The installer converts recognized older layouts while preserving user data; the 0.5.1 in-app updater cannot perform this conversion. Portable users should extract the complete new package into a new folder and update old shortcuts.
+- **Mac:** Check for updates in About and follow the download and restart prompts, or replace the old app with the complete new app.
+
+After upgrading, check the extension setup path in Components, reload Ameow in the browser extension manager, and refresh video pages. A browser does not automatically reload an extension already in memory when its files change on disk.
+
+## New and improved
+
+### MP4 for editing
+
+Standard SDR videos now default to a compatible MP4. Ameow obtains the source at your selected quality and converts incompatible tracks only when needed, retaining the selected resolution and frame rate. Full downloads, fast clips and precise clips use the same output policy. Conversion can take longer; a silent source remains silent.
+
+HDR videos continue to use the existing handling. This release does not add automatic HDR-to-SDR conversion or a general HDR compatibility guarantee.
+
+### Browser clipping
+
+- Page download and clipping tools are available for reliably identified **single-video Xiaohongshu notes**. Allow site access when prompted; page tools and browser session authorization are separate choices.
+- The clip window has clearer playhead, tick and drag feedback. Click or drag the tick area to seek; drag markers, move the selection or fine-tune with the arrow keys.
+- Press **F** to switch between the area around a marker or selection and the full timeline. The keyboard button at the lower left shows shortcuts.
+- Precise-mode guidance is clearer. Fast clipping remains the default and its boundaries may differ slightly; precise clipping follows the selected times and may take longer.
+- Fixed cases where the clip window and page tools could disappear while editing markers, and improved keyboard focus indicators.
+
+Page tools appear when the current work and player can be identified reliably. Image posts, live streams and ambiguous players may be unavailable. Sites and media change over time, so availability depends on the result of parsing the link.
+
+### Command line and agents
+
+`ameow-cli` adds media information queries and precise clips. You can read or change existing preferences, check and maintain download components, and check for and install app updates from the command line.
+
+The CLI shares the desktop queue and supports safely quitting or restarting the app. Command help and the English and Chinese guides cover usage.
+
+### Cancelling downloads on Mac
+
+Fixed a Mac issue where cancelling some videos during transfer could leave Ameow waiting for cleanup and prevent it from quitting normally.
+
+### Components and diagnostics
+
+- Updated the recommended yt-dlp and gallery-dl versions to improve site compatibility. User-selected versions are preserved, and component preparation when restoring recommended versions is improved.
+- Copied diagnostics for component update failures identify the component, versions and failed stage, along with safely reportable error information. The component overflow menu also displays and aligns correctly.
+- When no source is available for the chosen quality, the task reports that the quality is unavailable. Choose another quality and submit a new task; retry keeps the original quality.
+- Improved the reliability of command-line quit and restart receipts.
+
+### Windows installation and removal
+
+- The installer supports in-place upgrades for recognized 0.5.1 layouts, and upgrades and same-version repair for the complete layout introduced in 0.5.2. Upgrades preserve user data. Follow the prompt if files are in use, permissions are insufficient, or ownership cannot be confirmed.
+- Uninstalling keeps user data by default. You can choose to remove settings, authorized sessions, component caches, diagnostics and Ameow-owned temporary task data. **Downloaded files are always kept**, as are the browser’s own accounts and cookies.
+- Reduced duplicate license material while keeping required license and copyright notices readable offline.
