@@ -24,6 +24,8 @@ Mac 清单的来源为本 App 内的固定归档 `bundle://aria2c.tgz`，运行�
 
 `distribution/notices/aria2/` 保留实际官方包的 GPLv2 全文、AUTHORS、README.mingw 与包内 OpenSSL 许可。OpenSSL 文本存在不代表 Windows 包实际链接 OpenSSL。aria2 本体为 GPL-2.0-or-later，源文件中适用的链接例外继续保留；Ameow 只通过独立程序接口调用，不链接 libaria2。
 
+dependencies/source-inputs.json 记录六个官方静态库的版本、实际来源与材料哈希，旁边保留 Expat、c-ares、libssh2、zlib 原始许可、GMP 双许可说明和 SQLite 原始 public-domain 声明。相同 GMP GPLv2 全文引用已有 COPYING，避免重复。Mac 的内嵌第三方说明沿现有清单加入 aria2 AUTHORS，并引用已经保留的完整 GPLv2 文本；归档也保留原始 COPYING。该依赖材料仍不等于完整的 Windows 编译器 runtime 对象清单。
+
 上游对应原版源码为 `https://github.com/aria2/aria2/releases/download/release-1.37.0/aria2-1.37.0.tar.xz`，SHA-256 `60a420ad7085eb616cb6e2bdf0a7206d68ff3d37fb5a956dc44242eb2f79b66b`，标签提交 `02f2d0d8472b3c38c29b4dba8c75ebd5fdd2899a`。Mac 的构建脚本与这些未修改源码组成实际构建材料，系统库按其系统分发。
 
 开发提交不发布 aria2 二进制。若 Ameow 后续分发自己的二进制，必须在同一发行位置提供完整可等价取得的对应源码、实际依赖源码、补丁及构建材料，并完成依赖告知；只有上游链接或 GPL 文本不等于完成对应源码义务。Windows 官方静态包精确 runtime 对象和完整依赖源码供应仍需在公开再分发前补核。本轮没有 Tag、Release、生产签名或部署。

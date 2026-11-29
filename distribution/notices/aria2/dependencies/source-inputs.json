@@ -1,0 +1,84 @@
+{
+  "schema": 1,
+  "scope": "Official Windows 1.37.0 x64 build1 six named library notice inputs. Exact MinGW/GCC runtime object inventory and complete corresponding-source distribution remain unresolved; this is not a complete SBOM or public redistribution receipt.",
+  "sources": [
+    {
+      "name": "expat-2.5.0-COPYING",
+      "url": "https://raw.githubusercontent.com/libexpat/libexpat/R_2_5_0/expat/COPYING",
+      "bytes": 1144,
+      "sha256": "122F2C27000472A201D337B9B31F7EB2B52D091B02857061A8880371612D9534"
+    },
+    {
+      "name": "c-ares-1.19.1-LICENSE.md",
+      "url": "https://raw.githubusercontent.com/c-ares/c-ares/cares-1_19_1/LICENSE.md",
+      "bytes": 766,
+      "sha256": "DB4EB63FE09DAEBDF57D3F79B091BB5EE5070C0D761040E83264E648D307AF4C"
+    },
+    {
+      "name": "libssh2-1.11.0-COPYING",
+      "url": "https://raw.githubusercontent.com/libssh2/libssh2/libssh2-1.11.0/COPYING",
+      "bytes": 1959,
+      "sha256": "FDA5E2522C58BA1F31C9F2044747616457466F4AEBEC16ADE4AF86E3A16A8E02"
+    },
+    {
+      "name": "zlib-1.3-LICENSE",
+      "url": "https://raw.githubusercontent.com/madler/zlib/v1.3/LICENSE",
+      "bytes": 1002,
+      "sha256": "845EFC77857D485D91FB3E0B884AAA929368C717AE8186B66FE1ED2495753243"
+    },
+    {
+      "name": "gmp-6.3.0.tar.xz",
+      "url": "https://gmplib.org/download/gmp/gmp-6.3.0.tar.xz",
+      "bytes": 2094196,
+      "sha256": "A3C2B80201B89E68616F4AD30BC66AEE4927C3CE50E33929CA819D5C43538898"
+    },
+    {
+      "name": "sqlite-autoconf-3430100.tar.gz",
+      "url": "https://www.sqlite.org/2023/sqlite-autoconf-3430100.tar.gz",
+      "bytes": 3175971,
+      "sha256": "39116C94E76630F22D54CD82C3CEA308565F1715F716D1B2527F1C9C969BA4D9"
+    }
+  ],
+  "notices": [
+    {
+      "name": "expat-2.5.0-COPYING",
+      "file": "expat-2.5.0-COPYING",
+      "sha256": "122F2C27000472A201D337B9B31F7EB2B52D091B02857061A8880371612D9534"
+    },
+    {
+      "name": "c-ares-1.19.1-LICENSE.md",
+      "file": "c-ares-1.19.1-LICENSE.md",
+      "sha256": "DB4EB63FE09DAEBDF57D3F79B091BB5EE5070C0D761040E83264E648D307AF4C"
+    },
+    {
+      "name": "libssh2-1.11.0-COPYING",
+      "file": "libssh2-1.11.0-COPYING",
+      "sha256": "FDA5E2522C58BA1F31C9F2044747616457466F4AEBEC16ADE4AF86E3A16A8E02"
+    },
+    {
+      "name": "zlib-1.3-LICENSE",
+      "file": "zlib-1.3-LICENSE",
+      "sha256": "845EFC77857D485D91FB3E0B884AAA929368C717AE8186B66FE1ED2495753243"
+    },
+    {
+      "name": "gmp-README",
+      "file": "gmp-README",
+      "sha256": "5E9F9325FD702BC4BCDA27D7A78FEA88A2A09FA39B4B15AC7B9B205E0863DC7E"
+    },
+    {
+      "name": "gmp-COPYINGv2",
+      "file": "../COPYING",
+      "sha256": "8177F97513213526DF2CF6184D8FF986C675AFB514D4E68A404010521B880643"
+    },
+    {
+      "name": "sqlite3-3.43.1-public-domain.txt",
+      "file": "sqlite3-3.43.1-public-domain.txt",
+      "sha256": "6468B5027063BC50E77B54DADD1603CAD17018A933F6F27739A78B95D47E26B5"
+    }
+  ],
+  "upstream_build_recipe": "https://github.com/aria2/aria2/blob/02f2d0d8472b3c38c29b4dba8c75ebd5fdd2899a/Dockerfile.mingw",
+  "source_archive": {
+    "url": "https://github.com/aria2/aria2/releases/download/release-1.37.0/aria2-1.37.0.tar.xz",
+    "sha256": "60A420AD7085EB616CB6E2BDF0A7206D68FF3D37FB5A956DC44242EB2F79B66B"
+  }
+}

@@ -16,6 +16,7 @@ rights.
 
 | Material | Version | Observed license material |
 | --- | --- | --- |
+| aria2 | 1.37.0, Ameow source build | Optional App-bundled archive, source bundle://aria2c.tgz. The original GPL-2.0-or-later COPYING, AUTHORS and build script are inside the archive. Source is unmodified official release-1.37.0 (02f2d0d8472b3c38c29b4dba8c75ebd5fdd2899a), tar.xz SHA-256 60a420ad7085eb616cb6e2bdf0a7206d68ff3d37fb5a956dc44242eb2f79b66b. Uses AppleTLS, system zlib and system frameworks only; actual library closure is checked by scripts/build_aria2_macos.sh. See docs/aria2-runtime.md for build and source obligations. |
 | Astral python-build-standalone CPython | 3.13.18+20261110, Apple Silicon `install_only` | CPython `python/lib/python3.13/LICENSE.txt`; the archive also includes pip 26.3 and its vendored license files, preserved in the companion text. Additional bundled native library notices and complete source correspondence remain to be inventoried. |
 | gallery-dl | 1.32.21 wheel | GPL-2.0-only; `gallery_dl-1.32.21.dist-info/licenses/LICENSE`. |
 | requests | 2.34.2 wheel | Apache-2.0; `requests-2.34.2.dist-info/licenses/LICENSE` and `NOTICE`. |
