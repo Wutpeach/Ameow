@@ -240,7 +240,7 @@ mod tests {
     }
 
     #[test]
-    fn final_archive_faults_and_limits_are_optional_but_core_evidence_errors_are_not() {
+    fn diagnostic_copy_failures_are_optional_but_core_archive_errors_are_not() {
         for fault in ["missing", "partial", "directory", "limit"] {
             let root = tempfile::tempdir().unwrap();
             let observations = Observations::default();
@@ -287,15 +287,17 @@ mod tests {
                 )
                 .is_err()
             );
-            assert!(
-                crate::download::adapters::automatic::preserve_primary(
-                    root.path(),
-                    root.path(),
-                    &[("media.info.json", 65536)],
-                    &observations
-                )
-                .is_err()
-            );
+            let primary_observations = Observations::default();
+            crate::download::adapters::automatic::preserve_primary(
+                root.path(),
+                root.path(),
+                &[("media.info.json", 65536)],
+                &primary_observations,
+            )
+            .unwrap();
+            assert!(root.path().join("media.info.json").is_dir());
+            assert!(!root.path().join("primary-media.info.json").exists());
+            assert!(primary_observations.summary().contains("status=unavailable"));
         }
     }
 
