@@ -224,4 +224,6 @@ $InstanceRoot = Read-Host '已有且获准使用的 owner 运行根'
 
 run/scenario 继续是独立无 GUI 开发域，不附着现有 owner、也不借用正式认证。需正式登录态或 ClipRange 的真实下载使用普通 submit（区间参数 --start-ms/--end-ms，owner 协商 clip_v1）；本批未增加 dev run 区间参数、认证导入导出或 Ctrl+C 治理。
 
-浏览器会话的本地合成媒体脚本保留独立的 app-update-fixture 驱动 session_media_fixture；它只服务合成认证媒体回归，不恢复已退役的通用 download_job/download_queue 开发入口，不能代替真实账号验收。
+本地合成媒体脚本保留独立的 app-update-fixture 驱动 session_media_fixture，服务合成认证与编码回归，不恢复已退役的通用 download_job/download_queue 开发入口，不能代替真实账号验收。固定本地媒体路由和原生正式队列适用于 Windows 与 Mac；`--encoding auto|hardware|cpu` 选择保存并冻结的编码偏好，`--cancel-on-encoding` 在队列实际观察到普通或精确编码后请求正式取消。`--timeout-seconds 1..300` 提供有限执行期限，随后最多等待20秒真实Stop；超时未结算必须保留证据，不能凭进程返回判定清理成功。
+
+显式 `--progress-timeline NEW_PATH` 只记录已接受的有界标量观察；编码事件保留闭集 run/state/kind/encoder，不包含路径、命令或错误原文。普通输出及区间执行仍经过生产 Adapter、可信 runtime 租约、进程监督器、独立 verifier 与发布；脚本直接运行FFmpeg仅可用于生成/审计本地合成素材，不能冒充产品执行证明。

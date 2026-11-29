@@ -107,7 +107,7 @@ struct Encoding {
     precise: bool,
     recovering: bool,
 }
-#[derive(serde::Deserialize)]
+#[derive(serde::Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 struct EncodingEvent {
     run: u64,
@@ -116,13 +116,13 @@ struct EncodingEvent {
     #[serde(rename = "encoder")]
     _encoder: Encoder,
 }
-#[derive(serde::Deserialize)]
+#[derive(serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "lowercase")]
 enum EncodingState { Begin, End, Recovery }
-#[derive(serde::Deserialize)]
+#[derive(serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "lowercase")]
 enum EncodingKind { Video, Audio, Av, Precise }
-#[derive(serde::Deserialize)]
+#[derive(serde::Deserialize, serde::Serialize)]
 enum Encoder {
     #[serde(rename = "libx264")] Cpu,
     #[serde(rename = "h264_nvenc")] Nvenc,
@@ -405,7 +405,8 @@ impl ProgressFeed {
                     }
                     _ => continue,
                 }
-                self.timeline.record(serde_json::json!({"observed_at_ms":now,"encoding_run":event.run,"phase":self.latest.as_ref().map(|p| p.phase)}));
+                self.timeline.record(serde_json::json!({"observed_at_ms":now,"encoding_run":event.run,
+                    "encoding_event":event,"phase":self.latest.as_ref().map(|p| p.phase)}));
                 changed = true;
                 urgent = true;
                 continue;
