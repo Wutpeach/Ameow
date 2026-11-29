@@ -1,5 +1,7 @@
 # Managed runtime provenance and notices
 
+- aria2 1.37.0: optional official Windows x64 build1 from https://github.com/aria2/aria2/releases/tag/release-1.37.0, GPL-2.0-or-later. Archive and executable SHA-256 are pinned in runtime-manifest.json. Actual upstream COPYING, AUTHORS, README.mingw and LICENSE.OpenSSL are retained in distribution/notices/aria2. Static dependency versions and corresponding-source obligations, plus the Apple Silicon source build recipe, are documented in docs/aria2-runtime.md. This optional tool does not replace yt-dlp or gallery-dl as a site backend.
+
 Stage A downloads only the fixed Windows x64 publisher releases in runtime-manifest.json. No binaries are shipped in this source tree; the managed cache is prepared by the app. Official HTTPS release/checksum matches are verified by SHA-256; detached signatures were not verified. Digest mismatch fails closed.
 
 - yt-dlp 2026.11.23: official standalone executable is GPL-3.0-or-later, including bundled third-party dependencies. Repository source is Unlicense. Source and complete notices: https://github.com/yt-dlp/yt-dlp/tree/2026.11.23 and its LICENSE/THIRD_PARTY_LICENSES files. This release bundles EJS 0.8.0 (Unlicense; meriyah ISC and astring MIT notices), https://github.com/yt-dlp/ejs/tree/0.8.0.

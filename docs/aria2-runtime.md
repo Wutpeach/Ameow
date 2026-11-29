@@ -1,0 +1,21 @@
+# aria2 受管传输
+
+aria2 是 yt-dlp 的可选外部文件下载器，不是第三个站点后端。yt-dlp 继续提取、选流、携带当前 attempt 的 Cookie 与请求头、安排独立音视频及调用 FFmpeg。aria2 不可用时，本次健康的原生路径继续；准备与重试归共享运行时 owner。
+
+普通可适用的 HTTP(S) 整文件默认 `-x4 -s4 -j1 -k1M`。4 是每文件的有限起点，不保证实际建立四路，也不是全应用连接上限。原生点播 HLS/DASH 使用 `--concurrent-fragments 4`，片段保持 FFmpeg；gallery-dl 和 FIFO3 不改变。没有新增连接、速率设置或固定提速承诺。
+
+## 固定输入与构建
+
+Windows 使用官方 1.37.0 x64 build1 ZIP，完整包与执行文件的身份在 `assets/runtime-manifest.json`。官方包包含 GMP 6.3.0、Expat 2.5.0、SQLite 3.43.1、zlib 1.3、c-ares 1.19.1、libssh2 1.11.0 及 MinGW/GCC runtime；不能因独立 exe 而省略这些依赖的许可与对应源码。官方包 README 记录 TLS 1.3 不工作，不能把版本号当作现代 TLS 支持保证。
+
+Mac 从官方原版 1.37.0 源码构建，不调用用户 Homebrew 或复制其 bottle。执行 `bash scripts/build_aria2_macos.sh /absolute/new-output-directory`，脚本验证官方源码 SHA-256，使用 AppleTLS、系统 zlib 和系统框架，关闭没有用于此 HTTP 路径的第三方库、BT、Metalink、WebSocket 与 libaria2。它仅在 Apple Silicon Mac 运行，最低部署版本为 13；保留工具链、SDK、configure、make、架构、依赖闭包和最低版本证据。
+
+构建脚本产出未作生产签名的开发候选及归档哈希。固定源码与配方可重建，但尚不声明 bit-for-bit 可复现；最终生产签名会改变字节，发布清单必须采用实际交付字节。Mac 13 的静态最低版本检查不等于在 13 真机运行通过。
+
+## 许可材料
+
+`distribution/notices/aria2/` 保留实际官方包的 GPLv2 全文、AUTHORS、README.mingw 与包内 OpenSSL 许可。OpenSSL 文本存在不代表 Windows 包实际链接 OpenSSL。aria2 本体为 GPL-2.0-or-later，源文件中适用的链接例外继续保留；Ameow 只通过独立程序接口调用，不链接 libaria2。
+
+上游对应原版源码为 `https://github.com/aria2/aria2/releases/download/release-1.37.0/aria2-1.37.0.tar.xz`，SHA-256 `60a420ad7085eb616cb6e2bdf0a7206d68ff3d37fb5a956dc44242eb2f79b66b`，标签提交 `02f2d0d8472b3c38c29b4dba8c75ebd5fdd2899a`。Mac 的构建脚本与这些未修改源码组成实际构建材料，系统库按其系统分发。
+
+开发提交不发布 aria2 二进制。若 Ameow 后续分发自己的二进制，必须在同一发行位置提供完整可等价取得的对应源码、实际依赖源码、补丁及构建材料，并完成依赖告知；只有上游链接或 GPL 文本不等于完成对应源码义务。Windows 官方静态包精确 runtime 对象和完整依赖源码供应仍需在公开再分发前补核。本轮没有 Tag、Release、生产签名或部署。
