@@ -109,6 +109,24 @@
           "version_contains": "1.32.21"
         }
       ]
+    },
+    {
+      "name": "aria2",
+      "version": "1.37.0",
+      "url": "bundle://aria2c.tgz",
+      "bytes": 715896,
+      "sha256": "9851918CDAD1547B14590FFD42F0186BD85B8DF2D34CEF9FC191C3B1E0044EF3",
+      "license": "GPL-2.0-or-later; Apple system libraries retain their terms",
+      "source": "https://github.com/aria2/aria2/tree/02f2d0d8472b3c38c29b4dba8c75ebd5fdd2899a; scripts/build_aria2_macos.sh",
+      "files": [
+        {
+          "archive_path": "aria2c",
+          "name": "aria2c",
+          "sha256": "C51A7B405C96B379C2C4D44C6648E1D4CB59A32B9A34EE3423A86D7A5070ADE6",
+          "probe": "--version",
+          "version_contains": "aria2 version 1.37.0"
+        }
+      ]
     }
   ]
 }

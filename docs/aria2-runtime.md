@@ -14,6 +14,8 @@ Mac 从官方原版 1.37.0 源码构建，不调用用户 Homebrew 或复制其 
 
 构建脚本产出未作生产签名的开发候选及归档哈希。固定源码与配方可重建，但尚不声明 bit-for-bit 可复现；最终生产签名会改变字节，发布清单必须采用实际交付字节。Mac 13 的静态最低版本检查不等于在 13 真机运行通过。
 
+当前固定开发归档由 Mac 实机 CLT 编译产物生成，归档 715896 字节、SHA-256 9851918cdad1547b14590ffd42f0186bd85b8df2d34cef9fc191c3b1e0044ef3；aria2c 为 2017864 字节、SHA-256 c51a7b405c96b379c2c4d44c6648e1d4cb59a32b9a34ee3423a86d7a5070ade6。实际审计通过 arm64、minos13.0、AppleTLS 与系统库。该二进制在编译成功后复用并完成修正后的手动审计，不能记作原脚本端到端通过。归档内保留生成时的修正版脚本；仓库脚本另修复 CLT 环境记录及 lipo 参数顺序，未来重建须重新记录归档哈希。
+
 Mac 清单的来源为本 App 内的固定归档 `bundle://aria2c.tgz`，运行时从 Contents/Resources/runtime/aria2c.tgz 复制后继续原有长度、哈希、解包、文件哈希和必要探测。它不表示公共下载资产已发布。正常开发 App 的打包命令可传第三个参数：
 
     bash scripts/package_macos.sh target/debug/ameow /absolute/new/Ameow.app /absolute/aria2-1.37.0-ameow-macos-arm64.tar.gz

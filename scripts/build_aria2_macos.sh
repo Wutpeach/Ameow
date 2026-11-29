@@ -26,7 +26,7 @@ export CXXFLAGS="$CFLAGS"
 export LDFLAGS="-arch arm64 -mmacosx-version-min=13.0"
 # Disable discovery of host-installed third-party packages, including pkg-config.
 export PKG_CONFIG=/usr/bin/false
-{ xcodebuild -version; xcrun --sdk macosx --show-sdk-version; clang --version; } > "$output/toolchain.txt"
+{ xcode-select -p; xcrun --sdk macosx --show-sdk-path; xcrun --sdk macosx --show-sdk-version; clang --version; } > "$output/toolchain.txt"
 ./configure --prefix="$output/stage" --with-appletls --without-wintls \
   --without-gnutls --without-openssl --without-libgcrypt --without-libnettle \
   --without-libgmp --without-libcares --without-libssh2 --without-libxml2 \
@@ -39,7 +39,7 @@ cp src/aria2c "$output/package/aria2c"
 cp COPYING AUTHORS README.rst "$output/package/"
 cp "$script_path" "$output/package/build_aria2_macos.sh"
 file "$output/package/aria2c" > "$output/mach-o.txt"
-lipo -verify_arch arm64 "$output/package/aria2c"
+lipo "$output/package/aria2c" -verify_arch arm64
 otool -L "$output/package/aria2c" > "$output/libraries.txt"
 if tail -n +2 "$output/libraries.txt" | awk '{print $1}' | grep -Ev '^(/usr/lib/|/System/Library/)'; then
   echo "Non-system dynamic dependency" >&2; exit 1
