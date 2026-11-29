@@ -41,10 +41,10 @@ cp "$script_path" "$output/package/build_aria2_macos.sh"
 file "$output/package/aria2c" > "$output/mach-o.txt"
 lipo -verify_arch arm64 "$output/package/aria2c"
 otool -L "$output/package/aria2c" > "$output/libraries.txt"
-if grep -E "/opt/|/usr/local/|$output" "$output/libraries.txt"; then
+if tail -n +2 "$output/libraries.txt" | awk '{print $1}' | grep -Ev '^(/usr/lib/|/System/Library/)'; then
   echo "Non-system dynamic dependency" >&2; exit 1
 fi
-vtool -show-build "$output/package/aria2c" > "$output/deployment.txt"
+xcrun vtool -show-build "$output/package/aria2c" > "$output/deployment.txt"
 grep -Eq "minos[[:space:]]+13\.0" "$output/deployment.txt"
 "$output/package/aria2c" --version > "$output/version.txt"
 grep -q AppleTLS "$output/version.txt"
