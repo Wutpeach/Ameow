@@ -16,6 +16,10 @@ p.add_argument('--tools', type=Path, required=True)
 p.add_argument('--samples', type=Path, required=True)
 p.add_argument('--resume', action='store_true', help='continue unchanged output policy after a check-script failure')
 p.add_argument('--prepared-media', type=Path, help='reuse the owned source fixtures from a previous native check')
+p.add_argument('--encoder', default='libx264', choices=['libx264', 'h264_nvenc', 'h264_qsv',
+                                                     'h264_amf', 'h264_videotoolbox'])
+p.add_argument('--cases', nargs='+', help='run only the named existing cases')
+p.add_argument('--expect-recovery', action='store_true', help='selected hardware must fail and recover once')
 a = p.parse_args()
 root = a.root.resolve()
 root.mkdir(parents=True, exist_ok=a.resume)
@@ -50,7 +54,8 @@ def run(name, args):
 
 
 def ff(name, args):
-    return run(name, [tools / 'ffmpeg.exe', '-nostdin', '-v', 'error', '-n', *args])
+    return run(name, [tools / 'ffmpeg.exe', '-nostdin', '-v', 'error', '-n',
+                      '-threads', '4', '-filter_threads', '2', *args])
 
 
 def probe(name, path):
@@ -151,6 +156,8 @@ try:
                                ('sixty', 'sixty', 'full'),
                                ('quicktime', 'quicktime', 'full'),
                                ('hdr-preserve', 'vp9', 'hdr')]:
+        if a.cases and name not in a.cases:
+            continue
         previous = next((row for row in rows if row['name'] == name), None)
         if previous:
             assert hashlib.sha256(Path(previous['path']).read_bytes()).hexdigest() == previous['sha256']
@@ -176,20 +183,45 @@ try:
         info = workspace / 'input.json'
         info.write_text(json.dumps(metadata), encoding='utf-8')
         args = [tools / 'yt-dlp.exe', '--ignore-config', '--no-plugin-dirs', '--plugin-dirs', root / 'managed-plugins',
-                '--use-postprocessor', 'AmeowOutputPolicy:when=before_dl',
+                '--use-postprocessor', f'AmeowOutputPolicy:when=before_dl;encoder={a.encoder}',
                 '--use-postprocessor', 'AmeowCompatibleMP4:when=post_process',
+                '--postprocessor-args', 'ffmpeg_i:-threads 4',
+                '--postprocessor-args', 'ffmpeg:-filter_threads 2',
                 '--ffmpeg-location', tools, '--proxy', '', '--no-simulate', '--no-write-info-json',
                 '--format', 'bv*+ba/bv*/b', '--format-sort', 'height,+vcodec:avc', '--format-sort-force',
                 '--merge-output-format', 'mkv', '--output', workspace / 'media.%(ext)s',
                 '--print-to-file', 'after_move:%()j', workspace / 'result.json',
                 '--newline', '--progress-template', 'postprocess:AMEOW_PP=%(progress)j']
-        if mode in ('fast', 'precise'):
-            args += ['--download-sections', '*1.250-4.750', '--downloader-args', 'ffmpeg_i:-seekable 1 -xerror',
+        if mode in ('fast', 'precise', 'precise-multi'):
+            args += ['--download-sections', '*1.250-4.750', '--downloader-args', 'ffmpeg_i:-seekable 1 -xerror -threads 4',
                      '--downloader-args', 'ffmpeg_o:-progress pipe:1 -stats_period 0.2 -nostats']
-            if mode == 'precise':
+            if mode in ('precise', 'precise-multi'):
                 args += ['--force-keyframes-at-cuts']
         if not (a.resume and (workspace / 'result.json').is_file()):
             run(name + '-download', [*args, '--load-info-json', info])
+        transcript = (root / (name + '-download.log')).read_text(encoding='utf-8', errors='replace')
+        events = [json.loads(line.removeprefix('AMEOW_ENCODING=')) for line in transcript.splitlines()
+                  if line.startswith('AMEOW_ENCODING=')]
+        assert all(set(event) == {'run', 'state', 'kind', 'encoder'} for event in events)
+        begins = [event for event in events if event['state'] == 'begin']
+        ends = [event for event in events if event['state'] == 'end']
+        assert [event['run'] for event in begins] == sorted(set(event['run'] for event in begins))
+        assert [dict(event, state='end') for event in begins] == ends, events
+        if name in ('copy', 'silent', 'sixty', 'quicktime', 'hdr-preserve'):
+            assert not events, (name, events)
+        else:
+            expected_kind = ('precise' if mode in ('precise', 'precise-multi') else
+                             'audio' if name in ('audio', 'multi-audio') else
+                             'video' if name in ('video', 'merge', 'fast-vp8') else 'av')
+            assert begins and begins[0]['kind'] == expected_kind, (name, events)
+            assert begins[0]['encoder'] == ('aac' if expected_kind == 'audio' else a.encoder), events
+            if a.expect_recovery and expected_kind != 'audio':
+                assert [event['state'] for event in events] == ['begin', 'end', 'recovery', 'begin', 'end'], events
+                assert begins[0]['encoder'] == a.encoder and begins[1]['encoder'] == 'libx264'
+            else:
+                assert not any(event['state'] == 'recovery' for event in events), events
+            if expected_kind == 'precise':
+                assert 'out_time_us=' in transcript and 'progress=end' in transcript, transcript
         result = json.loads((workspace / 'result.json').read_text(encoding='utf-8'))
         delivered = Path(result['filepath'])
         actual = probe(name + '-output-probe', delivered)
@@ -220,7 +252,7 @@ try:
         else:
             assert output_video['codec_name'] == video['codec_name']
         duration = float(actual['format']['duration'])
-        if mode == 'precise':
+        if mode in ('precise', 'precise-multi'):
             assert abs(duration - 3.5) <= 1 / 30 + 0.05, duration
         if mode == 'fast':
             assert 3.25 <= duration <= 14 and duration < 7.75, duration
@@ -236,7 +268,8 @@ try:
         if name == 'video':
             assert hashes['source'].splitlines()[1] == hashes['output'].splitlines()[1]
         rows.append(dict(name=name, path=str(delivered), sha256=hashlib.sha256(delivered.read_bytes()).hexdigest(),
-                         duration=duration, policy=result['_ameow_output'], cadence=cadence, payload_hashes=hashes, probe=actual))
+                         duration=duration, policy=result['_ameow_output'], cadence=cadence,
+                         encoding_events=events, payload_hashes=hashes, probe=actual))
         (root / 'results.json').write_text(json.dumps(rows, indent=2), encoding='utf-8')
 finally:
     server.shutdown()

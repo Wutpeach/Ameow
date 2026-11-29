@@ -3,6 +3,18 @@
   "generatedAt": "2026-11-24T09:20:37.766493Z",
   "title": "Design System: Ameow",
   "extensions": {
+    "encodingPreference": {
+      "layout": "下载页48px设置行，192px下拉，沿用原有主题、焦点及禁用状态",
+      "choices": ["自动 / Automatic", "GPU", "CPU"],
+      "help": "就近信息按钮说明GPU不可用或编码器失败时使用CPU；后台检测不覆盖已保存选择"
+    },
+    "progressSemantics": {
+      "encoding": "实际编码才转橙；普通编码无可信比例，Full Transcoding／队列 Encoding，轨道保持中性空槽",
+      "preciseEncoding": "当前执行的新鲜媒体时间百分比与处理倍率保持橙色；两秒过期或缺失撤下数值与填充，活动阶段仍为橙色未知弧",
+      "recovery": "重试转码使用原等待色；Full Retry encode，队列 Retrying；新编码实际开始才恢复橙色",
+      "priority": "真实终态、Held、取消与停止、校验与保存优先；真实切换不补满蓝环、不等待演示动画、不延长编码活动",
+      "queueLayout": "122px 轨道、4px 间隔、54px 状态槽与 8px 字号沿用既有值"
+    },
     "colorMeta": {
       "blue-light": {
         "displayName": "下载蓝（浅色）",

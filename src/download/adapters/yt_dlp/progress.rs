@@ -46,14 +46,15 @@ impl Framer {
             self.sequence = sequence;
             self.line.clear();
             self.discard = true;
-            return Vec::new();
+            return vec![vec![0]];
         }
+        let mut lines = Vec::new();
         if sequence != self.sequence.saturating_add(1) {
+            lines.push(vec![0]);
             self.line.clear();
             self.discard = true;
         }
         self.sequence = sequence;
-        let mut lines = Vec::new();
         for byte in text.bytes() {
             if byte == b'\n' {
                 if !self.discard {
@@ -68,6 +69,7 @@ impl Framer {
                 if self.line.len() < MAX_LINE {
                     self.line.push(byte);
                 } else {
+                    lines.push(vec![0]);
                     self.line.clear();
                     self.discard = true;
                 }
@@ -95,6 +97,39 @@ pub struct ProgressFeed {
     primary: Option<usize>,
     timeline: Timeline,
     clip: Option<ClipFeed>,
+    encoding: Encoding,
+    encoder_failure: bool,
+}
+#[derive(Default)]
+struct Encoding {
+    run: u64,
+    active: bool,
+    precise: bool,
+    recovering: bool,
+}
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EncodingEvent {
+    run: u64,
+    state: EncodingState,
+    kind: EncodingKind,
+    #[serde(rename = "encoder")]
+    _encoder: Encoder,
+}
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum EncodingState { Begin, End, Recovery }
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum EncodingKind { Video, Audio, Av, Precise }
+#[derive(serde::Deserialize)]
+enum Encoder {
+    #[serde(rename = "libx264")] Cpu,
+    #[serde(rename = "h264_nvenc")] Nvenc,
+    #[serde(rename = "h264_qsv")] Qsv,
+    #[serde(rename = "h264_amf")] Amf,
+    #[serde(rename = "h264_videotoolbox")] VideoToolbox,
+    #[serde(rename = "aac")] Aac,
 }
 #[derive(Default)]
 struct ClipBlock {
@@ -106,9 +141,12 @@ struct ClipFeed {
     duration_us: u64,
     block: Option<ClipBlock>,
     position_us: u64,
+    precise: bool,
+    ended: bool,
 }
 impl ClipFeed {
     fn push(&mut self, line: &[u8], now: u64) -> Option<TransferProgress> {
+        if self.ended { return None; }
         let Some((key, value)) = std::str::from_utf8(line).ok().and_then(|s| s.split_once('=')) else {
             self.block = None;
             return None;
@@ -134,8 +172,9 @@ impl ClipFeed {
                 let time = block.time_us.filter(|t| *t >= self.position_us)?;
                 if !block.speed_seen || !matches!(value, "continue" | "end") { return None; }
                 self.position_us = time;
+                self.ended = value == "end";
                 return Some(TransferProgress {
-                    phase: if value == "end" { TransferPhase::Processing } else { TransferPhase::Clip },
+                    phase: if value == "end" { TransferPhase::Processing } else if self.precise { TransferPhase::ClipTranscoding } else { TransferPhase::Clip },
                     fraction: (value == "continue").then(|| (time as f64 / self.duration_us as f64).min(1.) as f32),
                     media_speed: (value == "continue").then_some(block.speed).flatten(),
                     observed_at_ms: now,
@@ -209,6 +248,8 @@ impl ProgressFeed {
             last_publish: None,
             postprocessing: false,
             clip: None,
+            encoding: Encoding::default(),
+            encoder_failure: false,
         }
     }
     #[cfg(test)]
@@ -260,6 +301,8 @@ impl ProgressFeed {
             last_publish: None,
             postprocessing: false,
             clip: None,
+            encoding: Encoding::default(),
+            encoder_failure: false,
         }
     }
     pub(super) fn with_timeline(mut self, timeline: Timeline) -> Self {
@@ -268,11 +311,30 @@ impl ProgressFeed {
     }
     pub(super) fn with_clip(mut self, range: Option<crate::download::request::ClipRange>) -> Self {
         if let Some(range) = range.filter(|r| r.end_ms > r.start_ms)
-            && self.primary.is_some()
         {
-            self.clip = Some(ClipFeed { duration_us: (range.end_ms - range.start_ms) * 1000, block: None, position_us: 0 });
+            self.clip = Some(ClipFeed { duration_us: (range.end_ms - range.start_ms) * 1000, block: None, position_us: 0, precise: range.precise, ended: false });
         }
         self
+    }
+    pub(super) fn update_selected(&mut self, metadata: &Value) {
+        let selected = Self::selected(metadata);
+        self.streams = selected.streams;
+        self.primary = selected.primary;
+    }
+    pub(super) fn take_encoder_failure(&mut self) -> bool {
+        std::mem::take(&mut self.encoder_failure)
+    }
+    fn processing(&mut self, now: u64) {
+        self.latest = Some(TransferProgress { phase: TransferPhase::Processing, observed_at_ms: now, ..Default::default() });
+    }
+    fn invalidate_encoding(&mut self, now: u64) -> bool {
+        let visible = self.encoding.active || self.encoding.recovering
+            || self.latest.as_ref().is_some_and(|p| matches!(p.phase, TransferPhase::Transcoding | TransferPhase::ClipTranscoding | TransferPhase::TranscodeRecovery));
+        self.encoding.active = false;
+        self.encoding.recovering = false;
+        if let Some(clip) = &mut self.clip { clip.block = None; }
+        if visible { self.processing(now); }
+        visible
     }
     pub fn push(
         &mut self,
@@ -289,17 +351,79 @@ impl ProgressFeed {
         let mut changed = false;
         let mut urgent = false;
         for line in lines {
-            if !stderr && !self.postprocessing
+            if line == [0] {
+                if !stderr {
+                    let invalidated = self.invalidate_encoding(now);
+                    changed |= invalidated;
+                    urgent |= invalidated;
+                }
+                continue;
+            }
+            if let Some(raw) = line.strip_prefix(b"AMEOW_ENCODING=") {
+                if stderr { continue; }
+                let event = serde_json::from_slice::<EncodingEvent>(raw).ok()
+                    .filter(|event| event.run > 0 && event.run <= MAX_BYTES);
+                let Some(event) = event else {
+                    let invalidated = self.invalidate_encoding(now);
+                    changed |= invalidated;
+                    urgent |= invalidated;
+                    continue;
+                };
+                let precise = matches!(event.kind, EncodingKind::Precise);
+                if precise && !self.clip.as_ref().is_some_and(|clip| clip.precise) {
+                    let invalidated = self.invalidate_encoding(now);
+                    changed |= invalidated;
+                    urgent |= invalidated;
+                    continue;
+                }
+                match event.state {
+                    EncodingState::Begin if event.run > self.encoding.run => {
+                        self.encoding = Encoding { run: event.run, active: true, precise, recovering: false };
+                        self.postprocessing |= !precise;
+                        if let Some(clip) = &mut self.clip {
+                            clip.block = None;
+                            clip.position_us = 0;
+                            clip.ended = false;
+                        }
+                        self.latest = Some(TransferProgress {
+                            phase: if precise { TransferPhase::ClipTranscoding } else { TransferPhase::Transcoding },
+                            observed_at_ms: now, ..Default::default()
+                        });
+                    }
+                    EncodingState::End if event.run == self.encoding.run && self.encoding.active => {
+                        self.encoding.active = false;
+                        if let Some(clip) = &mut self.clip { clip.block = None; clip.ended = true; }
+                        self.processing(now);
+                    }
+                    EncodingState::Recovery if event.run == self.encoding.run && !self.encoding.recovering
+                        && event.run > 0 => {
+                        self.encoder_failure = true;
+                        self.encoding.active = false;
+                        self.encoding.recovering = true;
+                        if let Some(clip) = &mut self.clip { clip.block = None; clip.ended = true; }
+                        self.latest = Some(TransferProgress { phase: TransferPhase::TranscodeRecovery, observed_at_ms: now, ..Default::default() });
+                    }
+                    _ => continue,
+                }
+                self.timeline.record(serde_json::json!({"observed_at_ms":now,"encoding_run":event.run,"phase":self.latest.as_ref().map(|p| p.phase)}));
+                changed = true;
+                urgent = true;
+                continue;
+            }
+            let clip_allowed = (self.primary.is_some() && self.encoding.run == 0 && !self.postprocessing)
+                || (self.encoding.active && self.encoding.precise);
+            if !stderr && clip_allowed
                 && let Some(clip) = &mut self.clip
                 && let Some(sample) = clip.push(&line, now)
             {
-                urgent |= sample.phase == TransferPhase::Processing;
+                urgent |= self.latest.as_ref().is_none_or(|previous| previous.phase != sample.phase);
                 self.postprocessing |= sample.phase == TransferPhase::Processing;
                 self.timeline.record(serde_json::json!({"observed_at_ms":now,"phase":sample.phase,
                     "position_us":clip.position_us,"duration_us":clip.duration_us,"fraction":sample.fraction,"media_speed":sample.media_speed}));
                 self.latest = Some(sample);
                 changed = true;
             } else if let Some(raw) = line.strip_prefix(b"AMEOW_PP=") {
+                if self.encoding.active || self.encoding.recovering { continue; }
                 let Ok(value) = serde_json::from_slice::<Value>(raw) else {
                     continue;
                 };
@@ -332,6 +456,7 @@ impl ProgressFeed {
                 changed = true;
                 urgent = true;
             } else if let Some(raw) = line.strip_prefix(b"AMEOW_PROGRESS=") {
+                if self.encoding.active || self.encoding.recovering { continue; }
                 // The external downloader's final file size is not clip network progress.
                 if self.clip.is_some() { continue; }
                 if self.postprocessing {
@@ -471,6 +596,100 @@ impl ProgressFeed {
 mod tests {
     use super::*;
     use serde_json::json;
+    fn encoding(run: u64, state: &str, kind: &str) -> String {
+        format!("AMEOW_ENCODING={}\n", json!({"run":run,"state":state,"kind":kind,"encoder":"libx264"}))
+    }
+    #[test]
+    fn encoding_markers_are_stdout_bounded_urgent_and_never_completion() {
+        let begin = encoding(1, "begin", "video");
+        for cut in 1..begin.len() {
+            let mut parser = feed(false);
+            assert!(parser.push(false, 1, &begin[..cut], 0).is_none());
+            let sample = parser.push(false, 2, &begin[cut..], 1).unwrap();
+            assert_eq!(sample.phase, TransferPhase::Transcoding);
+            assert_eq!((sample.fraction_at(1), sample.speed_at(1), sample.media_speed_at(1)), (None, None, None));
+            let ended = parser.push(false, 3, &encoding(1, "end", "video"), 2).unwrap();
+            assert_eq!(ended.phase, TransferPhase::Processing);
+            assert!(parser.push(false, 4, &begin, 3).is_none());
+        }
+        assert!(feed(false).push(true, 1, &begin, 0).is_none());
+        assert!(feed(false).push(false, 1, &encoding(1, "begin", "precise"), 0).is_none());
+        let sample = feed(false).push(false, 1, &(begin + &encoding(1, "end", "video")), 0).unwrap();
+        assert_eq!(sample.phase, TransferPhase::Processing);
+    }
+    #[test]
+    fn encoding_generations_reject_late_events_and_pp_cannot_impersonate_them() {
+        let mut parser = feed(false);
+        parser.push(false, 1, &encoding(1, "begin", "audio"), 0).unwrap();
+        assert!(parser.push(false, 2, "AMEOW_PP={\"postprocessor\":\"Merger\",\"status\":\"started\"}\n", 1).is_none());
+        assert_eq!(parser.push(false, 3, &encoding(1, "end", "audio"), 2).unwrap().phase, TransferPhase::Processing);
+        assert_eq!(parser.push(false, 4, &encoding(1, "recovery", "audio"), 3).unwrap().phase, TransferPhase::TranscodeRecovery);
+        assert!(parser.push(false, 5, &encoding(1, "begin", "audio"), 4).is_none());
+        assert_eq!(parser.push(false, 6, &encoding(2, "begin", "av"), 5).unwrap().phase, TransferPhase::Transcoding);
+        for (sequence, state) in [(7, "end"), (8, "begin"), (9, "recovery")] {
+            assert!(parser.push(false, sequence, &encoding(1, state, "audio"), 6).is_none());
+        }
+        assert_eq!(parser.latest.as_ref().unwrap().phase, TransferPhase::Transcoding);
+    }
+    #[test]
+    fn encoding_failure_receipt_survives_same_chunk_restart_and_selection_updates() {
+        let mut parser = feed(false);
+        let events = encoding(1, "begin", "video") + &encoding(1, "end", "video")
+            + &encoding(1, "recovery", "video") + &encoding(2, "begin", "video");
+        assert_eq!(parser.push(false, 1, &events, 0).unwrap().phase, TransferPhase::Transcoding);
+        parser.update_selected(&Value::Null);
+        assert!(parser.take_encoder_failure());
+        assert!(!parser.take_encoder_failure());
+        assert!(parser.push(false, 2, &encoding(1, "recovery", "video"), 1).is_none());
+        assert!(!parser.take_encoder_failure());
+    }
+    #[test]
+    fn corrupt_encoding_observations_retire_orange_without_failing_the_job() {
+        for invalid in [
+            "AMEOW_ENCODING=not-json\n".to_owned(),
+            encoding(2, "begin", "future-kind"),
+            encoding(0, "begin", "video"),
+            encoding(2, "begin", "video").replace("libx264", "private-driver-name"),
+            encoding(2, "begin", "video").replace("{", "{\"url\":\"private\","),
+            format!("{}\n", "x".repeat(MAX_LINE + 1)),
+            "x".repeat(24_577),
+        ] {
+            let mut parser = feed(false);
+            parser.push(false, 1, &encoding(1, "begin", "video"), 0).unwrap();
+            assert_eq!(parser.push(false, 2, &invalid, 1).unwrap().phase, TransferPhase::Processing);
+        }
+        let mut parser = feed(false);
+        parser.push(false, 1, &encoding(1, "begin", "video"), 0).unwrap();
+        assert_eq!(parser.push(false, 3, "dropped tail\n", 1).unwrap().phase, TransferPhase::Processing);
+        assert_eq!(parser.push(false, 4, &encoding(2, "begin", "video"), 2).unwrap().phase, TransferPhase::Transcoding);
+        let invalid_after_begin = encoding(3, "begin", "video") + &"x".repeat(MAX_LINE + 1) + "\n";
+        assert_eq!(parser.push(false, 5, &invalid_after_begin, 3).unwrap().phase, TransferPhase::Processing);
+    }
+    #[test]
+    fn precise_recovery_resets_time_even_before_selection_and_after_native_end() {
+        for native_end in [false, true] {
+            let range = crate::download::request::ClipRange { start_ms: 2000, end_ms: 10000, precise: true };
+            let mut parser = ProgressFeed::selected(&Value::Null).with_clip(Some(range));
+            let sample = parser.push(false, 1, &encoding(1, "begin", "precise"), 0).unwrap();
+            assert_eq!((sample.phase, sample.fraction), (TransferPhase::ClipTranscoding, None));
+            let sample = parser.push(false, 2, &clip_record("7000000", "2x", if native_end { "end" } else { "continue" }), 200).unwrap();
+            if !native_end { assert_eq!(sample.fraction, Some(0.875)); }
+            parser.push(false, 3, &encoding(1, "end", "precise"), 201).unwrap();
+            assert_eq!(parser.push(false, 4, &encoding(1, "recovery", "precise"), 202).unwrap().phase, TransferPhase::TranscodeRecovery);
+            assert!(parser.push(false, 5, &clip_record("7900000", "2x", "continue"), 203).is_none());
+            parser.push(false, 6, &encoding(2, "begin", "precise"), 204).unwrap();
+            let block = clip_record("1000000", "0.7x", "continue");
+            assert!(parser.push(false, 7, &block[..15], 205).is_none());
+            parser.update_selected(&json!({"format_id":"v","protocol":"https","vcodec":"h264","acodec":"aac"}));
+            let sample = parser.push(false, 8, &block[15..], 450).unwrap();
+            assert_eq!((sample.phase, sample.fraction, sample.media_speed), (TransferPhase::ClipTranscoding, Some(0.125), Some(0.7)));
+            assert_eq!((sample.fraction_at(2450), sample.media_speed_at(2450), sample.speed_at(450)), (None, None, None));
+            assert!(parser.push(false, 9, &encoding(1, "end", "precise"), 451).is_none());
+            let sample = parser.push(false, 10, &clip_record("2000000", "0.8x", "continue"), 700).unwrap();
+            assert_eq!(sample.fraction, Some(0.25));
+            assert_eq!(parser.push(false, 11, &clip_record("8000000", "0.8x", "end"), 701).unwrap().phase, TransferPhase::Processing);
+        }
+    }
     fn clip_feed() -> ProgressFeed {
         let metadata = json!({"format_id":"v","protocol":"https","vcodec":"h264","acodec":"aac"});
         ProgressFeed::selected(&metadata).with_clip(Some(crate::download::request::ClipRange { start_ms: 2000, end_ms: 10000, precise: false }))

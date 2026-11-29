@@ -36,7 +36,7 @@ pub fn job(id: u64, phase: JobPhase, ticket: Option<u64>, fraction: Option<f32>)
         attempt: u32::from(ticket.is_some()),
         phase: phase.clone(),
         accepted: Accepted {
-            intent: DownloadIntent { clip: None,
+            intent: DownloadIntent { encoding: Default::default(), clip: None,
                 url: String::new(),
                 quality: Quality::Balanced,
                 output_dir: PathBuf::new(),
@@ -99,7 +99,7 @@ pub fn snapshot(jobs: Vec<JobSnapshot>) -> QueueSnapshot {
             .min_by_key(|j| j.start_order)
             .map(|j| j.job_id),
         jobs,
-        settings: Settings {
+        settings: Settings { encoding: Default::default(),
             quality: Quality::Balanced,
             output_dir: PathBuf::new(), theme: Default::default(), language: Default::default(), tray_icon: Default::default(), shortcut: Default::default(),
         },

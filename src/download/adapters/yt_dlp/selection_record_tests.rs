@@ -7,7 +7,7 @@ fn a_later_matching_selection_cannot_hide_an_earlier_identity_change() {
         ("https://www.youtube.com/watch?v=jNQXAC9IVRw", "Youtube", "jNQXAC9IVRw", "BaW_jenozKc"),
         ("https://example.com/video", "Generic", "same", "different"),
     ] {
-        let accepted = Accepted::new(DownloadIntent { clip: None, url: url.into(), quality: Quality::Saver, output_dir: std::env::temp_dir() }).unwrap();
+        let accepted = Accepted::new(DownloadIntent { encoding: Default::default(), clip: None, url: url.into(), quality: Quality::Saver, output_dir: std::env::temp_dir() }).unwrap();
         let resolved = json!({"extractor_key":extractor, "id":expected_id});
         let changed = json!({"extractor_key":extractor, "id":other_id});
         assert!(check_selection_identities(&accepted, &resolved, &[resolved.clone(), resolved.clone()]).is_ok());

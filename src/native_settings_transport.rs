@@ -10,7 +10,7 @@ impl DownloadUi {
         std::fs::create_dir_all(root.join("runtime")).unwrap();
         // Invalid selection is an existing fail-closed boundary: no baseline preparation.
         std::fs::write(root.join("runtime/runtime-selection.json"), b"{broken").unwrap();
-        let defaults = Settings {
+        let defaults = Settings { encoding: Default::default(),
             output_dir: root.clone(), quality: Quality::Balanced,
             theme: ThemePreference::Light, language: LanguagePreference::Chinese,
             // The owned host never claims the user's default system combination.

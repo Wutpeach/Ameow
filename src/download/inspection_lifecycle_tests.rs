@@ -144,7 +144,7 @@ fn inspection_uses_formal_session_and_settles_without_transfer_or_delivery() {
             verifiers: Arc::new(VerifierRegistry::video("must-never-run")),
         },
         root.path().join("settings.json"),
-        Settings {
+        Settings { encoding: Default::default(),
             quality: Quality::Balanced,
             output_dir: output.clone(),
             theme: Default::default(),

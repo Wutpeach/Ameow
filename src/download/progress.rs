@@ -14,6 +14,9 @@ pub enum TransferPhase {
     #[default]
     Primary,
     Clip,
+    Transcoding,
+    ClipTranscoding,
+    TranscodeRecovery,
     Audio,
     Processing,
 }
@@ -39,16 +42,16 @@ impl TransferProgress {
     }
     pub fn speed_at(&self, now: u64) -> Option<f64> {
         self.bytes_per_second
-            .filter(|speed| self.phase != TransferPhase::Clip && !self.merging && self.recent(now) && speed.is_finite() && *speed >= 0.)
+            .filter(|speed| matches!(self.phase, TransferPhase::Primary | TransferPhase::Audio | TransferPhase::Processing) && !self.merging && self.recent(now) && speed.is_finite() && *speed >= 0.)
     }
     pub fn media_speed_at(&self, now: u64) -> Option<f64> {
-        self.media_speed.filter(|speed| self.phase == TransferPhase::Clip && !self.merging
+        self.media_speed.filter(|speed| matches!(self.phase, TransferPhase::Clip | TransferPhase::ClipTranscoding) && !self.merging
             && self.recent(now) && speed.is_finite() && *speed >= 0.)
     }
     pub fn fraction_at(&self, now: u64) -> Option<f32> {
         self.fraction.filter(|fraction| {
             !self.merging
-                && matches!(self.phase, TransferPhase::Primary | TransferPhase::Clip)
+                && matches!(self.phase, TransferPhase::Primary | TransferPhase::Clip | TransferPhase::ClipTranscoding)
                 && self.recent(now)
                 && fraction.is_finite()
                 && (0. ..=1.).contains(fraction)

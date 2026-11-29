@@ -36,6 +36,8 @@ pub enum TrayIconPreference {
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Settings {
+    #[serde(default)]
+    pub encoding: super::encoding::EncodingPreference,
     pub quality: Quality,
     pub output_dir: PathBuf,
     #[serde(default)]
@@ -52,10 +54,24 @@ pub struct Settings {
 mod tests {
     use super::*;
     #[test]
+    fn encoding_preferences_survive_reload_and_old_defaults_are_automatic() {
+        use crate::download::encoding::EncodingPreference;
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("settings.json");
+        let defaults = Settings { encoding: EncodingPreference::Cpu, quality: Quality::Balanced, output_dir: root.path().into(),
+            theme: Default::default(), language: Default::default(), tray_icon: Default::default(), shortcut: Default::default() };
+        fs::write(&path, serde_json::json!({"quality":"Balanced","output_dir":root.path()}).to_string()).unwrap();
+        assert_eq!(Settings::load(&path, defaults.clone()).unwrap().encoding, EncodingPreference::Auto);
+        for encoding in [EncodingPreference::Hardware, EncodingPreference::Cpu, EncodingPreference::Auto] {
+            let saved = Settings { encoding, ..defaults.clone() }.persist(&path).unwrap();
+            assert_eq!(Settings::load(&path, defaults.clone()).unwrap(), saved);
+        }
+    }
+    #[test]
     fn old_settings_default_preferences_and_new_preferences_round_trip() {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("settings.json");
-        let defaults = Settings { quality: Quality::Saver, output_dir: root.path().into(), theme: ThemePreference::Dark, language: LanguagePreference::English, tray_icon: TrayIconPreference::Apricot, shortcut: Default::default() };
+        let defaults = Settings { encoding: Default::default(), quality: Quality::Saver, output_dir: root.path().into(), theme: ThemePreference::Dark, language: LanguagePreference::English, tray_icon: TrayIconPreference::Apricot, shortcut: Default::default() };
         fs::write(&path, serde_json::json!({"quality": "Balanced", "output_dir": root.path()}).to_string()).unwrap();
         let old = Settings::load(&path, defaults).unwrap();
         assert_eq!(old.theme, ThemePreference::Light);
@@ -78,7 +94,7 @@ mod tests {
             (TrayIconPreference::AmeowBlue, "ameow_blue"),
             (TrayIconPreference::Apricot, "apricot"),
         ] {
-            let settings = Settings { quality: Quality::Balanced, output_dir: root.path().into(), theme: Default::default(), language: Default::default(), tray_icon, shortcut: Default::default() };
+            let settings = Settings { encoding: Default::default(), quality: Quality::Balanced, output_dir: root.path().into(), theme: Default::default(), language: Default::default(), tray_icon, shortcut: Default::default() };
             let saved = settings.persist(&path).unwrap();
             assert_eq!(Settings::load(&path, settings).unwrap(), saved);
             let json: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
@@ -91,7 +107,7 @@ mod tests {
         let output = root.path().join("output");
         fs::create_dir(&output).unwrap();
         let path = root.path().join("settings.json");
-        let first = Settings { quality: Quality::Balanced, output_dir: output , theme: Default::default(), language: Default::default(), tray_icon: Default::default(), shortcut: Default::default()}.persist(&path).unwrap();
+        let first = Settings { encoding: Default::default(), quality: Quality::Balanced, output_dir: output , theme: Default::default(), language: Default::default(), tray_icon: Default::default(), shortcut: Default::default()}.persist(&path).unwrap();
         let next = Settings { quality: Quality::Saver, ..first };
         let saved = next.persist(&path).unwrap();
         assert_eq!(saved.quality, Quality::Saver);
@@ -102,11 +118,11 @@ mod tests {
     fn directory_validation_keeps_acknowledged_defaults_and_removes_probe() {
         let root=tempfile::tempdir().unwrap();let output=root.path().join("output");fs::create_dir(&output).unwrap();
         let path=root.path().join("settings.json");
-        let saved=Settings{quality:Quality::Balanced,output_dir:output.clone(), theme: Default::default(), language: Default::default(), tray_icon: Default::default(), shortcut: Default::default()}.persist(&path).unwrap();
+        let saved=Settings{ encoding: Default::default(),quality:Quality::Balanced,output_dir:output.clone(), theme: Default::default(), language: Default::default(), tray_icon: Default::default(), shortcut: Default::default()}.persist(&path).unwrap();
         assert_eq!(fs::read_dir(&output).unwrap().count(),0);
         let before=fs::read(&path).unwrap();let file=root.path().join("file.txt");fs::write(&file,b"ordinary").unwrap();
         for candidate in [file,root.path().join("missing")] {
-            assert!(Settings{quality:Quality::Saver,output_dir:candidate, theme: Default::default(), language: Default::default(), tray_icon: Default::default(), shortcut: Default::default()}.persist(&path).is_err());
+            assert!(Settings{ encoding: Default::default(),quality:Quality::Saver,output_dir:candidate, theme: Default::default(), language: Default::default(), tray_icon: Default::default(), shortcut: Default::default()}.persist(&path).is_err());
             assert_eq!(fs::read(&path).unwrap(),before);
             assert_eq!(Settings::load(&path,saved.clone()).unwrap(),saved);
         }
@@ -143,6 +159,7 @@ impl Settings {
             .map_err(|_| "E_SETTINGS_SAVE: Cannot write to output directory")?;
         probe.close().map_err(|_| "E_SETTINGS_SAVE: Cannot finish output directory check")?;
         let saved = Self {
+            encoding: self.encoding,
             quality: self.quality,
             output_dir,
             theme: self.theme,
@@ -182,7 +199,7 @@ mod shortcut_tests {
     fn missing_shortcut_uses_control_shift_f_but_saved_empty_survives_restart() {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("settings.json");
-        let defaults = Settings { quality: Quality::Balanced, output_dir: root.path().into(),
+        let defaults = Settings { encoding: Default::default(), quality: Quality::Balanced, output_dir: root.path().into(),
             theme: Default::default(), language: Default::default(), tray_icon: Default::default(), shortcut: Default::default() };
         fs::write(&path, serde_json::json!({"quality":"Balanced","output_dir":root.path()}).to_string()).unwrap();
         let loaded = Settings::load(&path, defaults.clone()).unwrap();

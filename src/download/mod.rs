@@ -30,6 +30,7 @@ pub mod runtime_update;
 mod runtime_update_trust;
 mod release_signature;
 pub mod settings;
+pub mod encoding;
 pub mod preferences;
 #[cfg(test)]
 mod neutral_tests;

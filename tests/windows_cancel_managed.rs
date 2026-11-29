@@ -50,7 +50,7 @@ fn real_managed_transfer_cancellation_through_queue() -> Result<(), String> {
         .filter_map(Result::ok).map(|e| e.path()).collect();
     assert!(cancel_fixture::services(root.join("runtime"), "http://example.com:1234", &mode).is_err());
     let services = cancel_fixture::services(root.join("runtime"), &origin, &mode)?;
-    let queue = DownloadCoordinator::new(services, root.join("settings.json"), Settings {
+    let queue = DownloadCoordinator::new(services, root.join("settings.json"), Settings { encoding: Default::default(),
         quality: Quality::Balanced, output_dir: root.join("output"), theme: Default::default(),
         language: Default::default(), tray_icon: Default::default(), shortcut: Default::default(),
     })?;

@@ -224,7 +224,7 @@ impl Maintenance {
         }
         if !matches!(
             key,
-            "quality" | "output_dir" | "theme" | "language" | "tray_icon" | "shortcut"
+            "quality" | "output_dir" | "theme" | "language" | "tray_icon" | "shortcut" | "encoding"
         ) {
             return Err(ControlError::new(
                 "E_INVALID_REQUEST",
@@ -310,6 +310,11 @@ impl Maintenance {
                             "E_INVALID_REQUEST",
                             "tray_icon must be follow_appearance, ameow_blue or apricot",
                         )
+                    })?
+                }
+                "encoding" => {
+                    settings.encoding = serde_json::from_value(value.clone()).map_err(|_| {
+                        ControlError::new("E_INVALID_REQUEST", "encoding must be auto, hardware or cpu")
                     })?
                 }
                 "shortcut" => {

@@ -21,6 +21,8 @@ impl Quality {
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct DownloadIntent {
+    #[serde(default)]
+    pub encoding: super::encoding::EncodingPreference,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub clip: Option<ClipRange>,
     pub url: String,
@@ -313,7 +315,7 @@ mod generic_tests {
         }
     }
     fn accept(url: &str) -> Result<Accepted, String> {
-        Accepted::new(DownloadIntent { clip: None, url: url.into(), quality: Quality::Balanced, output_dir: std::env::temp_dir() })
+        Accepted::new(DownloadIntent { encoding: Default::default(), clip: None, url: url.into(), quality: Quality::Balanced, output_dir: std::env::temp_dir() })
     }
     #[test]
     fn public_url_boundary_and_normalization() {

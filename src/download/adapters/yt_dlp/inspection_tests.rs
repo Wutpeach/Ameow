@@ -7,7 +7,7 @@ use serde_json::json;
 
 #[test]
 fn selected_summary_is_bounded_typed_and_preserves_unknowns() {
-    let accepted = Accepted::new(DownloadIntent {
+    let accepted = Accepted::new(DownloadIntent { encoding: Default::default(),
         clip: None,
         url: "https://youtu.be/jNQXAC9IVRw".into(),
         quality: Quality::Balanced,
@@ -69,7 +69,7 @@ fn selected_summary_is_bounded_typed_and_preserves_unknowns() {
 #[test]
 fn inspection_recipe_resolves_only_and_exposes_generic_collections() {
     for url in ["https://youtu.be/jNQXAC9IVRw", "https://example.com/work"] {
-        let accepted = Accepted::new(DownloadIntent {
+        let accepted = Accepted::new(DownloadIntent { encoding: Default::default(),
             clip: None,
             url: url.into(),
             quality: Quality::Saver,
@@ -168,7 +168,7 @@ fn supervised_inspection_runs_only_resolve_and_retains_no_raw_output() -> Result
         }),
         events: Arc::new(|_| {}),
     };
-    let accepted = Accepted::new(DownloadIntent {
+    let accepted = Accepted::new(DownloadIntent { encoding: Default::default(),
         clip: None,
         url: "https://youtu.be/jNQXAC9IVRw".into(),
         quality: Quality::Balanced,
@@ -286,7 +286,7 @@ fn authenticated_identity_and_recipe_do_not_expose_cookie_values() -> Result<(),
         }),
         events: Arc::new(|_| {}),
     };
-    let accepted = Accepted::new(DownloadIntent {
+    let accepted = Accepted::new(DownloadIntent { encoding: Default::default(),
         clip: None,
         url: "https://example.com/work".into(),
         quality: Quality::Balanced,

@@ -98,7 +98,7 @@ fn legacy_data_and_output_are_rejected_without_changes() {
         }
         assert!(check_data_location(&native.join("settings.json")).is_ok());
         let settings_path = native.join("settings.json");
-        let settings = Settings {
+        let settings = Settings { encoding: Default::default(),
             quality: Quality::Balanced,
             output_dir: alias.clone(),
             theme: Default::default(),
@@ -108,7 +108,7 @@ fn legacy_data_and_output_are_rejected_without_changes() {
         assert!(Settings::load(&legacy.join("settings.json"), settings.clone()).is_err());
         assert!(settings.persist(&settings_path).is_err());
         assert!(!settings_path.exists());
-        let intent = DownloadIntent { clip: None,
+        let intent = DownloadIntent { encoding: Default::default(), clip: None,
             url: "https://example.com/media".into(),
             quality: Quality::Balanced,
             output_dir: alias,

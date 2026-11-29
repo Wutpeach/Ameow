@@ -99,10 +99,22 @@ pub fn snapshot(scene: &Scene) -> QueueSnapshot {
     let mut s = match scene.state.as_str() {
         "resolving" => snapshot(vec![job(1, JobPhase::Resolving, Some(1), None)]),
         "downloading" | "long-title" => snapshot(vec![job(1, JobPhase::Downloading, Some(1), Some(0.46))]),
-        "clip" => {
+        "transcoding" | "transcode-recovery" | "clip-transcoding-unknown" => {
+            let mut j = job(1, JobPhase::Downloading, Some(1), None);
+            let p = j.transfer_progress.as_mut().unwrap();
+            p.phase = match scene.state.as_str() {
+                "transcoding" => TransferPhase::Transcoding,
+                "transcode-recovery" => TransferPhase::TranscodeRecovery,
+                _ => TransferPhase::ClipTranscoding,
+            };
+            p.bytes_per_second = None;
+            p.downloaded_bytes = 0;
+            snapshot(vec![j])
+        }
+        "clip" | "clip-transcoding" => {
             let mut j = job(1, JobPhase::Downloading, Some(1), Some(0.46));
             let p = j.transfer_progress.as_mut().unwrap();
-            p.phase = TransferPhase::Clip;
+            p.phase = if scene.state == "clip-transcoding" { TransferPhase::ClipTranscoding } else { TransferPhase::Clip };
             p.media_speed = Some(2.4);
             p.bytes_per_second = None;
             p.downloaded_bytes = 0;

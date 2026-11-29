@@ -152,7 +152,7 @@ mod tests {
     use serde_json::json;
 
     fn generic(url: &str) -> Accepted {
-        Accepted::new(DownloadIntent { clip: None, url: url.into(), quality: Quality::Balanced, output_dir: std::env::temp_dir() }).unwrap()
+        Accepted::new(DownloadIntent { encoding: Default::default(), clip: None, url: url.into(), quality: Quality::Balanced, output_dir: std::env::temp_dir() }).unwrap()
     }
     #[test]
     fn douyin_identity_requires_the_requested_native_work() {
@@ -198,7 +198,7 @@ mod tests {
     #[test]
     fn youtube_id_containing_part_like_text_is_preserved_through_canonical_transfer() {
         let output = tempfile::tempdir().unwrap();
-        let accepted = Accepted::new(DownloadIntent { clip: None,
+        let accepted = Accepted::new(DownloadIntent { encoding: Default::default(), clip: None,
             url: "https://www.youtube.com/watch?v=abc_p123456".into(),
             quality: Quality::Balanced,
             output_dir: output.path().into(),

@@ -75,6 +75,24 @@ fn preference_writes_persist_replay_and_keep_previous_value_on_rejection() {
     assert_eq!(std::fs::read(root.path().join("defaults.json")).unwrap(), saved);
 }
 #[test]
+fn encoding_preference_uses_native_settings_ack_and_rejects_unknown_encoder() {
+    let root = tempfile::tempdir().unwrap();
+    let queue = DownloadCoordinator::update_test_queue(root.path());
+    let mut server = isolated_server();
+    server.attach_native_preferences(native_preferences::Handle::new(|request| { request.process(|_| Ok(())); Ok(()) }));
+    for (id, value) in [("encoding_cpu", "cpu"), ("encoding_gpu", "hardware"), ("encoding_auto", "auto")] {
+        let req = request("instance_current", id, Command::SetPreference { key: "encoding".into(), value: json!(value) });
+        let reply = server.handle(&req, &queue, true).0;
+        assert!(reply.ok, "{reply:?}");
+        let saved: Value = serde_json::from_slice(&std::fs::read(root.path().join("defaults.json")).unwrap()).unwrap();
+        assert_eq!(saved["encoding"], value);
+    }
+    let bytes = std::fs::read(root.path().join("defaults.json")).unwrap();
+    let bad = request("instance_current", "encoding_bad", Command::SetPreference { key: "encoding".into(), value: json!("cuda") });
+    assert_eq!(error(server.handle(&bad, &queue, true).0), "E_INVALID_REQUEST");
+    assert_eq!(std::fs::read(root.path().join("defaults.json")).unwrap(), bytes);
+}
+#[test]
 fn clip_changes_conflict_with_the_original_request_receipt() {
     let root = tempfile::tempdir().unwrap();
     let queue = DownloadCoordinator::update_test_queue(root.path());

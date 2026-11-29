@@ -8,6 +8,7 @@ use crate::{
     ui_tooltip::TooltipExt as _,
 };
 use ameow_next::download::settings::{LanguagePreference, ThemePreference, TrayIconPreference};
+use ameow_next::download::encoding::EncodingPreference;
 use gpui::{prelude::*, *};
 use gpui_component::Root;
 #[cfg(target_os = "windows")]
@@ -148,6 +149,7 @@ struct Projection {
     reduced: bool,
     language: Language,
     preferences: Option<(ThemePreference, LanguagePreference, TrayIconPreference)>,
+    encoding: Option<EncodingPreference>,
     shortcut: Option<ameow_next::shortcut::ShortcutPreference>,
     shortcut_error: Option<String>,
     shortcut_pending: bool,
@@ -181,6 +183,7 @@ impl Projection {
             reduced: main.model.reduced,
             language: main.language,
             shortcut: ui.and_then(|ui| ui.settings()).map(|settings| settings.shortcut),
+            encoding: ui.and_then(|ui| ui.settings()).map(|settings| settings.encoding),
             shortcut_error: main.shortcut.error.clone(),
             shortcut_pending: main.shortcut.is_pending(),
             shortcut_failed_save: ui.is_some_and(|ui| ui.shortcut_save_failed()),
@@ -215,25 +218,30 @@ enum Page {
     About,
 }
 #[derive(Clone, Copy)]
-enum PreferenceKind { Theme, Language, TrayIcon }
+enum PreferenceKind { Theme, Language, TrayIcon, Encoding }
 impl PreferenceKind {
-    const ALL: [Self; 3] = [Self::Theme, Self::Language, Self::TrayIcon];
+    const ALL: [Self; 4] = [Self::Theme, Self::Language, Self::TrayIcon, Self::Encoding];
     fn id(self) -> &'static str {
-        match self { Self::Theme => "theme-menu", Self::Language => "language-menu", Self::TrayIcon => "tray-icon-menu" }
+        match self { Self::Theme => "theme-menu", Self::Language => "language-menu", Self::TrayIcon => "tray-icon-menu", Self::Encoding => "encoding-menu" }
     }
     fn labels(self, l: Language) -> [&'static str; 3] {
         match self {
             Self::Theme => [l.text("跟随系统", "System"), l.text("浅色", "Light"), l.text("深色", "Dark")],
             Self::Language => [l.text("跟随系统", "System"), "简体中文", "English"],
             Self::TrayIcon => [l.text("跟随外观", "Follow appearance"), "Ameow Blue", "Apricot"],
+            Self::Encoding => [l.text("自动", "Automatic"), "GPU", "CPU"],
         }
     }
     fn selected(self, projection: &Projection) -> Option<usize> {
+        if matches!(self, Self::Encoding) {
+            return projection.encoding.map(|value| match value { EncodingPreference::Auto => 0, EncodingPreference::Hardware => 1, EncodingPreference::Cpu => 2 });
+        }
         let (theme, language, icon) = projection.preferences?;
         Some(match self {
             Self::Theme => match theme { ThemePreference::System => 0, ThemePreference::Light => 1, ThemePreference::Dark => 2 },
             Self::Language => match language { LanguagePreference::System => 0, LanguagePreference::Chinese => 1, LanguagePreference::English => 2 },
             Self::TrayIcon => match icon { TrayIconPreference::FollowAppearance => 0, TrayIconPreference::AmeowBlue => 1, TrayIconPreference::Apricot => 2 },
+            Self::Encoding => unreachable!(),
         })
     }
  }
@@ -394,7 +402,7 @@ impl SettingsWindow {
             }),
         ];
         let mut help_focus_subscriptions = Vec::new();
-        for id in ["download-read-help", "update-auto-check-help", "update-auto-download-help", "update-idle-restart-help"] {
+        for id in ["download-read-help", "encoding-help", "update-auto-check-help", "update-auto-download-help", "update-idle-restart-help"] {
             let focus = cx.focus_handle().tab_index(0).tab_stop(true);
             help_focus_subscriptions.push(cx.on_focus_in(&focus, window, move |this, _, cx| {
                 if this.keyboard_focus { this.help_open = Some(id); cx.notify(); }
@@ -847,6 +855,22 @@ impl SettingsWindow {
     }
     fn select_option(&mut self, kind: PreferenceKind, index: usize, cx: &mut Context<Self>) {
         if index >= 3 || self.projection.pending || self.picker_pending { cx.notify(); return; }
+        if matches!(kind, PreferenceKind::Encoding) {
+            let next = [EncodingPreference::Auto, EncodingPreference::Hardware, EncodingPreference::Cpu][index];
+            if self.projection.preview {
+                self.projection.encoding = Some(next);
+            } else if self.projection.encoding.is_some_and(|old| old != next) {
+                let admitted = self.main.update(cx, |main, cx| {
+                    let now = main.now();
+                    let admitted = main.downloads.as_mut().is_some_and(|ui| ui.request_encoding(next, now));
+                    cx.notify();
+                    admitted
+                }).unwrap_or(false);
+                if !admitted { self.notice = Some(("当前无法保存，若另一个设置正在保存，请稍后重试".into(), true)); }
+            }
+            cx.notify();
+            return;
+        }
         if self.projection.preview {
             // Gallery mutates only its disposable projection, never settings or the OS.
             if let Some((theme, language, icon)) = self.projection.preferences {
@@ -854,6 +878,7 @@ impl SettingsWindow {
                     PreferenceKind::Theme => ([ThemePreference::System, ThemePreference::Light, ThemePreference::Dark][index], language, icon),
                     PreferenceKind::Language => (theme, [LanguagePreference::System, LanguagePreference::Chinese, LanguagePreference::English][index], icon),
                     PreferenceKind::TrayIcon => (theme, language, [TrayIconPreference::FollowAppearance, TrayIconPreference::AmeowBlue, TrayIconPreference::Apricot][index]),
+                    PreferenceKind::Encoding => unreachable!(),
                 });
                 match kind {
                     PreferenceKind::Theme if index != 0 => self.projection.night = index == 2,
@@ -1319,6 +1344,13 @@ impl SettingsWindow {
             .child(self.notice_bar("download_page", status))
             .child(self.notice_bar("download-health", self.health.as_ref()
                 .and_then(|health| health.as_ref().err()).map(|error| (settings_message(l, error), true))))
+            .child(div().mt(px(24.)).min_h(px(tokens::SETTINGS_ROW_HEIGHT)).flex().items_center().gap(px(12.))
+                .child(div().flex_1().flex().items_center().gap(px(6.)).text_size(px(13.))
+                    .child(l.text("视频编码", "Video encoding"))
+                    .child(self.help_button("encoding-help", l.text("视频编码说明", "Video encoding help"),
+                        l.text("自动优先使用可用的 GPU。GPU 不可用或编码器失败时使用 CPU。",
+                            "Automatic uses a usable GPU first. CPU is used when GPU encoding is unavailable or fails.").into(), cx)))
+                .child(self.preference_select(3, l.text("视频编码", "Video encoding"), enabled, cx)))
             .child(self.browser_sessions_section(cx))
             .into_any_element()
     }
@@ -2174,6 +2206,7 @@ impl Prototype {
         projection.path = Some(PathBuf::from(r"C:\Users\Ameow\Downloads"));
         projection.preferences = Some((if self.night { ThemePreference::Dark } else { ThemePreference::Light },
             LanguagePreference::System, TrayIconPreference::FollowAppearance));
+        projection.encoding = Some(EncodingPreference::Auto);
         projection.error = None;
         projection.pending = false;
         projection.status = SettingsStatus::Idle;
@@ -2285,6 +2318,7 @@ impl Prototype {
                     "theme-menu" => Some(PreferenceKind::Theme),
                     "language-menu" => Some(PreferenceKind::Language),
                     "tray-menu" => Some(PreferenceKind::TrayIcon),
+                    "encoding-menu" => Some(PreferenceKind::Encoding),
                     _ => None,
                 };
                 view.health = Some(Ok(()));

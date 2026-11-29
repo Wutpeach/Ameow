@@ -655,7 +655,7 @@ mod tests {
     fn request(url: &str) -> ExecutionRequest {
         let output = std::env::temp_dir();
         ExecutionRequest {
-            accepted: Accepted::new(DownloadIntent { clip: None,
+            accepted: Accepted::new(DownloadIntent { encoding: Default::default(), clip: None,
                 url: url.into(),
                 quality: Quality::Balanced,
                 output_dir: output,

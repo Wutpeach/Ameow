@@ -112,6 +112,11 @@ fn native_compatible_outputs_use_production_verifier_and_processing_cancel_settl
     let cancelled_during_output = watcher.join().map_err(|_| "cancel watcher panicked")?;
     let outcome = outcome?;
     assert!(cancelled_during_output && control.is_cancelled());
+    let encoding: Vec<serde_json::Value> = String::from_utf8_lossy(&outcome.stdout).lines()
+        .filter_map(|line| line.strip_prefix("AMEOW_ENCODING="))
+        .filter_map(|raw| serde_json::from_str(raw).ok()).collect();
+    assert!(encoding.iter().any(|event| event["state"] == "begin"));
+    assert!(!encoding.iter().any(|event| event["state"] == "recovery"), "cancellation never retries encoding");
     assert!(outcome.facts.resources_releasable());
     assert!(outcome.facts.total_processes >= 2);
     assert_eq!(lock_facts(&settled).len(), 1);

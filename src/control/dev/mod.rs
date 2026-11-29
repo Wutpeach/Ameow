@@ -429,7 +429,7 @@ fn execute(options: Options) -> Result<Value, ControlError> {
     let root = prepare_root(&options.root)?;
     let mut evidence = Evidence::new(root.clone(), &options)?;
     evidence.event("started", evidence.identity.clone())?;
-    let defaults = Settings {
+    let defaults = Settings { encoding: Default::default(),
         shortcut: Default::default(),
         quality: options.quality,
         output_dir: root.join("output"),

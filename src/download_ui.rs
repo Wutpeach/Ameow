@@ -177,7 +177,7 @@ impl DownloadUi {
                     else { RuntimeRootSource::DefaultApplicationSupport };
                 let settings_path = match &isolated { Some(root) => root.join("settings.json"), None => value("--settings-path").map(PathBuf::from).unwrap_or_else(|| root.join("ui-settings.json")) };
                 let output_dir = match &isolated { Some(root) => root.join("output"), None => value("--output").map(PathBuf::from).map_or_else(crate::tray::downloads_directory, Ok)? };
-                let defaults = Settings { quality: Quality::Balanced, output_dir, theme: Default::default(), language: Default::default(), tray_icon: Default::default(), shortcut: Default::default() };
+                let defaults = Settings { encoding: Default::default(), quality: Quality::Balanced, output_dir, theme: Default::default(), language: Default::default(), tray_icon: Default::default(), shortcut: Default::default() };
                 #[cfg(all(windows, debug_assertions, feature = "cancel-fixture"))]
                 if let Some(origin) = value("--cancel-fixture") {
                     if isolated.is_none() { return Err("Cancel fixture requires --instance-root".into()); }
@@ -683,6 +683,12 @@ impl DownloadUi {
         settings.tray_icon = tray_icon;
         self.request_settings(settings, now)
     }
+    pub fn request_encoding(&mut self, encoding: ameow_next::download::encoding::EncodingPreference, now: u64) -> bool {
+        if self.settings_pending { return false; }
+        let Some(mut settings) = self.settings() else { return false; };
+        settings.encoding = encoding;
+        self.request_settings(settings, now)
+    }
     pub fn request_shortcut(&mut self, shortcut: ameow_next::shortcut::ShortcutPreference, now: u64) -> bool {
         if self.settings_pending { return false; }
         let Some(mut settings) = self.settings() else { return false; };
@@ -773,6 +779,8 @@ impl DownloadUi {
         self.sync_queue_rows(now);
         if let Some(job) = chosen {
             let stage = match job.phase {
+                JobPhase::Downloading if is_transcoding(&job) && self.cancel_feedback(&job).is_none()
+                    && !snapshot.stopping && !snapshot.stopped => Stage::Transcoding,
                 JobPhase::Downloading
                 | JobPhase::Validating
                 | JobPhase::Publishing
@@ -800,7 +808,7 @@ impl DownloadUi {
             }
             self.selected_presentation = Some(presentation);
             let fraction = if job.phase == JobPhase::Downloading && job.gallery_progress.is_none()
-                && self.cancel_feedback(&job).is_none() {
+                && self.cancel_feedback(&job).is_none() && !snapshot.stopping && !snapshot.stopped {
                 presentation_fraction(
                     job.transfer_progress.as_ref(),
                     ameow_next::download::progress::now_ms(),
@@ -811,7 +819,7 @@ impl DownloadUi {
             self.selected_fraction = fraction;
             if let Some(fraction) = fraction { model.progress.retarget(fraction, now); }
             if changed || !job.phase.terminal() {
-                model.state(
+                model.observed_state(
                     stage,
                     if stage == Stage::Success {
                         1.
@@ -1131,6 +1139,8 @@ fn local_text(language: crate::ui_text::Language, text: &str) -> String {
         "正在发送取消…" => "Sending cancel…",
         "正在取消…" => "Cancelling…",
         "切片中" => "Clipping",
+        "转码中" => "Transcoding",
+        "重试转码" => "Retry encode",
         "文件已保存，无法取消" => "File saved; cannot cancel",
         "任务已结束" => "Job already ended",
         "任务不存在" => "Job not found",
@@ -1150,6 +1160,7 @@ fn local_text(language: crate::ui_text::Language, text: &str) -> String {
             if let Some(count) = text.strip_prefix("已下载 ") { return format!("Downloaded {}", count.trim_end_matches('个')); }
             if let Some(rate) = text.strip_prefix("下载 ") { return format!("Downloading {rate}"); }
             if let Some(rate) = text.strip_prefix("处理速度 ") { return format!("Processing {rate}"); }
+            if let Some(rate) = text.strip_prefix("转码 ") { return format!("Transcoding {rate}"); }
             if let Some(rate) = text.strip_prefix("估算 ") { return format!("Est. {rate}"); }
             if let Some(job) = text.strip_prefix("已复制任务 ").and_then(|s| s.strip_suffix(" 的诊断")) { return format!("Copied diagnostic for job {job}"); }
             return language.message(text);
@@ -1211,6 +1222,11 @@ fn transfer_label(
     if sample.is_some_and(|sample| sample.merging) { return "合并中".into(); }
     if let Some(sample) = sample {
         match sample.phase {
+            ameow_next::download::progress::TransferPhase::Transcoding => return "转码中".into(),
+            ameow_next::download::progress::TransferPhase::TranscodeRecovery => return "重试转码".into(),
+            ameow_next::download::progress::TransferPhase::ClipTranscoding => return sample.media_speed_at(now)
+                .filter(|speed| *speed < 1000.)
+                .map_or_else(|| "转码中".into(), |speed| format!("转码 {speed:.1}×")),
             ameow_next::download::progress::TransferPhase::Audio => return "音频下载中".into(),
             ameow_next::download::progress::TransferPhase::Processing => return "处理中".into(),
             ameow_next::download::progress::TransferPhase::Clip => return sample.media_speed_at(now)
@@ -1242,6 +1258,12 @@ fn presentation_fraction(
     sample
         .and_then(|sample| sample.fraction_at(now))
         .map(|fraction| fraction.min(0.99))
+}
+fn is_transcoding(job: &JobSnapshot) -> bool {
+    job.phase == JobPhase::Downloading && !job.cancellation_requested
+        && job.transfer_progress.as_ref().is_some_and(|sample| matches!(sample.phase,
+            ameow_next::download::progress::TransferPhase::Transcoding
+                | ameow_next::download::progress::TransferPhase::ClipTranscoding))
 }
 const PREPARATION_SUCCESS_MS: u64 = 1800;
 fn preparation_visible(snapshot: &QueueSnapshot, now: u64) -> bool {
@@ -1400,9 +1422,14 @@ fn queue_progress_label(job: &JobSnapshot, fraction: Option<f32>, now: u64) -> S
     // The phase is already conveyed by the blue track; keep percent and measured rate legible.
     match label.split_once(' ') {
         Some(("下载" | "估算", rate)) if rate.ends_with("/s") => format!("{percent} {rate}"),
-        Some(("处理速度", rate)) if rate.ends_with('×') => format!("{percent} {rate}"),
+        Some(("处理速度" | "转码", rate)) if rate.ends_with('×') => format!("{percent} {rate}"),
         _ => percent,
     }
+}
+fn local_queue_text(language: crate::ui_text::Language, text: &str) -> String {
+    if text == "转码中" { language.text("转码中", "Encoding").into() }
+    else if text == "重试转码" { language.text("重试转码", "Retrying").into() }
+    else { local_text(language, text) }
 }
 fn gallery_progress_label(count: usize, total: Option<usize>) -> String {
     match total {
@@ -1415,6 +1442,8 @@ fn queue_row_status(job: &JobSnapshot, snapshot: &QueueSnapshot, fraction: Optio
         "清理未确认".into()
     } else if job.cancellation_requested && !job.phase.terminal() {
         phase_label(job)
+    } else if snapshot.stopping && !job.phase.terminal() && job.phase != JobPhase::Held {
+        "正在安全停止".into()
     } else if job.phase == JobPhase::Preparing {
         // Queue-only concise copy fits the fixed status slot. Other surfaces retain details.
         if snapshot.preparation_held {
@@ -2450,7 +2479,7 @@ impl Prototype {
                 let fraction = if success {
                     Some(1.)
                 } else if job.phase == JobPhase::Downloading && job.gallery_progress.is_none()
-                    && ui.cancel_feedback(job).is_none() {
+                    && ui.cancel_feedback(job).is_none() && snapshot.is_some_and(|s| !s.stopping && !s.stopped) {
                     presentation_fraction(job.transfer_progress.as_ref(), transfer_now)
                 } else {
                     None
@@ -2461,13 +2490,16 @@ impl Prototype {
                     p.green
                 } else if !job.slot_owned || held {
                     p.neutral
+                } else if is_transcoding(job) && ui.cancel_feedback(job).is_none()
+                    && snapshot.is_some_and(|s| !s.stopping && !s.stopped) {
+                    p.orange
                 } else {
                     p.blue
                 };
                 let title = ui.row_title(job, now);
                 // Hints replace only text in a fixed slot; the fill still uses current snapshot facts.
                 // Actual command outcomes remain in the separate first-line title viewport.
-                let row_status = local_text(ui.language, &ui.cancel_feedback(job).filter(|label| *label != "清理待确认")
+                let row_status = local_queue_text(ui.language, &ui.cancel_feedback(job).filter(|label| *label != "清理待确认")
                     .or_else(|| ui.row_action_label(id, focused, now)).map(str::to_owned)
                     .unwrap_or_else(|| snapshot.map_or_else(String::new, |snapshot| queue_row_status(job, snapshot, fraction, transfer_now))));
                 let icons = queue_row_icons(job, preparation_held);
@@ -2966,6 +2998,66 @@ impl ExitIssue {
 }
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn encoding_projection_preserves_precise_values_and_lifecycle_precedence() {
+        use super::*;
+        use crate::ui_text::Language;
+        use ameow_next::download::progress::{TransferPhase, TransferProgress};
+        let mut ui = DownloadUi::controlled_preview();
+        let mut model = crate::model::Model::new(0, false);
+        let mut indicator = indicator::Indicator::default();
+        let mut snapshot = crate::queue_fixture::snapshot(vec![crate::queue_fixture::job(1, JobPhase::Downloading, Some(1), Some(0.7))]);
+        ui.snapshot = Some(Arc::new(snapshot.clone()));
+        ui.present(&mut model, &mut indicator, 0);
+        let observed = ameow_next::download::progress::now_ms();
+        snapshot.jobs[0].transfer_progress = Some(TransferProgress { phase: TransferPhase::Transcoding, observed_at_ms: observed, ..Default::default() });
+        ui.snapshot = Some(Arc::new(snapshot.clone()));
+        ui.present(&mut model, &mut indicator, 300);
+        assert_eq!((model.stage, model.progress.target, ui.selected_fraction), (Stage::Transcoding, 0.7, None));
+        assert!(model.indeterminate_animation(true));
+        assert_eq!(transfer_label(snapshot.jobs[0].transfer_progress.as_ref(), observed), "转码中");
+        assert_eq!(local_queue_text(Language::English, &queue_progress_label(&snapshot.jobs[0], None, observed)), "Encoding");
+        snapshot.jobs[0].transfer_progress = Some(TransferProgress { phase: TransferPhase::ClipTranscoding, fraction: Some(0.25), media_speed: Some(0.713), observed_at_ms: observed, ..Default::default() });
+        ui.snapshot = Some(Arc::new(snapshot.clone()));
+        ui.present(&mut model, &mut indicator, 400);
+        assert_eq!((model.stage, ui.selected_fraction, model.progress.target), (Stage::Transcoding, Some(0.25), 0.25));
+        let job = &snapshot.jobs[0];
+        assert_eq!(queue_progress_label(job, presentation_fraction(job.transfer_progress.as_ref(), observed), observed), "25% 0.7×");
+        assert_eq!(local_text(Language::English, &transfer_label(job.transfer_progress.as_ref(), observed)), "Transcoding 0.7×");
+        assert_eq!(presentation_fraction(job.transfer_progress.as_ref(), observed + 2000), None);
+        assert_eq!(transfer_label(job.transfer_progress.as_ref(), observed + 2000), "转码中");
+        for phase in [JobPhase::Validating, JobPhase::Publishing, JobPhase::Held] {
+            snapshot.jobs[0].phase = phase;
+            ui.snapshot = Some(Arc::new(snapshot.clone()));
+            ui.present(&mut model, &mut indicator, 500);
+            assert_eq!((model.stage, ui.selected_fraction), (Stage::Downloading, None));
+            assert!(!is_transcoding(&snapshot.jobs[0]));
+        }
+        snapshot.jobs[0].phase = JobPhase::Downloading;
+        snapshot.jobs[0].cancellation_requested = true;
+        ui.snapshot = Some(Arc::new(snapshot.clone()));
+        ui.present(&mut model, &mut indicator, 600);
+        assert_eq!((model.stage, ui.selected_fraction), (Stage::Downloading, None));
+        assert_eq!(queue_progress_label(&snapshot.jobs[0], Some(0.25), observed), "正在取消…");
+        snapshot.jobs[0].cancellation_requested = false;
+        snapshot.stopping = true;
+        ui.snapshot = Some(Arc::new(snapshot.clone()));
+        ui.present(&mut model, &mut indicator, 700);
+        assert_eq!(model.stage, Stage::Downloading);
+        snapshot.stopping = false;
+        snapshot.jobs[0].transfer_progress.as_mut().unwrap().phase = TransferPhase::TranscodeRecovery;
+        ui.snapshot = Some(Arc::new(snapshot.clone()));
+        ui.present(&mut model, &mut indicator, 800);
+        assert_eq!((model.stage, ui.selected_fraction), (Stage::Downloading, None));
+        assert_eq!(transfer_label(snapshot.jobs[0].transfer_progress.as_ref(), observed), "重试转码");
+        assert_eq!(local_text(Language::English, "重试转码"), "Retry encode");
+        model.set_reduced(true, 900);
+        snapshot.jobs[0].transfer_progress.as_mut().unwrap().phase = TransferPhase::Transcoding;
+        ui.snapshot = Some(Arc::new(snapshot));
+        ui.present(&mut model, &mut indicator, 900);
+        assert_eq!(model.stage, Stage::Transcoding);
+        assert!(!model.indeterminate_animation(true));
+    }
     #[test]
     fn quality_unavailable_uses_existing_failure_labels_and_actions() {
         use super::*;
@@ -3472,7 +3564,7 @@ mod tests {
         use super::*;
         let (mut ui,receiver)=row_ui(JobPhase::Failure,false);
         let old=ui.snapshot.as_ref().unwrap().settings.clone();
-        let newer=Settings{quality:Quality::Balanced,output_dir:PathBuf::from("new-acknowledged-folder"),theme:Default::default(),language:Default::default(), tray_icon:Default::default(), shortcut: Default::default()};
+        let newer=Settings{ encoding: Default::default(),quality:Quality::Balanced,output_dir:PathBuf::from("new-acknowledged-folder"),theme:Default::default(),language:Default::default(), tray_icon:Default::default(), shortcut: Default::default()};
         ui.settings_pending=true;ui.complete_settings(CommandReply::SettingsSaved(newer.clone()), 0);
         assert_eq!(ui.snapshot.as_ref().unwrap().settings,old);
         ui.request_quality(Quality::Saver,101);
@@ -3996,7 +4088,7 @@ mod tests {
         let mut ui = DownloadUi::with_transport(commands, evidence, replies, Arc::new(Mutex::new(None)));
         ui.fixture = true;
         for command in [QueueCommand::Submit { url: "https://youtu.be/jNQXAC9IVRw".into() },
-            QueueCommand::SaveSettings(Settings { quality: Quality::Balanced, output_dir: PathBuf::new(), theme: Default::default(), language: Default::default(), tray_icon: Default::default(), shortcut: Default::default() }),
+            QueueCommand::SaveSettings(Settings { encoding: Default::default(), quality: Quality::Balanced, output_dir: PathBuf::new(), theme: Default::default(), language: Default::default(), tray_icon: Default::default(), shortcut: Default::default() }),
             QueueCommand::RetryPreparation] {
             assert!(!ui.send(command, 100));
             assert!(receiver.try_recv().is_err());
@@ -4167,7 +4259,7 @@ mod tests {
             browser_sessions: Default::default(),
             revision: 1,
             jobs: Vec::new(),
-            settings: Settings {
+            settings: Settings { encoding: Default::default(),
                 quality: Quality::Balanced,
                 output_dir: std::env::temp_dir(),
                 theme: Default::default(), language: Default::default(), tray_icon: Default::default(), shortcut: Default::default(),
@@ -4564,7 +4656,7 @@ mod tests {
     #[test]
     fn owner_lost_exit_has_honest_copy_and_only_independent_attempt_retry() {
         let root = tempfile::tempdir().unwrap();
-        let settings = Settings {
+        let settings = Settings { encoding: Default::default(),
             quality: Quality::Balanced,
             output_dir: root.path().into(),
             theme: Default::default(), language: Default::default(), tray_icon: Default::default(), shortcut: Default::default(),
@@ -4601,7 +4693,7 @@ mod tests {
             revision: 1,
             attempt: 1,
             phase: JobPhase::Held,
-            accepted: Accepted::new(DownloadIntent { clip: None,
+            accepted: Accepted::new(DownloadIntent { encoding: Default::default(), clip: None,
                 url: "https://youtu.be/00000000007".into(),
                 quality: Quality::Balanced,
                 output_dir: root.path().into(),
@@ -4664,7 +4756,7 @@ mod shortcut_settings_tests {
         let (evidence, _) = mpsc::sync_channel(1);
         let (_, replies) = mpsc::channel();
         let mut ui = DownloadUi::with_transport(commands, evidence, replies, Arc::new(Mutex::new(None)));
-        let old = Settings { quality: Quality::Saver, output_dir: PathBuf::from("owned-output"),
+        let old = Settings { encoding: Default::default(), quality: Quality::Saver, output_dir: PathBuf::from("owned-output"),
             theme: ThemePreference::Dark, language: LanguagePreference::English,
             tray_icon: TrayIconPreference::Apricot, shortcut: Default::default() };
         ui.acknowledged_settings = Some(old.clone());
@@ -4702,7 +4794,7 @@ mod shortcut_settings_tests {
         let (evidence, _) = mpsc::sync_channel(1);
         let (_, replies) = mpsc::channel();
         let mut ui = DownloadUi::with_transport(commands, evidence, replies, Arc::new(Mutex::new(None)));
-        ui.acknowledged_settings = Some(Settings { quality: Quality::Saver, output_dir: PathBuf::from("owned-output"),
+        ui.acknowledged_settings = Some(Settings { encoding: Default::default(), quality: Quality::Saver, output_dir: PathBuf::from("owned-output"),
             theme: Default::default(), language: Default::default(), tray_icon: Default::default(), shortcut: Default::default() });
         assert!(ui.request_shortcut(ameow_next::shortcut::ShortcutPreference { chord: None }, 1));
         let _ = receiver.try_recv().unwrap();

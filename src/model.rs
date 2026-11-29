@@ -89,7 +89,7 @@ impl Stage {
             Self::Idle => "待机",
             Self::Resolving => "解析中",
             Self::Downloading => "下载中",
-            Self::Transcoding => "转码中 · 0:24",
+            Self::Transcoding => "转码中",
             Self::Success => "下载完成",
             Self::Failure => "下载失败",
             Self::Partial => "部分完成",
@@ -363,7 +363,13 @@ impl Model {
         }
     }
     pub fn state(&mut self, stage: Stage, percent: f32, now: u64) {
-        if stage == Stage::Transcoding
+        self.state_internal(stage, percent, now, false);
+    }
+    pub fn observed_state(&mut self, stage: Stage, percent: f32, now: u64) {
+        self.state_internal(stage, percent, now, true);
+    }
+    fn state_internal(&mut self, stage: Stage, percent: f32, now: u64, observed: bool) {
+        if !observed && stage == Stage::Transcoding
             && let Some((_, pending)) = &mut self.pending_transcode
         {
             if percent.is_finite() {
@@ -372,7 +378,7 @@ impl Model {
             return;
         }
         if self.stage == stage && stage.active() {
-            self.progress.update(percent, now);
+            if observed { self.progress.retarget(percent, now); } else { self.progress.update(percent, now); }
             return;
         }
         if stage != Stage::Idle { self.directory = None; }
@@ -383,7 +389,7 @@ impl Model {
         self.previous_progress = self.progress.sample(now);
         self.pending_transcode = None;
         self.blue_trace_at = None;
-        if stage == Stage::Transcoding && self.stage == Stage::Downloading && !self.reduced {
+        if !observed && stage == Stage::Transcoding && self.stage == Stage::Downloading && !self.reduced {
             self.progress.update(1., now);
             self.pending_transcode = Some((
                 Deadline {
@@ -397,11 +403,18 @@ impl Model {
         }
         self.stage = stage;
         self.stage_at = now;
+        if observed && stage == Stage::Transcoding && self.previous == Stage::Downloading && !self.reduced {
+            self.blue_trace_at = Some(now);
+        }
         if stage.active() {
             if !self.manual_compact {
                 self.set_target(true, now);
             }
-            self.progress = Progress::new(percent.clamp(0., 1.), now);
+            if observed && matches!(self.previous, Stage::Downloading | Stage::Transcoding) {
+                self.progress.retarget(percent, now);
+            } else {
+                self.progress = Progress::new(percent.clamp(0., 1.), now);
+            }
         }
         if stage.terminal() {
             if !self.manual_compact {
@@ -479,7 +492,7 @@ impl Model {
         self.terminal.map_or(1., |d| (1. - now.saturating_sub(d.at) as f32 / SUCCESS_EXIT_MS as f32).clamp(0., 1.).powi(3))
     }
     pub fn indeterminate_animation(&self, unknown: bool) -> bool {
-        unknown && self.stage == Stage::Downloading && !self.reduced
+        unknown && matches!(self.stage, Stage::Downloading | Stage::Transcoding) && !self.reduced
     }
     /// One view-owned wakeup: animate only while visible motion is in flight.
     /// Determinate/reduced states sleep until native input or a deadline.

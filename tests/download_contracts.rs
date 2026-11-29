@@ -17,7 +17,7 @@ use std::{
 };
 
 fn accepted(url: &str, root: &std::path::Path) -> Result<Accepted, String> {
-    Accepted::new(DownloadIntent { clip: None,
+    Accepted::new(DownloadIntent { encoding: Default::default(), clip: None,
         url: url.into(),
         quality: Quality::Balanced,
         output_dir: root.into(),
@@ -519,7 +519,7 @@ fn pinned_ffprobe_verifies_real_video_audio_and_rejects_wrong_plan() -> Result<(
             source: silent, expected: unknown.clone(), requirements: composition::requirements(),
         }),
         verifiers: Arc::new(VerifierRegistry::video("ffprobe.exe")),
-    }, destination.path().join("probe-settings.json"), Settings {
+    }, destination.path().join("probe-settings.json"), Settings { encoding: Default::default(),
         quality: Quality::Balanced, output_dir: destination.path().into(),
         theme: Default::default(), language: Default::default(), tray_icon: Default::default(), shortcut: Default::default(),
     })?;

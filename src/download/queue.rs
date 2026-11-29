@@ -101,6 +101,22 @@ mod preparation_fixture;
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn encoding_is_frozen_on_acceptance_and_preference_save_uses_existing_owner() -> Result<(), String> {
+        use crate::download::encoding::EncodingPreference;
+        let root = tempfile::tempdir().unwrap();
+        let backend = fake_backend(root.path());
+        let initial = backend.snapshot().settings;
+        backend.save_settings(Settings { encoding: EncodingPreference::Hardware, ..initial.clone() })?;
+        let first = backend.submit("https://youtu.be/jNQXAC9IVRw".into())?;
+        backend.save_settings(Settings { encoding: EncodingPreference::Cpu, ..initial })?;
+        let second = backend.submit("https://youtu.be/dQw4w9WgXcQ".into())?;
+        let snapshot = backend.snapshot();
+        assert_eq!(snapshot.jobs.iter().find(|job| job.job_id == first).unwrap().accepted.intent.encoding, EncodingPreference::Hardware);
+        assert_eq!(snapshot.jobs.iter().find(|job| job.job_id == second).unwrap().accepted.intent.encoding, EncodingPreference::Cpu);
+        assert_eq!(Settings::load(&backend.shared.settings_path, snapshot.settings.clone())?.encoding, EncodingPreference::Cpu);
+        Ok(())
+    }
     use crate::download::{
         adapters::yt_dlp::{diagnostics as native_diagnostics, identity as native_identity},
         composition,
@@ -1224,14 +1240,14 @@ mod tests {
         Ok(())
     }
     fn accepted(root: &std::path::Path, n: u64) -> Result<Accepted, String> {
-        Accepted::new(DownloadIntent { clip: None,
+        Accepted::new(DownloadIntent { encoding: Default::default(), clip: None,
             url: format!("https://youtu.be/{n:011}"),
             quality: Quality::Balanced,
             output_dir: root.into(),
         })
     }
     fn defaults(root: &std::path::Path) -> Settings {
-        Settings {
+        Settings { encoding: Default::default(),
             quality: Quality::Balanced,
             output_dir: root.into(), theme: Default::default(), language: Default::default(), tray_icon: Default::default(), shortcut: Default::default(),
         }
@@ -1425,7 +1441,7 @@ mod tests {
     fn fallback_failure_keeps_one_job_one_terminal_and_two_safe_attempt_diagnostics() -> Result<(), String> {
         let root = tempfile::tempdir().map_err(|e| e.to_string())?;
         let mut model = Model::new(defaults(root.path()));
-        let accepted = Accepted::new(DownloadIntent { clip: None, url: "https://example.com/private?token=SECRET".into(), quality: Quality::Saver, output_dir: root.path().into() })?;
+        let accepted = Accepted::new(DownloadIntent { encoding: Default::default(), clip: None, url: "https://example.com/private?token=SECRET".into(), quality: Quality::Saver, output_dir: root.path().into() })?;
         let job = model.accept(accepted, None)?;
         assert_eq!(model.launch(), Some(job));
         let mut failure = diagnostics::known("E_ENGINE_FAILED", "resolve");
@@ -1727,12 +1743,12 @@ mod tests {
             .and_then(|_| fs::create_dir(&out_b))
             .map_err(|e| e.to_string())?;
         let backend = fake_backend(root.path());
-        let a = backend.save_settings(Settings {
+        let a = backend.save_settings(Settings { encoding: Default::default(),
             quality: Quality::Saver,
             output_dir: out_a, theme: Default::default(), language: Default::default(), tray_icon: Default::default(), shortcut: Default::default(),
         })?;
         let job = backend.submit("https://youtu.be/jNQXAC9IVRw".into())?;
-        let b = backend.save_settings(Settings {
+        let b = backend.save_settings(Settings { encoding: Default::default(),
             quality: Quality::Highest,
             output_dir: out_b, theme: Default::default(), language: Default::default(), tray_icon: Default::default(), shortcut: Default::default(),
         })?;
@@ -1787,7 +1803,7 @@ mod tests {
         let override_dir = root.path().join("override");
         fs::create_dir(&default_dir).and_then(|_| fs::create_dir(&override_dir)).map_err(|e| e.to_string())?;
         let backend = fake_backend(root.path());
-        let defaults = backend.save_settings(Settings {
+        let defaults = backend.save_settings(Settings { encoding: Default::default(),
             quality: Quality::Balanced, output_dir: default_dir,
             theme: Default::default(), language: Default::default(), tray_icon: Default::default(), shortcut: Default::default(),
         })?;
@@ -1857,7 +1873,7 @@ mod tests {
             );
             backend.shared.publish(&model);
         }
-        backend.save_settings(Settings {
+        backend.save_settings(Settings { encoding: Default::default(),
             quality: Quality::Saver,
             output_dir: root.path().into(), theme: Default::default(), language: Default::default(), tray_icon: Default::default(), shortcut: Default::default(),
         })?;
@@ -1909,7 +1925,7 @@ mod tests {
                 .submit("https://bilibili.com/video/BV17x411w7KC?p=2".into())
                 .is_err()
         );
-        let unparted = Accepted::new(DownloadIntent { clip: None,
+        let unparted = Accepted::new(DownloadIntent { encoding: Default::default(), clip: None,
             url: "https://b23.tv/AbCd12".into(),
             quality: Quality::Saver,
             output_dir: root.path().into(),
@@ -1933,7 +1949,7 @@ mod tests {
         ] {
             assert!(backend.submit(url.into()).is_err());
         }
-        let generic = Accepted::new(DownloadIntent { clip: None,
+        let generic = Accepted::new(DownloadIntent { encoding: Default::default(), clip: None,
             url: "https://other.example/BV17x411w7KC".into(),
             quality: Quality::Saver,
             output_dir: root.path().into(),
@@ -2079,12 +2095,12 @@ mod tests {
         }
         assert!(backend.retry(job).is_err());
         assert_eq!(backend.snapshot().jobs.len(), 1);
-        let single = Accepted::new(DownloadIntent { clip: None,
+        let single = Accepted::new(DownloadIntent { encoding: Default::default(), clip: None,
             url: "https://bilibili.com/video/BV17x411w7KC".into(),
             quality: Quality::Saver,
             output_dir: root.path().into(),
         })?;
-        let part = Accepted::new(DownloadIntent { clip: None,
+        let part = Accepted::new(DownloadIntent { encoding: Default::default(), clip: None,
             url: "https://bilibili.com/video/BV17x411w7KC?p=1".into(),
             quality: Quality::Saver,
             output_dir: root.path().into(),
@@ -2563,7 +2579,7 @@ mod tests {
         })?;
         let destination = output.path().join("queued-destination");
         fs::create_dir(&destination).map_err(|e| e.to_string())?;
-        let frozen = backend.save_settings(Settings {
+        let frozen = backend.save_settings(Settings { encoding: Default::default(),
             quality: Quality::Saver,
             output_dir: destination.clone(), theme: Default::default(), language: Default::default(), tray_icon: Default::default(), shortcut: Default::default(),
         })?;
@@ -3329,6 +3345,7 @@ impl DownloadCoordinator {
         let settings = lock(&self.shared.model).settings.clone();
         if inspect_only { super::runtime::safe_dir(&self.shared.manager.root)?; }
         let mut accepted = Accepted::new(DownloadIntent { clip,
+            encoding: settings.encoding,
             url,
             quality: quality.unwrap_or(settings.quality),
             output_dir: if inspect_only { self.shared.manager.root.clone() } else { output_dir.unwrap_or(settings.output_dir) },
@@ -3353,7 +3370,8 @@ impl DownloadCoordinator {
                 && settings.output_dir == model.settings.output_dir
                 && (settings.theme != model.settings.theme
                     || settings.language != model.settings.language
-                    || settings.tray_icon != model.settings.tray_icon)
+                    || settings.tray_icon != model.settings.tray_icon
+                    || settings.encoding != model.settings.encoding)
         };
         let saved = if preferences_only {
             settings.persist_preferences(&self.shared.settings_path)?

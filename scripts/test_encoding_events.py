@@ -1,0 +1,205 @@
+"""Lightweight output-policy protocol checks; no network, FFmpeg or user media."""
+import contextlib
+import importlib.util
+import io
+import json
+from pathlib import Path
+import unittest
+from unittest.mock import patch
+
+from yt_dlp import YoutubeDL
+
+
+SOURCE = Path(__file__).resolve().parents[1] / 'src/download/adapters/yt_dlp/compatible_mp4.py'
+spec = importlib.util.spec_from_file_location('ameow_encoding_test', SOURCE)
+policy = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(policy)
+
+
+def video(codec='h264'):
+    return dict(codec_type='video', codec_name=codec, pix_fmt='yuv420p', profile='High',
+                width=320, height=180, avg_frame_rate='30/1', r_frame_rate='30/1')
+
+
+def audio(codec='aac'):
+    return dict(codec_type='audio', codec_name=codec, profile='LC', channels=6)
+
+
+def events(stream):
+    result = [json.loads(line.removeprefix('AMEOW_ENCODING=')) for line in stream.getvalue().splitlines()
+              if line.startswith('AMEOW_ENCODING=')]
+    for event in result:
+        assert set(event) == {'run', 'state', 'kind', 'encoder'}, event
+    return result
+
+
+class EncodingEvents(unittest.TestCase):
+    def setUp(self):
+        self.ydl = YoutubeDL({'quiet': True, 'noprogress': True})
+        self.merger = policy.FFmpegMergerPP.run
+        self.native = policy.external.FFmpegFD._call_downloader
+        self.output = io.StringIO()
+
+    def tearDown(self):
+        policy.FFmpegMergerPP.run = self.merger
+        policy.external.FFmpegFD._call_downloader = self.native
+        self.ydl.close()
+
+    def compatible(self, streams, encoder='libx264', container='mov,mp4', failure=None):
+        self.ydl.params['_ameow_encoder'] = encoder
+        pp = policy.AmeowCompatibleMP4PP(self.ydl)
+        probe = dict(streams=streams, format=dict(format_name=container, tags=dict(major_brand='isom')))
+        calls = []
+        def ffmpeg(source, target, options):
+            calls.append(options)
+            if failure and len(calls) == 1:
+                pp.write_debug(failure)
+                raise policy.FFmpegPostProcessorError('Conversion failed!')
+        with patch.object(pp, 'get_metadata_object', return_value=probe), \
+                patch.object(pp, 'run_ffmpeg', side_effect=ffmpeg), \
+                patch.object(policy.os, 'replace'), contextlib.redirect_stdout(self.output):
+            pp.run(dict(filepath='owned.mkv', ext='mkv'))
+        return calls, events(self.output)
+
+    def test_needed_tracks_and_copy_are_distinct(self):
+        for streams, kind in [([video(), audio()], None), ([video(), audio('opus')], 'audio'),
+                              ([video('vp9'), audio()], 'video'), ([video('vp9'), audio('opus')], 'av')]:
+            with self.subTest(kind=kind):
+                self.output = io.StringIO()
+                calls, observed = self.compatible(streams)
+                if kind is None:
+                    self.assertEqual(calls, [])
+                    self.assertEqual(observed, [])
+                else:
+                    self.assertEqual([e['state'] for e in observed], ['begin', 'end'])
+                    self.assertEqual(observed[0]['kind'], kind)
+                    self.assertEqual(observed[0]['encoder'], 'aac' if kind == 'audio' else 'libx264')
+                    self.assertEqual(observed[0]['run'], observed[1]['run'])
+
+    def test_remux_hdr_and_silent_copy_emit_no_encoding(self):
+        for streams in ([video()], [dict(video('vp9'), color_transfer='smpte2084'), audio('opus')]):
+            self.output = io.StringIO()
+            _, observed = self.compatible(streams, container='matroska')
+            self.assertEqual(observed, [])
+
+    def test_hardware_error_recovers_once_with_new_run(self):
+        calls, observed = self.compatible([video('vp9'), audio('opus')], 'h264_qsv',
+                                           failure='[h264_qsv] Error creating a MFX session: -9.')
+        self.assertEqual([e['state'] for e in observed], ['begin', 'end', 'recovery', 'begin', 'end'])
+        self.assertEqual([e['encoder'] for e in observed], ['h264_qsv'] * 3 + ['libx264'] * 2)
+        self.assertGreater(observed[3]['run'], observed[0]['run'])
+        self.assertIn('h264_qsv', calls[0])
+        self.assertIn('libx264', calls[1])
+
+    def test_unknown_network_and_cancellation_never_retry(self):
+        for failure in ('Unknown encoder failure', 'HTTP error 403 Forbidden',
+                        'Error creating a MFX session: -9. Immediate exit requested'):
+            self.output = io.StringIO()
+            with self.assertRaises(policy.FFmpegPostProcessorError):
+                self.compatible([video('vp9')], 'h264_qsv', failure=failure)
+            self.assertEqual([e['state'] for e in events(self.output)], ['begin', 'end'])
+
+    def test_failed_cpu_recovery_is_final(self):
+        self.ydl.params['_ameow_encoder'] = 'h264_qsv'
+        pp = policy.AmeowCompatibleMP4PP(self.ydl)
+        probe = dict(streams=[video('vp9')], format=dict(format_name='matroska'))
+        calls = []
+        def fail(source, target, options):
+            calls.append(options)
+            pp.write_debug('[h264_qsv] Error creating a MFX session: -9.')
+            raise policy.FFmpegPostProcessorError('Conversion failed!')
+        with patch.object(pp, 'get_metadata_object', return_value=probe), \
+                patch.object(pp, 'run_ffmpeg', side_effect=fail), contextlib.redirect_stdout(self.output):
+            with self.assertRaises(policy.FFmpegPostProcessorError):
+                pp.run(dict(filepath='owned.mkv', ext='mkv'))
+        self.assertEqual(len(calls), 2)
+        self.assertEqual([e['state'] for e in events(self.output)],
+                         ['begin', 'end', 'recovery', 'begin', 'end'])
+
+    def test_policy_keeps_fast_copy_and_hdr_separate(self):
+        self.ydl.params['force_keyframes_at_cuts'] = True
+        pp = policy.AmeowOutputPolicyPP(self.ydl, encoder='h264_nvenc')
+        info = dict(section_start=1, section_end=2, dynamic_range='SDR')
+        pp.run(info)
+        self.assertIn('h264_nvenc', info['downloader_options']['ffmpeg_args_out'])
+        self.assertTrue(info['_ameow_precise'])
+        hdr = dict(section_start=1, section_end=2, dynamic_range='HDR10')
+        pp.run(hdr)
+        self.assertIn('libx264', hdr['downloader_options']['ffmpeg_args_out'])
+        self.assertIn('matroska', hdr['downloader_options']['ffmpeg_args_out'])
+        self.ydl.params['force_keyframes_at_cuts'] = False
+        fast = dict(section_start=1, section_end=2)
+        pp.run(fast)
+        self.assertNotIn('_ameow_precise', fast)
+        self.assertNotIn('h264_nvenc', fast['downloader_options']['ffmpeg_args_out'])
+
+    def test_policy_can_attach_downloader_after_construction(self):
+        pp = policy.AmeowOutputPolicyPP(encoder='h264_nvenc')
+        pp.set_downloader(self.ydl)
+        pp.run({})
+        self.assertEqual(self.ydl.params['_ameow_encoder'], 'h264_nvenc')
+
+    def test_precise_native_operation_recovers_without_restarting_downloader(self):
+        self.ydl.params['force_keyframes_at_cuts'] = True
+        info = dict(section_start=1, section_end=2, dynamic_range='SDR')
+        policy.AmeowOutputPolicyPP(self.ydl, encoder='h264_qsv').run(info)
+        invocations = []
+        class Process:
+            def __init__(self, *args, **kwargs):
+                self.stderr = io.BufferedReader(io.BytesIO(
+                    b'[h264_qsv] Error creating a MFX session: -9.' if len(invocations) == 1 else b''))
+                self.returncode = 171 if len(invocations) == 1 else 0
+            def __enter__(self):
+                return self
+            def __exit__(self, *args):
+                self.wait()
+            def wait(self, *args, **kwargs):
+                return self.returncode
+        def native(fd, filename, current):
+            invocations.append(current['downloader_options']['ffmpeg_args_out'])
+            with policy.external.Popen(['owned-ffmpeg']) as proc:
+                return proc.wait()
+        fd = type('Downloader', (), {'params': self.ydl.params})()
+        with patch.object(policy.external, 'Popen', Process), \
+                patch.object(policy, '_NATIVE_FFMPEG_CALL', native), \
+                contextlib.redirect_stdout(self.output), contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(policy._precise_call(fd, 'owned.part', info), 0)
+        observed = events(self.output)
+        self.assertEqual([e['state'] for e in observed], ['begin', 'end', 'recovery', 'begin', 'end'])
+        self.assertTrue(all(e['kind'] == 'precise' for e in observed))
+        self.assertIn('h264_qsv', invocations[0])
+        self.assertIn('libx264', invocations[1])
+        self.assertEqual(len(invocations), 2)
+
+    def test_precise_cancellation_ends_and_propagates(self):
+        info = dict(_ameow_precise=True, _ameow_precise_encoder='h264_qsv')
+        fd = type('Downloader', (), {'params': self.ydl.params})()
+        def interrupted(fd, filename, info):
+            with policy.external.Popen(['unused']):
+                raise KeyboardInterrupt
+        class Process:
+            def __init__(self, *args, **kwargs):
+                self.stderr = io.BufferedReader(io.BytesIO(b''))
+            def __enter__(self):
+                return self
+            def __exit__(self, *args):
+                self.wait()
+            def wait(self, *args, **kwargs):
+                return 255
+        with patch.object(policy.external, 'Popen', Process), \
+                patch.object(policy, '_NATIVE_FFMPEG_CALL', interrupted), \
+                contextlib.redirect_stdout(self.output):
+            with self.assertRaises(KeyboardInterrupt):
+                policy._precise_call(fd, 'owned.part', info)
+        self.assertEqual([e['state'] for e in events(self.output)], ['begin', 'end'])
+
+    def test_precise_preflight_failure_emits_no_encoding(self):
+        info = dict(_ameow_precise=True, _ameow_precise_encoder='h264_qsv')
+        with patch.object(policy, '_NATIVE_FFMPEG_CALL', return_value=False), \
+                contextlib.redirect_stdout(self.output):
+            self.assertFalse(policy._precise_call(None, 'owned.part', info))
+        self.assertEqual(events(self.output), [])
+
+
+if __name__ == '__main__':
+    unittest.main()

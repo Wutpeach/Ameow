@@ -83,7 +83,7 @@ pub struct Frame {
 impl Frame {
     /// Whole-job percentage is unavailable; retain the accepted blue/glow with an honest moving arc.
     pub fn indeterminate(mut self, now: u64, reduced: bool) -> Self {
-        if self.stage == Stage::Downloading {
+        if matches!(self.stage, Stage::Downloading | Stage::Transcoding) {
             self.start = if reduced { 0. } else { now as f32 / crate::model::ROTATION_MS as f32 };
             self.sweep = 0.72;
         }
@@ -194,6 +194,21 @@ impl Indicator {
 #[cfg(test)]
 mod tests {
     use super::{Indicator, Model, Palette, Stage};
+    #[test]
+    fn unknown_encoding_keeps_its_orange_arc_without_old_percentage() {
+        for night in [false, true] {
+            for reduced in [false, true] {
+                let mut model = Model::new(0, reduced);
+                model.observed_state(Stage::Transcoding, 0.9, 0);
+                let p = Palette::new(night);
+                let frame = Indicator::default().sample(&model, p, 1000).indeterminate(1000, reduced);
+                assert_eq!(frame.color, p.orange);
+                assert_eq!(frame.sweep, 0.72);
+                assert_eq!(frame.center_alpha, 0.);
+                assert_eq!(frame.start == 0., reduced);
+            }
+        }
+    }
     #[test]
     fn reduced_numeric_progress_matches_immediate_arc_without_tween() {
         let mut model = Model::new(0, true);

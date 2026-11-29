@@ -127,6 +127,7 @@ impl DownloaderAdapter for YtDlpAdapter {
             if context.cancelled() {
                 return Err("Cancelled before media transfer".into());
             }
+            let encoder = crate::download::encoding::select(context, accepted.intent.encoding)?;
             phase = Phase::Downloading;
             context.emit(AdapterEvent::Transferring);
             check_generic_destination(accepted)?;
@@ -141,6 +142,11 @@ impl DownloaderAdapter for YtDlpAdapter {
             aria2::append_args(&mut args, context.optional_tool("aria2c.exe"), accepted.intent.clip.is_some());
             generic_args(&mut args, accepted, false);
             let _managed_sources = bounded_http::prepare(&mut args, working, accepted.intent.clip, &metadata)?;
+            for arg in &mut args {
+                if arg == "AmeowOutputPolicy:when=before_dl" {
+                    *arg = format!("AmeowOutputPolicy:when=before_dl;encoder={}", encoder.name());
+                }
+            }
             if let Some(range) = accepted.intent.clip {
                 // Precision is opt-in; the ordinary section path keeps native stream copy.
                 args.extend(["--download-sections".into(), range.section(), "--downloader-args".into(), "ffmpeg_i:-seekable 1 -xerror".into(),
@@ -177,11 +183,12 @@ impl DownloaderAdapter for YtDlpAdapter {
             args.extend(["--print-to-file".into(), format!("after_move:{}", if context.authentication.is_some() { SAFE_METADATA } else { "%()j" }), working.join(TRANSFER_INFO_FILE).display().to_string()]);
             attempt_resolution::append_input(&mut args, attempt_input.as_ref(), &canonical);
             let timeline = progress::Timeline::from_args();
-            let feed = Mutex::new((0, progress::ProgressFeed::selected(&Value::Null).with_timeline(timeline.clone())));
+            let feed = Mutex::new((0, progress::ProgressFeed::selected(&Value::Null).with_clip(accepted.intent.clip).with_timeline(timeline.clone())));
             let selected_path = working.join(SELECTION_FILE);
             let expected = proof.identity.canonical_key();
             let accepted_for_progress = accepted.clone();
             let events = context.events.clone();
+            let encoding_key = crate::download::encoding::capability_key(context)?;
             let output = Arc::new(move |event: ProcessObservation| {
                 if let ProcessObservation::Output {
                     stderr,
@@ -197,7 +204,7 @@ impl DownloaderAdapter for YtDlpAdapter {
                         && let Ok(proof) = identity::proof(&accepted_for_progress, value)
                         && proof.identity.canonical_key() == expected
                     {
-                        state.1 = progress::ProgressFeed::selected(value).with_clip(accepted_for_progress.intent.clip).with_timeline(timeline.clone());
+                        state.1.update_selected(value);
                         state.0 = file.len();
                     }
                     if let Some(sample) =
@@ -206,6 +213,9 @@ impl DownloaderAdapter for YtDlpAdapter {
                             .push(stderr, sequence, &text, crate::download::progress::now_ms())
                     {
                         events(AdapterEvent::Progress(sample));
+                    }
+                    if state.1.take_encoder_failure() {
+                        crate::download::encoding::encoder_failed(&encoding_key);
                     }
                 }
             });
@@ -747,7 +757,7 @@ use crate::download::{request::{self, Accepted, DownloadIntent}};
         let bytes = serde_json::to_vec(&metadata).map_err(|e| e.to_string())?;
         assert!(bytes.len() > 4 * 1024 * 1024);
         let parsed = parse_metadata(&bytes)?;
-        let accepted = Accepted::new(DownloadIntent { clip: None,
+        let accepted = Accepted::new(DownloadIntent { encoding: Default::default(), clip: None,
             url: "https://youtu.be/jNQXAC9IVRw".into(),
             quality: request::Quality::Balanced,
             output_dir: root.path().into(),
@@ -838,7 +848,7 @@ mod generic_tests {
     use crate::download::request::{DownloadIntent, Quality};
     use serde_json::json;
     fn accepted(url: &str) -> Accepted {
-        Accepted::new(DownloadIntent { clip: None, url: url.into(), quality: Quality::Balanced, output_dir: std::env::temp_dir() }).unwrap()
+        Accepted::new(DownloadIntent { encoding: Default::default(), clip: None, url: url.into(), quality: Quality::Balanced, output_dir: std::env::temp_dir() }).unwrap()
     }
     #[test]
     fn optional_before_dl_can_be_missing_or_sparse_while_known_contradictions_fail() {
