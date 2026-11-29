@@ -158,7 +158,7 @@ mod tests {
         let root = PathBuf::from(std::env::var("AMEOW_RUNTIME_TEST_ROOT").map_err(|e| e.to_string())?);
         let evidence = PathBuf::from(std::env::var("AMEOW_ENCODING_EVIDENCE_ROOT").map_err(|e| e.to_string())?);
         fs::create_dir_all(&evidence).map_err(|e| e.to_string())?;
-        let requirements = composition::requirements();
+        let requirements = composition::requirements().subset(&["ffmpeg.exe", "ffprobe.exe"]);
         let control = Control::default();
         let lease = RuntimeManager::new(root).prepare(&requirements, &control, Arc::new(|_| {}), |_| {})?;
         let observations = Default::default();
