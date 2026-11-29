@@ -41,6 +41,13 @@ pub(super) fn prepare(
         "--use-postprocessor".into(), "AmeowCompatibleMP4:when=post_process".into(),
     ]);
     let mut guards = vec![source];
+    if range.is_none() && super::aria2::configured(args) {
+        let mut source = options.open(postprocessors.join("ameow_aria2.py"))
+            .map_err(|e| format!("Managed aria2 postprocessor source: {e}"))?;
+        source.write_all(super::aria2::SOURCE).and_then(|_| source.flush()).map_err(|e| e.to_string())?;
+        guards.push(source);
+        args.extend(["--use-postprocessor".into(), "AmeowAria2:when=before_dl".into()]);
+    }
     if bounded {
         let mut source = options.open(postprocessors.join("ameow_bounded_http.py"))
             .map_err(|e| format!("Managed HTTP postprocessor source: {e}"))?;

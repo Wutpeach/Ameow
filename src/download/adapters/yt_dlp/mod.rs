@@ -3,6 +3,7 @@ pub mod diagnostics;
 pub mod identity;
 pub mod progress;
 pub mod selection;
+mod aria2;
 mod bounded_http;
 mod attempt_resolution;
 #[cfg(target_os = "macos")]
@@ -137,6 +138,7 @@ impl DownloaderAdapter for YtDlpAdapter {
                     .map_err(|e| e.to_string())?;
             }
             let mut args = engine_args(context, &route, accepted.intent.quality)?;
+            aria2::append_args(&mut args, context.optional_tool("aria2c.exe"), accepted.intent.clip.is_some());
             generic_args(&mut args, accepted, false);
             let _managed_sources = bounded_http::prepare(&mut args, working, accepted.intent.clip, &metadata)?;
             if let Some(range) = accepted.intent.clip {
