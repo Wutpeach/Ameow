@@ -30,6 +30,9 @@ use std::{
 
 pub const MAX_SLOTS: usize = 3;
 #[cfg(test)]
+#[path = "queue_retry_tests.rs"]
+mod short_link_retry_tests;
+#[cfg(test)]
 #[path = "queue_shortcut_tests.rs"]
 mod shortcut_persistence_tests;
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -2255,18 +2258,9 @@ mod tests {
         }
     }
     #[test]
-    fn unknown_short_link_retry_cannot_silently_choose_a_new_object_and_parts_are_not_guessed()
+    fn bilibili_single_and_explicit_first_part_are_not_guessed_equivalent()
     -> Result<(), String> {
         let root = tempfile::tempdir().map_err(|e| e.to_string())?;
-        let backend = fake_backend(root.path());
-        let job = backend.submit("https://b23.tv/AbCd12".into())?;
-        {
-            let mut model = lock(&backend.shared.model);
-            model.terminal(job, JobPhase::Failure);
-            backend.shared.publish(&model);
-        }
-        assert!(backend.retry(job).is_err());
-        assert_eq!(backend.snapshot().jobs.len(), 1);
         let single = Accepted::new(DownloadIntent { encoding: Default::default(), clip: None,
             url: "https://bilibili.com/video/BV17x411w7KC".into(),
             quality: Quality::Saver,
@@ -3661,14 +3655,6 @@ impl DownloadCoordinator {
             model.event(failed_job, "collection-retry-queued");
             self.shared.publish(&model);
             return Ok(failed_job);
-        }
-        if matches!(
-            old.view.accepted.object,
-            super::request::Object::BilibiliShort { .. }
-        ) && old.frozen_identity.is_none()
-            && old.view.identity.is_none()
-        {
-            return Err("E_RETRY: Short-link media identity was not established; use a canonical single-video URL".into());
         }
         let accepted = old.view.accepted.clone();
         let frozen = old
