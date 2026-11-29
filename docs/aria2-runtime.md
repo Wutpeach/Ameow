@@ -4,6 +4,8 @@ aria2 是 yt-dlp 的可选外部文件下载器，不是第三个站点后端。
 
 普通可适用的 HTTP(S) 整文件默认 `-x4 -s4 -j1 -k1M`。4 是每文件的有限起点，不保证实际建立四路，也不是全应用连接上限。原生点播 HLS/DASH 使用 `--concurrent-fragments 4`，片段保持 FFmpeg；gallery-dl 和 FIFO3 不改变。没有新增连接、速率设置或固定提速承诺。
 
+实际原生 chunk、请求体、impersonation、显式 Range、分片及 HTTPS-to-proxy 路径保留原生。YouTube 普通 HTTPS 格式目前带原生 chunk 选项，因此该路径继续原生，不能将 aria2 成功扩大成 YouTube 全站提速。HTTP 代理与媒体本身的 HTTPS 是不同条件。登录与非空 CookieJar 不构成一概回退条件；Cookie、请求头及代理交官方 Aria2cFD 构造。进度桥只验证过固定 yt-dlp 2026.11.23 的私有调用边界，用户选择其他引擎版本时保持原生 HTTP，待桥接与新版本一并验证后再启用。
+
 ## 固定输入与构建
 
 Windows 使用官方 1.37.0 x64 build1 ZIP，完整包与执行文件的身份在 `assets/runtime-manifest.json`。官方包包含 GMP 6.3.0、Expat 2.5.0、SQLite 3.43.1、zlib 1.3、c-ares 1.19.1、libssh2 1.11.0 及 MinGW/GCC runtime；不能因独立 exe 而省略这些依赖的许可与对应源码。官方包 README 记录 TLS 1.3 不工作，不能把版本号当作现代 TLS 支持保证。
@@ -11,6 +13,12 @@ Windows 使用官方 1.37.0 x64 build1 ZIP，完整包与执行文件的身份�
 Mac 从官方原版 1.37.0 源码构建，不调用用户 Homebrew 或复制其 bottle。执行 `bash scripts/build_aria2_macos.sh /absolute/new-output-directory`，脚本验证官方源码 SHA-256，使用 AppleTLS、系统 zlib 和系统框架，关闭没有用于此 HTTP 路径的第三方库、BT、Metalink、WebSocket 与 libaria2。它仅在 Apple Silicon Mac 运行，最低部署版本为 13；保留工具链、SDK、configure、make、架构、依赖闭包和最低版本证据。
 
 构建脚本产出未作生产签名的开发候选及归档哈希。固定源码与配方可重建，但尚不声明 bit-for-bit 可复现；最终生产签名会改变字节，发布清单必须采用实际交付字节。Mac 13 的静态最低版本检查不等于在 13 真机运行通过。
+
+Mac 清单的来源为本 App 内的固定归档 `bundle://aria2c.tgz`，运行时从 Contents/Resources/runtime/aria2c.tgz 复制后继续原有长度、哈希、解包、文件哈希和必要探测。它不表示公共下载资产已发布。正常开发 App 的打包命令可传第三个参数：
+
+    bash scripts/package_macos.sh target/debug/ameow /absolute/new/Ameow.app /absolute/aria2-1.37.0-ameow-macos-arm64.tar.gz
+
+打包器按当前 Mac 清单核归档和 aria2c 成员哈希，再将相同归档字节复制到 App。省略第三个参数仍可构建开发 App，并明确报告没有捆绑可选 aria2，此时健康原生下载继续。最终供本人验收的固定开发 App 应带本次已验证归档。更新编译器、SDK、源码或配方时重新构建、验证并更新归档及执行文件身份，不复用旧哈希；正式签名与公开再分发需另行准备实际交付输入和对应源码。
 
 ## 许可材料
 

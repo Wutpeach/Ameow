@@ -79,6 +79,8 @@ A Cargo executable is a development entry; the new Windows 0.5.2 distribution la
 
 Run the narrowest relevant test first. Genuine runtime/media tests are explicitly ignored by default and require their documented inputs; ignored is not PASS. Native UI changes require running the affected workflow. Existing accepted evidence can be reused when its source and behavior remain applicable.
 
+The optional aria2 transport uses pinned platform inputs. See [aria2 runtime](docs/aria2-runtime.md) for the Apple Silicon source build and the optional third archive argument to scripts/package_macos.sh. The packager checks both archive and member identities before bundling it. Omitting it keeps the development App's native transfer path available.
+
 Optional Windows screenshot tools need Python, Tk and Pillow; see [UI_REGRESSION.md](scripts/UI_REGRESSION.md). They can move the real pointer and should run only on their owned process. Preserve accepted executables with a separate target/output directory. They are development tools, not product acceptance or cross-platform proof.
 
 The Windows build entry prepares unsigned release inputs; signing and publication are separate:

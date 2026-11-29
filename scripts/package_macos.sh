@@ -1,14 +1,15 @@
 #!/bin/bash
 set -euo pipefail
 
-if [[ $# -ne 2 ]]; then
-    printf 'Usage: %s <arm64 executable> <new Ameow.app path>\n' "$0" >&2
+if [[ $# -lt 2 || $# -gt 3 ]]; then
+    printf 'Usage: %s <arm64 executable> <new Ameow.app path> [pinned aria2 archive]\n' "$0" >&2
     exit 2
 fi
 
 repository=$(cd "$(dirname "$0")/.." && pwd -P)
 executable=$1
 destination=$2
+aria_archive=${3:-}
 updater="$(dirname "$executable")/ameow-updater"
 cli="$(dirname "$executable")/ameow-cli"
 browser_host="$(dirname "$executable")/ameow-browser-host"
@@ -66,6 +67,13 @@ cp "$updater" "$bundle/Contents/MacOS/ameow-updater"
 cp "$cli" "$bundle/Contents/MacOS/ameow-cli"
 cp "$browser_host" "$bundle/Contents/MacOS/ameow-browser-host"
 cp -R "$repository/browser-extension/dist" "$bundle/Contents/Resources/browser-extension"
+if [[ -n $aria_archive ]]; then
+    node "$repository/scripts/package_aria2_macos.mjs" \
+        "$repository/src/download/macos-runtime-manifest.json" "$aria_archive" \
+        "$bundle/Contents/Resources/runtime"
+else
+    printf 'Optional aria2 archive was not supplied; this development App uses native transfer until aria2 is available.\n'
+fi
 cp "$repository/site/public/ameow-logo.png" "$staging/ameow.iconset/icon_256x256.png"
 cp "$repository/site/public/ameow-logo.png" "$staging/ameow.iconset/icon_128x128@2x.png"
 iconutil -c icns "$staging/ameow.iconset" -o "$bundle/Contents/Resources/ameow.icns"
