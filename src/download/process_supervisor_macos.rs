@@ -793,7 +793,7 @@ impl Owner {
         }
         let complete = if self.interrupted_at.is_some() {
             contract.complete_interrupted(&spec.cwd, self.pid.ok_or("missing owned root")? as u32, self.exit_code)
-        } else { contract.complete(&spec.cwd, self.exit_code) };
+        } else { contract.complete_exited(&spec.cwd, self.pid.ok_or("missing owned root")? as u32, self.exit_code) };
         if !complete {
             return Err("managed component completion evidence is missing or unsupported".into());
         }

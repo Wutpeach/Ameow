@@ -206,10 +206,12 @@ fn managed_aria_transfer_progress_merge_cancel_and_failure() -> Result<(), Strin
             if mode == "failure" { assert!(String::from_utf8_lossy(&outcome.stderr).contains("403")); }
         }
         #[cfg(target_os = "macos")]
-        let cancellation_receipt = if mode == "cancel" {
-            assert_eq!(outcome.exit_code, 130);
-            let receipt = read_metadata_file(&workspace.join("transfer-cancel.json"))?;
-            assert_eq!(receipt["kind"], "cancelled");
+        let cancellation_receipt = if matches!(mode, "cancel" | "failure") {
+            let cancelled = mode == "cancel";
+            if cancelled { assert_eq!(outcome.exit_code, 130); }
+            let receipt = read_metadata_file(&workspace.join(if cancelled { "transfer-cancel.json" } else { "transfer-failure.json" }))?;
+            assert_eq!(receipt["kind"], if cancelled { "cancelled" } else { "failed" });
+            if !cancelled { assert_eq!(receipt["exit_code"], outcome.exit_code); }
             for key in ["work_creation_closed", "workers_joined", "direct_children_waited"] { assert_eq!(receipt[key], true); }
             receipt
         } else { Value::Null };

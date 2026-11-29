@@ -1,4 +1,4 @@
-//! Separate cancellation settlement for the Adapter's actual trusted Transfer.
+//! Work-closure settlement for cancelled and failed trusted Transfer invocations.
 use crate::download::runtime::{self, RuntimeLease};
 use ring::rand::{SecureRandom, SystemRandom};
 use serde::Deserialize;
@@ -23,6 +23,8 @@ struct Receipt {
     nonce: String,
     root_pid: u32,
     kind: String,
+    #[serde(default)]
+    exit_code: Option<u32>,
     work_creation_closed: bool,
     workers_joined: bool,
     direct_children_waited: bool,
@@ -75,7 +77,16 @@ impl Cancellation {
         if exit_code != 130 {
             return false;
         }
-        let path = workspace.join(RECORD);
+        self.receipt(workspace, RECORD, "cancelled", root_pid, None)
+    }
+
+    pub(super) fn complete_failure(&self, workspace: &Path, root_pid: u32, exit_code: u32) -> bool {
+        if !(1..=255).contains(&exit_code) { return false; }
+        self.receipt(workspace, "transfer-failure.json", "failed", root_pid, Some(exit_code))
+    }
+
+    fn receipt(&self, workspace: &Path, record: &str, kind: &str, root_pid: u32, exit_code: Option<u32>) -> bool {
+        let path = workspace.join(record);
         let Ok(identity) = runtime::identity::PathIdentity::capture(&path) else {
             return false;
         };
@@ -107,7 +118,8 @@ impl Cancellation {
             && receipt.nonce == self.nonce
             && root_pid != 0
             && receipt.root_pid == root_pid
-            && receipt.kind == "cancelled"
+            && receipt.kind == kind
+            && receipt.exit_code == exit_code
             && receipt.work_creation_closed
             && receipt.workers_joined
             && receipt.direct_children_waited
@@ -188,5 +200,44 @@ mod tests {
         write(&root.path().join("other.json"), &receipt());
         std::os::unix::fs::symlink(root.path().join("other.json"), &path).unwrap();
         assert!(!contract.complete(root.path(), 42, 130));
+    }
+
+    #[test]
+    fn failure_requires_matching_exit_identity_and_all_barriers() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("transfer-failure.json");
+        let contract = Cancellation::fixture("fresh");
+        let mut good = receipt();
+        good["kind"] = serde_json::json!("failed");
+        good["exit_code"] = serde_json::json!(1);
+        write(&path, &good);
+        assert!(contract.complete_failure(root.path(), 42, 1));
+        for (pid, code) in [(41, 1), (42, 0), (42, 2), (42, 256), (42, 130)] {
+            assert!(!contract.complete_failure(root.path(), pid, code));
+        }
+        for key in good.as_object().unwrap().keys() {
+            let mut bad = good.clone();
+            bad.as_object_mut().unwrap().remove(key);
+            write(&path, &bad);
+            assert!(!contract.complete_failure(root.path(), 42, 1), "missing {key}");
+        }
+        for (key, value) in [
+            ("nonce", serde_json::json!("old")),
+            ("kind", serde_json::json!("cancelled")),
+            ("work_creation_closed", serde_json::json!(false)),
+            ("workers_joined", serde_json::json!(false)),
+            ("direct_children_waited", serde_json::json!(false)),
+            ("reaped", serde_json::json!([[43, 9], [43, 9]])),
+            ("unknown", serde_json::json!(true)),
+        ] {
+            let mut bad = good.clone(); bad[key] = value; write(&path, &bad);
+            assert!(!contract.complete_failure(root.path(), 42, 1), "{key}");
+        }
+        write(&path, &good);
+        assert!(!contract.complete(root.path(), 42, 130));
+        fs::remove_file(&path).unwrap();
+        write(&root.path().join("other.json"), &good);
+        std::os::unix::fs::symlink(root.path().join("other.json"), &path).unwrap();
+        assert!(!contract.complete_failure(root.path(), 42, 1));
     }
 }

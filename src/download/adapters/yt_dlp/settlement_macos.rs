@@ -61,9 +61,16 @@ impl ManagedCompletion {
             // the outer cancellation/publication authority still decides delivery.
             InvocationPhase::Transfer if exit_code == 0 => self.complete(workspace, exit_code),
             InvocationPhase::Transfer => self.cancellation.as_ref()
-                .is_some_and(|contract| contract.complete(workspace, root_pid, exit_code)),
+                .is_some_and(|contract| contract.complete(workspace, root_pid, exit_code)
+                    || contract.complete_failure(workspace, root_pid, exit_code)),
             _ => self.complete(workspace, exit_code),
         }
+    }
+
+    pub(crate) fn complete_exited(&self, workspace: &Path, root_pid: u32, exit_code: u32) -> bool {
+        self.complete(workspace, exit_code)
+            || (self.phase == InvocationPhase::Transfer && self.cancellation.as_ref()
+                .is_some_and(|contract| contract.complete_failure(workspace, root_pid, exit_code)))
     }
 
     pub(crate) fn complete(&self, workspace: &Path, exit_code: u32) -> bool {
@@ -252,6 +259,22 @@ mod tests {
     use super::*;
     use crate::download::process_supervisor::{self, Control};
     use std::{sync::Arc, time::Duration};
+
+    #[test]
+    fn failed_transfer_uses_driver_proof_without_media_success_records() {
+        let workspace = tempfile::tempdir().unwrap();
+        let completion = ManagedCompletion::cancellation_fixture();
+        let record = serde_json::json!({"schema":1,"nonce":"fixture","root_pid":42,"kind":"failed","exit_code":1,
+            "work_creation_closed":true,"workers_joined":true,"direct_children_waited":true,"reaped":[]});
+        assert!(!completion.complete_exited(workspace.path(), 42, 1));
+        fs::write(workspace.path().join("transfer-failure.json"), format!("{record}\n")).unwrap();
+        assert!(completion.complete_exited(workspace.path(), 42, 1));
+        assert!(!completion.complete_exited(workspace.path(), 42, 0));
+        assert!(!completion.complete_exited(workspace.path(), 41, 1));
+        assert!(!completion.complete_exited(workspace.path(), 42, 2));
+        assert!(!workspace.path().join(TRANSFER_INFO_FILE).exists());
+        assert!(!workspace.path().join("final-object.txt").exists());
+    }
 
     #[test]
     fn recovery_audits_every_selection_and_keeps_one_final_object() {

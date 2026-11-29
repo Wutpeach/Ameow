@@ -115,7 +115,7 @@ def interrupt(_signal, _frame):
         raise KeyboardInterrupt
 
 
-def cancellation_receipt():
+def settlement_receipt(kind, exit_code):
     global closing
     closing = True
     deadline = time.monotonic() + 10
@@ -149,13 +149,16 @@ def cancellation_receipt():
             time.sleep(0.01)
     if not qualified or unleased_attempts or time.monotonic() >= deadline:
         return False
-    record = dict(schema=1, nonce=nonce, root_pid=os.getpid(), kind='cancelled',
+    record = dict(schema=1, nonce=nonce, root_pid=os.getpid(), kind=kind,
                   work_creation_closed=True, workers_joined=True,
                   direct_children_waited=True, reaped=reaped)
+    if kind == 'failed':
+        record['exit_code'] = exit_code
     data = (json.dumps(record, separators=(',', ':')) + '\n').encode()
     # New file only; never follow or overwrite a stale receipt. No URLs, headers,
     # cookies, output paths or media identity enter this private protocol.
-    fd = os.open('transfer-cancel.json', os.O_WRONLY | os.O_CREAT | os.O_EXCL
+    name = 'transfer-cancel.json' if kind == 'cancelled' else 'transfer-failure.json'
+    fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL
                  | os.O_NOFOLLOW, 0o600)
     with os.fdopen(fd, 'wb') as output:
         output.write(data)
@@ -171,21 +174,36 @@ for name in ('start_new_thread', 'start_new', 'start_joinable_thread'):
 sys.addaudithook(audit)
 signal.signal(signal.SIGINT, interrupt)
 sys.argv = [archive, *arguments]
+failed_exit = 0
 try:
     try:
         runpy.run_path(archive, run_name='__main__')
+    except SystemExit as error:
+        failed_exit = error.code if isinstance(error.code, int) else (0 if error.code is None else 1)
+        raise
+    except BaseException:
+        failed_exit = 1
+        raise
     finally:
         if not requested:
             # Own normal interpreter shutdown too: SIGINT can arrive after the
             # zipapp has returned, while these callbacks are still running.
             shutting_down = True
             closing = True
-            threading._shutdown()
-            atexit._run_exitfuncs()
+            if 0 < failed_exit <= 255:
+                try:
+                    complete = settlement_receipt('failed', failed_exit)
+                except BaseException:
+                    complete = False
+                if not complete:
+                    sys.stderr.write('Transfer failure settlement proof unavailable\n')
+            else:
+                threading._shutdown()
+                atexit._run_exitfuncs()
 finally:
     if requested:
         try:
-            complete = cancellation_receipt()
+            complete = settlement_receipt('cancelled', 130)
         except BaseException:
             complete = False
         if not complete:
