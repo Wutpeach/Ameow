@@ -8,6 +8,7 @@
 | [CLI 使用与安装](../site/src/content/docs/docs/cli.md) · [English](../site/src/content/docs/en/docs/cli.md) | 版本可用性、包内入口和日常调用；[完整调用契约](cli.md) |
 | [CLI 开发入口](developer-cli.md) | 隔离有限执行、离线场景、证据与旧工具替代 |
 | [预览指南](preview.md) | Windows Gallery、原生场景与截图工具 |
+| [组件按需准备](component-readiness.md) | 必要工具、可选增强、后台有限重试与隔离验证 |
 | [规范维护](spec-maintenance.md) | OpenSpec 更新与验证范围 |
 | [浏览器会话](browser-sessions.md) | 扩展加载、站点授权、自动同步及隔离验证 |
 | [发行构建](../distribution/packaging.md) | 构建输入、签名、许可材料与发行检查 |

@@ -10,6 +10,7 @@ pub enum RuntimeComponent {
     YtDlp,
     GalleryDl,
     Deno,
+    Aria2,
     Ffmpeg,
     Runtime,
 }
@@ -19,6 +20,7 @@ impl RuntimeComponent {
             Self::YtDlp => "yt-dlp",
             Self::GalleryDl => "gallery-dl",
             Self::Deno => "Deno",
+            Self::Aria2 => "aria2",
             Self::Ffmpeg => "FFmpeg",
             Self::Runtime => "Runtime",
         }
@@ -28,6 +30,7 @@ impl RuntimeComponent {
             "yt-dlp" => Self::YtDlp,
             "gallery-dl" => Self::GalleryDl,
             "deno" => Self::Deno,
+            "aria2" | "aria2c" => Self::Aria2,
             "ffmpeg" | "ffprobe" => Self::Ffmpeg,
             _ => Self::Runtime,
         }
@@ -228,6 +231,10 @@ pub struct PreparationEvent {
 }
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct PreparationSnapshot {
+    #[serde(default)]
+    pub ready_tools: Vec<String>,
+    #[serde(default)]
+    pub retry_at_ms: Option<u64>,
     pub phase: PreparationPhase,
     pub attempt: u64,
     pub component: Option<RuntimeComponent>,
@@ -301,6 +308,7 @@ impl PreparationSnapshot {
             self.root_source,
             self.attempt
         );
+        text.push_str(&format!("Ready tools: {:?}; next preparation attempt: {:?}\n", self.ready_tools, self.retry_at_ms));
         let mut summaries: Vec<_> = self
             .history
             .iter()

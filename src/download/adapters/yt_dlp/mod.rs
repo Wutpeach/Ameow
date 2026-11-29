@@ -485,8 +485,6 @@ pub(crate) fn engine_args(
         "--ignore-config".into(),
         "--no-plugin-dirs".into(),
         "--no-js-runtimes".into(),
-        "--js-runtimes".into(),
-        format!("deno:{}", context.tool("deno.exe")?.display()),
         "--cache-dir".into(),
         context
             .workspace()
@@ -496,13 +494,6 @@ pub(crate) fn engine_args(
         "--no-playlist".into(),
         "--proxy".into(),
         route.cli(),
-        "--ffmpeg-location".into(),
-        context
-            .tool("ffmpeg.exe")?
-            .parent()
-            .ok_or("Runtime parent missing")?
-            .display()
-            .to_string(),
         "--abort-on-unavailable-fragments".into(),
         "--format".into(),
         selection::expression(quality).into(),
@@ -510,6 +501,13 @@ pub(crate) fn engine_args(
         "height,+vcodec:avc".into(),
         "--format-sort-force".into(),
     ];
+    if let Some(deno) = context.optional_tool("deno.exe")? {
+        args.extend(["--js-runtimes".into(), format!("deno:{}", deno.display())]);
+    }
+    if context.requirements.contains("ffmpeg.exe") {
+        args.extend(["--ffmpeg-location".into(), context.tool("ffmpeg.exe")?.parent()
+            .ok_or("Runtime parent missing")?.display().to_string()]);
+    }
     if let Some(auth) = context.authentication { args.extend(auth.arguments()); }
     else { args.push("--verbose".into()); }
     Ok(args)
@@ -699,6 +697,33 @@ pub(crate) fn validate_engine_outcome(
 mod protocol_regressions {
 use super::*;
 use crate::download::{request::{self, Accepted, DownloadIntent}};
+    #[cfg(windows)]
+    #[test]
+    fn optional_js_recipe_keeps_quality_selector_and_has_no_ambient_runtime() -> Result<(), String> {
+        use crate::download::{runtime::{RuntimeManager, TrustedRuntimeRequirements}, process_supervisor::Control};
+        let root = tempfile::tempdir().unwrap();
+        let control = Control::default();
+        let requirements = TrustedRuntimeRequirements::empty();
+        let base = RuntimeManager::new(root.path().join("base")).prepare(&requirements, &control, Arc::new(|_| {}), |_| {})?;
+        let make = |lease, quality| {
+            let context = ExecutionContext { media_observations: &Default::default(), authentication: None, workspace: root.path(), lease,
+                requirements: &requirements, control: &control, observer: Arc::new(|_| {}), admission: Arc::new(|_| Ok(())), events: Arc::new(|_| {}) };
+            assert!(context.optional_tool("system-node.exe").is_err());
+            engine_args(&context, &network::Route::Direct, quality)
+        };
+        let disabled = make(base.as_ref(), request::Quality::Highest)?;
+        assert!(disabled.iter().any(|arg| arg == "--no-js-runtimes"));
+        assert!(!disabled.iter().any(|arg| arg == "--js-runtimes"));
+        assert!(!disabled.iter().any(|arg| arg == "--ffmpeg-location"));
+        let deno = RuntimeManager::fixture_lease(&root.path().join("deno-runtime"), &["deno.exe"]);
+        let enabled = crate::download::runtime::RuntimeLease::with_optional(base.clone(), vec![deno]);
+        let trusted = make(enabled.as_ref(), request::Quality::Highest)?;
+        assert!(trusted.windows(2).any(|args| args[0] == "--js-runtimes" && args[1].starts_with("deno:")));
+        let format = |args: &[String]| args.windows(2).find(|args| args[0] == "--format").unwrap()[1].clone();
+        assert_eq!(format(&disabled), format(&trusted));
+        assert_eq!(format(&trusted), selection::expression(request::Quality::Highest));
+        Ok(())
+    }
     #[test]
     fn closed_final_record_bounds_and_no_progress_are_independent_of_optional_stdout() {
         let outcome = process_supervisor::ProcessOutcome {

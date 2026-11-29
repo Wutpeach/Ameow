@@ -355,7 +355,7 @@ pub(crate) fn prepare_selected_diagnosed(
             if failure.category == UpdateErrorCategory::Unknown { failure.classify(&error); }
             let component_name = failure.component.map(|component| match component {
                 RuntimeComponent::YtDlp => "yt-dlp", RuntimeComponent::GalleryDl => "gallery-dl",
-                RuntimeComponent::Deno => "deno", RuntimeComponent::Ffmpeg => "ffmpeg", RuntimeComponent::Runtime => "runtime",
+                RuntimeComponent::Deno => "deno", RuntimeComponent::Aria2 => "aria2", RuntimeComponent::Ffmpeg => "ffmpeg", RuntimeComponent::Runtime => "runtime",
             });
             failure.target_version = match failure.component {
                 Some(RuntimeComponent::YtDlp) => selection.version_for(Downloader::YtDlp).map(str::to_owned),
@@ -400,9 +400,9 @@ fn preparation_error(failure: &mut RuntimeUpdateFailure, error: &PreparationFail
     };
 }
 
-fn matches_recommended(selection: &super::runtime_update::Selection, catalog: &runtime::Manifest) -> bool {
+fn matches_recommended(selection: &super::runtime_update::Selection, catalog: &runtime::Manifest, requirements: &TrustedRuntimeRequirements) -> bool {
     [Downloader::YtDlp, Downloader::GalleryDl].into_iter().all(|downloader| {
-        selection.version_for(downloader).is_none_or(|version| catalog.components.iter()
+        !requirements.contains(tool_name(downloader)) || selection.version_for(downloader).is_none_or(|version| catalog.components.iter()
             .any(|component| component.name == downloader.label() && component.version == version))
     })
 }
@@ -418,7 +418,7 @@ fn prepare_selected_inner(
     runtime::safe_dir(&root).map_err(|_| "E_UPDATE_STORAGE")?;
     let mut catalog = runtime::manifest().map_err(|_| "E_UPDATE_MANIFEST")?;
     // Matching selections use compiled trust, so a new recommended dependency can be prepared on restart.
-    if matches_recommended(selection, &catalog) {
+    if matches_recommended(selection, &catalog, requirements) {
         return RuntimeManager::new(root).prepare_observed(requirements, control, observer, progress)
             .map_err(|error| { preparation_error(failure, &error); failure.code().to_owned() });
     }
@@ -436,6 +436,7 @@ fn prepare_selected_inner(
     let mut proofs = Vec::new();
     let mut guards = Vec::new();
     for downloader in [Downloader::YtDlp, Downloader::GalleryDl] {
+        if !requirements.contains(tool_name(downloader)) { continue; }
         let Some(version) = selection.version_for(downloader) else { continue; };
         set_context(failure, downloader, UpdateStage::FetchMetadata, UpdateService::Local);
         let normalized = match downloader {
@@ -444,7 +445,6 @@ fn prepare_selected_inner(
         }.ok_or("E_UPDATE_VERSION")?;
         if normalized != version { return Err("E_UPDATE_VERSION".into()); }
         let file_name = tool_name(downloader);
-        if !requirements.contains(file_name) { return Err("E_UPDATE_REQUIREMENTS".into()); }
         let component_id = RuntimeComponent::from_name(downloader.label());
         let mut snapshot = PreparationSnapshot::default();
         snapshot.observe(PreparationPhase::Preparing, Some(component_id), PreparationStage::Cache, 0, None, None);
@@ -535,17 +535,17 @@ mod tests {
             let version = catalog.components.iter().find(|component| component.name == downloader.label()).unwrap().version.clone();
             selection.select(downloader, Some(version));
             let before = serde_json::to_vec(&selection).unwrap();
-            assert!(matches_recommended(&selection, &catalog));
+            assert!(matches_recommended(&selection, &catalog, &crate::download::composition::requirements()));
             assert_eq!(serde_json::to_vec(&selection).unwrap(), before);
         }
         selection.select(Downloader::YtDlp, Some("2026.10.26".into()));
-        assert!(!matches_recommended(&selection, &catalog));
+        assert!(!matches_recommended(&selection, &catalog, &crate::download::composition::requirements()));
         selection.select(Downloader::YtDlp, None);
-        assert!(matches_recommended(&selection, &catalog));
+        assert!(matches_recommended(&selection, &catalog, &crate::download::composition::requirements()));
         selection.select(Downloader::GalleryDl, Some("1.32.20".into()));
-        assert!(!matches_recommended(&selection, &catalog));
+        assert!(!matches_recommended(&selection, &catalog, &crate::download::composition::requirements()));
         selection.select(Downloader::GalleryDl, None);
-        assert!(matches_recommended(&selection, &catalog));
+        assert!(matches_recommended(&selection, &catalog, &crate::download::composition::requirements()));
     }
     #[test]
     fn offline_missing_selected_asset_keeps_cache_error_and_its_own_target() {

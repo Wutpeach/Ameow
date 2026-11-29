@@ -13,6 +13,9 @@ pub type EventSink = Arc<dyn Fn(AdapterEvent) + Send + Sync>;
 pub trait DownloaderAdapter: Send + Sync {
     fn kind(&self) -> MediaKind;
     fn requirements(&self) -> &TrustedRuntimeRequirements;
+    fn requirements_for(&self, _accepted: &super::request::Accepted, _inspect_only: bool) -> TrustedRuntimeRequirements {
+        self.requirements().clone()
+    }
     fn execute(&self, request: &ExecutionRequest, context: &ExecutionContext<'_>) -> AdapterResult;
     fn inspect(&self, _request: &ExecutionRequest, _context: &ExecutionContext<'_>) -> Result<super::inspection::Inspection, Failure> {
         Err(Failure::new(FailureCode::UnsupportedUrl, "resolve"))
@@ -21,6 +24,9 @@ pub trait DownloaderAdapter: Send + Sync {
         self.execute(request, context).map(|artifact| ProducedBatch {
             artifacts: vec![artifact], failure: None, total: Some(1), collection: false, expected_paths: Vec::new(),
         })
+    }
+    fn execute_backend(&self, request: &ExecutionRequest, context: &ExecutionContext<'_>, _backend: super::contract::Downloader) -> Result<ProducedBatch, Failure> {
+        self.execute_batch(request, context)
     }
     fn evidence_files(&self) -> &[(&str, u64)];
 }
@@ -61,6 +67,17 @@ impl ExecutionContext<'_> {
     pub fn cancelled(&self) -> bool {
         if self.authentication.is_some_and(|auth| !auth.valid()) { self.control.cancel(); }
         self.control.is_cancelled()
+    }
+    pub fn optional_tool(&self, name: &str) -> Result<Option<std::path::PathBuf>, String> {
+        if !matches!(name, "deno.exe" | "aria2c.exe" | "deno" | "aria2c") {
+            return Err("Undeclared optional tool requirement".into());
+        }
+        #[cfg(target_os = "macos")]
+        let key = name.strip_suffix(".exe").unwrap_or(name);
+        #[cfg(not(target_os = "macos"))]
+        let key = name;
+        if !self.lease.files.contains_key(key) { return Ok(None); }
+        self.lease.file(name).map(Some)
     }
     pub fn tool(&self, name: &str) -> Result<std::path::PathBuf, String> {
         if !self.requirements.contains(name) {

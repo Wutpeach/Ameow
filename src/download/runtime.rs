@@ -348,6 +348,17 @@ impl TrustedRuntimeRequirements {
             empty: true,
         }
     }
+    pub(crate) fn subset(&self, names: &[&str]) -> Self {
+        if self.empty { return self.clone(); }
+        let mut probes = self.probes.clone();
+        probes.retain(|name, _| names.iter().any(|wanted| native_tool_name(wanted) == name));
+        #[cfg(target_os = "macos")]
+        if probes.contains_key("yt-dlp") || probes.contains_key("gallery-dl") {
+            if let Some(args) = self.probes.get(PYTHON_TOOL) { probes.insert(PYTHON_TOOL.into(), args.clone()); }
+        }
+        Self { probes, additions: self.additions.clone(), empty: false }
+    }
+    pub(crate) fn names(&self) -> Vec<&str> { self.probes.keys().map(String::as_str).collect() }
     pub fn contains(&self, file: &str) -> bool {
         self.probes.contains_key(native_tool_name(file))
     }
@@ -365,7 +376,7 @@ impl TrustedRuntimeRequirements {
                 .unwrap_or_default()
         }
     }
-    fn identity(&self) -> Result<String, String> {
+    pub(crate) fn identity(&self) -> Result<String, String> {
         hash(
             serde_json::to_vec(&(&self.probes, &self.additions, self.empty))
                 .map_err(|e| e.to_string())?
@@ -503,6 +514,9 @@ impl VerifiedRuntime {
     }
 }
 
+#[path = "runtime_installation.rs"]
+mod installation;
+
 pub struct RuntimeLease {
     pub directory: PathBuf,
     requirement_id: String,
@@ -513,14 +527,40 @@ pub struct RuntimeLease {
     pub versions: Vec<(String, String)>,
     pub digest: String,
     _guards: Vec<File>,
+    sources: Vec<Arc<RuntimeLease>>,
 }
 impl RuntimeLease {
+    pub(crate) fn satisfies(&self, requirements: &TrustedRuntimeRequirements) -> bool {
+        requirements.probes.keys().all(|name| self.files.contains_key(name))
+            && self.validate_identity().is_ok()
+    }
+    pub(crate) fn with_optional(base: Arc<Self>, extras: Vec<Arc<Self>>) -> Arc<Self> {
+        let mut files = base.files.clone();
+        let mut versions = base.versions.clone();
+        let mut sources = vec![base.clone()];
+        for extra in extras {
+            if extra.files.keys().all(|name| files.contains_key(name)) { continue; }
+            for (name, path) in &extra.files { files.entry(name.clone()).or_insert_with(|| path.clone()); }
+            for version in &extra.versions { if !versions.iter().any(|(name, _)| name == &version.0) { versions.push(version.clone()); } }
+            sources.push(extra);
+        }
+        Arc::new(Self {
+            directory: base.directory.clone(), requirement_id: base.requirement_id.clone(),
+            marker_bytes: base.marker_bytes, files, versions, digest: base.digest.clone(),
+            #[cfg(target_os = "macos")]
+            identities: Vec::new(),
+            _guards: Vec::new(), sources,
+        })
+    }
     #[cfg(target_os = "macos")]
     pub(crate) fn execution_guards(&self) -> Result<Vec<File>, String> {
         self.validate_identity()?;
-        self._guards.iter().map(|guard| guard.try_clone().map_err(|error| error.to_string())).collect()
+        let mut guards = self._guards.iter().map(|guard| guard.try_clone().map_err(|error| error.to_string())).collect::<Result<Vec<_>, _>>()?;
+        for source in &self.sources { guards.extend(source.execution_guards()?); }
+        Ok(guards)
     }
-    fn validate_identity(&self) -> Result<(), String> {
+    pub(crate) fn validate_identity(&self) -> Result<(), String> {
+        for source in &self.sources { source.validate_identity()?; }
         #[cfg(target_os = "macos")]
         for identity in &self.identities { identity.validate()?; }
         Ok(())
@@ -545,7 +585,7 @@ fn execution_guards_use_current_lease_hashes_and_reject_changed_files() {
             directory: root.path().into(), requirement_id: "fixture".into(), marker_bytes: 0,
             files: BTreeMap::from([("yt-dlp".into(), path.clone())]),
             identities: vec![identity::PathIdentity::capture(&path).unwrap()],
-            versions: Vec::new(), digest: String::new(), _guards: vec![guard],
+            versions: Vec::new(), digest: String::new(), _guards: vec![guard], sources: Vec::new(),
         };
         assert_eq!(lease.execution_guards().unwrap().len(), 1);
         fs::write(&path, b"changed executable").unwrap();
@@ -556,12 +596,20 @@ fn execution_guards_use_current_lease_hashes_and_reject_changed_files() {
 pub struct RuntimeManager {
     pub root: PathBuf,
     pub(crate) root_source: super::preparation::RuntimeRootSource,
-    cache: Mutex<Weak<RuntimeLease>>,
+    cache: Mutex<Vec<Weak<RuntimeLease>>>,
     candidate: Option<Candidate>,
+    retries: Mutex<BTreeMap<String, AssetRetry>>,
     #[cfg(test)]
     test_catalog: Mutex<Option<Manifest>>,
     #[cfg(test)]
     test_acquirer: Mutex<Option<TestAcquirer>>,
+}
+#[derive(Default)]
+struct AssetRetry {
+    attempts: u8,
+    invalid: u8,
+    failure: Option<super::preparation::PreparationFailure>,
+    next: Option<std::time::Instant>,
 }
 struct Candidate {
     manifest: Manifest,
@@ -575,8 +623,9 @@ impl RuntimeManager {
         Self {
             root,
             root_source: super::preparation::RuntimeRootSource::Unknown,
-            cache: Mutex::new(Weak::new()),
+            cache: Mutex::new(Vec::new()),
             candidate: None,
+            retries: Mutex::new(BTreeMap::new()),
             #[cfg(test)]
             test_catalog: Mutex::new(None),
             #[cfg(test)]
@@ -607,6 +656,47 @@ impl RuntimeManager {
             allow_acquisition,
         });
         manager
+    }
+    pub(crate) fn retry_for(&self, requirements: &TrustedRuntimeRequirements) -> Option<std::time::Instant> {
+        let (manifest, _) = requirements.selected_manifest().ok()?;
+        let retries = self.retries.lock().ok()?;
+        manifest.components.iter().filter_map(|component| retries.get(&component.sha256).and_then(|retry| retry.next))
+            .chain(retries.values().filter(|retry| requirements.contains("gallery-dl.exe") && retry.failure.as_ref().is_some_and(|failure| failure.component == super::preparation::RuntimeComponent::GalleryDl)).filter_map(|retry| retry.next)).min()
+    }
+    pub(crate) fn reset_retries(&self) {
+        if let Ok(mut retries) = self.retries.lock() { retries.clear(); }
+    }
+    fn acquisition_result(&self, component: &Component, failure: Option<super::preparation::PreparationFailure>) {
+        use super::preparation::ErrorCategory as E;
+        if let Ok(mut retries) = self.retries.lock() {
+            let retry = retries.entry(component.sha256.clone()).or_default();
+            retry.next = None;
+            retry.failure = failure.clone();
+            if let Some(failure) = failure {
+                let transient = matches!(failure.category, E::Timeout | E::Connect)
+                    || failure.category == E::Http && failure.http_status.is_some_and(|s| s == 408 || s == 429 || s >= 500);
+                if failure.category == E::Hash || failure.category == E::Size { retry.invalid += 1; }
+                if retry.attempts < 3 && (transient || retry.invalid == 1 && matches!(failure.category, E::Hash | E::Size)) {
+                    retry.next = Some(std::time::Instant::now() + Duration::from_secs(if retry.attempts <= 1 { 15 } else { 60 }));
+                }
+            }
+        }
+    }
+    #[cfg(all(test, windows))]
+    pub(crate) fn fixture_lease(root: &Path, names: &[&str]) -> Arc<RuntimeLease> {
+        let (mut catalog, _, executable) = requirement_tests::fixture_catalog(root);
+        let file = catalog.components[0].files[0].clone();
+        catalog.components[0].files = names.iter().map(|name| RuntimeFile { name: (*name).into(), ..file.clone() }).collect();
+        let content = serde_json::to_vec(&catalog).unwrap();
+        let target = root.join(format!("runtime-{}", hash(content.as_slice()).unwrap()));
+        fs::create_dir_all(&target).unwrap();
+        for name in names { fs::copy(&executable, target.join(name)).unwrap(); }
+        fs::write(target.join("complete.json"), content).unwrap();
+        let probes = names.iter().map(|name| (*name, &["--version"][..])).collect::<Vec<_>>();
+        let requirements = TrustedRuntimeRequirements::compiled(&probes, &[]);
+        let manager = Self::new(root.into());
+        *manager.test_catalog.lock().unwrap() = Some(catalog);
+        manager.prepare_cached_observed(&requirements, &Control::default(), Arc::new(|_| {}), |_| {}).unwrap().unwrap()
     }
     pub fn default_root() -> Result<PathBuf, String> {
         #[cfg(windows)]
@@ -641,13 +731,34 @@ impl RuntimeManager {
         })
         .map_err(|error| error.to_string())
     }
+    pub(crate) fn ready(&self, requirements: &TrustedRuntimeRequirements) -> Option<Arc<RuntimeLease>> {
+        self.cache.lock().ok()?.iter().filter_map(Weak::upgrade)
+            .find(|lease| lease.satisfies(requirements))
+    }
+    pub(crate) fn prepare_cached_observed(
+        &self, requirements: &TrustedRuntimeRequirements, control: &Control,
+        observer: Arc<dyn Fn(ProcessObservation) + Send + Sync>,
+        observed: impl FnMut(super::preparation::PreparationSnapshot),
+    ) -> Result<Option<Arc<RuntimeLease>>, super::preparation::PreparationFailure> {
+        self.prepare_inner(requirements, control, observer, observed, false)
+    }
     pub(crate) fn prepare_observed(
+        &self, requirements: &TrustedRuntimeRequirements, control: &Control,
+        observer: Arc<dyn Fn(ProcessObservation) + Send + Sync>,
+        observed: impl FnMut(super::preparation::PreparationSnapshot),
+    ) -> Result<Arc<RuntimeLease>, super::preparation::PreparationFailure> {
+        self.prepare_inner(requirements, control, observer, observed, true)?.ok_or_else(||
+            super::preparation::PreparationFailure::new(super::preparation::RuntimeComponent::Runtime,
+                super::preparation::PreparationStage::Cache, super::preparation::ErrorCategory::Hash))
+    }
+    fn prepare_inner(
         &self,
         requirements: &TrustedRuntimeRequirements,
         control: &Control,
         observer: Arc<dyn Fn(ProcessObservation) + Send + Sync>,
         mut observed: impl FnMut(super::preparation::PreparationSnapshot),
-    ) -> Result<Arc<RuntimeLease>, super::preparation::PreparationFailure> {
+        allow_acquisition: bool,
+    ) -> Result<Option<Arc<RuntimeLease>>, super::preparation::PreparationFailure> {
         use super::preparation::{
             ErrorCategory as E, PreparationFailure as F, PreparationPhase as P,
             PreparationOperation as O, PreparationSnapshot, PreparationStage as S, RuntimeComponent as C,
@@ -668,7 +779,7 @@ impl RuntimeManager {
             .map_err(|_| fail(S::Cache, E::Unknown))?;
         if requirements.empty {
             safe_dir(&self.root).map_err(|_| fail(S::Cache, E::Storage))?;
-            return Ok(Arc::new(RuntimeLease {
+            return Ok(Some(Arc::new(RuntimeLease {
                 directory: self.root.clone(),
                 requirement_id,
                 marker_bytes: 0,
@@ -678,10 +789,10 @@ impl RuntimeManager {
                 versions: Vec::new(),
                 digest: hash(b"empty-trusted-set".as_slice())
                     .map_err(|_| fail(S::Cache, E::Unknown))?,
-                _guards: Vec::new(),
-            }));
+                _guards: Vec::new(), sources: Vec::new(),
+            })));
         }
-        let mut cache = self.cache.lock().map_err(|_| fail(S::Cache, E::Unknown))?;
+        if let Some(lease) = self.ready(requirements) { return Ok(Some(lease)); }
         let (manifest, marker_content) = requirements
             .selected_manifest()
             .map_err(|_| fail(S::Cache, E::Unknown))?;
@@ -702,22 +813,15 @@ impl RuntimeManager {
         };
         #[cfg(test)]
         let (manifest, marker_content) = match self.test_catalog.lock().unwrap().clone() {
-            Some(catalog) => {
+            Some(mut catalog) => {
+                for component in &mut catalog.components { component.files.retain(|file| requirements.contains(&file.name)); }
+                catalog.components.retain(|component| !component.files.is_empty());
                 let content = serde_json::to_vec(&catalog).unwrap();
                 (catalog, content)
             }
             None => (manifest, marker_content),
         };
         let digest = hash(marker_content.as_slice()).map_err(|_| fail(S::Cache, E::Unknown))?;
-        if let Some(lease) = cache.upgrade() {
-            if lease.requirement_id != requirement_id || lease.digest != digest
-                || lease.marker_bytes != marker_content.len() as u64 {
-                return Err(fail(S::Cache, E::Unknown));
-            }
-            lease.validate_identity().map_err(|_| fail(S::Cache, E::Hash))?;
-            if control.is_cancelled() { return Err(fail(S::Cache, E::Cancelled)); }
-            return Ok(lease);
-        }
         typed_safe_dir(&self.root, C::Runtime, S::Cache)?;
         let _exclusive = lock_preparation(&self.root)
             .map_err(|e| F::io_operation(C::Runtime, S::Cache, O::PrepareLock, e))?;
@@ -733,8 +837,7 @@ impl RuntimeManager {
             .filter(|entry| entry.file_name().to_string_lossy().starts_with("runtime-"))
             .map(|entry| entry.path()).collect();
         let mut candidates = vec![primary.clone()];
-        candidates.extend(reuse_candidates.iter().filter(|path| path.file_name().is_some_and(|name|
-            name.to_string_lossy().starts_with(&format!("runtime-{digest}-recovered-")))).cloned());
+        candidates.extend(reuse_candidates.iter().filter(|path| **path != primary).cloned());
         for target in candidates {
             if control.is_cancelled() {
                 return Err(fail(S::Cache, E::Cancelled));
@@ -742,21 +845,35 @@ impl RuntimeManager {
             if !target.exists() {
                 continue;
             }
+            let installed = File::open(target.join("complete.json")).ok().and_then(|file| {
+                if file.metadata().ok()?.len() > 1024 * 1024 { return None; }
+                let mut bytes = Vec::new(); file.take(1024 * 1024 + 1).read_to_end(&mut bytes).ok()?;
+                (bytes.len() <= 1024 * 1024).then_some(bytes)
+            });
+            let Some(installed) = installed else { continue; };
+            let Ok(installed_manifest) = serde_json::from_slice::<Manifest>(&installed) else { continue; };
+            if !manifest.components.iter().all(|component| installed_manifest.components.iter().any(|old|
+                old.name == component.name && old.version == component.version
+                    && component.files.iter().all(|file| old.files.iter().any(|old_file|
+                        old_file.name == file.name && old_file.sha256 == file.sha256)))) { continue; }
+            let installed_digest = hash(installed.as_slice()).map_err(|_| fail(S::Cache, E::Unknown))?;
             let candidate = (|| {
                 typed_safe_existing_dir(&target)?;
+                if let Some(verified) = installation::load(&target, &manifest, &digest)? {
+                    return Ok(verified);
+                }
+                let revalidate = installation::has_record(&target, &digest);
                 let mut verified = VerifiedRuntime::default();
-                verified.marker(&target, &digest, marker_content.len() as u64)?;
+                verified.marker(&target, &installed_digest, installed.len() as u64)?;
                 for component in &manifest.components {
                     for file in &component.files {
-                        verified.file(
-                            &target.join(&file.name),
-                            &file.sha256,
-                            C::from_name(&component.name),
-                            S::Cache,
-                        )?;
+                        verified.file(&target.join(&file.name), &file.sha256,
+                            C::from_name(&component.name), S::Cache)?;
                     }
                 }
                 verify_bundles(&target, &manifest, S::Cache, &mut verified)?;
+                if revalidate { self.probe(&target, &manifest, requirements, control, observer.clone(), &mut state, &mut observed)?; }
+                let _ = installation::save(&target, &manifest, &digest, &verified);
                 Ok::<_, F>(verified)
             })();
             match candidate {
@@ -765,15 +882,15 @@ impl RuntimeManager {
                     let lease = runtime_lease(
                         target,
                         requirement_id.clone(),
-                        digest.clone(),
-                        marker_content.len() as u64,
+                        installed_digest,
+                        installed.len() as u64,
                         &manifest,
                         verified,
                     );
                     lease.validate_identity().map_err(|_| fail(S::Cache, E::Hash))?;
                     if control.is_cancelled() { return Err(fail(S::Cache, E::Cancelled)); }
-                    *cache = Arc::downgrade(&lease);
-                    return Ok(lease);
+                    self.cache.lock().map_err(|_| fail(S::Cache, E::Unknown))?.push(Arc::downgrade(&lease));
+                    return Ok(Some(lease));
                 }
                 Err(error) => {
                     if error.category == E::Permission {
@@ -791,6 +908,7 @@ impl RuntimeManager {
                 }
             }
         }
+        if !allow_acquisition { return Ok(None); }
         if at_capacity {
             let mut failure = fail(S::Cache, E::Storage);
             failure.operation = Some(O::CandidateLimit);
@@ -904,7 +1022,9 @@ impl RuntimeManager {
                 })?;
                 state.observe(P::Verifying, Some(component_id), S::Verify, component.bytes, Some(component.bytes), None);
                 observed(state.clone());
-                let guard = checked_artifact(&archive, component)?;
+                let guard = checked_artifact(&archive, component).map_err(|failure| {
+                    self.acquisition_result(component, Some(failure.clone())); failure
+                })?;
                 (archive, guard)
             };
             state.observe(P::Verifying, Some(component_id), S::Extract, 0, None, None);
@@ -912,7 +1032,7 @@ impl RuntimeManager {
             #[cfg(target_os = "macos")]
             let bundled_gallery = match component.name.as_str() {
                 "python" => { super::macos_gallery::extract_python(&archive, stage, control)?; true }
-                "gallery-dl" => { super::macos_gallery::extract_gallery_selected(&archive, stage, control, &component.sha256, component.bytes, self.candidate.as_ref().is_none_or(|candidate| candidate.allow_acquisition), &reuse_candidates)?; true }
+                "gallery-dl" => { super::macos_gallery::extract_gallery_managed(&archive, stage, control, &component.sha256, component.bytes, self.candidate.as_ref().is_none_or(|candidate| candidate.allow_acquisition), &reuse_candidates, Some(self))?; true }
                 _ => false,
             };
             #[cfg(not(target_os = "macos"))]
@@ -1017,6 +1137,7 @@ impl RuntimeManager {
         super::output::move_no_replace(&stage.join("complete.pending"), &stage.join("complete.json"))
             .map_err(|e| F::io_operation(C::Runtime, S::Publish, O::MarkerPublish, e))?;
         verified.marker(&target, &digest, marker_content.len() as u64)?;
+        let _ = installation::save(&target, &manifest, &digest, &verified);
         let lease = runtime_lease(
             target,
             requirement_id,
@@ -1026,8 +1147,19 @@ impl RuntimeManager {
             verified,
         );
         lease.validate_identity().map_err(|_| fail(S::Verify, E::Hash))?;
-        *cache = Arc::downgrade(&lease);
-        Ok(lease)
+        self.cache.lock().map_err(|_| fail(S::Cache, E::Unknown))?.push(Arc::downgrade(&lease));
+        Ok(Some(lease))
+    }
+    #[cfg(target_os = "macos")]
+    pub(super) fn acquire_gallery_dependency(&self, url: &str, path: &Path, bytes: u64, sha256: &str, control: &Control) -> Result<(), network::AcquisitionError> {
+        let component = Component { name: "gallery-dl".into(), version: String::new(), url: url.into(), bytes,
+            sha256: sha256.into(), license: String::new(), source: String::new(), files: Vec::new() };
+        self.acquire_component(&component, path, control, |_, _| {})?;
+        checked_artifact(path, &component).map(|_| ()).map_err(|failure| {
+            self.acquisition_result(&component, Some(failure.clone()));
+            network::AcquisitionError { category: failure.category, http_status: failure.http_status,
+                operation: failure.operation.unwrap_or(super::preparation::PreparationOperation::ArtifactLength), raw_os_error: failure.raw_os_error }
+        })
     }
     fn acquire_component(
         &self,
@@ -1051,18 +1183,49 @@ impl RuntimeManager {
                 return Err(super::preparation::ErrorCategory::Hash.into());
             }
         }
-        #[cfg(test)]
-        if let Some(acquire) = self.test_acquirer.lock().unwrap().clone() {
-            return acquire(archive, component.bytes);
+        #[cfg(target_os = "macos")]
+        if component.name == "aria2" && component.url == "bundle://aria2c.tgz" {
+            let source = std::env::current_exe().ok().and_then(|exe| {
+                let macos = exe.parent()?;
+                let contents = macos.parent()?;
+                if macos.file_name()? != "MacOS" || contents.file_name()? != "Contents" { return None; }
+                Some(contents.join("Resources/runtime/aria2c.tgz"))
+            }).ok_or_else(|| network::AcquisitionError::from(super::preparation::ErrorCategory::Storage))?;
+            if control.is_cancelled() { return Err(super::preparation::ErrorCategory::Cancelled.into()); }
+            fs::copy(source, archive).map_err(|error| network::AcquisitionError {
+                category: super::preparation::ErrorCategory::io(&error), http_status: None,
+                operation: super::preparation::PreparationOperation::FileCopy, raw_os_error: error.raw_os_error(),
+            })?;
+            return Ok(());
         }
-        network::acquire_observed(
-            &component.url,
-            archive,
-            component.bytes,
-            control.cancellation_flag(),
-            |_, _| {},
-            progress,
-        )
+        use super::preparation::{PreparationFailure as F, PreparationStage as S, RuntimeComponent as C, ErrorCategory as E};
+        {
+            let mut retries = self.retries.lock().map_err(|_| network::AcquisitionError::from(E::Unknown))?;
+            let retry = retries.entry(component.sha256.clone()).or_default();
+            if retry.failure.is_some() && (retry.next.is_none() || retry.next.is_some_and(|at| at > std::time::Instant::now())) {
+                let failure = retry.failure.as_ref().unwrap();
+                return Err(network::AcquisitionError { category: failure.category, http_status: failure.http_status,
+                    operation: failure.operation.unwrap_or(super::preparation::PreparationOperation::FileOpen), raw_os_error: failure.raw_os_error });
+            }
+            if retry.attempts >= 3 { return Err(E::Connect.into()); }
+            retry.attempts += 1;
+            retry.next = None;
+        }
+        let mut progress = progress;
+        let result = (|| {
+            #[cfg(test)]
+            if let Some(acquire) = self.test_acquirer.lock().unwrap().clone() {
+                return acquire(archive, component.bytes);
+            }
+            network::acquire_observed(&component.url, archive, component.bytes, control.cancellation_flag(), |_, _| {}, &mut progress)
+        })();
+        let failure = result.as_ref().err().map(|error| {
+            let mut failure = F::new(C::from_name(&component.name), S::Acquire, error.category);
+            failure.http_status = error.http_status; failure.operation = Some(error.operation); failure.raw_os_error = error.raw_os_error;
+            failure
+        });
+        self.acquisition_result(component, failure);
+        result
     }
     #[allow(clippy::too_many_arguments)]
     fn probe(
@@ -1243,7 +1406,7 @@ fn runtime_lease(
             .map(|c| (c.name.clone(), c.version.clone()))
             .collect(),
         digest,
-        _guards: verified.guards,
+        _guards: verified.guards, sources: Vec::new(),
     })
 }
 pub(crate) fn typed_safe_existing_dir(
@@ -1281,7 +1444,7 @@ fn typed_safe_dir(
         .map_err(|e| super::preparation::PreparationFailure::io_operation(component, stage, super::preparation::PreparationOperation::RootCreate, e))?;
     typed_safe_existing_dir(path)
 }
-fn typed_check_file(
+pub(super) fn typed_check_file(
     path: &Path,
     expected: &str,
     component: super::preparation::RuntimeComponent,
@@ -1292,6 +1455,8 @@ fn typed_check_file(
     if !super::is_plain_file(&metadata) {
         return Err(F::new(component, stage, E::Hash));
     }
+    #[cfg(target_os = "macos")]
+    let identity = identity::PathIdentity::from_metadata(path, &metadata);
     let mut file = open_identity_file(path)
         .map_err(|e| F::io_operation(component, stage, O::FileOpen, e))?;
     #[cfg(test)]
@@ -1310,6 +1475,8 @@ fn typed_check_file(
     if format!("{:X}", hasher.finalize()) != expected {
         return Err(F::new(component, stage, E::Hash));
     }
+    #[cfg(target_os = "macos")]
+    identity.validate_handle(&file).map_err(|_| F::new(component, stage, E::Hash))?;
     Ok(file)
 }
 fn typed_marker_guard(
@@ -1338,6 +1505,11 @@ fn typed_marker_guard(
 #[cfg(all(test, windows))]
 #[path = "../../tests/support/windows_process_fixture.rs"]
 mod runtime_fixture;
+#[cfg(test)]
+#[cfg(all(test, windows))]
+#[path = "runtime_readiness_tests.rs"]
+mod readiness_tests;
+
 #[cfg(test)]
 mod requirement_tests {
     #[cfg(windows)]
@@ -1370,7 +1542,7 @@ mod requirement_tests {
         assert_ne!(baseline, candidate_digest);
     }
     #[cfg(windows)]
-    fn fixture_catalog(root: &Path) -> (Manifest, TrustedRuntimeRequirements, PathBuf) {
+    pub(super) fn fixture_catalog(root: &Path) -> (Manifest, TrustedRuntimeRequirements, PathBuf) {
         let executable = fixture::fixture();
         let file_hash = hash(File::open(&executable).unwrap()).unwrap();
         let catalog = Manifest {
@@ -1501,6 +1673,7 @@ mod requirement_tests {
             fs::read(target.join("complete.json")).unwrap(),
             b"corrupt-original-evidence"
         );
+        manager.reset_retries();
         *manager.test_acquirer.lock().unwrap() = Some(Arc::new(move |path, bytes| {
             fs::copy(&executable, path).unwrap();
             assert_eq!(fs::metadata(path).unwrap().len(), bytes);
@@ -1660,6 +1833,7 @@ mod requirement_tests {
             fs::copy(&executable, path).unwrap(); Ok(())
         }));
         assert_eq!(manager.prepare_observed(&requirements, &Control::default(), Arc::new(|_| {}), |_| {}).err().unwrap().category, E::Connect);
+        manager.reset_retries();
         assert!(manager.prepare_observed(&requirements, &Control::default(), Arc::new(|_| {}), |_| {}).is_ok());
         assert_eq!(counts.0.load(Ordering::SeqCst), 1);
         assert_eq!(counts.1.load(Ordering::SeqCst), 2);

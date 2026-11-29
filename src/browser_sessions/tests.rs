@@ -279,3 +279,25 @@ fn native_browser_fixture_snapshot() -> Result<()> {
     );
     Ok(())
 }
+#[test]
+fn parked_authentication_keeps_original_jar_and_grant_and_rejects_revocation() -> Result<()> {
+    let root = tempfile::tempdir().unwrap();
+    let old_work = tempfile::tempdir().unwrap();
+    let new_work = tempfile::tempdir().unwrap();
+    let store = Store::new(root.path());
+    let grant = "c".repeat(32);
+    store.apply(authorize(&grant, None, "original_cookie"))?;
+    let original = store.snapshot("https://example.com/page", old_work.path())?.unwrap();
+    let bytes = fs::read(&original.path).unwrap();
+    let parked = ParkedAttempt::capture(&original)?;
+    store.apply(Operation::Sync { site: "example.com".into(), source_id: "a".repeat(32), grant_id: grant.clone(), sequence: 1,
+        cookies: vec![cookie(".example.com", "new_store_cookie")], skipped_partitioned: 0 })?;
+    let restored = parked.restore(new_work.path())?;
+    assert_eq!(fs::read(&restored.path).unwrap(), bytes);
+    assert!(!fs::read_to_string(&restored.path).unwrap().contains("new_store_cookie"));
+    let parked = ParkedAttempt::capture(&restored)?;
+    store.remove("example.com", &grant)?;
+    assert!(!parked.valid());
+    assert!(parked.restore(tempfile::tempdir().unwrap().path()).is_err());
+    Ok(())
+}

@@ -580,6 +580,29 @@ impl Attempt {
         })
     }
 }
+pub(crate) struct ParkedAttempt {
+    original: Attempt,
+    bytes: Vec<u8>,
+}
+impl ParkedAttempt {
+    pub(crate) fn capture(attempt: &Attempt) -> Result<Self> {
+        let metadata = std::fs::symlink_metadata(&attempt.path).map_err(|_| storage())?;
+        if !metadata.is_file() || metadata.file_type().is_symlink() || metadata.len() > 2 * 1024 * 1024 { return Err(storage()); }
+        let bytes = std::fs::read(&attempt.path).map_err(|_| storage())?;
+        if bytes.len() > 2 * 1024 * 1024 || !attempt.valid() { return Err(storage()); }
+        Ok(Self { original: attempt.clone(), bytes })
+    }
+    pub(crate) fn valid(&self) -> bool { self.original.valid() }
+    pub(crate) fn restore(self, workspace: &Path) -> Result<Attempt> {
+        if !self.valid() { return Err(storage()); }
+        let directory = workspace.join("authentication");
+        protection::directory(&directory)?;
+        let path = directory.join("session.cookies");
+        let mut file = OpenOptions::new().write(true).create_new(true).open(&path).map_err(|_| storage())?;
+        file.write_all(&self.bytes).map_err(|_| storage())?;
+        Ok(Attempt { path, ..self.original })
+    }
+}
 pub struct Watch {
     stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
     owner: Option<std::thread::JoinHandle<()>>,

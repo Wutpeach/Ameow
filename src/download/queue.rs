@@ -143,6 +143,174 @@ mod tests {
         admit_identity(shared, job, &proof)
     }
     use std::time::Instant;
+    #[cfg(windows)]
+    struct ReadinessFixture {
+        requirements: super::super::runtime::TrustedRuntimeRequirements,
+        inner: super::super::neutral_tests::DataAdapter,
+    }
+    #[cfg(windows)]
+    impl super::super::adapter::DownloaderAdapter for ReadinessFixture {
+        fn kind(&self) -> super::super::contract::MediaKind { super::super::contract::MediaKind::Data }
+        fn requirements(&self) -> &super::super::runtime::TrustedRuntimeRequirements { &self.requirements }
+        fn requirements_for(&self, accepted: &Accepted, _: bool) -> super::super::runtime::TrustedRuntimeRequirements {
+            self.requirements.subset(&[if accepted.intent.url.contains("waiting") { "gallery-dl.exe" } else { "ffprobe.exe" }])
+        }
+        fn execute(&self, request: &super::super::contract::ExecutionRequest, context: &super::super::adapter::ExecutionContext<'_>) -> super::super::contract::AdapterResult {
+            super::super::adapter::DownloaderAdapter::execute(&self.inner, request, context)
+        }
+        fn evidence_files(&self) -> &[(&str, u64)] { &[] }
+    }
+    #[cfg(windows)]
+    #[test]
+    fn missing_gallery_does_not_block_ready_job_and_original_waiter_resumes_with_frozen_intent() -> Result<(), String> {
+        use super::super::runtime::TrustedRuntimeRequirements;
+        let root = tempfile::tempdir().unwrap();
+        let mut backend = fake_backend(root.path());
+        let all = TrustedRuntimeRequirements::compiled(&[("ffprobe.exe", &["-version"]), ("gallery-dl.exe", &["--version"])], &[]);
+        Arc::get_mut(&mut backend.shared).unwrap().services.adapter = Arc::new(ReadinessFixture {
+            requirements: all,
+            inner: super::super::neutral_tests::DataAdapter { requirements: TrustedRuntimeRequirements::empty(), mode: Arc::new(std::sync::atomic::AtomicU8::new(0)) },
+        });
+        Arc::get_mut(&mut backend.shared).unwrap().services.verifiers = Arc::new(super::super::verification::VerifierRegistry::data());
+        lock(&backend.shared.model).preparation_requested = false;
+        let first = backend.submit("https://example.com/waiting".into())?;
+        let frozen = backend.snapshot().jobs[0].accepted.intent.clone();
+        let second = backend.submit("https://youtu.be/jNQXAC9IVRw".into())?;
+        publish_available(&backend.shared, RuntimeManager::fixture_lease(&root.path().join("video-runtime"), &["ffprobe.exe"]));
+        let shared = backend.shared.clone(); let owner = thread::spawn(move || dispatch(shared));
+        let ready = wait_until(&backend, |s| s.jobs.iter().any(|j| j.job_id == second && j.phase == JobPhase::Success))?;
+        assert_eq!(ready.jobs[0].job_id, first);
+        assert_eq!(ready.jobs[0].attempt, 0);
+        assert!(!ready.jobs[0].slot_owned);
+        assert_eq!(ready.jobs[0].terminal_count, 0);
+        assert!(ready.jobs[1].delivered.as_ref().is_some_and(|f| f.bytes > 0));
+        publish_available(&backend.shared, RuntimeManager::fixture_lease(&root.path().join("gallery-runtime"), &["gallery-dl.exe"]));
+        let completed = wait_until(&backend, |s| s.jobs.iter().any(|j| j.job_id == first && j.phase == JobPhase::Success))?;
+        let row = completed.jobs.iter().find(|j| j.job_id == first).unwrap();
+        assert_eq!(row.attempt, 1); assert_eq!(row.terminal_count, 1);
+        assert_eq!(row.accepted.intent.quality, frozen.quality);
+        assert_eq!(row.accepted.intent.output_dir, frozen.output_dir);
+        assert_eq!(row.accepted.intent.url, frozen.url);
+        backend.stop(); wait_until(&backend, |s| s.stopped)?;
+        owner.join().map_err(|_| "dispatcher panic")?;
+        Ok(())
+    }
+    #[cfg(windows)]
+    #[test]
+    fn full_slots_do_not_reorder_waiters_and_next_runnable_keeps_fifo_place() -> Result<(), String> {
+        let root = tempfile::tempdir().unwrap();
+        let mut backend = fake_backend(root.path());
+        let all = super::super::runtime::TrustedRuntimeRequirements::compiled(&[("ffprobe.exe", &["-version"]), ("gallery-dl.exe", &["--version"])], &[]);
+        Arc::get_mut(&mut backend.shared).unwrap().services.adapter = Arc::new(ReadinessFixture {
+            requirements: all, inner: super::super::neutral_tests::DataAdapter {
+                requirements: super::super::runtime::TrustedRuntimeRequirements::empty(), mode: Arc::new(std::sync::atomic::AtomicU8::new(0)) },
+        });
+        publish_available(&backend.shared, RuntimeManager::fixture_lease(&root.path().join("video"), &["ffprobe.exe"]));
+        let first = backend.submit("https://example.com/waiting".into())?;
+        let second = backend.submit("https://youtu.be/jNQXAC9IVRw".into())?;
+        let mut model = lock(&backend.shared.model);
+        assert_eq!(model.launch_available(&backend.shared, None), Some(second));
+        assert_eq!(model.ready.front(), Some(&first));
+        for n in 1..MAX_SLOTS { let id = model.accept(accepted(root.path(), n as u64 + 10)?, None)?; model.records.get_mut(&id).unwrap().view.slot_owned = true; }
+        let queue = model.ready.clone();
+        assert_eq!(model.launch_available(&backend.shared, None), None);
+        assert_eq!(model.ready, queue);
+        Ok(())
+    }
+    #[cfg(windows)]
+    struct ContinuationFixture {
+        requirements: super::super::runtime::TrustedRuntimeRequirements,
+        inner: super::super::neutral_tests::DataAdapter,
+        calls: Arc<Mutex<Vec<(bool, Option<String>)>>>,
+    }
+    #[cfg(windows)]
+    impl super::super::adapter::DownloaderAdapter for ContinuationFixture {
+        fn kind(&self) -> super::super::contract::MediaKind { super::super::contract::MediaKind::Data }
+        fn requirements(&self) -> &super::super::runtime::TrustedRuntimeRequirements { &self.requirements }
+        fn requirements_for(&self, accepted: &Accepted, _: bool) -> super::super::runtime::TrustedRuntimeRequirements {
+            if accepted.preferred_engine == super::super::contract::Downloader::YtDlp { super::super::runtime::TrustedRuntimeRequirements::empty() }
+            else { self.requirements.clone() }
+        }
+        fn execute(&self, _: &super::super::contract::ExecutionRequest, _: &super::super::adapter::ExecutionContext<'_>) -> super::super::contract::AdapterResult { unreachable!() }
+        fn execute_batch(&self, _: &super::super::contract::ExecutionRequest, context: &super::super::adapter::ExecutionContext<'_>) -> Result<super::super::contract::ProducedBatch, Failure> {
+            lock(&self.calls).push((false, context.authentication.map(|auth| super::super::runtime::hash(fs::File::open(&auth.path).unwrap()).unwrap())));
+            context.emit(super::super::contract::AdapterEvent::Engine(super::super::contract::Downloader::YtDlp));
+            context.emit(super::super::contract::AdapterEvent::Fallback);
+            let mut failure = Failure::new(FailureCode::Runtime, "runtime"); failure.code = "E_WAIT_COMPONENTS".into(); Err(failure)
+        }
+        fn execute_backend(&self, request: &super::super::contract::ExecutionRequest, context: &super::super::adapter::ExecutionContext<'_>, backend: super::super::contract::Downloader) -> Result<super::super::contract::ProducedBatch, Failure> {
+            assert_eq!(backend, super::super::contract::Downloader::GalleryDl);
+            lock(&self.calls).push((true, context.authentication.map(|auth| super::super::runtime::hash(fs::File::open(&auth.path).unwrap()).unwrap())));
+            context.emit(super::super::contract::AdapterEvent::Engine(backend));
+            super::super::adapter::DownloaderAdapter::execute_batch(&self.inner, request, context)
+        }
+        fn evidence_files(&self) -> &[(&str, u64)] { &[] }
+    }
+    #[cfg(windows)]
+    #[test]
+    fn generic_fallback_wait_joins_owner_releases_slot_and_resumes_only_secondary_with_same_attempt_and_authentication() -> Result<(), String> {
+        use super::super::runtime::TrustedRuntimeRequirements;
+        let root = tempfile::tempdir().unwrap();
+        let mut backend = fake_backend(root.path());
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        Arc::get_mut(&mut backend.shared).unwrap().services.adapter = Arc::new(ContinuationFixture {
+            requirements: TrustedRuntimeRequirements::compiled(&[("ffprobe.exe", &["-version"])], &[]), calls: calls.clone(),
+            inner: super::super::neutral_tests::DataAdapter { requirements: TrustedRuntimeRequirements::empty(), mode: Arc::new(std::sync::atomic::AtomicU8::new(0)) },
+        });
+        Arc::get_mut(&mut backend.shared).unwrap().services.verifiers = Arc::new(super::super::verification::VerifierRegistry::data());
+        lock(&backend.shared.model).preparation_requested = false;
+        let store = crate::browser_sessions::Store::new(root.path());
+        let grant = "b".repeat(32); let source = "a".repeat(32);
+        let cookie = |value: &str| crate::browser_sessions::Cookie { domain: ".example.com".into(), path: "/".into(), name: "synthetic".into(), value: value.into(), secure: true, http_only: true, host_only: false, expires: None };
+        store.apply(crate::browser_sessions::Operation::Authorize { site: "example.com".into(), source_id: source.clone(), source_name: "Isolated fixture".into(), grant_id: grant.clone(), replaces: None, cookies: vec![cookie("ORIGINAL")], skipped_partitioned: 0 })?;
+        let job = backend.submit("https://example.com/work".into())?;
+        let empty = backend.shared.manager.prepare(&TrustedRuntimeRequirements::empty(), &Control::default(), Arc::new(|_| {}), |_| {})?;
+        publish_available(&backend.shared, empty);
+        let shared = backend.shared.clone(); let owner = thread::spawn(move || dispatch(shared));
+        let parked = wait_until(&backend, |s| s.jobs.iter().any(|j| j.job_id == job && j.events.iter().any(|e| e.kind == "fallback-wait-components-owner-joined")))?;
+        assert_eq!(parked.active_slots, 0); assert_eq!(parked.jobs[0].attempt, 1); assert_eq!(parked.jobs[0].terminal_count, 0);
+        assert!(parked.jobs[0].resources_released); assert_eq!(lock(&calls).len(), 1);
+        store.apply(crate::browser_sessions::Operation::Sync { site: "example.com".into(), source_id: source, grant_id: grant, sequence: 1, cookies: vec![cookie("UPDATED")], skipped_partitioned: 0 })?;
+        publish_available(&backend.shared, RuntimeManager::fixture_lease(&root.path().join("secondary-runtime"), &["ffprobe.exe"]));
+        let done = wait_until(&backend, |s| s.jobs[0].phase == JobPhase::Success)?;
+        assert_eq!(done.jobs[0].job_id, job); assert_eq!(done.jobs[0].attempt, 1); assert_eq!(done.jobs[0].terminal_count, 1);
+        assert_eq!(lock(&calls).len(), 2); assert!(!lock(&calls)[0].0); assert!(lock(&calls)[1].0);
+        { let calls = lock(&calls); assert!(calls[0].1.is_some()); assert_eq!(calls[0].1, calls[1].1); }
+        backend.stop(); wait_until(&backend, |s| s.stopped)?; owner.join().map_err(|_| "dispatcher panic")?;
+        Ok(())
+    }
+    #[test]
+    #[ignore = "uses an existing managed cache and public MDN flower video; no component acquisition or user login state"]
+    fn genuine_video_delivers_without_gallery_or_deno_while_gallery_waiter_keeps_its_identity() -> Result<(), String> {
+        let source = PathBuf::from(std::env::var_os("AMEOW_RUNTIME_TEST_ROOT").ok_or("existing managed runtime root required")?);
+        let all = composition::requirements();
+        let requirements = all.subset(&["yt-dlp.exe", "ffmpeg.exe", "ffprobe.exe"]);
+        let manager = RuntimeManager::new(source);
+        let lease = manager.prepare_cached_observed(&requirements, &Control::default(), Arc::new(|_| {}), |_| {}).map_err(|e| e.to_string())?.ok_or("no matching healthy cached video capability")?;
+        assert!(!lease.files.keys().any(|name| matches!(name.as_str(), "gallery-dl.exe" | "gallery-dl" | "deno.exe" | "deno")));
+        let root = tempfile::tempdir().unwrap();
+        let backend = fake_backend(root.path());
+        lock(&backend.shared.model).preparation_requested = false;
+        let gallery = backend.submit("https://imgur.com/a/abcde".into())?;
+        let video = backend.submit("https://interactive-examples.mdn.mozilla.net/media/cc0-videos/flower.mp4".into())?;
+        publish_available(&backend.shared, lease);
+        let shared = backend.shared.clone(); let owner = thread::spawn(move || dispatch(shared));
+        let result = wait_until(&backend, |s| s.jobs.iter().any(|j| j.job_id == video && j.phase.terminal()));
+        let receipt = result.as_ref().map(|snapshot| serde_json::json!({
+            "video": snapshot.jobs.iter().find(|j| j.job_id == video),
+            "gallery_waiter": snapshot.jobs.iter().find(|j| j.job_id == gallery),
+            "source": "public MDN CC0 flower video", "gallery_ready": false, "deno_ready": false,
+        }));
+        if let Ok(receipt) = receipt { println!("{receipt}"); }
+        backend.stop(); let stop = wait_until(&backend, |s| s.stopped); owner.join().map_err(|_| "dispatcher panic")?; stop?;
+        let result = result?;
+        let video = result.jobs.iter().find(|j| j.job_id == video).unwrap();
+        assert_eq!(video.phase, JobPhase::Success, "{:?}", video.failure);
+        assert!(video.delivered.as_ref().is_some_and(|file| file.bytes > 0));
+        let gallery = result.jobs.iter().find(|j| j.job_id == gallery).unwrap();
+        assert_eq!(gallery.attempt, 0); assert_eq!(gallery.terminal_count, 0); assert!(!gallery.slot_owned);
+        Ok(())
+    }
     #[test]
     fn inspection_is_available_without_development_features() -> Result<(), String> {
         let root = tempfile::tempdir().map_err(|e| e.to_string())?;
@@ -896,7 +1064,7 @@ mod tests {
         model.preparation.phase = PreparationPhase::Ready;
         assert_eq!(model.snapshot().verified_runtime_versions.len(), 1);
         model.preparing = true;
-        assert!(model.snapshot().verified_runtime_versions.is_empty());
+        assert_eq!(model.snapshot().verified_runtime_versions.len(), 1);
         model.preparing = false;
         model.preparation_held = true;
         assert!(model.snapshot().verified_runtime_versions.is_empty());
@@ -926,7 +1094,7 @@ mod tests {
         model.stopping = false;
         let job = model.accept(accepted(root.path(), 1)?, None)?;
         model.records.get_mut(&job).unwrap().view.slot_owned = true;
-        assert!(!model.snapshot().preparation_retry_allowed);
+        assert!(model.snapshot().preparation_retry_allowed);
         Ok(())
     }
     #[test]
@@ -1313,6 +1481,7 @@ mod tests {
                 model: Mutex::new(model),
                 published: Mutex::new(Arc::new(snapshot)),
                 manager: Arc::new(RuntimeManager::new(root.into())),
+            available: Mutex::new(Vec::new()),
                 services: composition::services(root.into()),
                 settings_path: root.join("defaults.json"),
                 command_gate: Mutex::new(()),
@@ -2830,6 +2999,7 @@ struct Record {
     view: JobSnapshot,
     running: Option<RunningAttempt>,
     frozen_identity: Option<String>,
+    pending_backend: Option<super::PendingBackend>,
     history: Vec<Failure>,
     cancelled: bool,
 }
@@ -2964,7 +3134,6 @@ impl Model {
                 (self.runtime_update.phase == super::runtime_update::RuntimeUpdatePhase::RecoveryRequired
                     && (self.runtime_update.policy == super::runtime_update::RuntimeSelectionPolicy::UserSelected
                         || self.runtime_update.selected.iter().any(|item| item.policy == super::runtime_update::RuntimeSelectionPolicy::UserSelected))))
-            && self.active() == 0
     }
     fn event(&mut self, job: u64, kind: &str) {
         let active_slots = self.active();
@@ -2995,8 +3164,8 @@ impl Model {
             preparation: self.preparation.clone(),
             preparation_held: self.preparation_held,
             preparation_owner_lost: self.preparation_owner_lost,
-            verified_runtime_versions: if (self.preparation.phase == PreparationPhase::Ready || (self.update_preparing && self.runtime_update.active_version.is_some()))
-                && (!self.preparing || self.update_preparing) && !self.preparation_held && !self.preparation_owner_lost
+            verified_runtime_versions: if (self.preparation.phase == PreparationPhase::Ready || !self.preparation.ready_tools.is_empty()
+                || self.update_preparing && self.runtime_update.active_version.is_some()) && !self.preparation_held && !self.preparation_owner_lost
                 && !self.stopping && !self.stopped {
                 self.verified_runtime_versions.clone()
             } else { Vec::new() },
@@ -3089,6 +3258,7 @@ impl Model {
                 },
                 running: None,
                 frozen_identity: frozen,
+                pending_backend: None,
                 history: Vec::new(),
                 cancelled: false,
             },
@@ -3102,6 +3272,7 @@ impl Model {
             if record.view.phase.terminal() || record.view.slot_owned {
                 return;
             }
+            record.pending_backend = None;
             record.view.phase = phase;
             record.view.transfer_progress = None;
             record.view.resources_released = true;
@@ -3109,6 +3280,29 @@ impl Model {
             record.view.terminal_count += 1;
         }
         self.event(job, "logical-terminal");
+    }
+    fn launch_available(&mut self, shared: &Shared, prepared: Option<&Arc<RuntimeLease>>) -> Option<u64> {
+        if self.stopping || self.preparation_held || self.preparation_owner_lost || self.active() >= MAX_SLOTS { return None; }
+        for job in &self.ready {
+            if let Some(record) = self.records.get(job) {
+                let required = record_requirements(&shared.services, record);
+                let ready = available_lease(shared, &required).is_some() || prepared.is_some_and(|lease| lease.satisfies(&required));
+                if !ready && !record.view.phase.terminal() && !record.view.slot_owned && !record.cancelled {
+                    let record = self.records.get_mut(job).unwrap();
+                    record.view.phase = JobPhase::Preparing;
+                    record.view.message = "Waiting for required download components".into();
+                }
+            }
+        }
+        let index = self.ready.iter().position(|job| self.records.get(job).is_some_and(|record| {
+            let required = record_requirements(&shared.services, record);
+            available_lease(shared, &required).is_some() || prepared.is_some_and(|lease| lease.satisfies(&required))
+        }));
+        let Some(index) = index else { return None; };
+        // Remove only the selected ready item; unavailable earlier jobs retain their place.
+        let job = self.ready.remove(index)?;
+        self.ready.push_front(job);
+        self.launch()
     }
     fn launch(&mut self) -> Option<u64> {
         if self.stopping || self.preparation_owner_lost || self.active() >= MAX_SLOTS {
@@ -3123,7 +3317,7 @@ impl Model {
                 continue;
             }
             self.next_start += 1;
-            record.view.attempt += 1;
+            if record.pending_backend.is_none() { record.view.attempt += 1; }
             record.view.phase = JobPhase::Resolving;
             record.view.slot_owned = true;
             record.view.resources_released = false;
@@ -3223,6 +3417,7 @@ struct Shared {
     model: Mutex<Model>,
     published: Mutex<Arc<QueueSnapshot>>,
     manager: Arc<super::runtime::RuntimeManager>,
+    available: Mutex<Vec<Arc<RuntimeLease>>>,
     services: DownloadServices,
     settings_path: PathBuf,
     command_gate: Mutex<()>,
@@ -3292,6 +3487,7 @@ impl DownloadCoordinator {
             model: Mutex::new(model),
             published,
             manager: services.runtime.clone(),
+            available: Mutex::new(Vec::new()),
             services,
             settings_path,
             command_gate: Mutex::new(()),
@@ -3356,6 +3552,11 @@ impl DownloadCoordinator {
         if inspect_only && matches!(accepted.object, super::request::Object::Gallery { .. }) { return Err("E_OBJECT_UNSUPPORTED: inspection requires one yt-dlp work".into()); }
         let job = model.accept(accepted, None)?;
         model.records.get_mut(&job).ok_or("E_RUNTIME")?.view.inspect_only = inspect_only;
+        let requirements = record_requirements(&self.shared.services, &model.records[&job]);
+        if !model.preparing && available_lease(&self.shared, &requirements).is_none()
+            && lock(&self.shared.available).iter().any(|lease| requirements.names().iter().all(|name| lease.files.contains_key(*name))) {
+            model.preparation_requested = true;
+        }
         self.shared.publish(&model);
         Ok(job)
     }
@@ -3699,10 +3900,9 @@ impl DownloadCoordinator {
             model.runtime_update.phase = super::runtime_update::RuntimeUpdatePhase::Preparing;
             model.runtime_update.error = None;
             model.runtime_update.failure = None;
-        } else if model.runtime_update.policy == super::runtime_update::RuntimeSelectionPolicy::FollowAmeow {
-            model.preparation_requested = true;
         } else {
-            return false;
+            self.shared.manager.reset_retries();
+            model.preparation_requested = true;
         }
         model.revision += 1;
         model.runtime_update.operation_generation = operation.operation_generation;
@@ -3966,6 +4166,124 @@ fn runtime_update_phase(phase: PreparationPhase) -> Option<super::runtime_update
         PreparationPhase::Idle | PreparationPhase::Ready | PreparationPhase::Failed => None,
     }
 }
+fn record_requirements(services: &DownloadServices, record: &Record) -> super::runtime::TrustedRuntimeRequirements {
+    let mut accepted = record.view.accepted.clone();
+    if let Some(pending) = &record.pending_backend { accepted.preferred_engine = pending.backend; }
+    services.adapter.requirements_for(&accepted, record.view.inspect_only)
+}
+fn available_lease(shared: &Shared, requirements: &super::runtime::TrustedRuntimeRequirements) -> Option<Arc<RuntimeLease>> {
+    lock(&shared.available).iter().find(|lease| lease.satisfies(requirements)).cloned()
+}
+fn publish_available(shared: &Shared, lease: Arc<RuntimeLease>) {
+    {
+        let mut available = lock(&shared.available);
+        if !available.iter().any(|old| Arc::ptr_eq(old, &lease)) { available.push(lease); }
+    }
+    let mut model = lock(&shared.model);
+    refresh_available(shared, &mut model);
+    model.revision += 1;
+    shared.publish(&model);
+}
+fn refresh_available(shared: &Shared, model: &mut Model) {
+    let mut available = lock(&shared.available);
+    available.retain(|lease| lease.validate_identity().is_ok());
+    model.verified_runtime_versions.clear();
+    model.preparation.ready_tools.clear();
+    for lease in available.iter() {
+        for version in &lease.versions {
+            if !model.verified_runtime_versions.iter().any(|(name, _)| name == &version.0) { model.verified_runtime_versions.push(version.clone()); }
+        }
+        for name in lease.files.keys() {
+            if !model.preparation.ready_tools.contains(name) { model.preparation.ready_tools.push(name.clone()); }
+        }
+    }
+}
+fn prepare_available(
+    shared: &Arc<Shared>, selection: &super::runtime_update::Selection, control: &Control,
+    observer: Arc<dyn Fn(ProcessObservation) + Send + Sync>,
+) -> Result<Arc<RuntimeLease>, PreparationFailure> {
+    let mut groups = Vec::new();
+    {
+        let mut model = lock(&shared.model);
+        refresh_available(shared, &mut model);
+        shared.publish(&model);
+        for job in &model.ready {
+            if let Some(record) = model.records.get(job) {
+                groups.push(record_requirements(&shared.services, record));
+            }
+        }
+    }
+    // Prefer a reusable complete download environment; cache-only inspection below
+    // still releases an already installed inspection capability before any acquisition.
+    let mut defaults = super::composition::preparation_groups(shared.services.adapter.requirements());
+    if defaults.len() > 1 { defaults.swap(0, 1); }
+    groups.extend(defaults);
+    let mut seen = std::collections::BTreeSet::new();
+    groups.retain(|requirements| requirements.identity().is_ok_and(|key| seen.insert(key)));
+    for requirements in &groups {
+        if control.is_cancelled() { break; }
+        let selected = [super::contract::Downloader::YtDlp, super::contract::Downloader::GalleryDl].iter().any(|downloader|
+            requirements.contains(if *downloader == super::contract::Downloader::YtDlp { "yt-dlp.exe" } else { "gallery-dl.exe" }) && selection.version_for(*downloader).is_some());
+        if selected { continue; }
+        match shared.manager.prepare_cached_observed(requirements, control, observer.clone(), |_| {}) {
+            Ok(Some(lease)) => publish_available(shared, lease),
+            Ok(None) => {},
+            Err(failure) => {
+                let mut event = lock(&shared.model).preparation.clone();
+                event.observe(PreparationPhase::Failed, Some(failure.component), failure.stage, 0, None, Some(failure));
+                observe_preparation(shared, event);
+            }
+        }
+    }
+    let mut pending = groups.into_iter().map(|requirements| (requirements, Some(std::time::Instant::now()))).collect::<Vec<_>>();
+    let mut last_failure = None;
+    loop {
+        if control.is_cancelled() { return Err(PreparationFailure::new(RuntimeComponent::Runtime, PreparationStage::Cache, ErrorCategory::Cancelled)); }
+        let mut next = None;
+        for (requirements, due) in &mut pending {
+            if available_lease(shared, requirements).is_some() { *due = None; continue; }
+            let Some(at) = *due else { continue; };
+            if at > std::time::Instant::now() { next = Some(next.map_or(at, |old: std::time::Instant| old.min(at))); continue; }
+            let selected = [super::contract::Downloader::YtDlp, super::contract::Downloader::GalleryDl].iter().any(|downloader|
+                requirements.contains(if *downloader == super::contract::Downloader::YtDlp { "yt-dlp.exe" } else { "gallery-dl.exe" }) && selection.version_for(*downloader).is_some());
+            let result = if selected {
+                super::runtime_update_trust::prepare_selected_diagnosed(shared.manager.root.clone(), selection, false, requirements,
+                    control, observer.clone(), |event| observe_preparation(shared, event)).map_err(|error| {
+                        let mut failure = PreparationFailure::new(error.component.unwrap_or(RuntimeComponent::Runtime), PreparationStage::Cache, ErrorCategory::Hash);
+                        failure.http_status = error.http_status; failure
+                    })
+            } else { shared.manager.prepare_observed(requirements, control, observer.clone(), |event| observe_preparation(shared, event)) };
+            match result {
+                Ok(lease) => { publish_available(shared, lease); *due = None; },
+                Err(failure) => {
+                    *due = shared.manager.retry_for(requirements);
+                    if let Some(at) = *due { next = Some(next.map_or(at, |old| old.min(at))); }
+                    let mut event = lock(&shared.model).preparation.clone();
+                    event.observe(PreparationPhase::Failed, Some(failure.component), failure.stage, 0, None, Some(failure.clone()));
+                    observe_preparation(shared, event);
+                    last_failure = Some(failure);
+                }
+            }
+        }
+        {
+            let mut model = lock(&shared.model);
+            model.preparation.retry_at_ms = next.map(|at| timestamp().saturating_add(at.saturating_duration_since(std::time::Instant::now()).as_millis() as u64));
+            model.revision += 1;
+            shared.publish(&model);
+        }
+        if next.is_none() { break; }
+        // A single owned thread waits; no media slot and no file lock survives backoff.
+        thread::sleep(Duration::from_millis(50));
+    }
+    if pending.iter().all(|(requirements, _)| available_lease(shared, requirements).is_some()) { last_failure = None; }
+    if let Some(failure) = last_failure {
+        let mut model = lock(&shared.model);
+        model.preparation.observe(PreparationPhase::Failed, Some(failure.component), failure.stage, 0, None, Some(failure.clone()));
+        shared.publish(&model);
+        return Err(failure);
+    }
+    lock(&shared.available).first().cloned().ok_or_else(|| PreparationFailure::new(RuntimeComponent::Runtime, PreparationStage::Cache, ErrorCategory::Hash))
+}
 fn dispatch(shared: Arc<Shared>) {
     // Background-only bounded read. Never restore Jobs or infer a live preparation from disk.
     if let Ok(file) = std::fs::File::open(shared.manager.root.join("preparation-history.json")) {
@@ -3991,8 +4309,7 @@ fn dispatch(shared: Arc<Shared>) {
         Ok(selection) => {
             if selection.version.is_some() || selection.gallery_version.is_some() {
                 let mut model = lock(&shared.model);
-                model.preparation_requested = false;
-                model.update_request = Some(selection.clone());
+                model.preparation_requested = true;
                 model.runtime_update.downloader = selection.downloader;
                 if let Some(operation) = super::runtime_update::next_operation(model.runtime_update.operation_generation) {
                     model.runtime_update.operation_generation = operation.operation_generation;
@@ -4001,7 +4318,7 @@ fn dispatch(shared: Arc<Shared>) {
                 model.runtime_update.selected = selection.selected();
                 model.runtime_update.policy = if selection.version_for(selection.downloader).is_some() { super::runtime_update::RuntimeSelectionPolicy::UserSelected } else { super::runtime_update::RuntimeSelectionPolicy::FollowAmeow };
                 model.runtime_update.requested_version = selection.version_for(selection.downloader).map(str::to_owned);
-                model.runtime_update.phase = super::runtime_update::RuntimeUpdatePhase::Preparing;
+                model.runtime_update.phase = super::runtime_update::RuntimeUpdatePhase::Idle;
                 shared.publish(&model);
             }
             selection
@@ -4033,6 +4350,12 @@ fn dispatch(shared: Arc<Shared>) {
         {
             break;
         }
+        {
+            let mut model = lock(&shared.model);
+            let revoked = model.records.iter().filter_map(|(job, record)|
+                record.pending_backend.as_ref().filter(|pending| !pending.valid()).map(|_| *job)).collect::<Vec<_>>();
+            for job in revoked { model.terminal(job, JobPhase::Cancelled); }
+        }
         // Join only finished owners. Held attempt remains in its exact owning thread and retains slot.
         let finished: Vec<_> = {
             let mut model = lock(&shared.model);
@@ -4046,7 +4369,7 @@ fn dispatch(shared: Arc<Shared>) {
                     .map(|attempt| attempt.runner.snapshot());
                 if let Some(snapshot) = snapshot {
                     project_attempt(&mut model, job, &snapshot);
-                    let ready = snapshot.phase.terminal()
+                    let ready = (snapshot.phase.terminal() || snapshot.pending_backend.is_some())
                         && snapshot.resources_released
                         && model
                             .records
@@ -4068,6 +4391,27 @@ fn dispatch(shared: Arc<Shared>) {
             let joined = attempt.owner.join();
             let mut model = lock(&shared.model);
             if joined.is_ok() {
+                if snapshot.pending_backend.is_some() && !model.stopping && !model.records[&job].cancelled {
+                    if let Some(pending) = attempt.runner.take_pending_backend() {
+                        if pending.valid() {
+                            let record = model.records.get_mut(&job).unwrap();
+                            record.pending_backend = Some(pending);
+                            record.view.slot_owned = false;
+                            record.view.resources_released = true;
+                            record.view.phase = JobPhase::Preparing;
+                            record.view.message = "Waiting for fallback download components".into();
+                            record.view.transfer_progress = None;
+                            model.ready.push_back(job);
+                            model.event(job, "fallback-wait-components-owner-joined");
+                            shared.publish(&model);
+                            continue;
+                        }
+                    }
+                    if let Some(record) = model.records.get_mut(&job) { record.view.slot_owned = false; record.view.resources_released = true; }
+                    model.terminal(job, JobPhase::Cancelled);
+                    shared.publish(&model);
+                    continue;
+                }
                 model.learn_success(job, &snapshot, &super::preferences::path(&shared.settings_path));
                 model.settled(job, snapshot);
             } else {
@@ -4094,6 +4438,7 @@ fn dispatch(shared: Arc<Shared>) {
                     Ok(Ok(lease)) if !model.stopping => {
                         if let Some(old) = &prepared {
                             model.verified_runtime_versions = old.versions.clone();
+                            if !lock(&shared.available).is_empty() { refresh_available(&shared, &mut model); }
                             model.preparation.observe(PreparationPhase::Ready, None, PreparationStage::Publish, 0, None, None);
                         }
                         candidate = Some((request, lease));
@@ -4102,6 +4447,7 @@ fn dispatch(shared: Arc<Shared>) {
                     Ok(Err(failure)) => {
                         if let Some(lease) = &prepared {
                             model.verified_runtime_versions = lease.versions.clone();
+                            if !lock(&shared.available).is_empty() { refresh_available(&shared, &mut model); }
                             model.preparation.observe(PreparationPhase::Ready, None, PreparationStage::Publish, 0, None, None);
                         } else {
                             let failure = PreparationFailure::new(RuntimeComponent::Runtime, PreparationStage::Cache, ErrorCategory::Unknown);
@@ -4126,9 +4472,12 @@ fn dispatch(shared: Arc<Shared>) {
             }
             match result {
                 Ok(Ok(lease)) => {
+                    if selection.version.is_some() || selection.gallery_version.is_some() {
+                        model.runtime_update.phase = super::runtime_update::RuntimeUpdatePhase::Activated;
+                    }
                     model.runtime_update.active_version = lease.versions.iter().find(|(name, _)| name == model.runtime_update.downloader.label()).map(|(_, version)| version.clone());
                     if !model.stopping && !model.stopped && !model.preparation_owner_lost {
-                        model.verified_runtime_versions = lease.versions.clone();
+                        if lock(&shared.available).is_empty() { model.verified_runtime_versions = lease.versions.clone(); }
                     }
                     model.preparation.observe(
                         PreparationPhase::Ready,
@@ -4150,7 +4499,11 @@ fn dispatch(shared: Arc<Shared>) {
                     }
                 }
                 Ok(Err(failure)) => {
-                    model.verified_runtime_versions.clear();
+                    if (selection.version.is_some() || selection.gallery_version.is_some())
+                        && !model.verified_runtime_versions.iter().any(|(name, _)| name == selection.downloader.label()) {
+                        model.runtime_update.phase = super::runtime_update::RuntimeUpdatePhase::RecoveryRequired;
+                        model.runtime_update.error = Some(failure.reason.clone());
+                    }
                     // Failed components stay discoverable without consuming media slots or
                     // manufacturing terminal media Jobs. An explicit preparation Retry resumes them.
                     if model.preparation.phase != PreparationPhase::Failed {
@@ -4202,7 +4555,6 @@ fn dispatch(shared: Arc<Shared>) {
         let need_preparation = {
             let mut model = lock(&shared.model);
             let need = !model.stopping
-                && (model.update_request.is_some() || prepared.is_none())
                 && preparation.is_none()
                 && !model.preparation_held
                 && !model.preparation_owner_lost
@@ -4210,7 +4562,7 @@ fn dispatch(shared: Arc<Shared>) {
             if need {
                 update_owner = model.update_request.take();
                 model.update_preparing = update_owner.is_some();
-                if !model.update_preparing { model.verified_runtime_versions.clear(); }
+
                 *lock(&shared.preparation_control) = Control::default();
                 model.preparing = true;
                 model.preparation_requested = false;
@@ -4239,9 +4591,11 @@ fn dispatch(shared: Arc<Shared>) {
         };
         if need_preparation {
             let control = lock(&shared.preparation_control).clone();
+            if prepared.is_none() { prepared = lock(&shared.available).first().cloned(); }
             let allow_acquire = prepared.is_some();
             let worker = shared.clone();
             let update = update_owner.clone();
+            let current_selection = selection.clone();
             let observer_shared = shared.clone();
             let observer = Arc::new(move |event: ProcessObservation| {
                 if let ProcessObservation::Settled(_) = &event {
@@ -4290,8 +4644,11 @@ fn dispatch(shared: Arc<Shared>) {
                         return test(control, observer);
                     }
                     if let Some(request) = update {
+                        let requirements = worker.services.adapter.requirements().subset(&[
+                            if request.downloader == super::contract::Downloader::YtDlp { "yt-dlp.exe" } else { "gallery-dl.exe" }, "ffmpeg.exe", "ffprobe.exe",
+                        ]);
                         return super::runtime_update_trust::prepare_selected_diagnosed(
-                            worker.manager.root.clone(), &request, allow_acquire, worker.services.adapter.requirements(),
+                            worker.manager.root.clone(), &request, allow_acquire, &requirements,
                             &control, observer, |event| {
                                 let mut model = lock(&worker.model);
                                 if let Some(phase) = runtime_update_phase(event.phase) {
@@ -4310,12 +4667,7 @@ fn dispatch(shared: Arc<Shared>) {
                             failure
                         });
                     }
-                    let result = worker.manager.prepare_observed(
-                        worker.services.adapter.requirements(),
-                        &control,
-                        observer,
-                        |event| observe_preparation(&worker, event),
-                    );
+                    let result = prepare_available(&worker, &current_selection, &control, observer);
                     if let Err(failure) = &result {
                         let mut event = lock(&worker.model).preparation.clone();
                         event.phase = PreparationPhase::Failed;
@@ -4343,6 +4695,7 @@ fn dispatch(shared: Arc<Shared>) {
                         model.update_preparing = false;
                         if let Some(lease) = &prepared {
                             model.verified_runtime_versions = lease.versions.clone();
+                            if !lock(&shared.available).is_empty() { refresh_available(&shared, &mut model); }
                             model.preparation.observe(PreparationPhase::Ready, None, PreparationStage::Publish, 0, None, None);
                         }
                         model.runtime_update.phase = super::runtime_update::RuntimeUpdatePhase::Failed;
@@ -4409,6 +4762,15 @@ fn dispatch(shared: Arc<Shared>) {
                         model.runtime_update.failure = None;
                         model.runtime_update.phase = super::runtime_update::RuntimeUpdatePhase::Activated;
                         model.preparation.observe(PreparationPhase::Ready, None, PreparationStage::Publish, 0, None, None);
+                        {
+                            let mut available = lock(&shared.available);
+                            let tool = if next.downloader == super::contract::Downloader::YtDlp { "yt-dlp.exe" } else { "gallery-dl.exe" };
+                            #[cfg(target_os = "macos")]
+                            let tool = tool.strip_suffix(".exe").unwrap_or(tool);
+                            available.retain(|old| !old.files.contains_key(tool));
+                            available.push(lease.clone());
+                        }
+                        refresh_available(&shared, &mut model);
                         prepared = Some(lease);
                         selection = next;
                         selection_invalid = false;
@@ -4416,6 +4778,7 @@ fn dispatch(shared: Arc<Shared>) {
                     Err(_) => {
                         if let Some(old) = &prepared {
                             model.verified_runtime_versions = old.versions.clone();
+                            if !lock(&shared.available).is_empty() { refresh_available(&shared, &mut model); }
                             model.preparation.observe(PreparationPhase::Ready, None, PreparationStage::Publish, 0, None, None);
                         }
                         model.runtime_update.phase = if prepared.is_some() { super::runtime_update::RuntimeUpdatePhase::RolledBack } else { super::runtime_update::RuntimeUpdatePhase::RecoveryRequired };
@@ -4431,12 +4794,18 @@ fn dispatch(shared: Arc<Shared>) {
                 shared.publish(&model);
             }
         }
-        if candidate.is_none() && let Some(lease) = &prepared {
+        if candidate.is_none() {
             loop {
                 let mut model = lock(&shared.model);
-                let Some(job) = model.launch() else {
-                    break;
-                };
+                let Some(job) = model.launch_available(&shared, prepared.as_ref()) else { break; };
+                let required = record_requirements(&shared.services, &model.records[&job]);
+                let Some(base) = available_lease(&shared, &required).or_else(|| prepared.clone().filter(|lease| lease.satisfies(&required))) else { break; };
+                let generic = !model.records[&job].view.inspect_only && matches!(model.records[&job].view.accepted.object, super::request::Object::Generic { .. });
+                let extras = lock(&shared.available).iter().filter(|lease| !Arc::ptr_eq(lease, &base)
+                    && lease.validate_identity().is_ok()
+                    && (generic || lease.files.keys().any(|name| matches!(name.as_str(), "deno.exe" | "deno" | "aria2c.exe" | "aria2c"))))
+                    .cloned().collect();
+                let lease = RuntimeLease::with_optional(base, extras);
                 let runner = Arc::new(Coordinator::with_services(shared.services.clone()));
                 #[cfg(test)]
                 {
@@ -4456,8 +4825,10 @@ fn dispatch(shared: Arc<Shared>) {
                     job,
                     attempt as u64,
                     PreparedAttempt {
+                        pending_backend: record.pending_backend.take(),
                         inspect_only: record.view.inspect_only,
                         lease: lease.clone(),
+                        requirements: required,
                         admit,
                         resume: record.view.collection.clone(),
                     },
@@ -4495,6 +4866,7 @@ fn dispatch(shared: Arc<Shared>) {
         };
         if stopping && no_ownership {
             drop(prepared.take());
+            lock(&shared.available).clear();
             let mut model = lock(&shared.model);
             model.stopped = true;
             model.revision += 1;

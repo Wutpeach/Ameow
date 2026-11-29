@@ -36,8 +36,9 @@ impl Cancellation {
         args: Vec<String>,
         lease: &RuntimeLease,
     ) -> Result<(PathBuf, Vec<String>, Self), String> {
-        let tools = ["ffmpeg.exe", "ffprobe.exe", "deno.exe"]
+        let tools = ["ffmpeg.exe", "ffprobe.exe", "deno.exe", "aria2c.exe"]
             .into_iter()
+            .filter(|tool| lease.files.contains_key(tool.strip_suffix(".exe").unwrap_or(tool)))
             .map(|tool| {
                 lease
                     .file(tool)?

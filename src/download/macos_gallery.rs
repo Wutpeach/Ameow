@@ -93,6 +93,10 @@ pub(super) fn extract_gallery(archive: &Path, directory: &Path, control: &Contro
     extract_gallery_selected(archive, directory, control, WHEELS[0].sha256, WHEELS[0].bytes, true, &[])
 }
 pub(super) fn extract_gallery_selected(archive: &Path, directory: &Path, control: &Control, gallery_hash: &str, gallery_bytes: u64, allow_acquisition: bool, reuse: &[PathBuf]) -> Result<(), F> {
+    extract_gallery_managed(archive, directory, control, gallery_hash, gallery_bytes, allow_acquisition, reuse, None)
+}
+#[allow(clippy::too_many_arguments)]
+pub(super) fn extract_gallery_managed(archive: &Path, directory: &Path, control: &Control, gallery_hash: &str, gallery_bytes: u64, allow_acquisition: bool, reuse: &[PathBuf], manager: Option<&runtime::RuntimeManager>) -> Result<(), F> {
     let wheel_dir = directory.join("gallery-wheels");
     fs::create_dir(&wheel_dir).map_err(|error| F::io(C::GalleryDl, S::Extract, error))?;
     for wheel in WHEELS {
@@ -101,12 +105,15 @@ pub(super) fn extract_gallery_selected(archive: &Path, directory: &Path, control
             fs::copy(archive, &path).map_err(|error| F::io(C::GalleryDl, S::Extract, error))?;
         } else {
             stage_dependency(wheel, &path, allow_acquisition, reuse, |url, path, bytes| {
-                network::acquire_observed(url, path, bytes, control.cancellation_flag(), |_, _| {}, |_, _| {})
+                let result = if let Some(manager) = manager {
+                    manager.acquire_gallery_dependency(url, path, bytes, wheel.sha256, control)
+                } else { network::acquire_observed(url, path, bytes, control.cancellation_flag(), |_, _| {}, |_, _| {}) };
+                result
                     .map_err(|error| { let mut failure = fail(S::Acquire, error.category); failure.http_status = error.http_status; failure })
             })?;
         }
         let expected = if wheel.name == "gallery.whl" { gallery_hash } else { wheel.sha256 };
-        runtime::check_file(&path, expected).map_err(|_| fail(S::Verify, E::Hash))?;
+        runtime::typed_check_file(&path, expected, C::GalleryDl, S::Verify)?;
         fs::set_permissions(&path, fs::Permissions::from_mode(0o444))
             .map_err(|error| F::io(C::GalleryDl, S::Extract, error))?;
     }
@@ -124,16 +131,19 @@ fn stage_dependency(wheel: &Wheel, destination: &Path, allow_acquisition: bool, 
     for directory in reuse {
         if runtime::typed_safe_existing_dir(directory).is_err() { continue; }
         let source = directory.join("gallery-wheels").join(wheel.name);
-        if let Ok(mut verified) = runtime::check_file(&source, wheel.sha256) {
-            if verified.metadata().map_err(|error| F::io(C::GalleryDl, S::Cache, error))?.len() != wheel.bytes { continue; }
-            verified.seek(SeekFrom::Start(0)).map_err(|error| F::io(C::GalleryDl, S::Extract, error))?;
-            let mut output = File::create_new(destination).map_err(|error| F::io(C::GalleryDl, S::Extract, error))?;
-            let copied = std::io::copy(&mut verified, &mut output)
-                .map_err(|error| F::io(C::GalleryDl, S::Extract, error))?;
-            if copied != wheel.bytes { return Err(fail(S::Extract, E::Size)); }
-            output.sync_all().map_err(|error| F::io(C::GalleryDl, S::Extract, error))?;
-            return Ok(());
-        }
+        let mut verified = match runtime::typed_check_file(&source, wheel.sha256, C::GalleryDl, S::Cache) {
+            Ok(file) => file,
+            Err(error) if matches!(error.category, E::Hash | E::Size) || matches!(error.raw_os_error, Some(2 | 3)) => continue,
+            Err(error) => return Err(error),
+        };
+        if verified.metadata().map_err(|error| F::io(C::GalleryDl, S::Cache, error))?.len() != wheel.bytes { continue; }
+        verified.seek(SeekFrom::Start(0)).map_err(|error| F::io(C::GalleryDl, S::Extract, error))?;
+        let mut output = File::create_new(destination).map_err(|error| F::io(C::GalleryDl, S::Extract, error))?;
+        let copied = std::io::copy(&mut verified, &mut output)
+            .map_err(|error| F::io(C::GalleryDl, S::Extract, error))?;
+        if copied != wheel.bytes { return Err(fail(S::Extract, E::Size)); }
+        output.sync_all().map_err(|error| F::io(C::GalleryDl, S::Extract, error))?;
+        return Ok(());
     }
     if !allow_acquisition { return Err(fail(S::Cache, E::Hash)); }
     acquire(wheel.url, destination, wheel.bytes)

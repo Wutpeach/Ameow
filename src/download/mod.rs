@@ -99,6 +99,8 @@ impl Phase {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Snapshot {
     #[serde(default)]
+    pub pending_backend: Option<contract::Downloader>,
+    #[serde(default)]
     pub inspection: Option<inspection::Inspection>,
     pub job_id: u64,
     pub attempt: u64,
@@ -130,6 +132,7 @@ impl Default for Snapshot {
     fn default() -> Self {
         Self {
             inspection: None,
+            pending_backend: None,
             job_id: 0,
             attempt: 0,
             revision: 0,
@@ -155,6 +158,7 @@ impl Default for Snapshot {
     }
 }
 struct State {
+    pending_backend: Option<PendingBackend>,
     snapshot: Snapshot,
     control: Control,
     published: Arc<Mutex<Arc<Snapshot>>>,
@@ -190,6 +194,7 @@ impl Coordinator {
         Self {
             state: Arc::new(Mutex::new(State {
                 snapshot: Snapshot::default(),
+                pending_backend: None,
                 control: Control::default(),
                 published: published.clone(),
                 #[cfg(test)]
@@ -206,6 +211,7 @@ impl Coordinator {
         (*snapshot).clone()
     }
     // The logical queue owns admission, shared preparation and the actual attempt join.
+    fn take_pending_backend(&self) -> Option<PendingBackend> { lock(&self.state).pending_backend.take() }
     fn start_prepared(
         &self,
         accepted: Accepted,
@@ -224,6 +230,7 @@ impl Coordinator {
             revision: 1,
             phase: Phase::Accepted,
             collection: prepared.resume.clone(),
+            fallback: prepared.pending_backend.is_some(),
             accepted: Some(accepted.clone()),
             resources_released: false,
             ..Default::default()
@@ -285,9 +292,18 @@ impl Coordinator {
         true
     }
 }
+struct PendingBackend {
+    backend: contract::Downloader,
+    authentication: Option<crate::browser_sessions::ParkedAttempt>,
+}
+impl PendingBackend {
+    fn valid(&self) -> bool { self.authentication.as_ref().is_none_or(|auth| auth.valid()) }
+}
 struct PreparedAttempt {
+    pending_backend: Option<PendingBackend>,
     inspect_only: bool,
     lease: Arc<RuntimeLease>,
+    requirements: runtime::TrustedRuntimeRequirements,
     admit: IdentityAdmission,
     resume: Option<contract::CollectionState>,
 }
@@ -355,10 +371,12 @@ fn execute(
     control: Control,
     job: u64,
     attempt: u64,
-    prepared: PreparedAttempt,
+    mut prepared: PreparedAttempt,
 ) {
     let manager = services.runtime.clone();
     let mut adapter_failure = None;
+    let mut waiting_backend = None;
+    let resumed_backend = prepared.pending_backend.as_ref().map(|pending| pending.backend);
     // Resources are owned outside the catch boundary, so unwind cannot release them prematurely.
     let mut workspace = None;
     let mut lease = None;
@@ -543,14 +561,17 @@ fn execute(
                 }
             }
         });
-        authentication = crate::browser_sessions::Store::new(&manager.root).snapshot(&accepted.intent.url, working)?;
+        authentication = if let Some(pending) = prepared.pending_backend.take() {
+            if !pending.valid() { control.cancel(); return Err("E_CANCELLED: original authorization revoked".into()); }
+            pending.authentication.map(|auth| auth.restore(working)).transpose()?
+        } else { crate::browser_sessions::Store::new(&manager.root).snapshot(&accepted.intent.url, working)? };
         if let Some(auth) = &authentication { authorization_watch = Some(auth.watch(control.clone())?); }
         let context = ExecutionContext {
             media_observations: &media_observations,
             authentication: authentication.as_ref(),
             workspace: working,
             lease: runtime,
-            requirements: services.adapter.requirements(),
+            requirements: &prepared.requirements,
             control: &control,
             observer: observer.clone(),
             admission: admit,
@@ -581,20 +602,25 @@ fn execute(
             state.snapshot.collection = resume.clone();
             state.publish();
         }
-        let mut batch = services
-            .adapter
-            .execute_batch(
-                &ExecutionRequest {
-                    accepted: accepted.clone(),
-                    resume,
-                },
-                &context,
-            )
-            .map_err(|failure| {
+        let request = ExecutionRequest { accepted: accepted.clone(), resume };
+        let result = match resumed_backend {
+            Some(backend) => services.adapter.execute_backend(&request, &context, backend),
+            None => services.adapter.execute_batch(&request, &context),
+        };
+        let mut batch = match result {
+            Err(failure) if failure.code == "E_WAIT_COMPONENTS" && !context.cancelled() => {
+                waiting_backend = Some(PendingBackend {
+                    backend: accepted.preferred_engine.other(),
+                    authentication: authentication.as_ref().map(crate::browser_sessions::ParkedAttempt::capture).transpose()?,
+                });
+                return Ok(());
+            }
+            Err(failure) => {
                 let message = format!("{}: {}", failure.code, failure.reason);
-                adapter_failure = Some(failure);
-                message
-            })?;
+                adapter_failure = Some(failure); return Err(message);
+            }
+            Ok(batch) => batch,
+        };
         for artifact in &mut batch.artifacts { artifact.identity = context.public_identity(&artifact.identity)?; }
         if batch.collection {
             let failure = batch.failure.clone();
@@ -667,6 +693,7 @@ fn execute(
     }));
     let error_phase = lock(&state).snapshot.phase.clone();
     let (mut phase, mut message) = match outcome {
+        Ok(Ok(())) if waiting_backend.is_some() => (Phase::Preparing, "Waiting for fallback download components".into()),
         Ok(Ok(())) if prepared.inspect_only => (Phase::Inspected, "Metadata inspected; no media downloaded".into()),
         Ok(Ok(())) => (Phase::Success, "Verified media safely delivered".into()),
         Ok(Err(error)) => (
@@ -728,6 +755,7 @@ fn execute(
     }
     // Every run returned only after proved barriers. Preserve bounded diagnostics, then remove only
     // this owner's exact workspace. A failed cleanup remains Held with its runtime lease retained.
+    drop(authorization_watch.take());
     if let Some(owned) = workspace {
         let path = owned.keep();
         let mut evidence: Vec<_> = services
@@ -785,6 +813,19 @@ fn execute(
         state.snapshot.failure = failure.clone();
         state.snapshot.revision += 1;
         state.publish();
+    }
+    if let Some(pending) = waiting_backend {
+        if !control.is_cancelled() && pending.valid() {
+            let mut state = lock(&state);
+            state.snapshot.pending_backend = Some(pending.backend);
+            state.pending_backend = Some(pending);
+            state.snapshot.phase = Phase::Preparing;
+            state.snapshot.resources_released = true;
+            state.snapshot.revision += 1;
+            state.publish();
+            return;
+        }
+        phase = Phase::Cancelled;
     }
     let inspected = phase == Phase::Inspected;
     terminal(

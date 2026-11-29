@@ -1212,6 +1212,7 @@ fn preparation_wait_label(phase: &JobPhase, snapshot: &QueueSnapshot) -> Option<
     if snapshot.preparation_held {
         return Some("正在等待组件清理".into());
     }
+    if snapshot.preparation.retry_at_ms.is_some() { return Some("组件等待自动重试".into()); }
     (snapshot.preparation.phase == PreparationPhase::Failed)
         .then(|| "组件准备失败，等待重试".into())
 }
@@ -1647,7 +1648,9 @@ fn preparation_popup_copy(snapshot: &QueueSnapshot, l: crate::ui_text::Language)
         } else {
             l.text("准备失败", "setup failed")
         };
-        return (format!("{component} {status}"), Some(preparation_failure_copy(
+        let status = if preparation.retry_at_ms.is_some() { l.text("等待自动重试", "retry scheduled") } else { status };
+        let prefix = if preparation.ready_tools.is_empty() { "" } else { l.text("部分可用 · ", "Partly ready · ") };
+        return (format!("{prefix}{component} {status}"), Some(preparation_failure_copy(
             category, failure.and_then(|f| f.http_status), l)));
     }
     let stage = match preparation.stage {

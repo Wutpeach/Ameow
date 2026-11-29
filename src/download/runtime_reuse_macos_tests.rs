@@ -51,7 +51,7 @@ fn healthy_restart_authenticates_once_and_live_lease_does_not_hash_or_probe() {
     drop(live);
     drop(lease);
     let restarted = prepare(&manager, &requirements);
-    assert_eq!(FILE_HASHES.with(|count| count.get()), 4);
+    assert_eq!(FILE_HASHES.with(|count| count.get()), 2, "healthy installed restart uses metadata receipt");
     assert!(restarted.file("undeclared").is_err());
 }
 
@@ -71,6 +71,7 @@ fn changed_bytes_with_original_length_and_mtime_are_rejected() {
     assert_eq!(fs::metadata(&path).unwrap().modified().unwrap(), modified);
     assert!(lease.file("ffprobe").is_err());
     assert!(lease.execution_guards().is_err());
+    *manager.test_acquirer.lock().unwrap() = Some(Arc::new(|_, _| Err(super::super::preparation::ErrorCategory::Connect.into())));
     assert!(manager.prepare(&requirements, &Control::default(), Arc::new(|_| {}), |_| {}).is_err());
 }
 
@@ -140,4 +141,21 @@ fn restart_rejects_corrupt_bytes_despite_an_unchanged_complete_marker() {
     }), |_| {}).is_err());
     assert_eq!(fs::read(&path).unwrap(), bytes);
     assert!(target.join("complete.json").is_file());
+}
+
+#[test]
+fn metadata_only_change_revalidates_and_accepts_a_new_healthy_lease() {
+    let root = tempfile::tempdir().unwrap();
+    let (manager, requirements, target) = fixture(root.path(), true);
+    let lease = prepare(&manager, &requirements);
+    let path = target.join("ffprobe");
+    File::options().write(true).open(&path).unwrap().set_times(FileTimes::new().set_modified(std::time::SystemTime::now() + Duration::from_secs(5))).unwrap();
+    assert!(lease.file("ffprobe").is_err(), "active lease recipe must stay frozen");
+    let probes = Arc::new(AtomicUsize::new(0)); let received = probes.clone();
+    let recovered = manager.prepare(&requirements, &Control::default(), Arc::new(move |event| {
+        if matches!(event, ProcessObservation::Running { .. }) { received.fetch_add(1, Ordering::SeqCst); }
+    }), |_| {}).unwrap();
+    assert!(recovered.file("ffprobe").is_ok());
+    assert_eq!(probes.load(Ordering::SeqCst), 1);
+    assert_eq!(recovered.directory, target);
 }

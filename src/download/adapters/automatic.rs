@@ -80,9 +80,23 @@ fn generic_batch(
         Err(failure) if fallback_allowed(&failure, admitted.load(Ordering::Acquire), settled.load(Ordering::Acquire), context.cancelled()) => {
             context.emit(AdapterEvent::Fallback);
             if context.cancelled() { return Err(Failure::new(FailureCode::Cancelled, "cleanup")); }
+            let tools = secondary.requirements().subset(&[
+                if preferred.other() == Downloader::YtDlp { "yt-dlp.exe" } else { "gallery-dl.exe" },
+                "ffmpeg.exe", "ffprobe.exe",
+            ]);
+            if !context.lease.satisfies(&tools) {
+                let mut waiting = Failure::new(FailureCode::Runtime, "runtime");
+                waiting.code = "E_WAIT_COMPONENTS".into();
+                return Err(waiting);
+            }
             // Only the second engine may produce results now; it cannot read primary records.
             context.emit(AdapterEvent::Engine(preferred.other()));
-            secondary.execute_batch(request, context)
+            let second = ExecutionContext {
+                media_observations: context.media_observations, authentication: context.authentication,
+                workspace: context.workspace, lease: context.lease, requirements: &tools,
+                control: context.control, observer: context.observer.clone(), admission: context.admission.clone(), events: context.events.clone(),
+            };
+            secondary.execute_batch(request, &second)
         }
         Err(failure) => Err(failure),
     }
@@ -119,6 +133,12 @@ impl DownloaderAdapter for AutomaticAdapter {
     fn requirements(&self) -> &TrustedRuntimeRequirements {
         &self.requirements
     }
+    fn requirements_for(&self, accepted: &crate::download::request::Accepted, inspect_only: bool) -> TrustedRuntimeRequirements {
+        if inspect_only { return self.requirements.subset(&["yt-dlp.exe"]); }
+        let gallery = accepted.intent.clip.is_none() && (matches!(accepted.object, Object::Gallery { .. })
+            || matches!(accepted.object, Object::Generic { .. }) && accepted.preferred_engine == Downloader::GalleryDl);
+        self.requirements.subset(&[if gallery { "gallery-dl.exe" } else { "yt-dlp.exe" }, "ffmpeg.exe", "ffprobe.exe"])
+    }
     fn execute(&self, request: &ExecutionRequest, context: &ExecutionContext<'_>) -> AdapterResult {
         let mut batch = self.execute_batch(request, context)?;
         if let Some(failure) = batch.failure { return Err(failure); }
@@ -153,6 +173,10 @@ impl DownloaderAdapter for AutomaticAdapter {
             context.emit(AdapterEvent::Engine(if matches!(request.accepted.object, Object::Gallery { .. }) { Downloader::GalleryDl } else { Downloader::YtDlp }));
             self.select(request).execute_batch(request, context)
         }
+    }
+    fn execute_backend(&self, request: &ExecutionRequest, context: &ExecutionContext<'_>, backend: Downloader) -> Result<ProducedBatch, Failure> {
+        context.emit(AdapterEvent::Engine(backend));
+        match backend { Downloader::YtDlp => self.video.execute_batch(request, context), Downloader::GalleryDl => self.gallery.execute_batch(request, context) }
     }
     fn evidence_files(&self) -> &[(&str, u64)] {
         EVIDENCE
@@ -237,6 +261,23 @@ mod tests {
         }
         let captured = events.lock().unwrap().clone();
         (result.is_ok(), secondary.calls.load(Ordering::Acquire), captured, root)
+    }
+    #[test]
+    fn unavailable_secondary_is_a_waiting_boundary_after_primary_settlement_and_before_secondary_call() {
+        let root = tempfile::tempdir().unwrap();
+        let control = Control::default();
+        let requirements = TrustedRuntimeRequirements::empty();
+        let lease = RuntimeManager::new(root.path().join("runtime")).prepare(&requirements, &control, Arc::new(|_| {}), |_| {}).unwrap();
+        let context = ExecutionContext { media_observations: &Default::default(), authentication: None, workspace: root.path(), lease: &lease,
+            requirements: &requirements, control: &control, observer: Arc::new(|_| {}), admission: Arc::new(|_| panic!("must not admit")), events: Arc::new(|_| {}) };
+        let request = ExecutionRequest { accepted: Accepted::new(DownloadIntent { clip: None, url: "https://example.com/work".into(), quality: Quality::Saver, output_dir: root.path().into() }).unwrap(), resume: None };
+        let primary = Fixture::new(0);
+        let mut secondary = Fixture::new(3);
+        secondary.requirements = TrustedRuntimeRequirements::compiled(&[("gallery-dl.exe", &["--version"])], &[]);
+        let failure = generic_batch(&request, &context, &primary, &secondary, Downloader::YtDlp).err().unwrap();
+        assert_eq!(failure.code, "E_WAIT_COMPONENTS");
+        assert_eq!(primary.calls.load(Ordering::Acquire), 1);
+        assert_eq!(secondary.calls.load(Ordering::Acquire), 0);
     }
     #[test]
     fn fallback_is_single_sequential_and_preserves_separate_engine_records() {
