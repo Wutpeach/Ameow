@@ -8,7 +8,7 @@ use sha2::{Digest, Sha256};
 use runtime::identity::PathIdentity;
 use std::{
     fs::{self, File, OpenOptions},
-    io::{Read, Write},
+    io::{Read, Seek, SeekFrom, Write},
     os::unix::{ffi::OsStrExt, fs::{PermissionsExt, symlink}},
     path::{Component, Path, PathBuf},
 };
@@ -126,9 +126,12 @@ fn stage_dependency(wheel: &Wheel, destination: &Path, allow_acquisition: bool, 
         let source = directory.join("gallery-wheels").join(wheel.name);
         if let Ok(mut verified) = runtime::check_file(&source, wheel.sha256) {
             if verified.metadata().map_err(|error| F::io(C::GalleryDl, S::Cache, error))?.len() != wheel.bytes { continue; }
+            verified.seek(SeekFrom::Start(0)).map_err(|error| F::io(C::GalleryDl, S::Extract, error))?;
             let mut output = File::create_new(destination).map_err(|error| F::io(C::GalleryDl, S::Extract, error))?;
-            std::io::copy(&mut verified, &mut output).and_then(|_| output.sync_all())
+            let copied = std::io::copy(&mut verified, &mut output)
                 .map_err(|error| F::io(C::GalleryDl, S::Extract, error))?;
+            if copied != wheel.bytes { return Err(fail(S::Extract, E::Size)); }
+            output.sync_all().map_err(|error| F::io(C::GalleryDl, S::Extract, error))?;
             return Ok(());
         }
     }
@@ -302,6 +305,33 @@ fn copy_tree(source: &Path, target: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn verified_nonempty_dependency_reuses_exact_bytes_without_acquisition() {
+        let root = tempfile::tempdir().unwrap();
+        let previous = root.path().join("previous");
+        fs::create_dir_all(previous.join("gallery-wheels")).unwrap();
+        let bytes = b"nonempty verified wheel payload";
+        let digest = runtime::hash(bytes.as_slice()).unwrap();
+        let wheel = Wheel { name: "requests.whl", url: "fixture", bytes: bytes.len() as u64,
+            sha256: Box::leak(digest.clone().into_boxed_str()) };
+        fs::write(previous.join("gallery-wheels/requests.whl"), bytes).unwrap();
+        let destination = root.path().join("requests.whl");
+        stage_dependency(&wheel, &destination, false, &[previous],
+            |_, _, _| panic!("verified cache reuse must not acquire")).unwrap();
+        assert_eq!(fs::read(&destination).unwrap(), bytes);
+        assert_eq!(fs::metadata(&destination).unwrap().len(), wheel.bytes);
+        runtime::check_file(&destination, &digest).unwrap();
+    }
+
+    #[test]
+    fn missing_dependency_respects_disabled_acquisition() {
+        let root = tempfile::tempdir().unwrap();
+        let destination = root.path().join("requests.whl");
+        assert!(stage_dependency(&WHEELS[1], &destination, false, &[],
+            |_, _, _| panic!("acquisition disabled")).is_err());
+        assert!(!destination.exists());
+    }
 
     #[test]
     fn damaged_fixed_dependency_does_not_acquire_during_selected_restart() {
