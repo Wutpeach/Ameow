@@ -18,7 +18,7 @@ pub(super) fn configured(args: &[String]) -> bool {
     args.windows(2).any(|pair| pair[0] == "--downloader" && pair[1].starts_with("http:"))
 }
 
-#[cfg(all(test, windows))]
+#[cfg(all(test, any(windows, target_os = "macos")))]
 #[path = "aria2_native_tests.rs"]
 mod native_tests;
 

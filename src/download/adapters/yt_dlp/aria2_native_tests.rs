@@ -96,9 +96,11 @@ fn managed_aria_transfer_progress_merge_cancel_and_failure() -> Result<(), Strin
     let requirements = TrustedRuntimeRequirements::compiled(&[
         ("yt-dlp.exe", &["--ignore-config", "--no-plugin-dirs", "--version"]),
         ("ffmpeg.exe", &["-version"]), ("ffprobe.exe", &["-version"]),
-        ("deno.exe", &["--version"]), ("aria2c.exe", &["--version"]),
+        ("aria2c.exe", &["--version"]),
     ], &[]);
     let lease = RuntimeManager::new(root).prepare(&requirements, &Control::default(), Arc::new(|_| {}), |_| {})?;
+    assert!(!requirements.contains("deno.exe"));
+    assert!(lease.file("deno.exe").is_err(), "use a genuine no-Deno lease");
     let video = fs::read(fixture.join("media/video32.mp4")).map_err(|e| e.to_string())?;
     let audio = fs::read(fixture.join("media/audio32.m4a")).map_err(|e| e.to_string())?;
     assert!(video.len() > 4 * 1024 * 1024);
@@ -107,10 +109,17 @@ fn managed_aria_transfer_progress_merge_cancel_and_failure() -> Result<(), Strin
     for mode in ["merge", "http-proxy", "cancel", "failure"] {
         let workspace = tempfile::Builder::new().prefix(&format!("native-{mode}-"))
             .tempdir_in(&fixture).map_err(|e| e.to_string())?.keep();
+        eprintln!("Managed aria {mode} workspace: {}", workspace.display());
         let control = Control::default();
         let context = ExecutionContext { media_observations:&Default::default(), authentication:None,
             workspace:&workspace, lease:&lease, requirements:&requirements, control:&control,
-            observer:Arc::new(|_| {}), admission:Arc::new(|_| Ok(())), events:Arc::new(|_| {}) };
+            observer:Arc::new({
+                let path = workspace.join("process-observations.log");
+                move |event| {
+                    let mut log = fs::OpenOptions::new().append(true).create(true).open(&path).unwrap();
+                    writeln!(log, "{event:?}").unwrap();
+                }
+            }), admission:Arc::new(|_| Ok(())), events:Arc::new(|_| {}) };
         let stream = |id: &str, path: &str, ext: &str, video: &str, audio: &str| serde_json::json!({
             "id":"owned", "title":"owned", "extractor":"generic", "extractor_key":"Generic",
             "url":format!("http://{}{path}", server.address), "protocol":"http", "ext":ext, "format_id":id,
@@ -125,18 +134,24 @@ fn managed_aria_transfer_progress_merge_cancel_and_failure() -> Result<(), Strin
             info["formats"] = info["requested_formats"].clone();
             info
         } else { video };
-        fs::write(workspace.join("input.json"), serde_json::to_vec(&metadata).unwrap()).map_err(|e| e.to_string())?;
+        fs::write(workspace.join(RESOLVED_FILE), serde_json::to_vec(&metadata).unwrap()).map_err(|e| e.to_string())?;
+        for name in [SELECTION_FILE, "final-object.txt"] {
+            fs::OpenOptions::new().write(true).create_new(true).open(workspace.join(name)).map_err(|e| e.to_string())?;
+        }
         fs::write(workspace.join("cookies.txt"), b"# Netscape HTTP Cookie File\n127.0.0.1\tFALSE\t/\tFALSE\t0\towned_cookie\tsynthetic\n").map_err(|e| e.to_string())?;
         let route = if mode == "http-proxy" { network::Route::Proxy(format!("http://{}", server.address)) } else { network::Route::Direct };
         let mut args = engine_args(&context, &route, Quality::Highest)?;
+        assert!(!args.iter().any(|arg| arg.starts_with("deno:")));
         super::append_args(&mut args, context.optional_tool("aria2c.exe"), false);
         let _guards = bounded_http::prepare(&mut args, &workspace, None, &metadata)?;
         args.extend(["--cookies".into(), workspace.join("cookies.txt").display().to_string(),
             "--no-simulate".into(), "--no-write-info-json".into(), "--newline".into(), "--progress".into(),
             "--output-na-placeholder".into(), "null".into(), "--progress-template".into(), progress::DOWNLOAD_TEMPLATE.into(),
             "--output".into(), workspace.join("media.%(ext)s").display().to_string(),
-            "--print-to-file".into(), "after_move:%()j".into(), workspace.join("result.json").display().to_string(),
-            "--load-info-json".into(), workspace.join("input.json").display().to_string()]);
+            "--print-to-file".into(), format!("before_dl:{SELECTION_PREFIX}%()j"), workspace.join(SELECTION_FILE).display().to_string(),
+            "--print-to-file".into(), "after_move:%()j".into(), workspace.join(TRANSFER_INFO_FILE).display().to_string(),
+            "--print-to-file".into(), "after_move:AMEOW_FINAL=%(filepath)j".into(), workspace.join("final-object.txt").display().to_string(),
+            "--load-info-json".into(), workspace.join(RESOLVED_FILE).display().to_string()]);
         let samples = Arc::new(Mutex::new(Vec::new()));
         let observed = samples.clone();
         let cancel = control.clone();
@@ -151,7 +166,11 @@ fn managed_aria_transfer_progress_merge_cancel_and_failure() -> Result<(), Strin
                 }
             }
         });
-        let outcome = context.run(ManagedCommand { tool:"yt-dlp.exe", args, stdout_limit:65536, stderr_limit:65536, timeout:Some(Duration::from_secs(45)) }, Some(output))?;
+        let command = ManagedCommand { tool:"yt-dlp.exe", args, stdout_limit:65536, stderr_limit:65536, timeout:Some(Duration::from_secs(45)) };
+        #[cfg(target_os = "macos")]
+        let outcome = context.run_ytdlp(command, InvocationPhase::Transfer, Some(&metadata), Some(output))?;
+        #[cfg(not(target_os = "macos"))]
+        let outcome = context.run(command, Some(output))?;
         fs::write(workspace.join("stdout.log"), &outcome.stdout).map_err(|e| e.to_string())?;
         fs::write(workspace.join("stderr.log"), &outcome.stderr).map_err(|e| e.to_string())?;
         assert!(outcome.facts.resources_releasable(), "{mode}");
@@ -163,10 +182,12 @@ fn managed_aria_transfer_progress_merge_cancel_and_failure() -> Result<(), Strin
             assert!(samples.iter().filter(|s| s["status"] == "downloading" && s["downloaded_bytes"].as_u64().unwrap_or(0) > 0).count() >= 2);
             if mode == "merge" { assert!(samples.iter().any(|s| s["format_id"] == "a" && s["status"] == "finished")); }
             else { assert!(server.proxy_requests.load(Ordering::SeqCst) > 0); }
-            let metadata = read_metadata_file(&workspace.join("result.json"))?;
+            let metadata = read_metadata_file(&workspace.join(TRANSFER_INFO_FILE))?;
             let mut expected = selection::expectation(&metadata, Quality::Highest);
             expected.output = Some(output_expectation(&metadata)?);
             let path = PathBuf::from(metadata["filepath"].as_str().ok_or("missing output")?);
+            assert_eq!(parse_final_record(&fs::read(workspace.join("final-object.txt")).map_err(|e| e.to_string())?)?, path);
+            assert!(!read_selections(&workspace.join(SELECTION_FILE))?.is_empty());
             let verified = crate::download::verification::video::verify(&path, &workspace, &expected, &lease, &Control::default(), Arc::new(|_| {}), "ffprobe.exe")?;
             assert_eq!(verified.facts.extension.as_deref(), Some("mp4"));
             assert_eq!(verified.facts.audio_present, mode == "merge");
@@ -181,13 +202,25 @@ fn managed_aria_transfer_progress_merge_cancel_and_failure() -> Result<(), Strin
         } else {
             assert_ne!(outcome.exit_code, 0);
             assert_eq!(control.is_cancelled(), mode == "cancel");
-            assert!(!workspace.join("result.json").exists());
+            assert!(!workspace.join(TRANSFER_INFO_FILE).exists());
             if mode == "failure" { assert!(String::from_utf8_lossy(&outcome.stderr).contains("403")); }
         }
+        #[cfg(target_os = "macos")]
+        let cancellation_receipt = if mode == "cancel" {
+            assert_eq!(outcome.exit_code, 130);
+            let receipt = read_metadata_file(&workspace.join("transfer-cancel.json"))?;
+            assert_eq!(receipt["kind"], "cancelled");
+            for key in ["work_creation_closed", "workers_joined", "direct_children_waited"] { assert_eq!(receipt[key], true); }
+            receipt
+        } else { Value::Null };
+        #[cfg(not(target_os = "macos"))]
+        let cancellation_receipt = Value::Null;
         receipts.push(serde_json::json!({"mode":mode,"exit_code":outcome.exit_code,"samples":*samples,"delivered":delivered,
+            "cancellation_receipt":cancellation_receipt,"deno_in_lease":false,
             "processes":outcome.facts.total_processes,"resources_releasable":outcome.facts.resources_releasable(),
             "root_waited":outcome.facts.root_waited,"job_active_zero":outcome.facts.job_active_zero,
             "stdout_reader_joined":outcome.facts.stdout_reader_joined,"stderr_reader_joined":outcome.facts.stderr_reader_joined}));
+        fs::write(fixture.join("native-transfer-receipt.json"), serde_json::to_vec_pretty(&receipts).unwrap()).map_err(|e| e.to_string())?;
         drop(samples);
         drop(_guards);
         fs::remove_dir_all(&workspace).map_err(|e| e.to_string())?;
