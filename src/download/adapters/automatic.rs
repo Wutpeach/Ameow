@@ -270,7 +270,7 @@ mod tests {
         let lease = RuntimeManager::new(root.path().join("runtime")).prepare(&requirements, &control, Arc::new(|_| {}), |_| {}).unwrap();
         let context = ExecutionContext { media_observations: &Default::default(), authentication: None, workspace: root.path(), lease: &lease,
             requirements: &requirements, control: &control, observer: Arc::new(|_| {}), admission: Arc::new(|_| panic!("must not admit")), events: Arc::new(|_| {}) };
-        let request = ExecutionRequest { accepted: Accepted::new(DownloadIntent { clip: None, url: "https://example.com/work".into(), quality: Quality::Saver, output_dir: root.path().into() }).unwrap(), resume: None };
+        let request = ExecutionRequest { accepted: Accepted::new(DownloadIntent { encoding: Default::default(), clip: None, url: "https://example.com/work".into(), quality: Quality::Saver, output_dir: root.path().into() }).unwrap(), resume: None };
         let primary = Fixture::new(0);
         let mut secondary = Fixture::new(3);
         secondary.requirements = TrustedRuntimeRequirements::compiled(&[("gallery-dl.exe", &["--version"])], &[]);

@@ -85,12 +85,6 @@ impl ExecutionContext<'_> {
         }
         self.lease.file(name)
     }
-    pub fn optional_tool(&self, name: &str) -> Result<Option<std::path::PathBuf>, String> {
-        if !self.requirements.contains(name) {
-            return Ok(None);
-        }
-        self.lease.file(name).map(Some)
-    }
     pub fn admit(&self, proof: &IdentityAttestation) -> Result<(), Failure> {
         let mut proof = proof.clone();
         proof.identity = self.public_identity(&proof.identity).map_err(|_| Failure::new(FailureCode::Runtime, "resolve"))?;
