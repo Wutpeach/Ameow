@@ -68,8 +68,7 @@ fn generic_batch(
     };
     context.emit(AdapterEvent::Engine(preferred));
     let result = primary.execute_batch(request, &first);
-    preserve_primary(&directory, context.workspace(), primary.evidence_files(), context.media_observations)
-        .map_err(|_| Failure::new(FailureCode::Storage, "resolve"))?;
+    let _ = preserve_primary(&directory, context.workspace(), primary.evidence_files(), context.media_observations);
     match result {
         Ok(mut batch) => {
             // The verifier still receives paths relative to the original owned workspace.
@@ -107,21 +106,25 @@ pub(crate) fn preserve_primary(source: &Path, target: &Path, files: &[(&str, u64
             observations.preserve(source, target, name, &format!("primary-{name}"), limit);
             continue;
         }
-        if Path::new(name).components().count() != 1 { return Err("Invalid primary evidence name".into()); }
-        let path = source.join(name);
-        let metadata = match fs::symlink_metadata(&path) {
-            Ok(metadata) => metadata,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(error) => return Err(error.to_string()),
-        };
-        if !super::super::is_plain_file(&metadata) { return Err("Unsafe primary evidence".into()); }
-        let destination = target.join(format!("primary-{name}"));
-        if metadata.len() > limit {
-            fs::write(destination.with_extension("omitted.txt"), b"Primary diagnostic exceeded its bound").map_err(|e| e.to_string())?;
-        } else {
+        let copied = (|| -> Result<(), String> {
+            if Path::new(name).components().count() != 1 { return Err("Invalid primary evidence name".into()); }
+            let path = source.join(name);
+            let metadata = match fs::symlink_metadata(&path) {
+                Ok(metadata) => metadata,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+                Err(error) => return Err(error.to_string()),
+            };
+            if !super::super::is_plain_file(&metadata) { return Err("Unsafe primary evidence".into()); }
+            if metadata.len() > limit { return Err("Primary diagnostic exceeded its bound".into()); }
             let mut input = fs::File::open(path).map_err(|e| e.to_string())?.take(limit + 1);
-            let mut output = fs::OpenOptions::new().write(true).create_new(true).open(destination).map_err(|e| e.to_string())?;
+            let mut output = tempfile::NamedTempFile::new_in(source).map_err(|e| e.to_string())?;
             if std::io::copy(&mut input, &mut output).map_err(|e| e.to_string())? > limit { return Err("Primary evidence changed".into()); }
+            output.persist_noclobber(target.join(format!("primary-{name}"))).map_err(|e| e.error.to_string())?;
+            Ok(())
+        })();
+        if copied.is_err() {
+            let phase = if name.starts_with("resolve-") { "primary-resolve-diagnostics" } else { "primary-transfer-diagnostics" };
+            observations.save(target, phase, None);
         }
     }
     Ok(())
@@ -213,8 +216,8 @@ mod tests {
     use crate::download::{adapter::IdentityAdmission, contract::{IdentityAttestation, ProducedArtifact, VerificationRequirements}, process_supervisor::{Control, SettlementFacts}, request::{Accepted, DownloadIntent, Identity, Quality, Site}, runtime::RuntimeManager};
     use std::sync::atomic::AtomicUsize;
 
-    struct Fixture { requirements: TrustedRuntimeRequirements, mode: u8, calls: AtomicUsize }
-    impl Fixture { fn new(mode: u8) -> Self { Self { requirements: TrustedRuntimeRequirements::empty(), mode, calls: AtomicUsize::new(0) } } }
+    struct Fixture { requirements: TrustedRuntimeRequirements, mode: u8, calls: AtomicUsize, diagnostic_fault: bool }
+    impl Fixture { fn new(mode: u8) -> Self { Self { requirements: TrustedRuntimeRequirements::empty(), mode, calls: AtomicUsize::new(0), diagnostic_fault: false } } }
     impl DownloaderAdapter for Fixture {
         fn kind(&self) -> MediaKind { MediaKind::Data }
         fn requirements(&self) -> &TrustedRuntimeRequirements { &self.requirements }
@@ -231,15 +234,22 @@ mod tests {
             }
             if self.mode == 5 { context.control.cancel(); }
             fs::write(context.workspace().join("resolve-stdout.log"), format!("engine {}", self.mode)).unwrap();
+            if self.diagnostic_fault {
+                fs::create_dir(context.workspace().parent().unwrap().join("primary-resolve-stdout.log")).unwrap();
+            }
             if self.mode == 3 || self.mode == 4 {
                 Ok(ProducedBatch { artifacts: vec![ProducedArtifact { relative_path: "media.bin".into(), identity, kind: MediaKind::Data, verification: VerificationRequirements::Data }], failure: (self.mode==4).then(|| Failure::new(FailureCode::Unknown, "transfer")), total: Some(if self.mode==4 { 2 } else { 1 }), collection: self.mode==4, expected_paths: vec!["media.bin".into()] })
-            } else { Err(Failure::new(FailureCode::UnsupportedUrl, "resolve")) }
+            } else { Err(crate::download::diagnostics::known(if self.mode == 6 { "E_ACCESS_DENIED" } else { "E_UNSUPPORTED_URL" }, "resolve")) }
         }
     }
     fn run_fixture(first: u8, second: u8, refuse_admission: bool) -> (bool, usize, Vec<String>, tempfile::TempDir) {
         run_fixture_with_cancel(first, second, refuse_admission, false, Downloader::YtDlp)
     }
     fn run_fixture_with_cancel(first: u8, second: u8, refuse_admission: bool, cancel_on_fallback: bool, preferred: Downloader) -> (bool, usize, Vec<String>, tempfile::TempDir) {
+        let (result, calls, events, root) = run_fixture_case(first, second, refuse_admission, cancel_on_fallback, preferred, false);
+        (result.is_ok(), calls, events, root)
+    }
+    fn run_fixture_case(first: u8, second: u8, refuse_admission: bool, cancel_on_fallback: bool, preferred: Downloader, diagnostic_fault: bool) -> (Result<ProducedBatch, Failure>, usize, Vec<String>, tempfile::TempDir) {
         let root = tempfile::tempdir().unwrap();
         let work = root.path().join("work"); fs::create_dir(&work).unwrap();
         let control = Control::default();
@@ -249,10 +259,15 @@ mod tests {
         let captured = events.clone();
         let event_control = control.clone();
         let admission: IdentityAdmission = Arc::new(move |_| if refuse_admission { Err("E_DUPLICATE: fixture".into()) } else { Ok(()) });
-        let context = ExecutionContext { media_observations: &Default::default(), authentication: None, workspace: &work, lease: &lease, requirements: &requirements, control: &control, observer: Arc::new(|_| {}), admission, events: Arc::new(move |event| { if cancel_on_fallback && matches!(event, AdapterEvent::Fallback) { event_control.cancel(); } captured.lock().unwrap().push(format!("{event:?}")); }) };
+        let observations = Default::default();
+        let context = ExecutionContext { media_observations: &observations, authentication: None, workspace: &work, lease: &lease, requirements: &requirements, control: &control, observer: Arc::new(|_| {}), admission, events: Arc::new(move |event| { if cancel_on_fallback && matches!(event, AdapterEvent::Fallback) { event_control.cancel(); } captured.lock().unwrap().push(format!("{event:?}")); }) };
         let request = ExecutionRequest { accepted: Accepted::new(DownloadIntent { encoding: Default::default(), clip: None, url: "https://example.com/work".into(), quality: Quality::Saver, output_dir: root.path().into() }).unwrap(), resume: None };
-        let primary = Fixture::new(first); let secondary = Fixture::new(second);
+        let mut primary = Fixture::new(first); let secondary = Fixture::new(second);
+        primary.diagnostic_fault = diagnostic_fault;
         let result = generic_batch(&request, &context, &primary, &secondary, preferred);
+        if diagnostic_fault {
+            assert!(observations.summary().contains("phase=resolve status=unavailable"));
+        }
         assert_eq!(primary.calls.load(Ordering::Acquire), 1);
         if first==3 || first==4 {
             let batch = result.as_ref().unwrap();
@@ -260,7 +275,42 @@ mod tests {
             assert_eq!(batch.expected_paths, [std::path::PathBuf::from("primary/media.bin")]);
         }
         let captured = events.lock().unwrap().clone();
-        (result.is_ok(), secondary.calls.load(Ordering::Acquire), captured, root)
+        (result, secondary.calls.load(Ordering::Acquire), captured, root)
+    }
+    #[test]
+    fn primary_diagnostic_failure_preserves_results_and_fallback_barriers() {
+        for mode in [0, 1, 2, 3, 4, 5, 6] {
+            let (result, calls, events, _) = run_fixture_case(mode, 3, false, false, Downloader::YtDlp, true);
+            assert_eq!(calls, usize::from(mode == 0), "mode {mode}");
+            if mode == 0 || mode == 3 || mode == 4 {
+                assert!(result.is_ok(), "mode {mode}");
+            } else {
+                let failure = result.err().unwrap();
+                assert_eq!(failure.code, if mode == 6 { "E_ACCESS_DENIED" } else { "E_UNSUPPORTED_URL" });
+                assert_eq!(events, ["Engine(YtDlp)"]);
+            }
+        }
+        let (result, calls, events, _) = run_fixture_case(0, 3, false, true, Downloader::YtDlp, true);
+        assert_eq!(result.err().unwrap().code, "E_CANCELLED");
+        assert_eq!(calls, 0);
+        assert_eq!(events, ["Engine(YtDlp)", "Fallback"]);
+    }
+    #[test]
+    fn primary_diagnostic_failure_is_bounded_and_does_not_skip_later_records() {
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("source");
+        fs::create_dir(&source).unwrap();
+        fs::write(source.join("resolve-settlement.txt"), b"settled").unwrap();
+        fs::write(source.join("transfer-settlement.txt"), b"complete").unwrap();
+        fs::create_dir(root.path().join("primary-resolve-settlement.txt")).unwrap();
+        let observations = Default::default();
+        preserve_primary(&source, root.path(), &[("resolve-settlement.txt", 16), ("transfer-settlement.txt", 16)], &observations).unwrap();
+        assert_eq!(fs::read(root.path().join("primary-transfer-settlement.txt")).unwrap(), b"complete");
+        assert_eq!(observations.summary(), "\nmedia_observation phase=resolve status=unavailable\n");
+        fs::write(source.join("transfer-command.json"), b"oversized-private-diagnostic").unwrap();
+        preserve_primary(&source, root.path(), &[("transfer-command.json", 4)], &observations).unwrap();
+        assert!(!root.path().join("primary-transfer-command.json").exists());
+        assert!(observations.summary().contains("phase=transfer status=unavailable"));
     }
     #[test]
     fn unavailable_secondary_is_a_waiting_boundary_after_primary_settlement_and_before_secondary_call() {

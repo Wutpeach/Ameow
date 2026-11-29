@@ -551,11 +551,9 @@ fn invoke(
 ) -> Result<Vec<u8>, String> {
     let label = invocation.label();
     let working = context.workspace();
-    fs::write(
-        working.join(format!("{label}-argv.json")),
-        serde_json::to_vec_pretty(&args).map_err(|e| e.to_string())?,
-    )
-    .map_err(|e| e.to_string())?;
+    let argv = serde_json::to_vec_pretty(&args).map_err(|e| e.to_string())
+        .and_then(|bytes| fs::write(working.join(format!("{label}-argv.json")), bytes).map_err(|e| e.to_string()));
+    if argv.is_err() { diagnostic_unavailable(context, label); }
     let command = ManagedCommand {
         tool: "yt-dlp.exe",
         args,
@@ -572,13 +570,25 @@ fn invoke(
     #[cfg(not(target_os = "macos"))]
     let outcome = context.run(command, output)?;
     *engine = Some(diagnostics::observe(&outcome, label));
-    context.write_evidence(&format!("{label}-stdout.log"), &outcome.stdout)?;
-    context.write_evidence(&format!("{label}-stderr.log"), &outcome.stderr)?;
-    fs::write(
+    finish_invocation(context, outcome, label)
+}
+fn diagnostic_unavailable(context: &ExecutionContext<'_>, label: &str) {
+    let name = if label == "resolve" { "resolve-diagnostics" } else { "transfer-diagnostics" };
+    context.media_observations.save(context.workspace(), name, None);
+}
+fn finish_invocation(
+    context: &ExecutionContext<'_>,
+    outcome: process_supervisor::ProcessOutcome,
+    label: &str,
+) -> Result<Vec<u8>, String> {
+    let working = context.workspace();
+    let stdout = context.write_evidence(&format!("{label}-stdout.log"), &outcome.stdout);
+    let stderr = context.write_evidence(&format!("{label}-stderr.log"), &outcome.stderr);
+    let settlement = fs::write(
         working.join(format!("{label}-settlement.txt")),
         format!("exit_code: {}\nobserved_at_ms: {}\n{:?}", outcome.exit_code, crate::download::progress::now_ms(), outcome.facts),
-    )
-    .map_err(|e| e.to_string())?;
+    );
+    if stdout.is_err() || stderr.is_err() || settlement.is_err() { diagnostic_unavailable(context, label); }
     validate_engine_outcome(&outcome, label)?;
     if label == "transfer" {
         let mut bytes = Vec::new();
@@ -723,6 +733,53 @@ use crate::download::{request::{self, Accepted, DownloadIntent}};
         assert_eq!(format(&disabled), format(&trusted));
         assert_eq!(format(&trusted), selection::expression(request::Quality::Highest));
         Ok(())
+    }
+    #[test]
+    fn diagnostic_write_failures_preserve_engine_results_and_required_records() {
+        use crate::download::{process_supervisor::{Control, ProcessOutcome, SettlementFacts}, runtime::RuntimeManager};
+        let root = tempfile::tempdir().unwrap();
+        let control = Control::default();
+        let requirements = TrustedRuntimeRequirements::empty();
+        let lease = RuntimeManager::new(root.path().join("runtime"))
+            .prepare(&requirements, &control, Arc::new(|_| {}), |_| {}).unwrap();
+        for label in ["resolve", "transfer"] {
+            for fault in ["stdout.log", "stderr.log", "settlement.txt"] {
+                let work = root.path().join(format!("{label}-{fault}"));
+                fs::create_dir(&work).unwrap();
+                fs::create_dir(work.join(format!("{label}-{fault}"))).unwrap();
+                fs::write(work.join("final-object.txt"), b"AMEOW_FINAL=\"media.mkv\"\n").unwrap();
+                let observations = crate::download::media_observation::Observations::default();
+                let context = ExecutionContext {
+                    media_observations: &observations, authentication: None, workspace: &work,
+                    lease: &lease, requirements: &requirements, control: &control,
+                    observer: Arc::new(|_| {}), admission: Arc::new(|_| Ok(())), events: Arc::new(|_| {}),
+                };
+                let outcome = |exit_code, settled| ProcessOutcome {
+                    exit_code, stdout: b"{\"id\":\"fixture\"}".to_vec(), stderr: b"synthetic-private-detail".to_vec(),
+                    facts: SettlementFacts { root_waited: settled, job_active_zero: true,
+                        stdout_reader_joined: true, stderr_reader_joined: true,
+                        callback_consumer_joined: true, ..Default::default() },
+                };
+                let bytes = finish_invocation(&context, outcome(0, true), label).unwrap();
+                if label == "resolve" {
+                    assert_eq!(parse_metadata(&bytes).unwrap()["id"], "fixture");
+                } else {
+                    assert_eq!(parse_final_record(&bytes).unwrap(), PathBuf::from("media.mkv"));
+                }
+                assert_eq!(observations.summary(), format!("\nmedia_observation phase={label} status=unavailable\n"));
+                let error = finish_invocation(&context, outcome(7, true), label).unwrap_err();
+                assert!(error.starts_with(&format!("{label} engine exit 7:")), "{error}");
+                assert_eq!(finish_invocation(&context, outcome(0, false), label).unwrap_err(),
+                    "Engine resources were not verifiably settled");
+                if label == "transfer" {
+                    fs::write(work.join("final-object.txt"), b"invalid").unwrap();
+                    assert!(finish_invocation(&context, outcome(0, true), label).unwrap_err().contains("final object record invalid"));
+                    fs::remove_file(work.join("final-object.txt")).unwrap();
+                    assert_eq!(finish_invocation(&context, outcome(0, true), label).unwrap_err(),
+                        "Transfer final object record missing");
+                }
+            }
+        }
     }
     #[test]
     fn closed_final_record_bounds_and_no_progress_are_independent_of_optional_stdout() {

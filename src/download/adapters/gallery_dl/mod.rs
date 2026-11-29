@@ -212,11 +212,7 @@ fn invoke(
         Arc<dyn Fn(crate::download::process_supervisor::ProcessObservation) + Send + Sync>,
     >,
 ) -> Result<crate::download::process_supervisor::ProcessOutcome, String> {
-    fs::write(
-        context.workspace().join(format!("{label}-command.json")),
-        serde_json::to_vec(&args).map_err(|e| format!("E_STORAGE: {e}"))?,
-    )
-    .map_err(|e| format!("E_STORAGE: {e}"))?;
+    command_evidence(context, &args, label);
     let result = context
         .run(
             ManagedCommand {
@@ -234,13 +230,29 @@ fn invoke(
         )
         .map_err(|e| format!("E_RUNTIME: {e}"))?;
     *engine = Some(super::yt_dlp::diagnostics::observe(&result, label));
-    context.write_evidence(&format!("{label}-stdout.log"), &result.stdout)?;
-    context.write_evidence(&format!("{label}-stderr.log"), &result.stderr)?;
-    fs::write(
+    finish_invocation(context, result, label)
+}
+fn diagnostic_unavailable(context: &ExecutionContext<'_>, label: &str) {
+    let name = if label == "resolve" { "resolve-diagnostics" } else { "transfer-diagnostics" };
+    context.media_observations.save(context.workspace(), name, None);
+}
+fn command_evidence(context: &ExecutionContext<'_>, args: &[String], label: &str) {
+    let saved = serde_json::to_vec(args).map_err(|e| e.to_string())
+        .and_then(|bytes| fs::write(context.workspace().join(format!("{label}-command.json")), bytes).map_err(|e| e.to_string()));
+    if saved.is_err() { diagnostic_unavailable(context, label); }
+}
+fn finish_invocation(
+    context: &ExecutionContext<'_>,
+    result: crate::download::process_supervisor::ProcessOutcome,
+    label: &str,
+) -> Result<crate::download::process_supervisor::ProcessOutcome, String> {
+    let stdout = context.write_evidence(&format!("{label}-stdout.log"), &result.stdout);
+    let stderr = context.write_evidence(&format!("{label}-stderr.log"), &result.stderr);
+    let settlement = fs::write(
         context.workspace().join(format!("{label}-settlement.log")),
         format!("exit_code: {}\nobserved_at_ms: {}\n{:#?}\n", result.exit_code, crate::download::progress::now_ms(), result.facts),
-    )
-    .map_err(|e| format!("E_STORAGE: {e}"))?;
+    );
+    if stdout.is_err() || stderr.is_err() || settlement.is_err() { diagnostic_unavailable(context, label); }
     if !result.facts.resources_releasable() {
         return Err("Gallery process not settled".into());
     }
@@ -586,6 +598,55 @@ mod diagnostic_regressions;
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn diagnostic_write_failures_preserve_outcomes_and_settlement() {
+        use crate::download::{process_supervisor::{Control, ProcessOutcome, SettlementFacts}, runtime::RuntimeManager};
+        let root = tempfile::tempdir().unwrap();
+        let control = Control::default();
+        let requirements = TrustedRuntimeRequirements::empty();
+        let lease = RuntimeManager::new(root.path().join("runtime"))
+            .prepare(&requirements, &control, Arc::new(|_| {}), |_| {}).unwrap();
+        let request = request("https://example.com/work");
+        let metadata = serde_json::to_vec(&json!([[3,"opaque:media",{}]])).unwrap();
+        for label in ["resolve", "transfer"] {
+            for fault in ["command.json", "stdout.log", "stderr.log", "settlement.log"] {
+                let work = root.path().join(format!("{label}-{fault}"));
+                fs::create_dir(&work).unwrap();
+                fs::create_dir(work.join(format!("{label}-{fault}"))).unwrap();
+                let observations = crate::download::media_observation::Observations::default();
+                let context = ExecutionContext {
+                    media_observations: &observations, authentication: None, workspace: &work,
+                    lease: &lease, requirements: &requirements, control: &control,
+                    observer: Arc::new(|_| {}), admission: Arc::new(|_| Ok(())), events: Arc::new(|_| {}),
+                };
+                command_evidence(&context, &["synthetic-command".into()], label);
+                let outcome = |exit_code, settled| ProcessOutcome {
+                    exit_code, stdout: metadata.clone(), stderr: b"synthetic-private-detail".to_vec(),
+                    facts: SettlementFacts { root_waited: settled, job_active_zero: true,
+                        stdout_reader_joined: true, stderr_reader_joined: true,
+                        callback_consumer_joined: true, ..Default::default() },
+                };
+                let result = finish_invocation(&context, outcome(0, true), label).unwrap();
+                assert_eq!(result.stdout, metadata);
+                assert_eq!(result.stderr, b"synthetic-private-detail");
+                assert_eq!(result.exit_code, 0);
+                resolved(&result, &request.accepted.intent.url, true, &mut false).unwrap();
+                assert!(preflight(&request, &result.stdout).is_ok());
+                assert_eq!(observations.summary(), format!("\nmedia_observation phase={label} status=unavailable\n"));
+                let result = finish_invocation(&context, outcome(7, true), label).unwrap();
+                assert_eq!(result.exit_code, 7);
+                let phase = if label == "resolve" { Phase::Resolving } else { Phase::Downloading };
+                assert_eq!(classify_gallery_error(&phase, &engine_error(label, &result)).code, "E_ENGINE_FAILED");
+                assert!(resolved(&result, &request.accepted.intent.url, true, &mut false).unwrap_err().starts_with("resolve engine exit 7:"));
+                assert_eq!(finish_invocation(&context, outcome(0, false), label).unwrap_err(), "Gallery process not settled");
+                let mut malformed = outcome(0, true);
+                malformed.stdout = b"invalid metadata".to_vec();
+                let result = finish_invocation(&context, malformed, label).unwrap();
+                assert!(resolved(&result, &request.accepted.intent.url, true, &mut false).unwrap_err().starts_with("E_METADATA_INVALID_JSON:"));
+                assert!(preflight(&request, &result.stdout).is_err());
+            }
+        }
+    }
     #[test]
     fn authenticated_native_names_are_opaque_and_stable_on_resume() {
         let root = tempfile::tempdir().unwrap();
