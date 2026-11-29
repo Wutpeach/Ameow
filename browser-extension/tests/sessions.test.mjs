@@ -17,7 +17,7 @@ test('only scoped unpartitioned cookies are converted, with native semantics', (
   assert.equal(result.cookies[0].http_only, true); assert.equal(result.cookies[0].expires, null);
   assert.equal(result.cookies[1].host_only, true);
 });
-function fixture() {
+function fixture(onRequest) {
   const saved = {}; let allowed = true; let cookies = [cookie]; let responseError;
   const messages = []; const removed = [];
   const api = {
@@ -26,7 +26,8 @@ function fixture() {
     cookies: { getAll: async data => { assert.equal(data.domain, 'example.com'); assert.equal(data.storeId, '0'); return data.partitionKey ? [] : cookies; } },
   };
   const sessions = new Sessions(api, () => ({ request: async message => {
-    messages.push(structuredClone(message)); if (responseError && !['ping', 'list'].includes(message.operation)) throw Error(responseError); return [];
+    messages.push(structuredClone(message)); await onRequest?.(message);
+    if (responseError && !['ping', 'list'].includes(message.operation)) throw Error(responseError); return [];
   }, close() {} }));
   return { sessions, saved, messages, removed, permissions(value) { allowed = value; }, cookies(value) { cookies = value; }, error(value) { responseError = value; } };
 }
@@ -43,11 +44,71 @@ test('explicit authorization, changes, deletions and worker restart use monotoni
   f.permissions(false); await f.sessions.sync(); assert.equal(f.messages.at(-1).operation, 'revoke');
   assert.deepEqual(f.saved.grants, {});
 });
-test('desktop removal cannot be recreated by automatic synchronization', async () => {
+for (const code of ['E_SESSION_REVOKED', 'E_SESSION_SOURCE_CHANGED']) test(`${code} cannot be recreated by automatic synchronization`, async () => {
   const f = fixture(); await f.sessions.authorize('example.com', null, 'Isolated Edge');
-  f.error('E_SESSION_REVOKED'); await f.sessions.sync();
+  f.error(code); await f.sessions.sync();
   assert.deepEqual(f.saved.grants, {}); assert.deepEqual(f.removed, [{ origins: ['https://*.example.com/*', 'http://*.example.com/*'] }]);
   f.messages.length = 0; await f.sessions.sync(); assert.equal(f.messages.length, 0);
+});
+
+test('a one-shot failure of old error reporting cannot block a fresh snapshot', async () => {
+  let rejectOneReport = false;
+  const f = fixture(message => {
+    if (message.operation === 'report_failure' && rejectOneReport) {
+      rejectOneReport = false; throw Error('E_SESSION_STORAGE');
+    }
+  });
+  await f.sessions.authorize('example.com', null, 'Isolated Edge');
+  f.error('E_COOKIE_READ'); await f.sessions.sync(); f.error(undefined);
+  const before = structuredClone(f.saved);
+  f.cookies([]); f.messages.length = 0; rejectOneReport = true;
+  assert.deepEqual(await f.sessions.sync('example.com'), { 'example.com': 'synced' });
+  const snapshot = f.messages.find(message => message.operation === 'sync');
+  assert.equal(snapshot.source_id, before.source_id);
+  assert.equal(snapshot.grant_id, before.grants['example.com'].grant_id);
+  assert.equal(snapshot.sequence, before.grants['example.com'].sequence + 1);
+  assert.deepEqual(snapshot.cookies, []);
+  assert.equal(f.saved.grants['example.com'].error, null);
+  assert.equal(f.saved.grants['example.com'].error_sequence, null);
+});
+
+test('recovery keeps its error and previous snapshot time until the sync receipt', async () => {
+  let pendingReceipt;
+  const f = fixture(message => message.operation === 'sync' ? pendingReceipt : undefined);
+  await f.sessions.authorize('example.com', null, 'Isolated Edge');
+  f.error('E_SESSION_STORAGE'); await f.sessions.sync(); f.error(undefined);
+  const before = structuredClone(f.saved.grants['example.com']);
+  let acknowledge; pendingReceipt = new Promise(resolve => { acknowledge = resolve; });
+  const recovery = f.sessions.sync('example.com');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(f.messages.at(-1).operation, 'sync');
+  assert.equal(f.saved.grants['example.com'].error, 'E_SESSION_STORAGE');
+  assert.equal(f.saved.grants['example.com'].last_sync, before.last_sync);
+  acknowledge();
+  assert.deepEqual(await recovery, { 'example.com': 'synced' });
+  assert.equal(f.saved.grants['example.com'].error, null);
+});
+
+test('a fresh sync failure stays visible even when reporting that failure also fails', async () => {
+  let rejectReports = false;
+  const f = fixture(message => {
+    if (rejectReports && message.operation === 'report_failure') throw Error('E_SESSION_STORAGE');
+  });
+  await f.sessions.authorize('example.com', null, 'Isolated Edge');
+  f.error('E_COOKIE_READ'); await f.sessions.sync();
+  const before = structuredClone(f.saved.grants['example.com']);
+  f.messages.length = 0; rejectReports = true; f.error('E_SESSION_INVALID');
+  assert.deepEqual(await f.sessions.sync('example.com'), { 'example.com': 'E_SESSION_INVALID' });
+  const grant = f.saved.grants['example.com'];
+  assert.equal(grant.error, 'E_SESSION_INVALID');
+  assert.equal(grant.error_sequence, before.sequence + 1);
+  assert.equal(grant.last_sync, before.last_sync);
+  assert.equal(f.messages.find(message => message.operation === 'sync').sequence, grant.sequence);
+  const failure = f.messages.find(message => message.operation === 'report_failure');
+  assert.equal(failure.sequence, grant.sequence);
+  assert.equal(failure.error, 'E_SESSION_INVALID');
+  assert.equal(failure.source_id, f.saved.source_id);
+  assert.equal(failure.grant_id, grant.grant_id);
 });
 test('lost initial receipt retries only the explicitly pending authorization', async () => {
   const f = fixture(); f.error('E_BRIDGE'); await f.sessions.authorize('example.com', null, 'Isolated Edge');

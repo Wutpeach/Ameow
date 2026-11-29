@@ -185,7 +185,6 @@ export class Sessions {
             grant.pending = false;
           }
           // Replaying authorize only confirms the grant; sync acknowledges the current cookies.
-          await this.reportFailure(client, state, site, grant);
           await client.request({ operation: 'sync', site, source_id: state.source_id, grant_id: grant.grant_id, sequence: grant.sequence, ...data });
           grant.last_sync = Date.now(); grant.error = null; grant.error_sequence = null; results[site] = 'synced';
         } catch (error) {

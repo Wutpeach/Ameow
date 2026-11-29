@@ -24,11 +24,10 @@ async function openPopup(sessions) {
   return {status:elements.get('notice'),diagnostic,sync:elements.get('sync')};
 }
 for (const code of ['E_SESSION_STORAGE', 'E_BRIDGE', 'E_COOKIE_READ']) test(`failed ${code} survives popup reopen until a fresh sync succeeds`, async () => {
-  const saved = {}; let fault; let rows = []; let cookieReads = 0; const messages = [];
+  const saved = {}; let fault; let rows = []; let cookieReads = 0;
   const api = {storage:{local:{get:async()=>structuredClone(saved),set:async data=>Object.assign(saved,structuredClone(data))}},
     permissions:{contains:async()=>true},cookies:{getAll:async()=>{cookieReads++;if(fault==='E_COOKIE_READ')throw Error('private vendor message');return [];}}};
   const sessions = new Sessions(api,()=>({close(){},request:async message=>{
-    messages.push(message);
     if (fault==='E_BRIDGE' || (fault==='E_SESSION_STORAGE' && ['sync','report_failure'].includes(message.operation))) throw Error(fault);
     if(message.operation==='authorize') rows=[{site:message.site,source_id:message.source_id,grant_id:message.grant_id,source_name:'Isolated Edge',synced_at:1234}];
     if(message.operation==='sync') {rows[0].synced_at++;rows[0].last_result={at:rows[0].synced_at,error:null};}
@@ -43,9 +42,7 @@ for (const code of ['E_SESSION_STORAGE', 'E_BRIDGE', 'E_COOKIE_READ']) test(`fai
   assert(reopened.status.attrs.has('data-error')); assert(reopened.diagnostic.includes(SYNC_ERRORS[code]));
   assert.equal(cookieReads,reads,'opening status must not refresh cookies or claim a new sync');
   assert.equal(rows[0].last_result.error,code); assert.equal(rows[0].synced_at,cached);
-  const recoveryStart=messages.length; await sessions.sync();
-  const recovery=messages.slice(recoveryStart).map(m=>m.operation);
-  assert(recovery.indexOf('report_failure')<recovery.indexOf('sync'));
+  await sessions.sync();
   assert.equal(saved.grants['example.com'].error,null); assert.equal(rows[0].last_result.error,null);
   const recovered=await openPopup(sessions); assert(!recovered.status.attrs.has('data-error'));
   assert(recovered.sync.attrs.get('aria-label').includes('已授权'));
