@@ -29,6 +29,9 @@ use std::{
 };
 
 pub const MAX_SLOTS: usize = 3;
+#[cfg(test)]
+#[path = "queue_shortcut_tests.rs"]
+mod shortcut_persistence_tests;
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub enum JobPhase {
     Queued,
@@ -3572,7 +3575,8 @@ impl DownloadCoordinator {
                 && (settings.theme != model.settings.theme
                     || settings.language != model.settings.language
                     || settings.tray_icon != model.settings.tray_icon
-                    || settings.encoding != model.settings.encoding)
+                    || settings.encoding != model.settings.encoding
+                    || settings.shortcut != model.settings.shortcut)
         };
         let saved = if preferences_only {
             settings.persist_preferences(&self.shared.settings_path)?
