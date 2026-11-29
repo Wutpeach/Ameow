@@ -496,7 +496,7 @@ impl Session {
                 &self.coordinator.snapshot(),
             ) {
                 // Optional fixture observations do not change the real update transaction.
-                super::launcher::audit(&self.ticket.install, &format!("fixture-observation-write-failed: {error}"), BUILD_VERSION, Some(std::process::id()))?;
+                super::launcher::audit(&self.ticket.install, &format!("fixture-observation-write-failed: {error}"), BUILD_VERSION, Some(std::process::id()));
             }
         }
         #[cfg(target_os = "macos")]
@@ -524,7 +524,7 @@ impl Session {
                 "queue-drained-before-restart",
                 BUILD_VERSION,
                 Some(std::process::id()),
-            )?;
+            );
             atomic_json(&self.root.join("restart.json"), &self.ticket.nonce)?;
             self.quit.store(true, Ordering::Release);
         }
@@ -536,6 +536,49 @@ impl Session {
     pub(crate) fn requires_authorized_recovery(&self) -> bool {
         self.recovery_required || self.ticket.bundle.as_ref().is_some_and(|bundle|
             super::macos_privileged::recovery_marker(&self.ticket.install, bundle).is_ok_and(|value| value.is_some()))
+    }
+}
+
+#[cfg(all(test, not(target_os = "macos")))]
+mod audit_tests {
+    use super::*;
+
+    #[test]
+    fn unwritable_audit_preserves_ready_and_acceptance() {
+        let root = tempfile::tempdir().unwrap();
+        let install = Install::fixture(root.path().join("install")).unwrap();
+        super::super::tests::prepare(&install, "9.0.1", 1);
+        std::fs::create_dir(install.root.join("launcher.jsonl")).unwrap();
+        let session = Session::for_test(install);
+        std::fs::create_dir(&session.root).unwrap();
+        session.accepted.store(false, Ordering::Release);
+        session.native_ready.store(true, Ordering::Release);
+        let queue = DownloadCoordinator::update_test_queue(root.path());
+        session.poll(&queue).unwrap();
+        let ready: Ready = read_json(&session.root.join("ready.json")).unwrap();
+        assert_eq!(ready.nonce, session.ticket.nonce);
+        assert!(!session.commands_allowed());
+        atomic_json(&session.root.join("accepted.json"), &session.ticket.nonce).unwrap();
+        session.poll(&queue).unwrap();
+        assert!(session.commands_allowed());
+        assert!(!session.quit.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn ready_ticket_failure_still_prevents_ready_and_acceptance() {
+        let root = tempfile::tempdir().unwrap();
+        let install = Install::fixture(root.path().join("install")).unwrap();
+        super::super::tests::prepare(&install, "9.0.1", 1);
+        std::fs::create_dir(install.root.join("launcher.jsonl")).unwrap();
+        let session = Session::for_test(install);
+        std::fs::create_dir_all(session.root.join("ready.json")).unwrap();
+        let queue = DownloadCoordinator::update_test_queue(root.path());
+        session.accepted.store(false, Ordering::Release);
+        session.native_ready.store(true, Ordering::Release);
+        assert!(session.poll(&queue).unwrap_err().starts_with("E_APP_UPDATE_STATE_WRITE"));
+        assert!(!session.sent_ready.load(Ordering::Acquire));
+        assert!(!session.commands_allowed());
+        assert!(!session.quit.load(Ordering::Acquire));
     }
 }
 

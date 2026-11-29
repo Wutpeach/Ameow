@@ -37,13 +37,21 @@ pub(crate) fn audit(
     event: &str,
     version: &str,
     pid: Option<u32>,
-) -> Result<(), String> {
-    let mut log = OpenOptions::new()
-        .append(true)
-        .create(true)
-        .open(root.join("launcher.jsonl"))
-        .map_err(|e| e.to_string())?;
-    writeln!(log, "{}", serde_json::json!({"time": super::store::now(), "event": event, "version":version, "pid":pid})).and_then(|_| log.sync_all()).map_err(|e| e.to_string())
+) {
+    let result = (|| -> std::io::Result<()> {
+        let mut log = OpenOptions::new()
+            .append(true)
+            .create(true)
+            .open(root.join("launcher.jsonl"))?;
+        writeln!(log, "{}", serde_json::json!({"time": super::store::now(), "event": event, "version":version, "pid":pid}))?;
+        log.sync_all()
+    })();
+    if let Err(error) = result {
+        static WARNED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        if !WARNED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            let _ = writeln!(std::io::stderr().lock(), "E_APP_UPDATE_AUDIT: {error:.160}");
+        }
+    }
 }
 fn rollback(install: &Install, reason: Option<&str>) -> Result<(), String> {
     let _lock = install.lock()?;
@@ -62,7 +70,7 @@ fn rollback(install: &Install, reason: Option<&str>) -> Result<(), String> {
             trial.version, reason.unwrap_or("candidate did not become Ready")
         ));
         install.save(&state)?;
-        audit(&install.root, "rolled-back", &trial.version, None)?;
+        audit(&install.root, "rolled-back", &trial.version, None);
     }
     Ok(())
 }
@@ -88,7 +96,7 @@ fn recover_current(install: &Install, release: &Release) -> Result<bool, String>
         "current-version-rolled-back",
         &release.version,
         None,
-    )?;
+    );
     Ok(true)
 }
 fn select(install: &Install) -> Result<(Release, bool), String> {
@@ -168,7 +176,7 @@ pub fn run(install: Install, args: &[String], ready_timeout: Duration) -> Result
         let _exe_guard: File = match install.verify_release(&release) {
             Ok(guard) => guard,
             Err(error) => {
-                audit(&install.root, "executable-rejected", &release.version, None)?;
+                audit(&install.root, "executable-rejected", &release.version, None);
                 if trial {
                     rollback(&install, None)?;
                     if install.state()?.current.is_some() {
@@ -202,7 +210,7 @@ pub fn run(install: Install, args: &[String], ready_timeout: Duration) -> Result
         let mut child = match command.spawn() {
             Ok(child) => child,
             Err(error) => {
-                audit(&install.root, "spawn-failed", &release.version, None)?;
+                audit(&install.root, "spawn-failed", &release.version, None);
                 if trial {
                     rollback(&install, None)?;
                     continue;
@@ -213,7 +221,7 @@ pub fn run(install: Install, args: &[String], ready_timeout: Duration) -> Result
                 return Err(format!("E_APP_UPDATE_SPAWN: {error}"));
             }
         };
-        audit(&install.root, "spawned", &release.version, Some(child.id()))?;
+        audit(&install.root, "spawned", &release.version, Some(child.id()));
         let deadline = Instant::now() + ready_timeout;
         let mut ready = false;
         let mut abort = false;
@@ -236,7 +244,7 @@ pub fn run(install: Install, args: &[String], ready_timeout: Duration) -> Result
                     // Recheck liveness before committing the durable current pointer.
                     if child.try_wait().map_err(|e| e.to_string())?.is_none() {
                         if let Err(error) = commit_ready(&install, &release, trial) {
-                            audit(&install.root, &format!("commit-rejected: {error}"), &release.version, Some(child.id()))?;
+                            audit(&install.root, &format!("commit-rejected: {error}"), &release.version, Some(child.id()));
                             commit_error = Some(error);
                             abort = true;
                             atomic_json(&boot.path().join("abort.json"), &ticket.nonce)?;
@@ -244,7 +252,7 @@ pub fn run(install: Install, args: &[String], ready_timeout: Duration) -> Result
                         }
                         atomic_json(&boot.path().join("accepted.json"), &ticket.nonce)?;
                         ready = true;
-                        audit(&install.root, "ready", &release.version, Some(child.id()))?;
+                        audit(&install.root, "ready", &release.version, Some(child.id()));
                     }
                 } else if Instant::now() >= deadline {
                     abort = true;
@@ -254,7 +262,7 @@ pub fn run(install: Install, args: &[String], ready_timeout: Duration) -> Result
                         "ready-timeout-waiting-for-safe-exit",
                         &release.version,
                         Some(child.id()),
-                    )?;
+                    );
                     // Never kill a process to manufacture a resource-release acknowledgement.
                     // If it cannot exit, this launcher holds the lease and rollback waits.
                 }
@@ -270,7 +278,7 @@ pub fn run(install: Install, args: &[String], ready_timeout: Duration) -> Result
             },
             &release.version,
             Some(child.id()),
-        )?;
+        );
         if !ready {
             if trial {
                 rollback(&install, commit_error.as_deref())?;
@@ -292,7 +300,7 @@ pub fn run(install: Install, args: &[String], ready_timeout: Duration) -> Result
             "restart-requested-after-process-exit",
             &release.version,
             Some(child.id()),
-        )?;
+        );
     }
 }
 
@@ -300,6 +308,53 @@ pub fn run(install: Install, args: &[String], ready_timeout: Duration) -> Result
 mod tests {
     use super::*;
     use crate::app_update::{Coordinator, Phase, tests::prepare};
+    #[test]
+    fn audit_appends_events_and_tolerates_an_unwritable_log() {
+        let root = tempfile::tempdir().unwrap();
+        audit(root.path(), "spawned", "0.1.0", Some(42));
+        audit(root.path(), "ready", "0.1.0", Some(42));
+        let log = root.path().join("launcher.jsonl");
+        let records: Vec<serde_json::Value> = std::fs::read_to_string(&log).unwrap()
+            .lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+        assert_eq!(records.len(), 2);
+        assert_eq!(records[0]["event"], "spawned");
+        assert_eq!(records[1]["event"], "ready");
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            let _reader = OpenOptions::new().read(true).share_mode(1).open(&log).unwrap();
+            audit(root.path(), "locked", "0.1.0", None);
+            assert_eq!(std::fs::read_to_string(&log).unwrap().lines().count(), 2);
+        }
+        std::fs::remove_file(&log).unwrap();
+        std::fs::create_dir(&log).unwrap();
+        audit(root.path(), "blocked", "0.1.0", None);
+        assert!(log.is_dir());
+    }
+    #[test]
+    fn unwritable_audit_keeps_rollbacks_but_state_failure_still_fails() {
+        let root = tempfile::tempdir().unwrap();
+        let install = Install::fixture(root.path().join("install")).unwrap();
+        prepare(&install, "0.1.0", 1);
+        let (baseline, trial) = select(&install).unwrap();
+        commit_ready(&install, &baseline, trial).unwrap();
+        prepare(&install, "0.1.1", 2);
+        let (candidate, _) = select(&install).unwrap();
+        std::fs::create_dir(install.root.join("launcher.jsonl")).unwrap();
+        rollback(&install, Some("original failure")).unwrap();
+        let state = install.state().unwrap();
+        assert_eq!(state.current.unwrap().version, "0.1.0");
+        assert!(state.trial.is_none());
+        assert_eq!(state.failed, vec![candidate.manifest_hash]);
+        assert!(state.last_error.unwrap().contains("original failure"));
+        prepare(&install, "0.1.2", 3);
+        let (candidate, trial) = select(&install).unwrap();
+        commit_ready(&install, &candidate, trial).unwrap();
+        assert!(recover_current(&install, &candidate).unwrap());
+        assert_eq!(install.state().unwrap().current.unwrap().version, "0.1.0");
+        std::fs::write(install.root.join("state.json"), b"invalid state").unwrap();
+        assert!(rollback(&install, None).unwrap_err().starts_with("E_APP_UPDATE_STATE"));
+    }
     #[cfg(windows)]
     #[test]
     fn companions_verify_bootstrap_pending_trial_ready_and_never_select_an_upgrade_trial() {
