@@ -3,6 +3,10 @@
   "generatedAt": "2026-11-24T09:20:37.766493Z",
   "title": "Design System: Ameow",
   "extensions": {
+    "fullStatusFeedback": {
+      "extensionReload": "Full左下复用组件异常的红色圆环叹号，重载文字在原浮窗；只改变提醒图形，不修改扩展、组件或App更新状态",
+      "ringContinuity": "上一帧真实弧角/弧长/颜色接续；阶段和已知/未知切换180ms cubic ease-out，成功收环220ms；快速打断从当前帧继续，Reduced即时目标、休止不唤醒，业务/比例可用性不等待动画"
+    },
     "encodingPreference": {
       "layout": "下载页48px设置行，192px下拉，沿用原有主题、焦点及禁用状态",
       "choices": ["自动 / Automatic", "GPU", "CPU"],

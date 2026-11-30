@@ -82,7 +82,7 @@ pub struct Frame {
 }
 impl Frame {
     /// Whole-job percentage is unavailable; retain the accepted blue/glow with an honest moving arc.
-    pub fn indeterminate(mut self, now: u64, reduced: bool) -> Self {
+    fn indeterminate(mut self, now: u64, reduced: bool) -> Self {
         if matches!(self.stage, Stage::Downloading | Stage::Transcoding) {
             self.start = if reduced { 0. } else { now as f32 / crate::model::ROTATION_MS as f32 };
             self.sweep = 0.72;
@@ -91,43 +91,19 @@ impl Frame {
         self
     }
 }
+#[derive(Default)]
 pub struct Indicator {
-    last_stage: Stage,
-    last_start: f32,
-    last_sweep: f32,
-    from_start: f32,
-    from_sweep: f32,
-}
-impl Default for Indicator {
-    fn default() -> Self {
-        Self {
-            last_stage: Stage::Idle,
-            last_start: 0.,
-            last_sweep: 0.,
-            from_start: 0.,
-            from_sweep: 0.,
-        }
-    }
+    last: Option<Frame>,
+    unknown: bool,
+    transition: Option<(Frame, u64, f32)>,
 }
 impl Indicator {
-    pub fn sample(&mut self, m: &Model, p: Palette, now: u64) -> Frame {
-        if self.last_stage != m.stage {
-            self.from_start = self.last_start;
-            self.from_sweep = self.last_sweep;
-            self.last_stage = m.stage;
-        }
-        let (mut start, mut sweep) = m.arc(now);
+    pub fn sample(&mut self, m: &Model, p: Palette, now: u64, unknown: bool) -> Frame {
+        let percent_available = !unknown;
+        let unknown = unknown && matches!(m.stage, Stage::Downloading | Stage::Transcoding);
+        let (start, sweep) = m.arc(now);
         let elapsed = now.saturating_sub(m.stage_at);
         let success = success_motion(elapsed, m.reduced);
-        if m.stage == Stage::Downloading && m.previous == Stage::Resolving && !m.reduced {
-            let t = (elapsed as f32 / 180.).clamp(0., 1.);
-            // Use the nearest equivalent top angle, preserving the resolver's last orientation.
-            let turn = self.from_start.round();
-            start = self.from_start + (turn - self.from_start) * (1. - (1. - t).powi(3));
-            sweep = self.from_sweep + (sweep - self.from_sweep) * (1. - (1. - t).powi(3));
-        }
-        self.last_start = start;
-        self.last_sweep = sweep;
         let closure = m.stage == Stage::Success && !m.reduced && elapsed < PROGRESS_MS;
         let mut color = if closure {
             p.ring(m.previous)
@@ -173,7 +149,7 @@ impl Indicator {
             m.label_mix(now)
         };
         let symbol_scale = if m.stage == Stage::Success { success.scale } else { 1. };
-        Frame {
+        let frame = Frame {
             stage: m.stage,
             previous: m.previous,
             color,
@@ -187,13 +163,101 @@ impl Indicator {
             percent: if m.reduced { m.progress.target } else { m.progress.sample(now) },
             center_alpha,
             symbol_scale,
+        };
+        let mut frame = if unknown { frame.indeterminate(now, m.reduced) } else { frame };
+        if !percent_available { frame.center_alpha = 0.; }
+        if m.reduced || m.stage == Stage::Idle {
+            self.transition = None;
+        } else if let Some(last) = self.last
+            && last.stage != Stage::Idle
+            && (last.stage != m.stage || self.unknown != unknown)
+        {
+            self.transition = Some((last, now, (last.start - frame.start).round()));
         }
+        if let Some((from, at, turns)) = self.transition {
+            let duration = if m.stage == Stage::Success { PROGRESS_MS } else { crate::model::ENTER_MS };
+            let t = (now.saturating_sub(at) as f32 / duration as f32).clamp(0., 1.);
+            let eased = 1. - (1. - t).powi(3);
+            // Sample the visible arc, including unknown progress, before any retarget.
+            let target_sweep = if m.stage.terminal() { 1. } else { frame.sweep };
+            frame.start = from.start + (frame.start + turns - from.start) * eased;
+            frame.sweep = from.sweep + (target_sweep - from.sweep) * eased;
+            frame.color = from.color.blend(frame.color.opacity(eased));
+            if t == 1. { self.transition = None; }
+        }
+        self.last = Some(frame);
+        self.unknown = unknown;
+        frame
+    }
+    pub fn animating(&self) -> bool {
+        self.transition.is_some()
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::{Indicator, Model, Palette, Stage};
+    fn display(indicator: &mut Indicator, model: &Model, now: u64, unknown: bool) -> super::Frame {
+        indicator.sample(model, Palette::new(false), now, unknown)
+    }
+    #[test]
+    fn observed_encoding_keeps_the_visible_arc_at_the_phase_boundary() {
+        let mut model = Model::new(0, false);
+        let mut indicator = Indicator::default();
+        model.observed_state(Stage::Downloading, 0.46, 0);
+        let before = display(&mut indicator, &model, 1000, false);
+        model.observed_state(Stage::Transcoding, 0., 1000);
+        let after = display(&mut indicator, &model, 1000, true);
+        assert_eq!(model.stage, Stage::Transcoding, "the real phase changes immediately");
+        assert_eq!(after.color, before.color);
+        assert_eq!(after.start, before.start);
+        assert_eq!(after.sweep, before.sweep);
+        assert_eq!(after.center_alpha, 0., "unknown encoding has no percentage");
+    }
+    #[test]
+    fn terminal_closure_starts_from_the_unknown_arc_actually_drawn() {
+        let mut model = Model::new(0, false);
+        let mut indicator = Indicator::default();
+        model.observed_state(Stage::Downloading, 0., 0);
+        let before = display(&mut indicator, &model, 1000, true);
+        model.observed_state(Stage::Success, 1., 1000);
+        let after = display(&mut indicator, &model, 1000, false);
+        assert_eq!(after.start, before.start);
+        assert_eq!(after.sweep, before.sweep);
+    }
+    #[test]
+    fn progress_mode_changes_and_interruptions_sample_the_current_frame_then_sleep() {
+        for reduced in [false, true] {
+            let mut model = Model::new(0, reduced);
+            let mut indicator = Indicator::default();
+            model.observed_state(Stage::Downloading, 0.46, 0);
+            let before = display(&mut indicator, &model, 1000, false);
+            let unknown = display(&mut indicator, &model, 1000, true);
+            if reduced {
+                assert_eq!((unknown.start, unknown.sweep), (0., 0.72));
+                assert!(!indicator.animating());
+            } else {
+                assert_eq!((unknown.start, unknown.sweep), (before.start, before.sweep));
+                let middle = display(&mut indicator, &model, 1090, true);
+                assert!(middle.sweep > before.sweep && middle.sweep < 0.72);
+                let corrected = display(&mut indicator, &model, 1090, false);
+                assert_eq!((corrected.start, corrected.sweep), (middle.start, middle.sweep));
+                model.observed_state(Stage::Transcoding, 0., 1090);
+                let interrupted = display(&mut indicator, &model, 1090, true);
+                assert_eq!(interrupted.color, corrected.color);
+                let settled = display(&mut indicator, &model, 1270, true);
+                assert_eq!(settled.color, Palette::new(false).orange);
+                assert_eq!(settled.sweep, 0.72);
+                assert!(!indicator.animating());
+                model.set_reduced(true, 1270);
+            }
+            model.observed_state(Stage::Success, 1., 1270);
+            let terminal = display(&mut indicator, &model, 1270, false);
+            assert_eq!(terminal.sweep, 1.);
+            assert_eq!(terminal.color, Palette::new(false).green);
+            assert!(!indicator.animating());
+        }
+    }
     #[test]
     fn unknown_encoding_keeps_its_orange_arc_without_old_percentage() {
         for night in [false, true] {
@@ -201,7 +265,7 @@ mod tests {
                 let mut model = Model::new(0, reduced);
                 model.observed_state(Stage::Transcoding, 0.9, 0);
                 let p = Palette::new(night);
-                let frame = Indicator::default().sample(&model, p, 1000).indeterminate(1000, reduced);
+                let frame = Indicator::default().sample(&model, p, 1000, true);
                 assert_eq!(frame.color, p.orange);
                 assert_eq!(frame.sweep, 0.72);
                 assert_eq!(frame.center_alpha, 0.);
@@ -214,11 +278,11 @@ mod tests {
         let mut model = Model::new(0, true);
         model.state(Stage::Downloading, 0.2, 0);
         model.progress.retarget(0.8, 100);
-        let frame = Indicator::default().sample(&model, Palette::new(false), 100);
+        let frame = Indicator::default().sample(&model, Palette::new(false), 100, false);
         assert_eq!(frame.percent, 0.8);
         assert_eq!(frame.sweep, 0.8);
         model.set_reduced(false, 100);
-        let frame = Indicator::default().sample(&model, Palette::new(false), 100);
+        let frame = Indicator::default().sample(&model, Palette::new(false), 100, false);
         assert_eq!(frame.percent, model.progress.sample(100));
         assert_eq!(frame.percent, frame.sweep);
     }
@@ -256,7 +320,7 @@ mod tests {
         let mut indicator = Indicator::default();
         for elapsed in [0, 80, 219, 220, 270, 330, 400, 500, 700] {
             let folder = DirectoryFeedback::Saved.frame(p, 10, 10 + elapsed, false);
-            let download = indicator.sample(&model, p, 10 + elapsed);
+            let download = indicator.sample(&model, p, 10 + elapsed, false);
             assert_eq!(folder.sweep, download.sweep);
             assert_eq!(folder.mix, download.mix);
             assert_eq!(folder.symbol_scale, download.symbol_scale);

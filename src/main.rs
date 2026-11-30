@@ -884,23 +884,18 @@ impl Render for Prototype {
         #[cfg(target_os = "macos")]
         let alpha = ((((g.gutter - 10.) / 4.) - 0.72) / 0.28).clamp(0., 1.);
         self.visual_offset = visual_offset;
-        let frame = self.indicator.sample(&self.model, p, now);
         let indeterminate = self.unknown_downloading || self
             .downloads
             .as_ref()
             .is_some_and(|ui| ui.selected_fraction.is_none());
-        let frame = if indeterminate {
-            frame.indeterminate(now, self.model.reduced)
-        } else {
-            frame
-        };
+        let frame = self.indicator.sample(&self.model, p, now, indeterminate);
         let stage = self.model.stage;
         let directory_feedback = self.model.directory.filter(|_| !self.surface_menu.is_open());
         let directory_hover = directory_feedback.is_some_and(model::DirectoryPresentation::receiving);
         let copied = self.copied_at.is_some_and(|t| now < t + ui_motion::COPY_FEEDBACK_MS);
         self.wake = None;
         let motion_delay = if self.demo || self.probe_period_ms.is_some()
-            || self.model.indeterminate_animation(indeterminate) {
+            || self.model.indeterminate_animation(indeterminate) || self.indicator.animating() {
             Some(16)
         } else {
             self.model.next_wake_ms(now)

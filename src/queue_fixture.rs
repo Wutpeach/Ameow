@@ -169,6 +169,11 @@ pub fn start(
                 if let Some(accept) = control.command_accept { command_accept = accept; }
                 let revision = s.revision;
                 match control.event.as_str() {
+                    "ring-resolving" | "ring-downloading" | "ring-transcoding"
+                    | "ring-clip-transcoding" | "ring-success" => {
+                        let name = format!("full.{}", control.event.trim_start_matches("ring-"));
+                        s = crate::preview::snapshot(&crate::preview::find(&name).expect("known ring fixture"));
+                    }
                     "polish" => {
                         let mut short = job(1, JobPhase::Downloading, Some(1), Some(0.46));
                         short.title = "海边".into();

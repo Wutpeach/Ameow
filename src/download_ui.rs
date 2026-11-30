@@ -2758,7 +2758,7 @@ impl Prototype {
             || snapshot.preparation_owner_lost;
         let ready = preparation.phase == PreparationPhase::Ready && !failed;
         let component_visible = preparation_popup_visible(snapshot, ameow_next::download::progress::now_ms(), update_attention || extension_attention);
-        let update_only = update_attention && !component_visible;
+        let update_only = update_attention && !component_visible && !extension_attention;
         let extension_only = extension_attention && !component_visible && !update_attention;
         let popup = self.ui_motion.presence("full-preparation-popup", ui.preparation_hovered && (!ready || update_attention || extension_attention));
         let fraction = preparation_fraction(preparation);
@@ -2923,21 +2923,19 @@ impl Prototype {
                         if update_only { this.full_update_action(cx); }
                         else if extension_only { this.open_component_settings(cx); }
                     }))
-                    .when(!update_only && !extension_only, |ring| ring.child(indicator::preparation_ring(
+                    .when(!update_only, |ring| ring.child(indicator::preparation_ring(
                         p,
                         fraction,
-                        failed,
-                        ready,
+                        failed || extension_attention,
+                        ready && !extension_attention,
                         now,
                         self.model.reduced,
                     )))
-                    .when(extension_only, |ring| ring.child(svg().path("icons/blocks.svg")
-                        .absolute().left(px(4.)).top(px(4.)).size(px(crate::tokens::ICON_SIZE)).text_color(p.neutral)))
                     .when(update_only, |ring| ring.child(
                         svg().path(crate::app_update_ui::popup_icon(&update))
                             .absolute().left(px(4.)).top(px(4.)).size(px(crate::tokens::ICON_SIZE))
                             .text_color(p.neutral)))
-                    .when(failed && !update_only && !extension_only, |ring| {
+                    .when((failed || extension_attention) && !update_only, |ring| {
                         ring.child(
                             div()
                                 .absolute()
@@ -2950,7 +2948,7 @@ impl Prototype {
                                 .child("!"),
                         )
                     })
-                    .when(ready && !update_only && !extension_only, |ring| {
+                    .when(ready && !extension_attention && !update_only, |ring| {
                         ring.child(
                             svg()
                                 .path("icons/check.svg")
