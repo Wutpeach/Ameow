@@ -4,7 +4,7 @@
   "sources": [
     {
       "path": "distribution/notices/rust-dependency-inventory.json",
-      "sha256": "9496e51422bf8754fb0c81a292960ac4886e7a71ec42dcb27e45e354d593a2b3"
+      "sha256": "64bbedacfc6eca9b6a59f05784c667f23097a713e8d376d693336a0a567cadd4"
     },
     {
       "path": "distribution/notices/rust-dependency-licenses.txt",
