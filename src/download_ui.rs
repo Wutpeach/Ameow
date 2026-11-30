@@ -1650,8 +1650,9 @@ fn preparation_popup_copy(snapshot: &QueueSnapshot, l: crate::ui_text::Language)
         };
         let status = if preparation.retry_at_ms.is_some() { l.text("等待自动重试", "retry scheduled") } else { status };
         let prefix = if preparation.ready_tools.is_empty() { "" } else { l.text("部分可用 · ", "Partly ready · ") };
-        return (format!("{prefix}{component} {status}"), Some(preparation_failure_copy(
-            category, failure.and_then(|f| f.http_status), l)));
+        let cause = failure.and_then(|failure| crate::ui_text::candidate_failure_text(failure, l))
+            .unwrap_or_else(|| preparation_failure_copy(category, failure.and_then(|f| f.http_status), l));
+        return (format!("{prefix}{component} {status}"), Some(cause));
     }
     let stage = match preparation.stage {
         PreparationStage::Cache => l.text("准备中…", "preparing…"),
@@ -4432,7 +4433,7 @@ mod tests {
         snapshot.preparation.phase = PreparationPhase::Failed;
         snapshot.preparation.failure = Some(PreparationFailure {
             component: RuntimeComponent::Ffmpeg, stage: PreparationStage::Acquire,
-            category: ErrorCategory::Http, http_status: Some(404), operation: None, raw_os_error: None,
+            category: ErrorCategory::Http, http_status: Some(404), operation: None, raw_os_error: None, candidates: None,
             message: "raw HTTP 404 backend detail".into(), suggestion: "raw suggestion".into(),
         });
         for (component, label) in [(RuntimeComponent::Ffmpeg, "FFmpeg"),
@@ -4452,6 +4453,30 @@ mod tests {
                     "The component download file was not found."), status == Some(404));
             }
         }
+    }
+    #[test]
+    fn preparation_popup_distinguishes_candidate_capacity_search_and_incomplete_count() {
+        use super::*;
+        use ameow_next::download::preparation::{PreparationFailure, PreparationOperation, RuntimeComponent};
+        use crate::ui_text::Language;
+        let mut snapshot = exit_snapshot();
+        snapshot.preparation.phase = PreparationPhase::Failed;
+        snapshot.preparation.failure = Some(PreparationFailure {
+            component: RuntimeComponent::Runtime, stage: PreparationStage::Cache, category: ErrorCategory::Storage,
+            http_status: None, operation: None, raw_os_error: None, candidates: None,
+            message: String::new(), suggestion: String::new(),
+        });
+        for (operation, chinese, english) in [
+            (PreparationOperation::CandidateLimit, "组件缓存已达保留上限。", "The component cache has reached its retention limit."),
+            (PreparationOperation::CandidateDiscoveryBudget, "本次组件缓存搜索已达上限。", "This component cache search reached its limit."),
+            (PreparationOperation::CandidateCountIncomplete, "未能完成组件缓存统计。", "The component cache count could not be completed."),
+        ] {
+            snapshot.preparation.failure.as_mut().unwrap().operation = Some(operation);
+            assert_eq!(preparation_popup_copy(&snapshot, Language::Chinese).1, Some(chinese));
+            assert_eq!(preparation_popup_copy(&snapshot, Language::English).1, Some(english));
+        }
+        snapshot.preparation.failure.as_mut().unwrap().category = ErrorCategory::Cancelled;
+        assert_eq!(preparation_popup_copy(&snapshot, Language::Chinese).1, Some("需要时可重新准备。"));
     }
     #[test]
     fn preparation_popup_prioritizes_cleanup_and_does_not_claim_ready_early() {

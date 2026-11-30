@@ -515,7 +515,8 @@ impl SettingsWindow {
                 .child(status_row);
             if let Some(failure) = snapshot.and_then(|s| s.preparation.failure.as_ref()) {
                 body = body.child(div().pl(px(22.)).text_size(px(12.)).line_height(px(18.))
-                    .text_color(p.neutral).child(failure_text(failure.category, l)));
+                    .text_color(p.neutral).child(crate::ui_text::candidate_failure_text(failure, l)
+                        .unwrap_or_else(|| failure_text(failure.category, l))));
             }
             if let Some(snapshot) = snapshot.filter(|s| update_busy(s.runtime_update.phase) && s.preparation.downloaded_bytes > 0) {
                 body = body.child(div().pl(px(22.)).text_size(px(12.)).line_height(px(18.)).text_color(p.neutral)

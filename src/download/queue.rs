@@ -29,6 +29,9 @@ use std::{
 };
 
 pub const MAX_SLOTS: usize = 3;
+#[path = "queue_control_recovery.rs"]
+mod control_recovery;
+pub use control_recovery::{CleanupRecovery, CleanupToken};
 #[cfg(test)]
 #[path = "queue_retry_tests.rs"]
 mod short_link_retry_tests;
@@ -841,6 +844,76 @@ mod tests {
         owner.join().map_err(|_| "dispatch panic")?;
         Ok(())
     }
+    #[test]
+    fn selected_recovery_targets_the_failed_downloader_and_preserves_both_choices() {
+        use super::super::{contract::Downloader, runtime_update::{RuntimeSelectionPolicy, RuntimeUpdatePhase, Selection}};
+        for failed in [Downloader::YtDlp, Downloader::GalleryDl] {
+            let root = tempfile::tempdir().unwrap();
+            let other = if failed == Downloader::YtDlp { Downloader::GalleryDl } else { Downloader::YtDlp };
+            let mut selected = Selection::default();
+            for downloader in [failed, other] {
+                selected.select(downloader, Some(if downloader == Downloader::YtDlp { "2026.10.26" } else { "1.32.20" }.into()));
+            }
+            selected.persist(root.path()).unwrap();
+            let backend = fake_backend(root.path());
+            {
+                let mut model = lock(&backend.shared.model);
+                model.preparation_requested = false;
+                model.preparation.phase = PreparationPhase::Failed;
+                model.preparation.failure = Some(PreparationFailure::new(
+                    RuntimeComponent::from_name(failed.label()), PreparationStage::Verify, ErrorCategory::Hash));
+                model.runtime_update.downloader = other;
+                model.runtime_update.policy = RuntimeSelectionPolicy::UserSelected;
+                model.runtime_update.selected = selected.selected();
+                model.runtime_update.phase = RuntimeUpdatePhase::RecoveryRequired;
+                backend.shared.publish(&model);
+            }
+            assert!(backend.retry_preparation());
+            assert!(!backend.retry_preparation());
+            let request = lock(&backend.shared.model).update_request.clone().unwrap();
+            assert_eq!(request.downloader, failed);
+            assert_eq!(request.version, selected.version);
+            assert_eq!(request.gallery_version, selected.gallery_version);
+            assert_eq!(Selection::load(root.path()).unwrap(), selected);
+        }
+    }
+    #[test]
+    fn selected_recovery_detects_failure_when_the_other_selected_downloader_is_healthy() -> Result<(), String> {
+        use super::super::{contract::Downloader, runtime_update::{RuntimeUpdatePhase, Selection}};
+        for failed in [Downloader::YtDlp, Downloader::GalleryDl] {
+            let root = tempfile::tempdir().map_err(|error| error.to_string())?;
+            let healthy = if failed == Downloader::YtDlp { Downloader::GalleryDl } else { Downloader::YtDlp };
+            let mut selected = Selection::default();
+            for downloader in [failed, healthy] {
+                selected.select(downloader, Some(if downloader == Downloader::YtDlp { "2026.10.26" } else { "1.32.20" }.into()));
+            }
+            selected.persist(root.path())?;
+            let backend = fake_backend(root.path());
+            let worker = Arc::downgrade(&backend.shared);
+            *lock(&backend.shared.preparation_test) = Some(Arc::new(move |_, _| {
+                let worker = worker.upgrade().ok_or_else(|| Failure::new(FailureCode::Runtime, "owner lost"))?;
+                let mut model = lock(&worker.model);
+                model.verified_runtime_versions = vec![(healthy.label().into(), "healthy".into())];
+                model.preparation.ready_tools = vec![healthy.label().into()];
+                let failure = PreparationFailure::new(RuntimeComponent::from_name(failed.label()), PreparationStage::Verify, ErrorCategory::Hash);
+                model.preparation.observe(PreparationPhase::Failed, Some(failure.component), failure.stage, 0, None, Some(failure));
+                worker.publish(&model);
+                Err(Failure::new(FailureCode::Runtime, "Selected proof failed"))
+            }));
+            let shared = backend.shared.clone();
+            let owner = thread::spawn(move || dispatch(shared));
+            let observed = wait_until(&backend, |snapshot| snapshot.runtime_update.phase == RuntimeUpdatePhase::RecoveryRequired);
+            backend.stop();
+            wait_until(&backend, |snapshot| snapshot.stopped)?;
+            owner.join().map_err(|_| "dispatch panic")?;
+            let snapshot = observed?;
+            assert_eq!(snapshot.runtime_update.downloader, failed);
+            assert!(snapshot.verified_runtime_versions.iter().any(|(name, _)| name == healthy.label()));
+            assert!(snapshot.preparation_retry_allowed);
+            assert_eq!(Selection::load(root.path())?, selected);
+        }
+        Ok(())
+    }
     #[cfg(windows)]
     #[test]
     fn selection_commit_failure_keeps_previous_policy_and_lease() -> Result<(), String> {
@@ -1492,6 +1565,7 @@ mod tests {
                 settings_path: root.join("defaults.json"),
                 command_gate: Mutex::new(()),
                 preparation_control: Mutex::new(Control::default()),
+                preparation_generation: Mutex::new(0),
                 preparation_owner_live: Mutex::new(false),
                 #[cfg(target_os = "macos")]
                 dispatch_progress: std::sync::atomic::AtomicU64::new(0),
@@ -3132,6 +3206,15 @@ impl Model {
                     && (self.runtime_update.policy == super::runtime_update::RuntimeSelectionPolicy::UserSelected
                         || self.runtime_update.selected.iter().any(|item| item.policy == super::runtime_update::RuntimeSelectionPolicy::UserSelected))))
     }
+    fn selected_recovery_downloader(&self, selection: &super::runtime_update::Selection) -> Option<super::contract::Downloader> {
+        use super::contract::Downloader;
+        let downloader = match self.preparation.failure.as_ref().map(|failure| failure.component) {
+            Some(RuntimeComponent::YtDlp) => Downloader::YtDlp,
+            Some(RuntimeComponent::GalleryDl) => Downloader::GalleryDl,
+            _ => self.runtime_update.downloader,
+        };
+        selection.version_for(downloader).is_some().then_some(downloader)
+    }
     fn event(&mut self, job: u64, kind: &str) {
         let active_slots = self.active();
         if let Some(record) = self.records.get_mut(&job) {
@@ -3419,6 +3502,7 @@ struct Shared {
     settings_path: PathBuf,
     command_gate: Mutex<()>,
     preparation_control: Mutex<Control>,
+    preparation_generation: Mutex<u64>,
     // Cleanup retry and owner completion/unwind serialize on this gate. Held observations alone
     // cannot establish that a preparation owner still exists to receive the signal.
     preparation_owner_live: Mutex<bool>,
@@ -3489,6 +3573,7 @@ impl DownloadCoordinator {
             settings_path,
             command_gate: Mutex::new(()),
             preparation_control: Mutex::new(Control::default()),
+            preparation_generation: Mutex::new(0),
             preparation_owner_live: Mutex::new(false),
             #[cfg(target_os = "macos")]
             dispatch_progress: std::sync::atomic::AtomicU64::new(0),
@@ -3883,8 +3968,10 @@ impl DownloadCoordinator {
         if model.runtime_update.phase == super::runtime_update::RuntimeUpdatePhase::RecoveryRequired
             && (model.runtime_update.policy == super::runtime_update::RuntimeSelectionPolicy::UserSelected
                 || model.runtime_update.selected.iter().any(|item| item.policy == super::runtime_update::RuntimeSelectionPolicy::UserSelected)) {
-            let Ok(selection) = super::runtime_update::Selection::load(&self.shared.manager.root) else { return false; };
+            let Ok(mut selection) = super::runtime_update::Selection::load(&self.shared.manager.root) else { return false; };
             if selection.version.is_none() && selection.gallery_version.is_none() { return false; }
+            if let Some(downloader) = model.selected_recovery_downloader(&selection) { selection.downloader = downloader; }
+            model.runtime_update.downloader = selection.downloader;
             model.update_request = Some(selection.clone());
             model.runtime_update.requested_version = selection.version_for(selection.downloader).map(str::to_owned);
             model.runtime_update.phase = super::runtime_update::RuntimeUpdatePhase::Preparing;
@@ -4238,10 +4325,8 @@ fn prepare_available(
                 requirements.contains(if *downloader == super::contract::Downloader::YtDlp { "yt-dlp.exe" } else { "gallery-dl.exe" }) && selection.version_for(*downloader).is_some());
             let result = if selected {
                 super::runtime_update_trust::prepare_selected_diagnosed(shared.manager.root.clone(), selection, false, requirements,
-                    control, observer.clone(), |event| observe_preparation(shared, event)).map_err(|error| {
-                        let mut failure = PreparationFailure::new(error.component.unwrap_or(RuntimeComponent::Runtime), PreparationStage::Cache, ErrorCategory::Hash);
-                        failure.http_status = error.http_status; failure
-                    })
+                    control, observer.clone(), |event| observe_preparation(shared, event))
+                    .map_err(|error| error.preparation_failure())
             } else { shared.manager.prepare_observed(requirements, control, observer.clone(), |event| observe_preparation(shared, event)) };
             match result {
                 Ok(lease) => { publish_available(shared, lease); *due = None; },
@@ -4489,8 +4574,11 @@ fn dispatch(shared: Arc<Shared>) {
                     }
                 }
                 Ok(Err(failure)) => {
-                    if (selection.version.is_some() || selection.gallery_version.is_some())
-                        && !model.verified_runtime_versions.iter().any(|(name, _)| name == selection.downloader.label()) {
+                    if let Some(downloader) = model.selected_recovery_downloader(&selection)
+                        && !model.verified_runtime_versions.iter().any(|(name, _)| name == downloader.label()) {
+                        model.runtime_update.downloader = downloader;
+                        model.runtime_update.policy = super::runtime_update::RuntimeSelectionPolicy::UserSelected;
+                        model.runtime_update.requested_version = selection.version_for(downloader).map(str::to_owned);
                         model.runtime_update.phase = super::runtime_update::RuntimeUpdatePhase::RecoveryRequired;
                         model.runtime_update.error = Some(failure.reason.clone());
                     }
@@ -4549,6 +4637,16 @@ fn dispatch(shared: Arc<Shared>) {
                 && !model.preparation_held
                 && !model.preparation_owner_lost
                 && (model.update_request.is_some() || model.preparation_requested);
+            let need = need && {
+                let mut generation = lock(&shared.preparation_generation);
+                if let Some(next) = generation.checked_add(1) {
+                    *generation = next;
+                    true
+                } else {
+                    model.mark_preparation_owner_lost();
+                    false
+                }
+            };
             if need {
                 update_owner = model.update_request.take();
                 model.update_preparing = update_owner.is_some();
@@ -4637,9 +4735,16 @@ fn dispatch(shared: Arc<Shared>) {
                         let requirements = worker.services.adapter.requirements().subset(&[
                             if request.downloader == super::contract::Downloader::YtDlp { "yt-dlp.exe" } else { "gallery-dl.exe" }, "ffmpeg.exe", "ffprobe.exe",
                         ]);
-                        return super::runtime_update_trust::prepare_selected_diagnosed(
+                        let recovery = request.version_for(request.downloader).is_some()
+                            && request.version_for(request.downloader) == current_selection.version_for(request.downloader);
+                        let prepare = if recovery {
+                            super::runtime_update_trust::prepare_selected_recovery_diagnosed
+                        } else {
+                            super::runtime_update_trust::prepare_selected_diagnosed
+                        };
+                        return prepare(
                             worker.manager.root.clone(), &request, allow_acquire, &requirements,
-                            &control, observer, |event| {
+                            &control, observer, |event: PreparationSnapshot| {
                                 let mut model = lock(&worker.model);
                                 if let Some(phase) = runtime_update_phase(event.phase) {
                                     model.runtime_update.phase = phase;

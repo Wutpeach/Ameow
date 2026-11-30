@@ -104,6 +104,7 @@ pub enum UpdateErrorCategory {
     Unknown,
     Route, Timeout, Connect, Http, InvalidResponse, TooLarge, Network,
     Checksum, Signature, Hash, Size, Storage, Cancelled, Requirements, Probe, Cache,
+    CandidateLimit, DiscoveryBudget, CountIncomplete,
 }
 
 /// Closed fields only: never store request URLs, response bodies or credentials.
@@ -122,8 +123,49 @@ pub struct RuntimeUpdateFailure {
     pub http_status: Option<u16>,
     pub retry_after_seconds: Option<u64>,
     pub retry_at_unix_seconds: Option<u64>,
+    #[serde(default)]
+    pub candidates: Option<super::preparation::CandidateCounts>,
+    #[serde(default)]
+    pub operation: Option<super::preparation::PreparationOperation>,
+    #[serde(default)]
+    pub raw_os_error: Option<i32>,
 }
 impl RuntimeUpdateFailure {
+    pub(crate) fn preparation_failure(&self) -> super::preparation::PreparationFailure {
+        use super::preparation::{ErrorCategory as E, PreparationFailure as F, PreparationOperation as O, PreparationStage as S, RuntimeComponent as C};
+        let category = match self.category {
+            UpdateErrorCategory::Route => E::ProxyRouting,
+            UpdateErrorCategory::Timeout => E::Timeout,
+            UpdateErrorCategory::Connect => E::Connect,
+            UpdateErrorCategory::Http => E::Http,
+            UpdateErrorCategory::TooLarge | UpdateErrorCategory::Size => E::Size,
+            UpdateErrorCategory::Checksum | UpdateErrorCategory::Signature | UpdateErrorCategory::Hash | UpdateErrorCategory::Cache => E::Hash,
+            UpdateErrorCategory::Storage | UpdateErrorCategory::CandidateLimit | UpdateErrorCategory::DiscoveryBudget | UpdateErrorCategory::CountIncomplete => E::Storage,
+            UpdateErrorCategory::Cancelled => E::Cancelled,
+            UpdateErrorCategory::Probe => E::Probe,
+            UpdateErrorCategory::Unknown | UpdateErrorCategory::InvalidResponse | UpdateErrorCategory::Network | UpdateErrorCategory::Requirements => E::Unknown,
+        };
+        let stage = match self.stage {
+            UpdateStage::CheckVersion | UpdateStage::FetchMetadata | UpdateStage::Download => S::Acquire,
+            UpdateStage::Verify => S::Verify,
+            UpdateStage::Activate => S::Publish,
+            UpdateStage::Unknown => S::Cache,
+        };
+        let mut failure = F::new(self.component.unwrap_or(C::Runtime), stage, category);
+        failure.http_status = self.http_status;
+        failure.candidates = self.candidates;
+        failure.raw_os_error = self.raw_os_error;
+        failure.operation = self.operation.or(match self.category {
+            UpdateErrorCategory::CandidateLimit => Some(O::CandidateLimit),
+            UpdateErrorCategory::DiscoveryBudget => Some(O::CandidateDiscoveryBudget),
+            UpdateErrorCategory::CountIncomplete => Some(O::CandidateCountIncomplete),
+            _ => None,
+        });
+        if matches!(failure.operation, Some(O::CandidateLimit | O::CandidateDiscoveryBudget | O::CandidateCountIncomplete)) {
+            failure.stage = S::Cache;
+        }
+        failure.safe()
+    }
     pub(crate) fn sanitize_versions(&mut self) {
         let component = self.component;
         let normalize = |version: Option<&str>| match component {
@@ -157,6 +199,9 @@ impl RuntimeUpdateFailure {
             UpdateErrorCategory::Requirements => "E_UPDATE_REQUIRES_AMEOW",
             UpdateErrorCategory::Probe => "E_UPDATE_PROBE",
             UpdateErrorCategory::Cache => "E_UPDATE_CACHE",
+            UpdateErrorCategory::CandidateLimit => "E_UPDATE_CANDIDATE_LIMIT",
+            UpdateErrorCategory::DiscoveryBudget => "E_UPDATE_DISCOVERY_BUDGET",
+            UpdateErrorCategory::CountIncomplete => "E_UPDATE_COUNT_INCOMPLETE",
             UpdateErrorCategory::Unknown => "E_UPDATE_PREPARATION",
         }
     }
@@ -183,6 +228,9 @@ impl RuntimeUpdateFailure {
             "E_UPDATE_SIZE" => UpdateErrorCategory::Size,
             "E_UPDATE_STORAGE" => UpdateErrorCategory::Storage,
             "E_UPDATE_CACHE" => UpdateErrorCategory::Cache,
+            "E_UPDATE_CANDIDATE_LIMIT" => UpdateErrorCategory::CandidateLimit,
+            "E_UPDATE_DISCOVERY_BUDGET" => UpdateErrorCategory::DiscoveryBudget,
+            "E_UPDATE_COUNT_INCOMPLETE" => UpdateErrorCategory::CountIncomplete,
             "E_UPDATE_CANCELLED" => UpdateErrorCategory::Cancelled,
             "E_UPDATE_REQUIREMENTS" | "E_UPDATE_REQUIRES_AMEOW" => UpdateErrorCategory::Requirements,
             _ => UpdateErrorCategory::Unknown,
@@ -254,6 +302,9 @@ pub(crate) fn candidate_error(error: &str) -> String {
         "E_UPDATE_CHECKSUM" => ("E_UPDATE_CHECKSUM", "Official checksum is invalid"),
         "E_UPDATE_SIGNATURE" => ("E_UPDATE_SIGNATURE", "Official release signature verification failed"),
         "E_UPDATE_CACHE" => ("E_UPDATE_CACHE", "Selected runtime cache is missing or damaged"),
+        "E_UPDATE_CANDIDATE_LIMIT" => ("E_UPDATE_CANDIDATE_LIMIT", "Managed runtime candidate capacity is full"),
+        "E_UPDATE_DISCOVERY_BUDGET" => ("E_UPDATE_DISCOVERY_BUDGET", "Managed runtime search budget exhausted; other candidates were not authenticated"),
+        "E_UPDATE_COUNT_INCOMPLETE" => ("E_UPDATE_COUNT_INCOMPLETE", "Managed runtime candidate count could not be completed"),
         "E_UPDATE_HASH" => ("E_UPDATE_HASH", "Candidate hash verification failed"),
         "E_UPDATE_SIZE" => ("E_UPDATE_SIZE", "Candidate size is invalid"),
         "E_UPDATE_STORAGE" => ("E_UPDATE_STORAGE", "Cannot store the candidate"),
@@ -286,6 +337,40 @@ impl Default for Selection {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn selected_preparation_mapping_keeps_actual_categories_and_candidate_diagnostics() {
+        use super::super::preparation::{CandidateCounts, ErrorCategory as E, PreparationOperation as O, PreparationStage as S};
+        for (category, expected) in [
+            (UpdateErrorCategory::Timeout, E::Timeout), (UpdateErrorCategory::Connect, E::Connect),
+            (UpdateErrorCategory::Route, E::ProxyRouting), (UpdateErrorCategory::Http, E::Http),
+            (UpdateErrorCategory::Signature, E::Hash), (UpdateErrorCategory::Size, E::Size),
+            (UpdateErrorCategory::Probe, E::Probe), (UpdateErrorCategory::Storage, E::Storage),
+            (UpdateErrorCategory::Cancelled, E::Cancelled),
+        ] {
+            let failure = RuntimeUpdateFailure { downloader: Downloader::GalleryDl,
+                component: Some(super::super::preparation::RuntimeComponent::GalleryDl),
+                stage: UpdateStage::Download, category, http_status: Some(429), ..Default::default() };
+            let prepared = failure.preparation_failure();
+            assert_eq!((prepared.category, prepared.stage), (expected, S::Acquire));
+            assert_eq!(prepared.http_status, Some(429));
+            assert_eq!(prepared.component, super::super::preparation::RuntimeComponent::GalleryDl);
+        }
+        for (code, operation) in [
+            ("E_UPDATE_CANDIDATE_LIMIT", O::CandidateLimit),
+            ("E_UPDATE_DISCOVERY_BUDGET", O::CandidateDiscoveryBudget),
+            ("E_UPDATE_COUNT_INCOMPLETE", O::CandidateCountIncomplete),
+        ] {
+            let mut failure = RuntimeUpdateFailure::default(); failure.classify(code);
+            failure.candidates = Some(CandidateCounts { managed: 145, discovered: 128, complete: code != "E_UPDATE_COUNT_INCOMPLETE" });
+            failure.raw_os_error = Some(5);
+            let prepared = failure.preparation_failure();
+            assert_eq!(failure.code(), code);
+            assert_eq!((prepared.operation, prepared.category, prepared.stage), (Some(operation), E::Storage, S::Cache));
+            assert_eq!(prepared.candidates, failure.candidates); assert_eq!(prepared.raw_os_error, Some(5));
+            assert!(!prepared.suggestion.contains("free space"));
+        }
+    }
 
     #[test]
     fn update_diagnostics_read_old_snapshots_and_exclude_untrusted_strings() {

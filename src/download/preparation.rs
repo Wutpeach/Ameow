@@ -112,12 +112,20 @@ impl ErrorCategory {
 /// Closed, path-free description of the operation that failed.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub enum PreparationOperation {
-    RootCreate, PrepareLock, CandidateInspect, CandidateLimit, FileOpen, FileRead, FileCopy,
+    RootCreate, PrepareLock, CandidateInspect, CandidateLimit, CandidateDiscoveryBudget,
+    CandidateCountIncomplete, FileOpen, FileRead, FileCopy,
     FileCreate, FileWrite, FileSync, ArtifactCreate, ArtifactWrite, ArtifactSync,
     MarkerCreate, MarkerWrite, MarkerSync, MarkerPublish, MarkerCheck, ProbeSpawn,
     ProxyRoute, ProxyConfig, ProxySession, ProxyAuto, ProxyConfigure, HttpRequest,
     ResponseRead, UrlParse, HttpsRequired, RedirectLocation, RedirectLimit, HttpStatus,
     ArtifactLength, Acquire, AcquireCancel,
+}
+
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CandidateCounts {
+    pub managed: u64,
+    pub discovered: u64,
+    pub complete: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -141,6 +149,8 @@ pub struct PreparationFailure {
     pub operation: Option<PreparationOperation>,
     #[serde(default)]
     pub raw_os_error: Option<i32>,
+    #[serde(default)]
+    pub candidates: Option<CandidateCounts>,
 }
 impl PreparationFailure {
     pub(crate) fn new(
@@ -175,6 +185,7 @@ impl PreparationFailure {
             http_status: None,
             operation: None,
             raw_os_error: None,
+            candidates: None,
         }
     }
     pub(crate) fn io(
@@ -199,9 +210,19 @@ impl PreparationFailure {
         safe.http_status = self.http_status.filter(|s| (100..=599).contains(s));
         safe.operation = self.operation;
         safe.raw_os_error = self.raw_os_error;
+        safe.candidates = self.candidates;
         if self.operation == Some(PreparationOperation::CandidateLimit) {
             safe.message = "Runtime: managed cache candidate limit reached".into();
             safe.suggestion = "Copy preparation diagnostics; review managed cache before retry".into();
+        }
+        if self.operation == Some(PreparationOperation::CandidateDiscoveryBudget) {
+            safe.message = "Runtime: managed cache search budget exhausted".into();
+            safe.suggestion = "Copy preparation diagnostics; additional candidates were not authenticated".into();
+        }
+        if self.operation == Some(PreparationOperation::CandidateCountIncomplete) {
+            safe.message = "Runtime: managed cache count incomplete".into();
+            safe.suggestion = if self.category == ErrorCategory::Cancelled { "Preparation stopped safely" }
+                else { "Copy preparation diagnostics; check managed cache access before retry" }.into();
         }
         safe
     }
@@ -224,6 +245,8 @@ pub struct PreparationEvent {
     pub operation: Option<PreparationOperation>,
     #[serde(default)]
     pub raw_os_error: Option<i32>,
+    #[serde(default)]
+    pub candidates: Option<CandidateCounts>,
     #[serde(default)]
     pub root_source: RuntimeRootSource,
     pub downloaded_bytes: u64,
@@ -285,6 +308,7 @@ impl PreparationSnapshot {
                 http_status: self.failure.as_ref().and_then(|f| f.http_status),
                 operation: self.failure.as_ref().and_then(|f| f.operation),
                 raw_os_error: self.failure.as_ref().and_then(|f| f.raw_os_error),
+                candidates: self.failure.as_ref().and_then(|f| f.candidates),
                 root_source: self.root_source,
                 downloaded_bytes: downloaded,
                 total_bytes: total,
@@ -321,7 +345,7 @@ impl PreparationSnapshot {
         summaries.dedup_by(|left, right| std::ptr::eq(*left, *right));
         for event in summaries {
             text.push_str(&format!(
-                "Attempt {}: {:?} {} {} bytes={} total={:?} category={} http={:?} operation={:?} os={:?} root={:?}\n",
+                "Attempt {}: {:?} {} {} bytes={} total={:?} category={} http={:?} operation={:?} os={:?} root={:?} candidates={:?}\n",
                 event.attempt,
                 event.phase,
                 event.component.unwrap_or(RuntimeComponent::Runtime).label(),
@@ -329,14 +353,14 @@ impl PreparationSnapshot {
                 event.downloaded_bytes,
                 event.total_bytes,
                 event.category.map(|c| c.label()).unwrap_or("none"),
-                event.http_status, event.operation, event.raw_os_error, event.root_source
+                event.http_status, event.operation, event.raw_os_error, event.root_source, event.candidates
             ));
         }
         if let Some(failure) = &self.failure {
             let safe = failure.safe();
             text.push_str(&format!(
-                "{}\nOperation: {:?}; OS: {:?}\nSuggestion: {}\n",
-                safe.message, safe.operation, safe.raw_os_error, safe.suggestion
+                "{}\nOperation: {:?}; OS: {:?}; Candidates: {:?}\nSuggestion: {}\n",
+                safe.message, safe.operation, safe.raw_os_error, safe.candidates, safe.suggestion
             ));
         }
         text.truncate(4096);
@@ -347,6 +371,23 @@ impl PreparationSnapshot {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn candidate_diagnostics_preserve_only_counts_and_load_history_without_new_fields() {
+        let mut state = PreparationSnapshot::default();
+        let mut failure = PreparationFailure::new(RuntimeComponent::Runtime, PreparationStage::Cache, ErrorCategory::Storage);
+        failure.operation = Some(PreparationOperation::CandidateDiscoveryBudget);
+        failure.candidates = Some(CandidateCounts { managed: 145, discovered: 128, complete: true });
+        failure.message = "private runtime path and raw error".into();
+        state.observe(PreparationPhase::Failed, Some(RuntimeComponent::Runtime), PreparationStage::Cache, 0, None, Some(failure));
+        assert_eq!(state.history[0].candidates, Some(CandidateCounts { managed: 145, discovered: 128, complete: true }));
+        let diagnostic = state.diagnostic();
+        assert!(diagnostic.contains("145")); assert!(diagnostic.contains("128"));
+        assert!(diagnostic.contains("search budget")); assert!(!diagnostic.contains("private"));
+        let mut old = serde_json::to_value(&state.history).unwrap();
+        old[0].as_object_mut().unwrap().remove("candidates");
+        let restored: Vec<PreparationEvent> = serde_json::from_value(old).unwrap();
+        assert_eq!(restored[0].candidates, None);
+    }
     #[test]
     fn r12_diagnostics_reassemble_closed_fields_and_preserve_failure_across_retry() {
         let mut state = PreparationSnapshot {

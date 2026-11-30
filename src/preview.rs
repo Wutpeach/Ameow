@@ -202,7 +202,7 @@ pub fn snapshot(scene: &Scene) -> QueueSnapshot {
             attempt: if downloading { preparation.attempt } else { preparation.attempt - 1 },
             timestamp_ms: 0, phase: PreparationPhase::Downloading,
             component: Some(RuntimeComponent::YtDlp), stage: PreparationStage::Acquire,
-            category: None, http_status: None, operation: None, raw_os_error: None,
+            category: None, http_status: None, operation: None, raw_os_error: None, candidates: None,
             root_source: Default::default(), downloaded_bytes: 25_000_000, total_bytes: Some(40_000_000),
         });
     }

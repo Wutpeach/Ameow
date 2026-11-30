@@ -12,6 +12,16 @@ pub enum Language {
     Chinese,
     English,
 }
+pub fn candidate_failure_text(failure: &ameow_next::download::preparation::PreparationFailure, l: Language) -> Option<&'static str> {
+    use ameow_next::download::preparation::{ErrorCategory, PreparationOperation};
+    if failure.category == ErrorCategory::Cancelled { return None; }
+    Some(match failure.operation {
+        Some(PreparationOperation::CandidateLimit) => l.text("组件缓存已达保留上限。", "The component cache has reached its retention limit."),
+        Some(PreparationOperation::CandidateDiscoveryBudget) => l.text("本次组件缓存搜索已达上限。", "This component cache search reached its limit."),
+        Some(PreparationOperation::CandidateCountIncomplete) => l.text("未能完成组件缓存统计。", "The component cache count could not be completed."),
+        _ => return None,
+    })
+}
 impl Language {
     pub fn text(self, zh: &'static str, en: &'static str) -> &'static str {
         match self {

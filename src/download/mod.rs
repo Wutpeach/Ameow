@@ -291,6 +291,42 @@ impl Coordinator {
         state.control.retry_cleanup();
         true
     }
+    fn cleanup_token(&self, job: u64) -> Option<queue::CleanupToken> {
+        let state = lock(&self.state);
+        (state.snapshot.job_id == job && state.snapshot.phase == Phase::Held).then(|| {
+            queue::CleanupToken::Attempt {
+                job_id: job,
+                attempt: state.snapshot.attempt,
+                epoch: state.control.cleanup_revision(),
+            }
+        })
+    }
+    fn retry_cleanup_expected(
+        &self, job: u64, expected: &queue::CleanupToken,
+    ) -> Result<queue::CleanupRecovery, String> {
+        let state = lock(&self.state);
+        let queue::CleanupToken::Attempt { job_id, attempt, epoch } = expected else {
+            return Err("E_CLEANUP_STALE: Cleanup recipient changed".into());
+        };
+        if *job_id != job || state.snapshot.job_id != job || state.snapshot.attempt != *attempt {
+            return Err("E_CLEANUP_STALE: Download attempt changed".into());
+        }
+        let current = state.control.cleanup_revision();
+        if *epoch > current {
+            return Err("E_CLEANUP_STALE: Unknown cleanup epoch".into());
+        }
+        if state.snapshot.phase != Phase::Held {
+            return Ok(queue::CleanupRecovery { applied: false, status: "not_held" });
+        }
+        if *epoch < current {
+            return Ok(queue::CleanupRecovery { applied: false, status: "already_requested" });
+        }
+        if current == u64::MAX {
+            return Err("E_CLEANUP_STALE: Cleanup epoch exhausted".into());
+        }
+        state.control.retry_cleanup();
+        Ok(queue::CleanupRecovery { applied: true, status: "requested" })
+    }
 }
 struct PendingBackend {
     backend: contract::Downloader,

@@ -86,9 +86,17 @@ show / wait 保留 task_id、原 job_id、revision、attempt、phase、冻结的
 ameow-cli --json --request-id ORIGINAL_REQUEST_KEY --instance-id ORIGINAL_INSTANCE_ID submit $Url
 ~~~
 
-同键同内容返回原回执；同键不同内容拒绝。CLI 不自动跨实例重放。请求键为 8–80 位 ASCII 字母、数字、-、_；实例 ID 为原回执的 32 位十六进制。相对目录重放仍应解析为原绝对目录。
+普通写同键同内容返回原回执；同键不同内容拒绝。CLI 不自动跨实例重放。请求键为 8–80 位 ASCII 字母、数字、-、_；实例 ID 为原回执的 32 位十六进制。相对目录重放仍应解析为原绝对目录。
 
-每个桌面会话最多保留 1024 个 CLI 写请求回执，包含拒绝、取消与重试；达到上限返回 E_REQUEST_LIMIT，读取和 GUI 操作继续可用。回执不淘汰，防止旧请求重新执行。不要为刷新额度在任务运行时强制重启；原安全停止和会话历史边界仍有效。
+每个桌面会话最多保留 1024 个普通 CLI 写请求回执，包含普通写的业务拒绝和普通下载重试；达到上限返回 E_REQUEST_LIMIT。回执不淘汰，防止旧请求重新执行。
+
+`cancel` 和只解析任务 Held 时的 `retry` 清理不占该额度，额度满后仍可请求。它们按当前任务状态和清理代次收敛，回复反映当前状态，不永久保存每个恢复请求键的原响应及全部冲突历史。重复请求不重复同一代次的实际清理；新一轮清理仍须显式操作。恢复受理不代表资源已释放，继续用 `show`/`wait` 核实。普通下载 `retry` 继续受普通写额度与原回执规则约束。
+
+支持 `task_recovery_v1` 的 owner 会在只解析任务的 `show.cleanup_token` 提供清理令牌。普通 `retry ID` 自动读取当前令牌；响应的 `requested_cleanup_token` 记录本次发送的令牌，失联错误也保留 `cleanup_token`。重放同一次清理时，保存原请求键、实例身份和原令牌，通过 `retry ID --request-id ORIGINAL_REQUEST_KEY --instance-id ORIGINAL_INSTANCE_ID --cleanup-token TOKEN_JSON` 重发。只带原请求键的清理重放返回 `E_CLEANUP_TOKEN_REQUIRED`，不会自行读取新令牌。新的显式 `retry ID` 可读取下一代令牌，再请求一次清理。
+
+旧 owner 缺少恢复能力时保留其普通 `retry` 语义；显式令牌请求返回 `E_RECOVERY_UNSUPPORTED`，不会静默丢弃令牌。直接使用协议的调用方须用 `retry_cleanup` 与 `show` 返回的 token；旧 `retry` 不提供额度豁免。
+
+读取和 GUI 操作继续可用。不要为刷新额度在任务运行时强制重启；原安全停止和会话历史边界仍有效。
 
 ## 隔离验证
 

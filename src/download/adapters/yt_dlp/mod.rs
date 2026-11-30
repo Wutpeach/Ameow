@@ -95,9 +95,9 @@ impl DownloaderAdapter for YtDlpAdapter {
                 return Err("Cancelled before extraction".into());
             }
             context.emit(AdapterEvent::Resolving);
-            check_generic_destination(accepted)?;
             let route = network::engine_route(&accepted.intent.url)
                 .map_err(|e| format!("E_NETWORK_ENGINE_ROUTE_UNSUPPORTED: {e}"))?;
+            check_generic_destination(accepted, &route)?;
             let mut args = engine_args(context, &route, accepted.intent.quality)?;
             #[cfg(all(feature = "app-update-fixture", debug_assertions))]
             append_fixture_tls(&mut args, &accepted.intent.url, &route, &std::env::args().collect::<Vec<_>>());
@@ -130,7 +130,7 @@ impl DownloaderAdapter for YtDlpAdapter {
             let encoder = crate::download::encoding::select(context, accepted.intent.encoding)?;
             phase = Phase::Downloading;
             context.emit(AdapterEvent::Transferring);
-            check_generic_destination(accepted)?;
+            check_generic_destination(accepted, &route)?;
             for name in ["final-object.txt", SELECTION_FILE] {
                 fs::OpenOptions::new()
                     .write(true)
@@ -292,9 +292,9 @@ impl DownloaderAdapter for YtDlpAdapter {
                 return Err("E_OBJECT_UNSUPPORTED: inspection requires one complete video".into());
             }
             context.emit(AdapterEvent::Resolving);
-            check_generic_destination(accepted)?;
             let route = network::engine_route(&accepted.intent.url)
                 .map_err(|e| format!("E_NETWORK_ENGINE_ROUTE_UNSUPPORTED: {e}"))?;
+            check_generic_destination(accepted, &route)?;
             inspect_resolve(accepted, context, &route, &mut engine_observation)
         })();
         result.map_err(|error: String| {
@@ -457,18 +457,24 @@ fn check_generic_object(accepted: &Accepted, value: &Value) -> Result<(), String
     }
     Ok(())
 }
-pub(super) fn check_generic_destination(accepted: &Accepted) -> Result<(), String> {
+pub(super) fn check_generic_destination(accepted: &Accepted, route: &network::Route) -> Result<(), String> {
     let Object::Generic { url } = &accepted.object else { return Ok(()); };
     let url = crate::download::request::validate_public_url(url)
         .map_err(|_| "E_URL_UNSAFE: destination is not a public HTTP(S) URL")?;
     let addresses = match url.host().ok_or("E_URL_UNSAFE: missing host")? {
         url::Host::Ipv4(ip) => vec![ip.into()],
         url::Host::Ipv6(ip) => vec![ip.into()],
-        url::Host::Domain(host) => (host, url.port_or_known_default().ok_or("E_URL_UNSAFE: missing port")?)
-            .to_socket_addrs().map_err(|_| "E_NETWORK_TEMPORARY: destination lookup failed")?
-            .map(|address| address.ip()).collect(),
+        url::Host::Domain(_) if matches!(route, network::Route::Proxy(_)) => return Ok(()),
+        url::Host::Domain(host) => public_destination_addresses(host, url.port_or_known_default().ok_or("E_URL_UNSAFE: missing port")?)?,
     };
     check_public_addresses(&addresses)
+}
+fn public_destination_addresses(host: &str, port: u16) -> Result<Vec<std::net::IpAddr>, String> {
+    #[cfg(test)]
+    if let Some(result) = network::test_support::lookup(host) { return result; }
+    (host, port).to_socket_addrs()
+        .map_err(|_| "E_NETWORK_TEMPORARY: destination lookup failed".to_owned())
+        .map(|addresses| addresses.map(|address| address.ip()).collect())
 }
 fn check_public_addresses(addresses: &[std::net::IpAddr]) -> Result<(), String> {
     if addresses.is_empty() || addresses.iter().any(|ip| !crate::download::request::is_public_ip(*ip)) {
@@ -923,6 +929,8 @@ use crate::download::{request::{self, Accepted, DownloadIntent}};
 mod selection_record_tests;
 #[cfg(all(test, windows))]
 mod compatible_mp4_tests;
+#[cfg(all(test, windows))]
+mod route_tests;
 
 #[cfg(test)]
 mod generic_tests {
@@ -975,7 +983,29 @@ mod generic_tests {
             assert!(check_public_addresses(&ips).is_err());
         }
         assert!(check_public_addresses(&["8.8.8.8".parse().unwrap(), "2606:4700:4700::1111".parse().unwrap()]).is_ok());
-        assert!(check_generic_destination(&accepted("https://[2606:4700:4700::1111]/work")).is_ok());
+        assert!(check_generic_destination(&accepted("https://[2606:4700:4700::1111]/work"), &network::Route::Direct).is_ok());
+    }
+    #[test]
+    fn proxy_destination_keeps_lexical_and_literal_address_boundaries() {
+        for route in [network::Route::Direct, network::Route::Proxy("http://127.0.0.1:7897".into())] {
+            let (_, policy) = network::test_support::with_policy(vec![], Err("unexpected lookup".into()), || {
+                for url in [
+                    "file:///private/file.mp4", "https://user:pass@example.com/video",
+                    "http://localhost/video", "http://printer/video", "http://example.local/video",
+                    "http://example.internal/video", "http://example.lan/video", "http://example.home/video",
+                    "http://127.0.0.1/video", "http://192.168.1.1/video", "http://[::1]/video",
+                    "http://[::ffff:127.0.0.1]/video", "http://[2001:db8::1]/video",
+                ] {
+                    let mut request = accepted("https://example.com/video");
+                    request.intent.url = url.into();
+                    request.object = Object::Generic { url: url.into() };
+                    assert!(check_generic_destination(&request, &route).unwrap_err().starts_with("E_URL_UNSAFE:"), "{url}");
+                }
+                assert!(check_generic_destination(&accepted("http://8.8.8.8/video"), &route).is_ok());
+                assert!(check_generic_destination(&accepted("https://[2606:4700:4700::1111]/video"), &route).is_ok());
+            });
+            assert!(policy.lookups.is_empty());
+        }
     }
     #[test]
     fn unsupported_engine_error_cannot_be_spoofed_by_verbose_argv() {

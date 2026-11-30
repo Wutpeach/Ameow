@@ -5,6 +5,8 @@ pub mod native_preferences;
 mod maintenance;
 #[cfg(all(test, feature = "dev-tools", windows))]
 pub(crate) use integration_tests::retry_inspection_cleanup_for_test;
+#[cfg(test)]
+pub(crate) use integration_tests::assert_cleanup_recovery_capacity_for_test;
 #[cfg(all(feature = "dev-tools", debug_assertions))]
 mod dev;
 #[cfg(test)]
@@ -13,7 +15,7 @@ mod integration_tests;
 mod transport;
 
 use crate::download::{
-    queue::{CommandReply, DownloadCoordinator, JobSnapshot, QueueCommand},
+    queue::{CancelOutcome, CleanupToken, CommandReply, DownloadCoordinator, JobSnapshot, QueueCommand},
     request::Quality,
     runtime::RuntimeManager,
 };
@@ -228,6 +230,10 @@ pub enum Command {
     Retry {
         task_id: String,
     },
+    RetryCleanup {
+        task_id: String,
+        token: CleanupToken,
+    },
     Settings {},
     SetPreference { key: String, value: Value },
     ComponentAction { action: String, component: Option<String> },
@@ -239,6 +245,9 @@ pub enum Command {
     },
 }
 impl Command {
+    fn recovery(&self) -> bool {
+        matches!(self, Self::Cancel { .. } | Self::RetryCleanup { .. })
+    }
     fn mutation(&self) -> bool {
         matches!(
             self,
@@ -675,7 +684,8 @@ impl Server {
                 )
             };
         }
-        if request.command.mutation() && self.cache.len() >= MAX_MUTATIONS {
+        let retain_receipt = request.command.mutation() && !request.command.recovery();
+        if retain_receipt && self.cache.len() >= MAX_MUTATIONS {
             return (
                 Response::from_result(
                     request,
@@ -691,7 +701,7 @@ impl Server {
         let mut notice = None;
         let result = self.execute(&request.command, queue, allowed, &mut notice);
         let response = Response::from_result(request, &self.instance_id, result);
-        if request.command.mutation() {
+        if retain_receipt {
             self.cache
                 .insert(request.request_id.clone(), (fingerprint, response.clone()));
         }
@@ -747,7 +757,7 @@ impl Server {
         };
         match command {
             Command::Hello {} => Ok(
-                json!({"pid":std::process::id(),"app_version":crate::app_update::BUILD_VERSION,"installed_version":self.maintenance.installed_version(),"commands_allowed":allowed,"startup_pending":false,"clip_v1":true,"precise_clip_v1":true,"inspection_v1":true,"browser_sessions_v1":true,"preferences_write_v1":true,"component_maintenance_v1":self.maintenance.available(),"app_maintenance_v1":self.maintenance.available()}),
+                json!({"pid":std::process::id(),"app_version":crate::app_update::BUILD_VERSION,"installed_version":self.maintenance.installed_version(),"commands_allowed":allowed,"startup_pending":false,"clip_v1":true,"precise_clip_v1":true,"inspection_v1":true,"task_recovery_v1":true,"browser_sessions_v1":true,"preferences_write_v1":true,"component_maintenance_v1":self.maintenance.available(),"app_maintenance_v1":self.maintenance.available()}),
             ),
             Command::List {} | Command::ListPage { .. } => {
                 let after = match command {
@@ -768,7 +778,12 @@ impl Server {
                     json!({"revision":snapshot.revision,"jobs":jobs.iter().map(|j| job_summary(&self.instance_id,j)).collect::<Vec<_>>(),"next_after":next}),
                 )
             }
-            Command::Show { task_id } => Ok(job_view(&self.instance_id, find(task_id)?)),
+            Command::Show { task_id } => {
+                let job = find(task_id)?;
+                let mut value = job_view(&self.instance_id, job);
+                value["cleanup_token"] = json!(queue.inspection_cleanup_token(job.job_id));
+                Ok(value)
+            }
             Command::Files { task_id, after } => {
                 let job = find(task_id)?;
                 Ok(file_page(&self.instance_id, job, *after))
@@ -838,25 +853,47 @@ impl Server {
                 Ok(json!({"task_id":format!("{}:{id}",self.instance_id),"job_id":id}))
             }
             Command::Cancel { task_id } => {
+                let before = find(task_id)?;
+                let receipt = queue.cancel_receipt(before.job_id);
+                let status = match receipt.outcome {
+                    CancelOutcome::Accepted if before.cancellation_requested => "already_requested",
+                    CancelOutcome::Accepted => "requested",
+                    CancelOutcome::Terminal if before.phase == crate::download::queue::JobPhase::Cancelled
+                        && before.resources_released => "already_cancelled",
+                    CancelOutcome::Terminal => "already_terminal",
+                    CancelOutcome::AlreadyCommitted => "already_committed",
+                    CancelOutcome::OwnerUnavailable | CancelOutcome::UnknownJob => {
+                        return Err(ControlError::new("E_REQUEST_REJECTED", "Task owner is unavailable"));
+                    }
+                };
+                let current = queue.snapshot();
+                let job = current.jobs.iter().find(|job| job.job_id == before.job_id)
+                    .ok_or_else(|| ControlError::new("E_TASK_NOT_FOUND", "Task is not retained in this desktop session"))?;
+                let mut value = job_summary(&self.instance_id, job);
+                value["status"] = json!(status);
+                value["applied"] = json!(receipt.outcome == CancelOutcome::Accepted && !before.cancellation_requested);
+                Ok(value)
+            }
+            Command::RetryCleanup { task_id, token } => {
                 let id = find(task_id)?.job_id;
-                let reply = apply(QueueCommand::Cancel(id))?;
-                if !matches!(reply, CommandReply::Applied(true)) {
-                    return Err(ControlError::new(
-                        "E_REQUEST_REJECTED",
-                        "Task cannot be cancelled in its current state",
-                    ));
-                }
-                Ok(json!({"task_id":task_id,"applied":true}))
+                let receipt = queue.retry_inspection_cleanup(id, token)
+                    .map_err(|error| ControlError::new("E_REQUEST_REJECTED", error))?;
+                let current = queue.snapshot();
+                let job = current.jobs.iter().find(|job| job.job_id == id)
+                    .ok_or_else(|| ControlError::new("E_TASK_NOT_FOUND", "Task is not retained in this desktop session"))?;
+                let mut value = job_summary(&self.instance_id, job);
+                value["cleanup_retry"] = json!(true);
+                value["requested_cleanup_token"] = json!(token);
+                value["applied"] = json!(receipt.applied);
+                value["status"] = json!(receipt.status);
+                value["cleanup_token"] = json!(queue.inspection_cleanup_token(id));
+                Ok(value)
             }
             Command::Retry { task_id } => {
                 let job = find(task_id)?;
                 let source = job.job_id;
                 if job.inspect_only && job.phase == crate::download::queue::JobPhase::Held {
-                    let reply = apply(QueueCommand::RetryCleanup(source))?;
-                    if !matches!(reply, CommandReply::Applied(true)) {
-                        return Err(ControlError::new("E_REQUEST_REJECTED", "Inspection cleanup retry was not accepted"));
-                    }
-                    return Ok(json!({"task_id":task_id,"job_id":source,"cleanup_retry":true,"applied":true}));
+                    return Err(ControlError::new("E_CLEANUP_TOKEN_REQUIRED", "Read show.cleanup_token and send retry_cleanup with that token"));
                 }
                 let reply = apply(QueueCommand::Retry(source))?;
                 let CommandReply::Accepted(id) = reply else {
