@@ -2868,13 +2868,13 @@ impl Prototype {
             let label = ui.language.text("浏览器扩展需要重载", "Reload browser extension");
             details = details.child(gpui_base::Button::new("extension-update")
                 .accessibility_label(label).w_full().min_h(px(36.)).h_auto().px(px(10.)).py(px(8.))
-                .flex().items_center().gap(px(6.)).rounded(px(8.)).border_1().border_color(transparent_black())
+                .flex().items_start().justify_start().gap(px(6.)).rounded(px(8.)).border_1().border_color(transparent_black())
                 .when(component_visible || update_attention, |s| s.border_t_1().border_color(p.border))
                 .text_color(p.primary_text()).text_size(px(10.)).line_height(px(14.))
                 .cursor_pointer().hover(move |s| s.bg(p.badge)).active(move |s| s.bg(p.border))
                 .focus(move |s| s.border_color(p.neutral))
-                .child(svg().path("icons/blocks.svg").size(px(12.)).flex_none().text_color(p.neutral))
-                .child(label)
+                .child(svg().path("icons/blocks.svg").size(px(12.)).mt(px(1.)).flex_none().text_color(p.neutral))
+                .child(div().flex_1().min_w(px(0.)).child(label))
                 .on_mouse_down(MouseButton::Left, cx.listener(|_, _, _, cx| cx.stop_propagation()))
                 .on_click(cx.listener(|this, _, _, cx| this.open_component_settings(cx))));
         }
