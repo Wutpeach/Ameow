@@ -5,7 +5,7 @@
   "packageCount": 452,
   "textBodyCount": 320,
   "cargoLockHashMode": "crlf-to-lf",
-  "cargoLockSha256": "f0eece18436fe5ddb23545c4978002e876b9ba3600166452524f9d5ddad56418",
+  "cargoLockSha256": "462b8b5bb8bf2784ebb2f5668c556b2ceeb067c659887e60fe720b2fc284459d",
   "packageTextGaps": [],
   "packages": [
     {
@@ -8990,10 +8990,10 @@
     },
     {
       "name": "rustls-webpki",
-      "version": "0.103.15",
+      "version": "0.103.16",
       "licenseExpression": "ISC",
       "registrySource": "registry+https://github.com/rust-lang/crates.io-index",
-      "cargoLockChecksum": "f3c3cf1d8b1e7d4927e2d154c3fcb02979afb9939629c62cd9048d4f07b60ac2",
+      "cargoLockChecksum": "4443b1b6d39d7c663139942cc4558262562d2c84123bb6282ef177009ca8b281",
       "texts": [
         {
           "name": "LICENSE",
@@ -9002,10 +9002,10 @@
           "bodyAnchor": "SHA256 5b698ca13897be3afdb7174256fa1574f8c6892b8bea1a66dd6469d3fe27885a",
           "source": {
             "kind": "locked-crate",
-            "archive": "rustls-webpki-0.103.15.crate",
-            "archiveSha256": "f3c3cf1d8b1e7d4927e2d154c3fcb02979afb9939629c62cd9048d4f07b60ac2",
-            "member": "rustls-webpki-0.103.15/LICENSE",
-            "cargoLockChecksum": "f3c3cf1d8b1e7d4927e2d154c3fcb02979afb9939629c62cd9048d4f07b60ac2"
+            "archive": "rustls-webpki-0.103.16.crate",
+            "archiveSha256": "4443b1b6d39d7c663139942cc4558262562d2c84123bb6282ef177009ca8b281",
+            "member": "rustls-webpki-0.103.16/LICENSE",
+            "cargoLockChecksum": "4443b1b6d39d7c663139942cc4558262562d2c84123bb6282ef177009ca8b281"
           }
         }
       ]

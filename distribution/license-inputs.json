@@ -34,7 +34,7 @@
       "obligation": "Preserve all component/copyright/NOTICE mappings and complete shared license texts offline; original sources and source hashes remain versioned in the repository.",
       "source": "distribution/notices/rust-notices.txt",
       "destination": "licenses/rust-notices.txt",
-      "sha256": "8AA763847AC9263C2B5C0F64D3E71A60BBA3AB75C2DEE132BBCB4CE7D697A4E2"
+      "sha256": "42B09EC83DA45AC745378D1356F3895F294C7AA98C4FB8EBD6F8980D9EC60351"
     }
   ],
   "notes": [

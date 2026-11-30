@@ -1355,6 +1355,25 @@ fn store_artifact(
 mod tests {
     use super::*;
     #[test]
+    #[ignore = "requires live GitHub HTTPS and the current system route"]
+    fn live_https_acquisition_matches_pinned_upstream_checksum() {
+        let expected = include_bytes!("../../assets/test/yt-dlp-2026.10.26-SHA2-256SUMS");
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("SHA2-256SUMS");
+        let mut hosts = Vec::new();
+        acquire_observed(
+            "https://github.com/yt-dlp/yt-dlp/releases/download/2026.10.26/SHA2-256SUMS",
+            &path,
+            expected.len() as u64,
+            &AtomicBool::new(false),
+            |url, _| hosts.push(Url::parse(url).unwrap().host_str().unwrap().to_owned()),
+            |_, _| {},
+        ).unwrap();
+        assert_eq!(std::fs::read(path).unwrap(), expected);
+        assert_eq!(hosts.first().map(String::as_str), Some("github.com"));
+        assert!(hosts.iter().all(|host| matches!(host.as_str(), "github.com" | "release-assets.githubusercontent.com")));
+    }
+    #[test]
     fn artifact_create_error_preserves_operation_and_os_code() {
         use super::super::preparation::PreparationOperation;
         let root = tempfile::tempdir().unwrap();
