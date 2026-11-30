@@ -6,7 +6,16 @@ pub(crate) fn retry_inspection_cleanup_for_test(queue: &DownloadCoordinator, job
     let path = root.path().canonicalize().unwrap();
     let mut server = Server::start(&path).unwrap();
     let instance = server.instance_id.clone();
-    let client = std::thread::spawn(move || rpc(&path, &request(&instance, "cleanup_retry_01", Command::Retry {task_id:format!("{instance}:{job}")})));
+    let client = std::thread::spawn(move || {
+        let task_id = format!("{instance}:{job}");
+        let show = rpc(&path, &request(&instance, "cleanup_show_01", Command::Show { task_id: task_id.clone() }))?;
+        assert!(show.ok, "{show:?}");
+        let result = show.result.unwrap();
+        assert_eq!(result["inspect_only"], true);
+        assert_eq!(result["phase"], "Held");
+        let token = serde_json::from_value(result["cleanup_token"].clone()).expect("live Held inspection cleanup token from Show");
+        rpc(&path, &request(&instance, "cleanup_retry_01", Command::RetryCleanup { task_id, token }))
+    });
     let until = Instant::now() + Duration::from_secs(5);
     while !client.is_finished() && Instant::now() < until { server.poll(queue, false, false); std::thread::sleep(Duration::from_millis(5)); }
     let reply = client.join().unwrap().unwrap();
@@ -112,6 +121,107 @@ fn clip_changes_conflict_with_the_original_request_receipt() {
 fn error(response: Response) -> String {
     assert!(!response.ok);
     response.error.expect("error response").code
+}
+
+fn fill_normal_receipts(server: &mut Server, queue: &DownloadCoordinator) {
+    while server.cache.len() < MAX_MUTATIONS {
+        let req = request("instance_current", &format!("ordinary_rejection_{:04}", server.cache.len()),
+            Command::Submit { url: String::new(), quality: None, output_dir: None, clip: None });
+        assert_eq!(error(server.handle(&req, queue, true).0), "E_REQUEST_REJECTED");
+    }
+}
+
+pub(crate) fn assert_cleanup_recovery_capacity_for_test(queue: &DownloadCoordinator, job: u64) {
+    let mut server = isolated_server();
+    fill_normal_receipts(&mut server, queue);
+    let task_id = format!("instance_current:{job}");
+    let show = request("instance_current", "cleanup_show_01", Command::Show { task_id: task_id.clone() });
+    let before = server.handle(&show, queue, false).0.result.unwrap();
+    let token = serde_json::from_value(before["cleanup_token"].clone()).unwrap();
+    let cleanup = request("instance_current", "cleanup_first_01", Command::RetryCleanup { task_id, token });
+    let first = server.handle(&cleanup, queue, false).0;
+    assert!(first.ok, "{first:?}");
+    assert_eq!(first.result.as_ref().unwrap()["applied"], true);
+    for id in ["cleanup_first_01", "cleanup_second_02"] {
+        let mut duplicate = cleanup.clone();
+        duplicate.request_id = id.into();
+        let reply = server.handle(&duplicate, queue, false).0;
+        assert!(reply.ok, "{reply:?}");
+        let result = reply.result.unwrap();
+        assert_eq!(result["applied"], false);
+        assert_eq!(result["status"], "already_requested");
+        assert_eq!(result["phase"], "Held");
+        assert_eq!(result["resources_released"], before["resources_released"]);
+        assert_eq!(result["slot_owned"], before["slot_owned"]);
+    }
+    assert_eq!(server.cache.len(), MAX_MUTATIONS);
+    let retry = request("instance_current", "ordinary_retry_01", Command::Retry { task_id: format!("instance_current:{job}") });
+    assert_eq!(error(server.handle(&retry, queue, true).0), "E_REQUEST_LIMIT");
+    if before["slot_owned"] == true {
+        let cancel = request("instance_current", "held_cancel_01", Command::Cancel { task_id: format!("instance_current:{job}") });
+        let first = server.handle(&cancel, queue, false).0;
+        assert!(first.ok, "{first:?}");
+        assert_eq!(first.result.unwrap()["status"], "requested");
+        let current = server.handle(&cancel, queue, false).0.result.unwrap();
+        assert_eq!(current["status"], "already_requested");
+        assert_eq!(current["phase"], "Held");
+        assert_eq!(current["slot_owned"], true);
+        assert_eq!(current["resources_released"], false);
+        assert_eq!(server.cache.len(), MAX_MUTATIONS);
+    }
+}
+
+#[test]
+fn cancellation_survives_full_normal_receipts_and_replies_with_current_state() {
+    let root = tempfile::tempdir().unwrap();
+    let queue = DownloadCoordinator::update_test_queue(root.path());
+    let mut server = isolated_server();
+    let original = request("instance_current", "normal_submit_01", submit());
+    let first = server.handle(&original, &queue, true).0;
+    assert!(first.ok);
+    fill_normal_receipts(&mut server, &queue);
+    let cancel = request("instance_current", "recover_cancel_01", Command::Cancel { task_id: "instance_current:1".into() });
+    let accepted = server.handle(&cancel, &queue, false).0;
+    assert!(accepted.ok, "{accepted:?}");
+    assert_eq!(accepted.result.unwrap()["phase"], "Cancelled");
+    for id in ["recover_cancel_01", "recover_cancel_02"] {
+        let mut repeated = cancel.clone();
+        repeated.request_id = id.into();
+        let reply = server.handle(&repeated, &queue, false).0;
+        assert!(reply.ok, "{reply:?}");
+        let result = reply.result.unwrap();
+        assert_eq!(result["status"], "already_cancelled");
+        assert_eq!(result["phase"], "Cancelled");
+        assert_eq!(result["resources_released"], true);
+        assert_eq!(result["applied"], false);
+    }
+    let state = queue.snapshot();
+    assert_eq!(state.jobs.len(), 1);
+    assert_eq!(state.jobs[0].terminal_count, 1);
+    assert_eq!(server.cache.len(), MAX_MUTATIONS);
+    let replay = server.handle(&original, &queue, true);
+    assert_eq!(replay.0.result, first.result);
+    assert!(replay.1.is_none());
+    let full = request("instance_current", "normal_submit_02", submit());
+    assert_eq!(error(server.handle(&full, &queue, true).0), "E_REQUEST_LIMIT");
+    assert_eq!(queue.snapshot().jobs.len(), 1);
+}
+
+#[test]
+fn recovery_keys_do_not_retain_original_responses_or_conflict_history() {
+    let root = tempfile::tempdir().unwrap();
+    let queue = DownloadCoordinator::update_test_queue(root.path());
+    let mut server = isolated_server();
+    assert!(server.handle(&request("instance_current", "ordinary_submit_01", submit()), &queue, true).0.ok);
+    let mut second = submit();
+    if let Command::Submit { url, .. } = &mut second { *url = "https://youtu.be/dQw4w9WgXcQ".into(); }
+    assert!(server.handle(&request("instance_current", "ordinary_submit_02", second), &queue, true).0.ok);
+    for id in 1..=2 {
+        let cancel = request("instance_current", "same_recovery_key", Command::Cancel { task_id: format!("instance_current:{id}") });
+        assert!(server.handle(&cancel, &queue, false).0.ok);
+    }
+    assert_eq!(server.cache.len(), 2);
+    assert!(queue.snapshot().jobs.iter().all(|job| job.phase == crate::download::queue::JobPhase::Cancelled));
 }
 
 #[test]

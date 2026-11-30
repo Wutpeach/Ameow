@@ -267,6 +267,8 @@ pub(crate) const FIXTURE_MEDIA_URLS: [&str; 3] = [
     "http://example.com/ameow-issue33-3.mp4",
 ];
 pub fn engine_route(input: &str) -> Result<Route, String> {
+    #[cfg(test)]
+    if let Some(result) = test_support::engine_route(input) { return result; }
     // Local media evidence only: keep production URL checks and real engines, while
     // an explicit debug update fixture serves these fixed public-origin test paths.
     #[cfg(all(any(feature = "app-update-fixture", feature = "dev-tools"), debug_assertions))]
@@ -284,6 +286,50 @@ pub fn engine_route(input: &str) -> Result<Route, String> {
 
     }
     platform_engine_route(input)
+}
+#[cfg(test)]
+pub(crate) mod test_support {
+    use super::Route;
+    use std::{cell::RefCell, collections::VecDeque, net::IpAddr};
+
+    pub(crate) struct Policy {
+        routes: VecDeque<Result<Route, String>>,
+        addresses: Result<Vec<IpAddr>, String>,
+        pub(crate) origins: Vec<String>,
+        pub(crate) lookups: Vec<String>,
+    }
+    thread_local! { static POLICY: RefCell<Option<Policy>> = const { RefCell::new(None) }; }
+
+    pub(crate) fn with_policy<T>(
+        routes: Vec<Result<Route, String>>,
+        addresses: Result<Vec<IpAddr>, String>,
+        run: impl FnOnce() -> T,
+    ) -> (T, Policy) {
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) { POLICY.with(|slot| { slot.replace(None); }); }
+        }
+        POLICY.with(|slot| {
+            assert!(slot.borrow().is_none(), "nested network test policy");
+            slot.replace(Some(Policy { routes: routes.into(), addresses, origins: vec![], lookups: vec![] }));
+        });
+        let _reset = Reset;
+        let result = run();
+        let policy = POLICY.with(|slot| slot.take().unwrap());
+        (result, policy)
+    }
+    pub(super) fn engine_route(input: &str) -> Option<Result<Route, String>> {
+        POLICY.with(|slot| slot.borrow_mut().as_mut().map(|policy| {
+            policy.origins.push(input.into());
+            policy.routes.pop_front().expect("unexpected extra route selection")
+        }))
+    }
+    pub(crate) fn lookup(host: &str) -> Option<Result<Vec<IpAddr>, String>> {
+        POLICY.with(|slot| slot.borrow_mut().as_mut().map(|policy| {
+            policy.lookups.push(host.into());
+            policy.addresses.clone()
+        }))
+    }
 }
 #[cfg(all(feature = "app-update-fixture", debug_assertions))]
 pub(crate) fn fixture_media_route(input: &str, args: &[String]) -> Option<Route> {

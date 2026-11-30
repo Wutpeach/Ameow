@@ -179,6 +179,7 @@ fn common(
 ) -> Result<Vec<String>, String> {
     let route = network::engine_route(&request.accepted.intent.url)
         .map_err(|e| format!("E_NETWORK_ENGINE_ROUTE_UNSUPPORTED: {e}"))?;
+    super::yt_dlp::check_generic_destination(&request.accepted, &route)?;
     Ok(engine_args(context, request, &route))
 }
 pub(crate) fn engine_args(
@@ -354,7 +355,6 @@ fn run(
         if request.resume.is_some() {
             return Err("E_IDENTITY: generic resume unsupported".into());
         }
-        super::yt_dlp::check_generic_destination(&request.accepted)?;
     }
     context.emit(AdapterEvent::Resolving);
     let mut args = common(context, request)?;
@@ -426,9 +426,6 @@ fn run(
             }
             copied.insert(PathBuf::from(name));
         }
-    }
-    if generic {
-        super::yt_dlp::check_generic_destination(&request.accepted)?;
     }
     let mut pp = json!([{"name":"metadata","mode":"jsonl","event":"after","base-directory":context.workspace().to_string_lossy(),"filename":"gallery-after.jsonl"},{"name":"metadata","mode":"jsonl","event":"skip","base-directory":context.workspace().to_string_lossy(),"filename":"gallery-skip.jsonl"}]);
     for entry in pp.as_array_mut().unwrap() {

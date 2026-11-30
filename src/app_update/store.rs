@@ -20,6 +20,11 @@ pub struct Release {
     pub sequence: u64,
     pub manifest_hash: String,
 }
+#[cfg(windows)]
+enum ComponentRelease {
+    Accepted(Release),
+    Bootstrap(Release),
+}
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct State {
@@ -126,6 +131,34 @@ fn tree_files(root: &Path) -> Result<std::collections::BTreeSet<String>, String>
     let mut files = std::collections::BTreeSet::new();
     if root.exists() { visit(root, root, &mut files)?; }
     Ok(files)
+}
+fn verify_windows_members(dir: &Path, bundle: &super::WindowsBundle) -> Result<(), String> {
+    let expected: std::collections::BTreeSet<_> = bundle.files.iter().map(|f| f.path.clone())
+        .chain(["bundle.json".into(), "manifest.json".into()]).collect();
+    if tree_files(dir)?.iter().any(|p| !expected.contains(p)) {
+        return Err("E_APP_UPDATE_ZIP_MEMBERS".into());
+    }
+    Ok(())
+}
+fn verified_windows_member(dir: &Path, record: &super::BundleFile) -> Result<File, String> {
+    let path = dir.join(&record.path);
+    plain(&path)?;
+    if !fs::symlink_metadata(&path).map_err(|e| e.to_string())?.is_file() {
+        return Err("E_APP_UPDATE_EXECUTABLE".into());
+    }
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.share_mode(1);
+    }
+    let mut guard = options.open(path).map_err(|e| format!("E_APP_UPDATE_EXECUTABLE: {e}"))?;
+    let (bytes, digest) = hash_reader(&mut guard)?;
+    if bytes != record.bytes || digest != record.sha256 {
+        return Err("E_APP_UPDATE_EXECUTABLE_HASH".into());
+    }
+    Ok(guard)
 }
 
 fn extract_windows(mut file: File, archive: &Path, stage: &Path, manifest: &Manifest, trust: &Trust) -> Result<(), String> {
@@ -309,68 +342,62 @@ impl Install {
     fn verify_windows_release(&self, release: &Release, component: Option<&str>) -> Result<(File, Option<File>), String> {
         let dir = self.release_dir(&release.version)?;
         let bundle = self.windows_bundle(release)?;
-        let expected: std::collections::BTreeSet<_> = bundle.files.iter().map(|f| f.path.clone())
-            .chain(["bundle.json".into(), "manifest.json".into()]).collect();
-        let actual = tree_files(&dir)?;
-        if actual.iter().any(|p| !expected.contains(p)) { return Err("E_APP_UPDATE_ZIP_MEMBERS".into()); }
+        verify_windows_members(&dir, &bundle)?;
         let mut app = None;
         let mut selected = None;
         for record in &bundle.files {
-        let path = dir.join(&record.path);
-        plain(&path)?;
-        if !fs::symlink_metadata(&path).map_err(|e| e.to_string())?.is_file() { return Err("E_APP_UPDATE_EXECUTABLE".into()); }
-        let mut options = OpenOptions::new();
-        options.read(true);
-        #[cfg(windows)]
-        {
-            use std::os::windows::fs::OpenOptionsExt;
-            options.share_mode(1);
-        }
-        let mut guard = options
-            .open(path)
-            .map_err(|e| format!("E_APP_UPDATE_EXECUTABLE: {e}"))?;
-        let (bytes, digest) = hash_reader(&mut guard)?;
-        if bytes != record.bytes || digest != record.sha256 {
-            return Err("E_APP_UPDATE_EXECUTABLE_HASH".into());
-        }
-        // Keep the same verified file open through spawn; reopening would need another hash.
-        if component == Some(record.path.as_str()) { selected = Some(guard.try_clone().map_err(|e| e.to_string())?); }
-        if record.path == "Ameow.exe" { app = Some(guard); }
+            let guard = verified_windows_member(&dir, record)?;
+            // Keep the same verified file open through spawn; reopening would need another hash.
+            if component == Some(record.path.as_str()) { selected = Some(guard.try_clone().map_err(|e| e.to_string())?); }
+            if record.path == "Ameow.exe" { app = Some(guard); }
         }
         Ok((app.ok_or("E_APP_UPDATE_BUNDLE_INCOMPLETE")?, selected))
     }
     #[cfg(all(test, windows))]
     pub(crate) fn component_release(&self) -> Result<(Release, File), String> {
-        let release = self.selected_component_release()?;
+        let (ComponentRelease::Accepted(release) | ComponentRelease::Bootstrap(release)) = self.selected_component_release()?;
         let guard = self.verify_release(&release)?;
         Ok((release, guard))
     }
     #[cfg(windows)]
-    fn selected_component_release(&self) -> Result<Release, String> {
+    fn selected_component_release(&self) -> Result<ComponentRelease, String> {
         let state = self.state()?;
         // An accepted version always wins. Only a first install uses its bootstrap slot.
-        let release = state.current.or(state.trial).or(state.pending)
-            .ok_or("E_APP_UPDATE_NO_CURRENT_VERSION")?;
+        let selected = match state.current {
+            Some(release) => ComponentRelease::Accepted(release),
+            None => ComponentRelease::Bootstrap(state.trial.or(state.pending)
+                .ok_or("E_APP_UPDATE_NO_CURRENT_VERSION")?),
+        };
+        let (ComponentRelease::Accepted(release) | ComponentRelease::Bootstrap(release)) = &selected;
         if state.failed.contains(&release.manifest_hash) { return Err("E_APP_UPDATE_FAILED_TRIAL".into()); }
-        Ok(release)
+        Ok(selected)
     }
     #[cfg(windows)]
-    pub(crate) fn component_launch(&self, name: &str) -> Result<(Release, File, File), String> {
-        let release = self.selected_component_release()?;
-        let (app, component) = self.verify_windows_release(&release, Some(name))?;
-        Ok((release, app, component.ok_or("E_APP_UPDATE_BUNDLE_INCOMPLETE")?))
+    pub(crate) fn component_launch(&self, name: &str) -> Result<(Release, Option<File>, File), String> {
+        if !["ameow-cli.exe", "ameow-browser-host.exe"].contains(&name) {
+            return Err("E_APP_UPDATE_COMPONENT".into());
+        }
+        match self.selected_component_release()? {
+            ComponentRelease::Accepted(release) => {
+                let bundle = self.windows_bundle(&release)?;
+                let dir = self.release_dir(&release.version)?;
+                verify_windows_members(&dir, &bundle)?;
+                let record = bundle.files.iter().find(|f| f.path == name)
+                    .ok_or("E_APP_UPDATE_BUNDLE_INCOMPLETE")?;
+                let component = verified_windows_member(&dir, record)?;
+                Ok((release, None, component))
+            }
+            ComponentRelease::Bootstrap(release) => {
+                let (app, component) = self.verify_windows_release(&release, Some(name))?;
+                Ok((release, Some(app), component.ok_or("E_APP_UPDATE_BUNDLE_INCOMPLETE")?))
+            }
+        }
     }
     #[cfg(all(test, windows))]
     pub(crate) fn verify_component(&self, release: &Release, name: &str) -> Result<File, String> {
         let bundle = self.windows_bundle(release)?;
         let record = bundle.files.iter().find(|f| f.path == name).ok_or("E_APP_UPDATE_BUNDLE_INCOMPLETE")?;
-        let path = self.release_dir(&release.version)?.join(name);
-        plain(&path)?;
-        use std::os::windows::fs::OpenOptionsExt;
-        let mut file = OpenOptions::new().read(true).share_mode(1).open(path).map_err(|e| e.to_string())?;
-        let (bytes, digest) = hash_reader(&mut file)?;
-        if bytes != record.bytes || digest != record.sha256 { return Err("E_APP_UPDATE_EXECUTABLE_HASH".into()); }
-        Ok(file)
+        verified_windows_member(&self.release_dir(&release.version)?, record)
     }
     pub(crate) fn windows_bundle(&self, release: &Release) -> Result<super::WindowsBundle, String> {
         let signed: SignedManifest = read_json(&self.release_dir(&release.version)?.join("bundle.json"))?;

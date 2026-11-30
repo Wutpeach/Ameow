@@ -616,6 +616,60 @@ struct Candidate {
     artifacts: Vec<(String, PathBuf, String)>,
     allow_acquisition: bool,
 }
+
+pub(crate) const CANDIDATE_CAPACITY: usize = 128;
+const CANDIDATE_DISCOVERY_BUDGET: usize = 128;
+
+pub(crate) struct CandidateDiscovery {
+    pub(crate) managed_count: u64,
+    pub(crate) paths: Vec<PathBuf>,
+}
+impl CandidateDiscovery {
+    pub(crate) fn exhausted(&self) -> bool { self.managed_count > self.paths.len() as u64 }
+    pub(crate) fn counts(&self) -> super::preparation::CandidateCounts {
+        super::preparation::CandidateCounts { managed: self.managed_count, discovered: self.paths.len() as u64, complete: true }
+    }
+    fn incomplete(&self, mut failure: super::preparation::PreparationFailure) -> super::preparation::PreparationFailure {
+        failure.candidates = Some(super::preparation::CandidateCounts { complete: false, ..self.counts() });
+        failure
+    }
+}
+
+fn managed_candidate_name(name: &std::ffi::OsStr) -> bool {
+    let Some(name) = name.to_str().and_then(|name| name.strip_prefix("runtime-")) else { return false; };
+    let Some(digest) = name.get(..64) else { return false; };
+    if !digest.bytes().all(|byte| byte.is_ascii_hexdigit()) { return false; }
+    name.len() == 64 || name[64..].strip_prefix("-recovered-")
+        .is_some_and(|suffix| !suffix.is_empty() && suffix.bytes().all(|byte| byte.is_ascii_alphanumeric()))
+}
+
+pub(crate) fn discover_candidates(root: &Path, control: &Control)
+    -> Result<CandidateDiscovery, super::preparation::PreparationFailure>
+{
+    use super::preparation::{ErrorCategory as E, PreparationFailure as F, PreparationOperation as O, PreparationStage as S, RuntimeComponent as C};
+    let mut discovery = CandidateDiscovery { managed_count: 0, paths: Vec::new() };
+    let entries = fs::read_dir(root).map_err(|error| discovery.incomplete(F::io_operation(C::Runtime, S::Cache, O::CandidateCountIncomplete, error)))?;
+    for entry in entries {
+        if control.is_cancelled() {
+            let mut failure = F::new(C::Runtime, S::Cache, E::Cancelled);
+            failure.operation = Some(O::CandidateCountIncomplete);
+            return Err(discovery.incomplete(failure));
+        }
+        let entry = entry.map_err(|error| discovery.incomplete(F::io_operation(C::Runtime, S::Cache, O::CandidateCountIncomplete, error)))?;
+        if !managed_candidate_name(&entry.file_name()) { continue; }
+        let metadata = fs::symlink_metadata(entry.path())
+            .map_err(|error| discovery.incomplete(F::io_operation(C::Runtime, S::Cache, O::CandidateCountIncomplete, error)))?;
+        if !metadata.is_dir() || is_link(&metadata) { continue; }
+        discovery.managed_count = discovery.managed_count.saturating_add(1);
+        if discovery.paths.len() < CANDIDATE_DISCOVERY_BUDGET { discovery.paths.push(entry.path()); }
+    }
+    if control.is_cancelled() {
+        let mut failure = F::new(C::Runtime, S::Cache, E::Cancelled);
+        failure.operation = Some(O::CandidateCountIncomplete);
+        return Err(discovery.incomplete(failure));
+    }
+    Ok(discovery)
+}
 #[cfg(test)]
 type TestAcquirer = Arc<dyn Fn(&Path, u64) -> Result<(), network::AcquisitionError> + Send + Sync>;
 impl RuntimeManager {
@@ -827,35 +881,24 @@ impl RuntimeManager {
             .map_err(|e| F::io_operation(C::Runtime, S::Cache, O::PrepareLock, e))?;
         // Search only bounded application-owned immutable candidates; never mutate a rejected cache.
         let primary = self.root.join(format!("runtime-{digest}"));
-        let entries = fs::read_dir(&self.root)
-            .map_err(|e| F::io_operation(C::Runtime, S::Cache, O::CandidateInspect, e))?
-            .take(129)
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|e| F::io_operation(C::Runtime, S::Cache, O::CandidateInspect, e))?;
-        let at_capacity = entries.len() >= 128;
-        let reuse_candidates: Vec<_> = entries.iter().take(128)
-            .filter(|entry| entry.file_name().to_string_lossy().starts_with("runtime-"))
-            .map(|entry| entry.path()).collect();
-        let mut candidates = vec![primary.clone()];
-        candidates.extend(reuse_candidates.iter().filter(|path| **path != primary).cloned());
-        for target in candidates {
+        let mut cached_candidate = |target: PathBuf| -> Result<Option<Arc<RuntimeLease>>, F> {
             if control.is_cancelled() {
                 return Err(fail(S::Cache, E::Cancelled));
             }
             if !target.exists() {
-                continue;
+                return Ok(None);
             }
             let installed = File::open(target.join("complete.json")).ok().and_then(|file| {
                 if file.metadata().ok()?.len() > 1024 * 1024 { return None; }
                 let mut bytes = Vec::new(); file.take(1024 * 1024 + 1).read_to_end(&mut bytes).ok()?;
                 (bytes.len() <= 1024 * 1024).then_some(bytes)
             });
-            let Some(installed) = installed else { continue; };
-            let Ok(installed_manifest) = serde_json::from_slice::<Manifest>(&installed) else { continue; };
+            let Some(installed) = installed else { return Ok(None); };
+            let Ok(installed_manifest) = serde_json::from_slice::<Manifest>(&installed) else { return Ok(None); };
             if !manifest.components.iter().all(|component| installed_manifest.components.iter().any(|old|
                 old.name == component.name && old.version == component.version
                     && component.files.iter().all(|file| old.files.iter().any(|old_file|
-                        old_file.name == file.name && old_file.sha256 == file.sha256)))) { continue; }
+                        old_file.name == file.name && old_file.sha256 == file.sha256)))) { return Ok(None); }
             let installed_digest = hash(installed.as_slice()).map_err(|_| fail(S::Cache, E::Unknown))?;
             let candidate = (|| {
                 typed_safe_existing_dir(&target)?;
@@ -907,11 +950,27 @@ impl RuntimeManager {
                     observed(state.clone());
                 }
             }
+            Ok(None)
+        };
+        if let Some(lease) = cached_candidate(primary.clone())? { return Ok(Some(lease)); }
+        let discovery = discover_candidates(&self.root, control)?;
+        let reuse_candidates = &discovery.paths;
+        for target in reuse_candidates.iter().filter(|target| **target != primary) {
+            if let Some(lease) = cached_candidate(target.clone())? { return Ok(Some(lease)); }
         }
-        if !allow_acquisition { return Ok(None); }
-        if at_capacity {
+        if !allow_acquisition {
+            if discovery.exhausted() {
+                let mut failure = fail(S::Cache, E::Storage);
+                failure.operation = Some(O::CandidateDiscoveryBudget);
+                failure.candidates = Some(discovery.counts());
+                return Err(failure);
+            }
+            return Ok(None);
+        }
+        if discovery.managed_count >= CANDIDATE_CAPACITY as u64 {
             let mut failure = fail(S::Cache, E::Storage);
             failure.operation = Some(O::CandidateLimit);
+            failure.candidates = Some(discovery.counts());
             return Err(failure);
         }
         // Failed attempts remain discoverable. Files are only created in this new sibling.
@@ -934,7 +993,7 @@ impl RuntimeManager {
                 #[cfg(windows)]
                 let reused = {
                     for file in &component.files {
-                        for previous in &reuse_candidates {
+                        for previous in reuse_candidates {
                             if control.is_cancelled() { return Err(fail(S::Cache, E::Cancelled)); }
                             if typed_safe_existing_dir(previous).is_err() { continue; }
                             if let Ok(mut input) = typed_check_file(&previous.join(&file.name), &file.sha256, component_id, S::Cache) {
@@ -946,7 +1005,7 @@ impl RuntimeManager {
                     component.files.iter().all(|file| stage.join(&file.name).is_file())
                 };
                 #[cfg(target_os = "macos")]
-                for previous in &reuse_candidates {
+                for previous in reuse_candidates {
                     if typed_safe_existing_dir(previous).is_err() { continue; }
                     let guards: Result<Vec<_>, _> = component
                         .files
@@ -1511,6 +1570,80 @@ mod runtime_fixture;
 mod readiness_tests;
 
 #[cfg(test)]
+mod candidate_discovery_tests {
+    use super::*;
+    use super::super::preparation::{CandidateCounts, ErrorCategory as E, PreparationOperation as O};
+
+    #[test]
+    fn shallow_count_excludes_unrelated_files_controls_staging_and_non_managed_names() {
+        let root = tempfile::tempdir().unwrap();
+        for index in 0..160 {
+            fs::write(root.path().join(format!("unrelated-{index}")), b"keep").unwrap();
+            fs::create_dir(root.path().join(format!("candidate-{index}"))).unwrap();
+        }
+        for name in ["release-proofs", "runtime-unrelated", "runtime-猫"] { fs::create_dir(root.path().join(name)).unwrap(); }
+        for name in ["prepare.lock", "runtime-selection.json", "preparation-history.json"] { fs::write(root.path().join(name), b"keep").unwrap(); }
+        fs::write(root.path().join(format!("runtime-{}", "A".repeat(64))), b"not a directory").unwrap();
+        let primary = root.path().join(format!("runtime-{}", "B".repeat(64)));
+        let recovered = root.path().join(format!("runtime-{}-recovered-abc123", "C".repeat(64)));
+        fs::create_dir(&primary).unwrap(); fs::create_dir(&recovered).unwrap();
+        let discovery = discover_candidates(root.path(), &Control::default()).unwrap();
+        assert_eq!(discovery.counts(), CandidateCounts { managed: 2, discovered: 2, complete: true });
+        assert!(discovery.paths.contains(&primary)); assert!(discovery.paths.contains(&recovered));
+        assert!(!discovery.exhausted());
+    }
+
+    #[test]
+    fn full_shallow_count_is_independent_of_authentication_budget_and_does_not_remove_candidates() {
+        let root = tempfile::tempdir().unwrap();
+        for index in 0..145 { fs::create_dir(root.path().join(format!("runtime-{index:064X}"))).unwrap(); }
+        let discovery = discover_candidates(root.path(), &Control::default()).unwrap();
+        assert_eq!(discovery.counts(), CandidateCounts { managed: 145, discovered: 128, complete: true });
+        assert!(discovery.exhausted());
+        assert_eq!(fs::read_dir(root.path()).unwrap().count(), 145);
+    }
+
+    #[test]
+    fn enumeration_failure_and_cancellation_never_claim_a_complete_count_or_capacity() {
+        let root = tempfile::tempdir().unwrap();
+        let error = discover_candidates(&root.path().join("missing"), &Control::default()).err().unwrap();
+        assert_eq!(error.operation, Some(O::CandidateCountIncomplete));
+        assert_eq!(error.candidates, Some(CandidateCounts { managed: 0, discovered: 0, complete: false }));
+        fs::create_dir(root.path().join(format!("runtime-{}", "A".repeat(64)))).unwrap();
+        let control = Control::default(); control.cancel();
+        let error = discover_candidates(root.path(), &control).err().unwrap();
+        assert_eq!((error.operation, error.category), (Some(O::CandidateCountIncomplete), E::Cancelled));
+        assert!(!error.candidates.unwrap().complete);
+        assert!(error.safe().message.contains("count incomplete"));
+    }
+
+    #[test]
+    fn cache_only_search_exhaustion_and_creation_capacity_are_distinct() {
+        let root = tempfile::tempdir().unwrap();
+        for index in 0..145 { fs::create_dir(root.path().join(format!("runtime-{index:064X}"))).unwrap(); }
+        let requirements = TrustedRuntimeRequirements::compiled(&[(native_tool_name("ffprobe.exe"), &["-version"])], &[]);
+        let manager = RuntimeManager::new(root.path().into());
+        let search = manager.prepare_cached_observed(&requirements, &Control::default(), Arc::new(|_| {}), |_| {}).err().unwrap();
+        assert_eq!(search.operation, Some(O::CandidateDiscoveryBudget));
+        assert_eq!(search.candidates, Some(CandidateCounts { managed: 145, discovered: 128, complete: true }));
+        let capacity = manager.prepare_observed(&requirements, &Control::default(), Arc::new(|_| {}), |_| {}).err().unwrap();
+        assert_eq!(capacity.operation, Some(O::CandidateLimit));
+        assert_eq!(capacity.candidates, search.candidates);
+        assert_eq!(discover_candidates(root.path(), &Control::default()).unwrap().managed_count, 145);
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn symlinked_runtime_directory_does_not_occupy_capacity() {
+        let root = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink(outside.path(), root.path().join(format!("runtime-{}", "A".repeat(64)))).unwrap();
+        let discovery = discover_candidates(root.path(), &Control::default()).unwrap();
+        assert_eq!(discovery.counts(), CandidateCounts { managed: 0, discovered: 0, complete: true });
+    }
+}
+
+#[cfg(test)]
 mod requirement_tests {
     #[cfg(windows)]
     use super::runtime_fixture as fixture;
@@ -1639,7 +1772,8 @@ mod requirement_tests {
     fn catalog_extension_reuses_hash_verified_components_before_acquisition() {
         let root = tempfile::tempdir().unwrap();
         let (catalog, requirements, executable) = fixture_catalog(root.path());
-        let previous = root.path().join("runtime-previous-catalog");
+        let digest = hash(serde_json::to_vec(&catalog).unwrap().as_slice()).unwrap();
+        let previous = root.path().join(format!("runtime-{digest}-recovered-previous"));
         fs::create_dir(&previous).unwrap();
         fs::copy(executable, previous.join("ffprobe.exe")).unwrap();
         let manager = RuntimeManager::new(root.path().into());
@@ -1786,7 +1920,7 @@ mod requirement_tests {
         let marker = root.path().join("probed").display().to_string();
         let requirements = TrustedRuntimeRequirements::compiled(
             &[("ffmpeg.exe", &["echo", &marker, "fixture-ready"]), ("ffprobe.exe", &["echo", &marker, "fixture-ready"])], &[]);
-        let previous = root.path().join("runtime-incomplete"); fs::create_dir(&previous).unwrap();
+        let previous = root.path().join(format!("runtime-{}-recovered-incomplete", "A".repeat(64))); fs::create_dir(&previous).unwrap();
         fs::copy(&executable, previous.join("ffmpeg.exe")).unwrap();
         fs::write(previous.join("ffmpeg.artifact"), b"bad-package").unwrap();
         assert_eq!(checked_artifact(&previous.join("ffmpeg.artifact"), component).err().unwrap().category, E::Size);
@@ -1844,17 +1978,46 @@ mod requirement_tests {
         use super::super::preparation::{ErrorCategory as E, PreparationOperation as O, RuntimeRootSource};
         let root = tempfile::tempdir().unwrap();
         let (catalog, requirements, _) = fixture_catalog(root.path());
-        for index in 0..128 { fs::write(root.path().join(format!("evidence-{index}")), b"preserve").unwrap(); }
+        for index in 0..128 { fs::create_dir(root.path().join(format!("runtime-{index:064X}"))).unwrap(); }
         let manager = RuntimeManager::new(root.path().into()).with_root_source(RuntimeRootSource::ExplicitRuntimeRoot);
         *manager.test_catalog.lock().unwrap() = Some(catalog);
         *manager.test_acquirer.lock().unwrap() = Some(Arc::new(|_, _| panic!("candidate cap must precede acquisition")));
         let mut source = RuntimeRootSource::Unknown;
         let error = manager.prepare_observed(&requirements, &Control::default(), Arc::new(|_| {}), |state| source = state.root_source).err().unwrap();
         assert_eq!(error.category, E::Storage); assert_eq!(error.operation, Some(O::CandidateLimit));
+        assert_eq!(error.candidates, Some(super::super::preparation::CandidateCounts { managed: 128, discovered: 128, complete: true }));
         assert!(error.safe().message.contains("candidate limit"));
         assert!(!error.safe().suggestion.contains("free space"));
         assert_eq!(source, RuntimeRootSource::ExplicitRuntimeRoot);
         assert!(fs::read_dir(root.path()).unwrap().all(|entry| !entry.unwrap().file_name().to_string_lossy().contains("-recovered-")));
+    }
+    #[test]
+    #[cfg(windows)]
+    fn unrelated_root_entries_do_not_block_runtime_preparation_or_healthy_primary() {
+        let root = tempfile::tempdir().unwrap();
+        let (catalog, requirements, executable) = fixture_catalog(root.path());
+        for index in 0..160 {
+            fs::write(root.path().join(format!("evidence-{index}")), b"preserve").unwrap();
+            fs::create_dir(root.path().join(format!("candidate-{index}"))).unwrap();
+        }
+        fs::create_dir(root.path().join("release-proofs")).unwrap();
+        let manager = RuntimeManager::new(root.path().into());
+        *manager.test_catalog.lock().unwrap() = Some(catalog.clone());
+        *manager.test_acquirer.lock().unwrap() = Some(Arc::new(move |path, _| { fs::copy(&executable, path).unwrap(); Ok(()) }));
+        let lease = manager.prepare_observed(&requirements, &Control::default(), Arc::new(|_| {}), |_| {}).unwrap();
+        assert!(lease.file("ffprobe.exe").unwrap().is_file());
+        assert_eq!(discover_candidates(root.path(), &Control::default()).unwrap().managed_count, 1);
+        for index in 0..140 { fs::create_dir(root.path().join(format!("runtime-{index:064X}"))).unwrap(); }
+        let live = manager.prepare_observed(&requirements, &Control::default(), Arc::new(|_| {}), |_| {}).unwrap();
+        assert!(Arc::ptr_eq(&lease, &live));
+        let primary = root.path().join(format!("runtime-{}", hash(serde_json::to_vec(&catalog).unwrap().as_slice()).unwrap()));
+        fs::create_dir(&primary).unwrap();
+        fs::copy(lease.file("ffprobe.exe").unwrap(), primary.join("ffprobe.exe")).unwrap();
+        fs::write(primary.join("complete.json"), serde_json::to_vec(&catalog).unwrap()).unwrap();
+        drop(live); drop(lease);
+        let restarted = manager.prepare_observed(&requirements, &Control::default(), Arc::new(|_| {}), |_| {}).unwrap();
+        assert_eq!(restarted.directory, primary);
+        assert!(root.path().join("evidence-159").is_file());
     }
     #[test]
     #[cfg(windows)]

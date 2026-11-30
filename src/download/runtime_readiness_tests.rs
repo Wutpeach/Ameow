@@ -11,7 +11,7 @@ fn installed_superset_serves_independent_requirements_and_restart_uses_lightweig
     second_file.name = "ffmpeg.exe".into();
     catalog.components[0].files.push(second_file);
     let bytes = serde_json::to_vec(&catalog).unwrap();
-    let target = root.path().join("runtime-complete-superset");
+    let target = root.path().join(format!("runtime-{}-recovered-superset", hash(bytes.as_slice()).unwrap()));
     fs::create_dir(&target).unwrap();
     for name in ["ffprobe.exe", "ffmpeg.exe"] { fs::copy(&executable, target.join(name)).unwrap(); }
     fs::write(target.join("complete.json"), bytes).unwrap();

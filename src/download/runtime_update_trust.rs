@@ -36,6 +36,11 @@ struct ReleaseProof {
     signature: Vec<u8>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ProofRecovery { CachedOnly, CurrentSelection }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ProofOrigin { Cached, Bootstrap, Recovery }
+
 impl ReleaseProof {
     fn checksum(&self) -> Result<String, String> {
         super::release_signature::verify(&self.sums, &self.signature)?;
@@ -97,9 +102,17 @@ fn signed_release(
 ) -> Result<(ReleaseProof, bool), String> {
     signed_release_for(root, Downloader::YtDlp, version, fetch)
 }
+#[cfg(test)]
 fn signed_release_for(
-    root: &Path, downloader: Downloader, version: &str, mut fetch: impl FnMut(&str, u64) -> Result<Vec<u8>, String>,
+    root: &Path, downloader: Downloader, version: &str, fetch: impl FnMut(&str, u64) -> Result<Vec<u8>, String>,
 ) -> Result<(ReleaseProof, bool), String> {
+    signed_release_with_recovery(root, downloader, version, ProofRecovery::CachedOnly, fetch)
+        .map(|(proof, origin)| (proof, origin != ProofOrigin::Cached))
+}
+fn signed_release_with_recovery(
+    root: &Path, downloader: Downloader, version: &str, recovery: ProofRecovery,
+    mut fetch: impl FnMut(&str, u64) -> Result<Vec<u8>, String>,
+) -> Result<(ReleaseProof, ProofOrigin), String> {
     let dir = root.join("release-proofs");
     match fs::symlink_metadata(&dir) {
         Ok(_) => { runtime::typed_safe_existing_dir(&dir).map_err(|_| "E_UPDATE_STORAGE")?; }
@@ -108,24 +121,29 @@ fn signed_release_for(
     }
     let proof_name = if downloader == Downloader::YtDlp { version.to_owned() } else { format!("gallery-{version}") };
     let path = dir.join(format!("{proof_name}.proof"));
-    match fs::symlink_metadata(&path) {
+    let origin = match fs::symlink_metadata(&path) {
         Ok(meta) => {
-            if !super::is_plain_file(&meta)
-                || meta.len() > MAX_SUMS + MAX_SIGNATURE + 16 {
-                return Err("E_UPDATE_SIGNATURE".into());
+            if !super::is_plain_file(&meta) {
+                return Err("E_UPDATE_STORAGE".into());
             }
             let file = runtime::open_identity_file(&path)
                 .map_err(|_| "E_UPDATE_STORAGE")?;
             let mut bytes = Vec::new();
             file.take(MAX_SUMS + MAX_SIGNATURE + 17).read_to_end(&mut bytes)
                 .map_err(|_| "E_UPDATE_STORAGE")?;
-            let proof = ReleaseProof::decode_unverified(&bytes)?;
-            proof.checksum_for(downloader, version)?;
-            return Ok((proof, false));
+            let cached = ReleaseProof::decode_unverified(&bytes).and_then(|proof| {
+                proof.checksum_for(downloader, version)?;
+                Ok(proof)
+            });
+            match cached {
+                Ok(proof) => return Ok((proof, ProofOrigin::Cached)),
+                Err(_) if recovery == ProofRecovery::CurrentSelection => ProofOrigin::Recovery,
+                Err(error) => return Err(error),
+            }
         }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => ProofOrigin::Bootstrap,
         Err(_) => return Err("E_UPDATE_STORAGE".into()),
-    }
+    };
     let base = release_base(downloader, version);
     let sums = if downloader == Downloader::YtDlp { "SHA2-256SUMS" } else { "SHA256SUMS" };
     let proof = ReleaseProof {
@@ -133,7 +151,7 @@ fn signed_release_for(
         signature: fetch(&format!("{base}/{sums}.sig"), MAX_SIGNATURE)?,
     };
     proof.checksum_for(downloader, version)?;
-    Ok((proof, true))
+    Ok((proof, origin))
 }
 
 fn allowed(url: &Url) -> bool {
@@ -262,23 +280,19 @@ fn read_bounded(
 }
 
 fn cached_artifact(
-    root: &Path,
+    discovery: &runtime::CandidateDiscovery,
     file_name: &str,
     expected: &str,
     control: &Control,
 ) -> Result<Option<(PathBuf, u64, File)>, String> {
-    let entries = fs::read_dir(root).map_err(|_| "E_UPDATE_STORAGE")?;
-    for entry in entries.take(128) {
+    for directory in &discovery.paths {
         if control.is_cancelled() {
             return Err("E_UPDATE_CANCELLED".into());
         }
-        let entry = entry.map_err(|_| "E_UPDATE_STORAGE")?;
-        if !entry.file_name().to_string_lossy().starts_with("runtime-")
-            || runtime::typed_safe_existing_dir(&entry.path()).is_err()
-        {
+        if runtime::typed_safe_existing_dir(directory).is_err() {
             continue;
         }
-        let path = entry.path().join(file_name);
+        let path = directory.join(file_name);
         let Ok(metadata) = fs::symlink_metadata(&path) else {
             continue;
         };
@@ -297,18 +311,17 @@ fn cached_artifact(
 
 // Marker fields only select a candidate; RuntimeManager authenticates its complete catalog/files.
 // Keeping the identity guard avoids hashing a healthy selected asset twice on restart.
-fn cached_artifact_hint(root: &Path, file_name: &str, component_name: &str, expected: &str, control: &Control) -> Result<Option<(PathBuf, u64, File)>, String> {
-    for entry in fs::read_dir(root).map_err(|_| "E_UPDATE_STORAGE")?.take(128) {
+fn cached_artifact_hint(discovery: &runtime::CandidateDiscovery, file_name: &str, component_name: &str, expected: &str, control: &Control) -> Result<Option<(PathBuf, u64, File)>, String> {
+    for directory in &discovery.paths {
         if control.is_cancelled() { return Err("E_UPDATE_CANCELLED".into()); }
-        let entry = entry.map_err(|_| "E_UPDATE_STORAGE")?;
-        if !entry.file_name().to_string_lossy().starts_with("runtime-") || runtime::typed_safe_existing_dir(&entry.path()).is_err() { continue; }
-        let marker = entry.path().join("complete.json");
+        if runtime::typed_safe_existing_dir(directory).is_err() { continue; }
+        let marker = directory.join("complete.json");
         let Ok(metadata) = fs::symlink_metadata(&marker) else { continue; };
         if !super::is_plain_file(&metadata) || metadata.len() > 65536 { continue; }
         let Ok(file) = runtime::open_identity_file(&marker) else { continue; };
         let Ok(manifest) = serde_json::from_reader::<_, runtime::Manifest>(file.take(65537)) else { continue; };
         if !manifest.components.iter().any(|component| component.name == component_name && component.sha256 == expected) { continue; }
-        let path = entry.path().join(file_name);
+        let path = directory.join(file_name);
         let Ok(metadata) = fs::symlink_metadata(&path) else { continue; };
         if !super::is_plain_file(&metadata) { continue; }
         let Ok(guard) = runtime::open_identity_file(&path) else { continue; };
@@ -349,8 +362,32 @@ pub(crate) fn prepare_selected_diagnosed(
     requirements: &TrustedRuntimeRequirements, control: &Control,
     observer: Arc<dyn Fn(ProcessObservation) + Send + Sync>, progress: impl FnMut(PreparationSnapshot),
 ) -> Result<Arc<RuntimeLease>, RuntimeUpdateFailure> {
+    prepare_selected_with_recovery(root, selection, allow_acquire, ProofRecovery::CachedOnly,
+        requirements, control, observer, progress)
+}
+
+pub(crate) fn prepare_selected_recovery_diagnosed(
+    root: PathBuf, selection: &super::runtime_update::Selection, allow_acquire: bool,
+    requirements: &TrustedRuntimeRequirements, control: &Control,
+    observer: Arc<dyn Fn(ProcessObservation) + Send + Sync>, progress: impl FnMut(PreparationSnapshot),
+) -> Result<Arc<RuntimeLease>, RuntimeUpdateFailure> {
+    prepare_selected_with_recovery(root, selection, allow_acquire, ProofRecovery::CurrentSelection,
+        requirements, control, observer, progress)
+}
+
+fn prepare_selected_with_recovery(
+    root: PathBuf, selection: &super::runtime_update::Selection, allow_acquire: bool, recovery: ProofRecovery,
+    requirements: &TrustedRuntimeRequirements, control: &Control,
+    observer: Arc<dyn Fn(ProcessObservation) + Send + Sync>, progress: impl FnMut(PreparationSnapshot),
+) -> Result<Arc<RuntimeLease>, RuntimeUpdateFailure> {
     let mut failure = RuntimeUpdateFailure::new(selection.downloader, UpdateStage::Unknown, UpdateService::Unknown);
-    prepare_selected_inner(root, selection, allow_acquire, requirements, control, observer, progress, &mut failure)
+    prepare_selected_inner(root, selection, allow_acquire, recovery, requirements, control, observer, progress, &mut failure,
+        |downloader, url, limit, failure| {
+            let mut bytes = Vec::new();
+            set_context(failure, downloader, UpdateStage::FetchMetadata, UpdateService::from_url(url));
+            read_bounded(get(url, control, failure)?, limit, control, &mut bytes, |_| {})?;
+            Ok(bytes)
+        })
         .map_err(|error| {
             if failure.category == UpdateErrorCategory::Unknown { failure.classify(&error); }
             let component_name = failure.component.map(|component| match component {
@@ -373,6 +410,9 @@ fn set_context(failure: &mut RuntimeUpdateFailure, downloader: Downloader, stage
 }
 
 fn preparation_error(failure: &mut RuntimeUpdateFailure, error: &PreparationFailure) {
+    failure.candidates = error.candidates;
+    failure.operation = error.operation;
+    failure.raw_os_error = error.raw_os_error;
     failure.component = Some(error.component);
     if let Some(downloader) = match error.component { RuntimeComponent::YtDlp => Some(Downloader::YtDlp), RuntimeComponent::GalleryDl => Some(Downloader::GalleryDl), _ => None } {
         failure.downloader = downloader;
@@ -398,6 +438,15 @@ fn preparation_error(failure: &mut RuntimeUpdateFailure, error: &PreparationFail
         ErrorCategory::Cancelled => UpdateErrorCategory::Cancelled,
         ErrorCategory::Extract | ErrorCategory::Unknown => UpdateErrorCategory::Unknown,
     };
+    if error.category != ErrorCategory::Cancelled {
+        use super::preparation::PreparationOperation as O;
+        failure.category = match error.operation {
+            Some(O::CandidateLimit) => UpdateErrorCategory::CandidateLimit,
+            Some(O::CandidateDiscoveryBudget) => UpdateErrorCategory::DiscoveryBudget,
+            Some(O::CandidateCountIncomplete) => UpdateErrorCategory::CountIncomplete,
+            _ => failure.category,
+        };
+    }
 }
 
 fn matches_recommended(selection: &super::runtime_update::Selection, catalog: &runtime::Manifest, requirements: &TrustedRuntimeRequirements) -> bool {
@@ -408,10 +457,11 @@ fn matches_recommended(selection: &super::runtime_update::Selection, catalog: &r
 }
 
 fn prepare_selected_inner(
-    root: PathBuf, selection: &super::runtime_update::Selection, allow_acquire: bool,
+    root: PathBuf, selection: &super::runtime_update::Selection, allow_acquire: bool, recovery: ProofRecovery,
     requirements: &TrustedRuntimeRequirements, control: &Control,
     observer: Arc<dyn Fn(ProcessObservation) + Send + Sync>, mut progress: impl FnMut(PreparationSnapshot),
     failure: &mut RuntimeUpdateFailure,
+    mut fetch_metadata: impl FnMut(Downloader, &str, u64, &mut RuntimeUpdateFailure) -> Result<Vec<u8>, String>,
 ) -> Result<Arc<RuntimeLease>, String> {
     set_context(failure, selection.downloader, UpdateStage::Verify, UpdateService::Local);
     runtime::check_data_location(&root)?;
@@ -422,7 +472,7 @@ fn prepare_selected_inner(
         return RuntimeManager::new(root).prepare_observed(requirements, control, observer, progress)
             .map_err(|error| { preparation_error(failure, &error); failure.code().to_owned() });
     }
-    if allow_acquire && let Some(version) = selection.version_for(selection.downloader) {
+    if allow_acquire && recovery == ProofRecovery::CachedOnly && let Some(version) = selection.version_for(selection.downloader) {
         let installability = super::upstream::query_installability_diagnosed(selection.downloader, version)
             .map_err(|error| { *failure = error; failure.code() })?;
         if installability != super::upstream::Installability::Installable {
@@ -435,6 +485,7 @@ fn prepare_selected_inner(
     let mut artifacts = Vec::new();
     let mut proofs = Vec::new();
     let mut guards = Vec::new();
+    let mut discovery = None;
     for downloader in [Downloader::YtDlp, Downloader::GalleryDl] {
         if !requirements.contains(tool_name(downloader)) { continue; }
         let Some(version) = selection.version_for(downloader) else { continue; };
@@ -449,11 +500,10 @@ fn prepare_selected_inner(
         let mut snapshot = PreparationSnapshot::default();
         snapshot.observe(PreparationPhase::Preparing, Some(component_id), PreparationStage::Cache, 0, None, None);
         progress(snapshot.clone());
-        let (proof, new_proof) = signed_release_for(&root, downloader, version, |url, limit| {
-            let mut bytes = Vec::new();
-            set_context(failure, downloader, UpdateStage::FetchMetadata, UpdateService::from_url(url));
-            read_bounded(get(url, control, failure)?, limit, control, &mut bytes, |_| {})?;
-            Ok(bytes)
+        let proof_recovery = if downloader == selection.downloader { recovery } else { ProofRecovery::CachedOnly };
+        let (proof, origin) = signed_release_with_recovery(&root, downloader, version, proof_recovery, |url, limit| {
+            if control.is_cancelled() { return Err("E_UPDATE_CANCELLED".into()); }
+            fetch_metadata(downloader, url, limit, failure)
         }).map_err(|error| {
             if matches!(error.as_str(), "E_UPDATE_SIGNATURE" | "E_UPDATE_CHECKSUM") {
                 set_context(failure, downloader, UpdateStage::Verify, UpdateService::Local);
@@ -468,12 +518,26 @@ fn prepare_selected_inner(
         let cached_name = if downloader == Downloader::GalleryDl { "gallery-dl.artifact" } else { file_name };
         #[cfg(not(target_os = "macos"))]
         let cached_name = file_name;
-        let cached = cached_artifact_hint(&root, cached_name, downloader.label(), &expected, control)?;
-        let cached = if cached.is_none() && allow_acquire { cached_artifact(&root, cached_name, &expected, control)? } else { cached };
+        if discovery.is_none() {
+            discovery = Some(runtime::discover_candidates(&root, control).map_err(|error| {
+                preparation_error(failure, &error); failure.code().to_owned()
+            })?);
+        }
+        let discovered = discovery.as_ref().unwrap();
+        let cached = if origin == ProofOrigin::Recovery {
+            cached_artifact(discovered, cached_name, &expected, control)?
+        } else {
+            let cached = cached_artifact_hint(discovered, cached_name, downloader.label(), &expected, control)?;
+            if cached.is_none() && allow_acquire { cached_artifact(discovered, cached_name, &expected, control)? } else { cached }
+        };
+        if cached.is_none() && discovered.exhausted() {
+            failure.candidates = Some(discovered.counts());
+            return Err("E_UPDATE_DISCOVERY_BUDGET".into());
+        }
         let (artifact, size) = if let Some((path, size, guard)) = cached {
             guards.push(guard); (path, size)
         } else {
-            if !allow_acquire { return Err("E_UPDATE_CACHE".into()); }
+            if !allow_acquire || origin == ProofOrigin::Recovery { return Err("E_UPDATE_CACHE".into()); }
             let artifact = temp.path().join(&asset);
             let mut file = File::create(&artifact).map_err(|_| "E_UPDATE_STORAGE")?;
             set_context(failure, downloader, UpdateStage::Download, UpdateService::from_url(&base));
@@ -506,7 +570,7 @@ fn prepare_selected_inner(
         if downloader == Downloader::YtDlp { component.files[0].sha256 = expected; }
         component.files[0].version_contains = version.into();
         artifacts.push((downloader.label().to_owned(), artifact, file_name.to_owned()));
-        if new_proof { proofs.push((downloader, proof, if downloader == Downloader::YtDlp { version.to_owned() } else { format!("gallery-{version}") })); }
+        if origin != ProofOrigin::Cached { proofs.push((downloader, proof, if downloader == Downloader::YtDlp { version.to_owned() } else { format!("gallery-{version}") })); }
     }
     set_context(failure, selection.downloader, UpdateStage::Verify, UpdateService::Local);
     let lease = RuntimeManager::candidates(root.clone(), catalog, artifacts, allow_acquire)
@@ -519,6 +583,8 @@ fn prepare_selected_inner(
         }).map_err(|error| { preparation_error(failure, &error); failure.code().to_owned() })?;
     for (downloader, proof, name) in proofs {
         set_context(failure, downloader, UpdateStage::Activate, UpdateService::Local);
+        if control.is_cancelled() { return Err("E_UPDATE_CANCELLED".into()); }
+        lease.validate_identity().map_err(|_| "E_UPDATE_CACHE")?;
         proof.persist(&root, &name)?;
     }
     Ok(lease)
@@ -527,6 +593,205 @@ fn prepare_selected_inner(
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn proof_fixture(downloader: Downloader) -> (&'static str, ReleaseProof) {
+        match downloader {
+            Downloader::YtDlp => ("2026.10.26", authentic_proof()),
+            Downloader::GalleryDl => ("1.32.21", ReleaseProof {
+                sums: include_bytes!("../../assets/test/gallery-dl-1.32.21-SHA256SUMS").to_vec(),
+                signature: include_bytes!("../../assets/test/gallery-dl-1.32.21-SHA256SUMS.sig").to_vec(),
+            }),
+        }
+    }
+    fn proof_name(downloader: Downloader, version: &str) -> String {
+        if downloader == Downloader::YtDlp { version.to_owned() } else { format!("gallery-{version}") }
+    }
+
+    #[test]
+    fn explicit_recovery_authenticates_one_official_pair_and_atomic_persist_replaces_bad_bytes() {
+        for downloader in [Downloader::YtDlp, Downloader::GalleryDl] {
+            let (version, fixture) = proof_fixture(downloader);
+            let mut wrong_signature = fixture.encode(); *wrong_signature.last_mut().unwrap() ^= 1;
+            for broken in [b"truncated-proof".to_vec(), wrong_signature, vec![0; (MAX_SUMS + MAX_SIGNATURE + 17) as usize]] {
+                let root = tempfile::tempdir().unwrap();
+                let name = proof_name(downloader, version);
+                fs::create_dir(root.path().join("release-proofs")).unwrap();
+                let path = root.path().join("release-proofs").join(format!("{name}.proof"));
+                fs::write(&path, &broken).unwrap();
+                assert!(signed_release_for(root.path(), downloader, version, |_, _| panic!("automatic preparation cannot repair an existing bad proof")).is_err());
+                let mut urls = Vec::new();
+                let (proof, origin) = signed_release_with_recovery(root.path(), downloader, version, ProofRecovery::CurrentSelection, |url, limit| {
+                    urls.push(url.to_owned());
+                    assert_eq!(limit, if url.ends_with(".sig") { MAX_SIGNATURE } else { MAX_SUMS });
+                    Ok(if url.ends_with(".sig") { fixture.signature.clone() } else { fixture.sums.clone() })
+                }).unwrap();
+                assert_eq!(origin, ProofOrigin::Recovery);
+                assert_eq!(urls.len(), 2);
+                assert!(urls.iter().all(|url| url.starts_with(&format!("{}/", release_base(downloader, version)))));
+                assert_eq!(proof.checksum_for(downloader, version).unwrap(), fixture.checksum_for(downloader, version).unwrap());
+                assert_eq!(fs::read(&path).unwrap(), broken, "metadata validation does not publish proof");
+                proof.persist(root.path(), &name).unwrap();
+                assert_eq!(fs::read(&path).unwrap(), fixture.encode());
+                let (_, origin) = signed_release_with_recovery(root.path(), downloader, version, ProofRecovery::CurrentSelection, |_, _| panic!("healthy proof remains offline")).unwrap();
+                assert_eq!(origin, ProofOrigin::Cached);
+            }
+        }
+    }
+
+    #[test]
+    fn offline_invalid_new_signature_and_cancellation_preserve_the_old_proof() {
+        for downloader in [Downloader::YtDlp, Downloader::GalleryDl] {
+            let (version, fixture) = proof_fixture(downloader);
+            let root = tempfile::tempdir().unwrap();
+            let name = proof_name(downloader, version);
+            fs::create_dir(root.path().join("release-proofs")).unwrap();
+            let path = root.path().join("release-proofs").join(format!("{name}.proof"));
+            fs::write(&path, b"old-damaged-proof").unwrap();
+            for code in ["E_UPDATE_CONNECT", "E_UPDATE_CANCELLED"] {
+                let mut calls = 0;
+                let error = signed_release_with_recovery(root.path(), downloader, version, ProofRecovery::CurrentSelection, |_, _| {
+                    calls += 1; Err(code.into())
+                }).err().unwrap();
+                assert_eq!(error, code); assert_eq!(calls, 1);
+                assert_eq!(fs::read(&path).unwrap(), b"old-damaged-proof");
+            }
+            let mut calls = 0;
+            let error = signed_release_with_recovery(root.path(), downloader, version, ProofRecovery::CurrentSelection, |url, _| {
+                calls += 1;
+                Ok(if url.ends_with(".sig") { vec![0; 128] } else { fixture.sums.clone() })
+            }).err().unwrap();
+            assert_eq!(error, "E_UPDATE_SIGNATURE"); assert_eq!(calls, 2);
+            assert_eq!(fs::read(&path).unwrap(), b"old-damaged-proof");
+        }
+    }
+
+    #[test]
+    fn proof_directories_are_storage_failures_without_a_metadata_request() {
+        for downloader in [Downloader::YtDlp, Downloader::GalleryDl] {
+            let (version, _) = proof_fixture(downloader);
+            let root = tempfile::tempdir().unwrap();
+            fs::create_dir_all(root.path().join("release-proofs").join(format!("{}.proof", proof_name(downloader, version)))).unwrap();
+            let error = signed_release_with_recovery(root.path(), downloader, version, ProofRecovery::CurrentSelection, |_, _| panic!("unsafe proof storage cannot authorize fetching")).err().unwrap();
+            assert_eq!(error, "E_UPDATE_STORAGE");
+        }
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn unreadable_proof_does_not_fetch_and_failed_atomic_replace_preserves_bytes() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let root = tempfile::tempdir().unwrap();
+        fs::create_dir(root.path().join("release-proofs")).unwrap();
+        let path = root.path().join("release-proofs/2026.10.26.proof");
+        fs::write(&path, b"preserve-damaged-proof").unwrap();
+        let blocked = fs::OpenOptions::new().read(true).share_mode(0).open(&path).unwrap();
+        let error = signed_release_with_recovery(root.path(), Downloader::YtDlp, "2026.10.26", ProofRecovery::CurrentSelection, |_, _| panic!("open failure cannot authorize fetching")).err().unwrap();
+        assert_eq!(error, "E_UPDATE_STORAGE");
+        drop(blocked);
+        let guard = runtime::open_identity_file(&path).unwrap();
+        assert_eq!(authentic_proof().persist(root.path(), "2026.10.26").err().unwrap(), "E_UPDATE_STORAGE");
+        drop(guard);
+        assert_eq!(fs::read(path).unwrap(), b"preserve-damaged-proof");
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn symlinked_proof_is_a_storage_failure_without_fetching() {
+        let root = tempfile::tempdir().unwrap();
+        let outside = root.path().join("outside"); fs::write(&outside, b"preserve").unwrap();
+        fs::create_dir(root.path().join("release-proofs")).unwrap();
+        std::os::unix::fs::symlink(&outside, root.path().join("release-proofs/2026.10.26.proof")).unwrap();
+        let error = signed_release_with_recovery(root.path(), Downloader::YtDlp, "2026.10.26", ProofRecovery::CurrentSelection, |_, _| panic!("symlink cannot authorize fetching")).err().unwrap();
+        assert_eq!(error, "E_UPDATE_STORAGE");
+        assert_eq!(fs::read(outside).unwrap(), b"preserve");
+    }
+
+    #[test]
+    fn recovery_owner_rejects_false_markers_and_mismatched_local_assets_without_replacement() {
+        for downloader in [Downloader::YtDlp] {
+            let (version, fixture) = proof_fixture(downloader);
+            let root = tempfile::tempdir().unwrap();
+            fs::create_dir(root.path().join("release-proofs")).unwrap();
+            let path = root.path().join("release-proofs").join(format!("{}.proof", proof_name(downloader, version)));
+            fs::write(&path, b"preserve-damaged-proof").unwrap();
+            let directory = root.path().join(format!("runtime-{}", "A".repeat(64))); fs::create_dir(&directory).unwrap();
+            let mut catalog = runtime::manifest().unwrap();
+            let component = catalog.components.iter_mut().find(|component| component.name == downloader.label()).unwrap();
+            component.version = version.into(); component.sha256 = fixture.checksum_for(downloader, version).unwrap();
+            fs::write(directory.join("complete.json"), serde_json::to_vec(&catalog).unwrap()).unwrap();
+            #[cfg(target_os = "macos")]
+            let cached_name = if downloader == Downloader::GalleryDl { "gallery-dl.artifact" } else { tool_name(downloader) };
+            #[cfg(windows)]
+            let cached_name = tool_name(downloader);
+            fs::write(directory.join(cached_name), b"untrusted-local-asset").unwrap();
+            let mut selection = super::super::runtime_update::Selection::default(); selection.select(downloader, Some(version.into()));
+            let selected = serde_json::to_vec(&selection).unwrap();
+            let requirements = TrustedRuntimeRequirements::compiled(&[(tool_name(downloader), &["--version"])], &[]);
+            let mut failure = RuntimeUpdateFailure::default();
+            let mut calls = 0;
+            let error = prepare_selected_inner(root.path().into(), &selection, true, ProofRecovery::CurrentSelection, &requirements,
+                &Control::default(), Arc::new(|_| panic!("mismatched asset cannot start a process")),
+                |event| assert_ne!(event.phase, PreparationPhase::Downloading), &mut failure, |actual, url, _limit, _failure| {
+                    assert_eq!(actual, downloader); calls += 1;
+                    Ok(if url.ends_with(".sig") { fixture.signature.clone() } else { fixture.sums.clone() })
+                }).err().unwrap();
+            assert_eq!(error, "E_UPDATE_CACHE"); assert_eq!(calls, 2);
+            assert_eq!(fs::read(&path).unwrap(), b"preserve-damaged-proof");
+            assert_eq!(serde_json::to_vec(&selection).unwrap(), selected);
+            assert_eq!(runtime::discover_candidates(root.path(), &Control::default()).unwrap().managed_count, 1);
+        }
+    }
+
+    #[test]
+    #[cfg(windows)]
+    #[ignore = "requires AMEOW_PROOF_REPAIR_TEST_ASSET pointing to official yt-dlp 2026.10.26; isolated root only"]
+    fn genuine_proof_repair_uses_full_manager_authentication_probe_and_atomic_persist() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let executable = PathBuf::from(std::env::var_os("AMEOW_PROOF_REPAIR_TEST_ASSET").expect("official test asset"));
+        let proof = authentic_proof();
+        let expected = proof.checksum_for(Downloader::YtDlp, "2026.10.26").unwrap();
+        drop(runtime::check_file(&executable, &expected).unwrap());
+        let root = tempfile::tempdir().unwrap();
+        let directory = root.path().join(format!("runtime-{}-recovered-official", "A".repeat(64)));
+        fs::create_dir(&directory).unwrap();
+        fs::copy(&executable, directory.join(YT_FILE)).unwrap();
+        fs::create_dir(root.path().join("release-proofs")).unwrap();
+        let path = root.path().join("release-proofs/2026.10.26.proof");
+        fs::write(&path, b"preserve-until-authenticated").unwrap();
+        let mut selection = super::super::runtime_update::Selection::default();
+        selection.select(Downloader::YtDlp, Some("2026.10.26".into()));
+        let selected = serde_json::to_vec(&selection).unwrap();
+        let requirements = TrustedRuntimeRequirements::compiled(&[(YT_FILE, &["--version"])], &[]);
+        let running = Arc::new(AtomicUsize::new(0)); let settled = Arc::new(AtomicUsize::new(0));
+        let received = (running.clone(), settled.clone());
+        let observer = Arc::new(move |event| match event {
+            ProcessObservation::Running { .. } => { received.0.fetch_add(1, Ordering::SeqCst); },
+            ProcessObservation::Settled(facts) => { assert!(facts.resources_releasable()); received.1.fetch_add(1, Ordering::SeqCst); },
+            ProcessObservation::Held(_) => panic!("official --version probe must settle"),
+            _ => {},
+        });
+        let mut failure = RuntimeUpdateFailure::default();
+        let mut calls = 0;
+        let lease = prepare_selected_inner(root.path().into(), &selection, false, ProofRecovery::CurrentSelection, &requirements,
+            &Control::default(), observer, |event| assert_ne!(event.phase, PreparationPhase::Downloading), &mut failure,
+            |downloader, url, _, _| {
+                assert_eq!(downloader, Downloader::YtDlp);
+                assert!(url.starts_with("https://github.com/yt-dlp/yt-dlp/releases/download/2026.10.26/SHA2-256SUMS"));
+                calls += 1;
+                Ok(if url.ends_with(".sig") { proof.signature.clone() } else { proof.sums.clone() })
+            }).unwrap();
+        assert_eq!(calls, 2);
+        assert_eq!(running.load(Ordering::SeqCst), 1); assert_eq!(settled.load(Ordering::SeqCst), 1);
+        assert_eq!(fs::read(path).unwrap(), proof.encode());
+        assert_eq!(serde_json::to_vec(&selection).unwrap(), selected);
+        assert_eq!(lease.versions, vec![("yt-dlp".into(), "2026.10.26".into())]);
+        assert!(lease.directory.join("complete.json").is_file());
+        assert_ne!(lease.directory, directory);
+        drop(runtime::check_file(&lease.file(YT_FILE).unwrap(), &expected).unwrap());
+        let offline = prepare_selected_diagnosed(root.path().into(), &selection, false, &requirements,
+            &Control::default(), Arc::new(|_| panic!("healthy selected restart must not probe")), |_| {}).unwrap();
+        assert_eq!(offline.directory, lease.directory);
+        println!("{{\"metadata_requests\":2,\"acquired_assets\":0,\"official_version_probes\":1,\"settled\":1,\"proof_persisted\":true,\"selection_retained\":true,\"offline_restart\":true}}");
+    }
     #[test]
     fn matching_selected_versions_use_compiled_recommendation_without_changing_intent() {
         let catalog = runtime::manifest().unwrap();
@@ -694,11 +959,12 @@ mod tests {
     #[test]
     fn cached_artifact_requires_official_hash_and_retains_read_only_guard() {
         let root = tempfile::tempdir().unwrap();
-        let dir = root.path().join("runtime-test");
+        let dir = root.path().join(format!("runtime-{}", "A".repeat(64)));
         fs::create_dir(&dir).unwrap();
         fs::write(dir.join("yt-dlp.exe"), b"verified").unwrap();
         let expected = runtime::hash(&b"verified"[..]).unwrap();
-        let (_, size, guard) = cached_artifact(root.path(), YT_FILE, &expected, &Control::default())
+        let discovery = runtime::discover_candidates(root.path(), &Control::default()).unwrap();
+        let (_, size, guard) = cached_artifact(&discovery, YT_FILE, &expected, &Control::default())
             .unwrap()
             .unwrap();
         assert_eq!(size, 8);
@@ -710,7 +976,7 @@ mod tests {
         );
         drop(guard);
         assert!(
-            cached_artifact(root.path(), YT_FILE, &"0".repeat(64), &Control::default())
+            cached_artifact(&discovery, YT_FILE, &"0".repeat(64), &Control::default())
                 .unwrap()
                 .is_none()
         );
@@ -720,17 +986,18 @@ mod tests {
     #[test]
     fn cached_zipapp_is_rechecked_against_the_expected_hash() {
         let root = tempfile::tempdir().unwrap();
-        let directory = root.path().join("runtime-test");
+        let directory = root.path().join(format!("runtime-{}", "A".repeat(64)));
         fs::create_dir(&directory).unwrap();
         let artifact = directory.join(YT_FILE);
         fs::write(&artifact, b"verified").unwrap();
         let expected = runtime::hash(&b"verified"[..]).unwrap();
-        let (path, size, guard) = cached_artifact(root.path(), YT_FILE, &expected, &Control::default())
+        let discovery = runtime::discover_candidates(root.path(), &Control::default()).unwrap();
+        let (path, size, guard) = cached_artifact(&discovery, YT_FILE, &expected, &Control::default())
             .unwrap().unwrap();
         assert_eq!(path, artifact);
         assert_eq!(size, 8);
         drop(guard);
         fs::write(&artifact, b"tampered").unwrap();
-        assert!(cached_artifact(root.path(), YT_FILE, &expected, &Control::default()).unwrap().is_none());
+        assert!(cached_artifact(&discovery, YT_FILE, &expected, &Control::default()).unwrap().is_none());
     }
 }

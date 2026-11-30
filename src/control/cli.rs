@@ -102,13 +102,14 @@ fn spawn_app(process: &mut Process) -> Result<(), ControlError> {
     Ok(())
 }
 
-const HELP: &str = "Ameow CLI\n\nUsage: ameow-cli [--json] [--no-start] [--app PATH] [--instance-root PATH] COMMAND\n\nDownload: inspect URL | submit URL | list | show ID | wait ID | cancel ID | retry ID\nMaintenance: settings | sessions | components | app | diagnose [ID]\nDiscovery: help [COMMAND] | COMMAND --help | version\n\n--json emits one machine-readable result. --no-start prevents automatic startup.\n--app PATH selects an app; --instance-root PATH selects an isolated domain.\nReplay a mutation against the same instance with --request-id ID --instance-id ID.\nExamples: ameow-cli --json inspect https://example.com/media\n          ameow-cli --json wait INSTANCE:JOB --timeout 300\nUse COMMAND --help for options and recovery. Documentation: https://wutpeach.github.io/Ameow/docs/cli/\nExit: 0 success, 2 invalid input, 3 partial, 4 failed, 5 cancelled, 6 timeout, 7 connection, 8 protocol, 9 rejected.\n";
+const HELP: &str = "Ameow CLI\n\nUsage: ameow-cli [--json] [--no-start] [--app PATH] [--instance-root PATH] COMMAND\n\nDownload: inspect URL | submit URL | list | show ID | wait ID | cancel ID | retry ID\nMaintenance: settings | sessions | components | app | diagnose [ID]\nDiscovery: help [COMMAND] | COMMAND --help | version\n\n--json emits one machine-readable result. --no-start prevents automatic startup.\n--app PATH selects an app; --instance-root PATH selects an isolated domain.\nReplay an ordinary write against the same instance with --request-id ID --instance-id ID.
+The owner retains 1024 ordinary write receipts. Cancel and Held inspection cleanup return current state and remain available when that budget is full.\nExamples: ameow-cli --json inspect https://example.com/media\n          ameow-cli --json wait INSTANCE:JOB --timeout 300\nUse COMMAND --help for options and recovery. Documentation: https://wutpeach.github.io/Ameow/docs/cli/\nExit: 0 success, 2 invalid input, 3 partial, 4 failed, 5 cancelled, 6 timeout, 7 connection, 8 protocol, 9 rejected.\n";
 
 fn command_help(command: &str) -> Option<&'static str> {
     Some(match command {
         "inspect" => "Usage: ameow-cli inspect URL [--quality highest|balanced|saver]\nQueries media through the desktop queue; default quality is highest. Returns task_id; use wait ID to obtain the inspection result. No file is downloaded. Starts the app unless --no-start is set. Requires network and a compatible owner; sessions reports browser authorization status.\n",
         "submit" => "Usage: ameow-cli submit URL [--quality highest|balanced|saver] [--output DIR] [--start-ms N --end-ms N [--precise]]\nOmitted quality and directory use saved defaults. DIR must exist. Both endpoints are integer milliseconds; fast clipping is default, --precise requests exact clipping. Options affect this task only. Returns task_id; wait ID returns final state and files. Starts the app unless --no-start is set.\n",
-        "list" | "show" | "wait" | "cancel" | "retry" => "Usage: ameow-cli list | show ID | wait ID [--timeout SECONDS] | cancel ID | retry ID\nID is the instance-bound task_id. wait defaults to no timeout and returns final files only after resource settlement. Timeout or disconnect does not cancel. cancel acknowledges intent; wait for settlement. Retry follows frozen task options. Old instance IDs are rejected.\n",
+        "list" | "show" | "wait" | "cancel" | "retry" => "Usage: ameow-cli list | show ID | wait ID [--timeout SECONDS] | cancel ID | retry ID [--cleanup-token JSON]\nID is the instance-bound task_id. wait defaults to no timeout and returns final files only after resource settlement. Timeout or disconnect does not cancel. cancel acknowledges intent; repeated cancellation reports current state. Held inspection retry requests cleanup for the current generation. These recovery commands do not consume ordinary write receipts on owners advertising task_recovery_v1; ordinary retry still does. Wait for settlement. Retry follows frozen task options. Old instance IDs are rejected.\nA fresh retry ID reads show.cleanup_token for Held inspection cleanup. To resend after a lost response, retain the original request_id, instance_id and cleanup_token reported on error (or result.requested_cleanup_token on success), then use --request-id ID --instance-id ID --cleanup-token JSON. Replaying that token cannot trigger cleanup twice. A new explicit retry without --request-id reads the next token and may request another cleanup. A replay with --request-id alone never fetches a new token. Older owners retain ordinary retry semantics and reject explicit cleanup tokens.\n",
         "settings" => "Usage: ameow-cli [--json] settings | settings set KEY VALUE | settings wait [--timeout SECONDS]\nReads saved defaults; set persists one existing preference through the desktop owner.\nKeys and values:\n  quality highest|balanced|saver; output_dir ABSOLUTE_EXISTING_DIRECTORY\n  theme system|light|dark; language system|chinese|english\n  tray_icon follow_appearance|ameow_blue|apricot\n  encoding auto|hardware|cpu\n  shortcut JSON object as returned by settings, or {\"chord\":null} to clear\n  auto_update true|false; notify_updates true|false; login_startup true|false\nVALUE accepts JSON or a bare string. Quote paths and JSON for your shell.\nQueue preferences return saved:true only after persistence/native confirmation; shortcut first checks native registration and retains the previous setting on failure. Application update preferences save asynchronously: inspect result.operation and use settings wait. login_startup uses the OS registration and is unavailable in isolated instances.\nRequires an existing compatible owner. Reading never starts the app. Task submit options do not change these defaults. Wait has no timeout by default; --timeout accepts 1..2678400 seconds. Timeout exits 6 without cancelling. Busy/validation/save/native errors retain their actual outcome: inspect settings and error.code before retry.\n",
         "sessions" => "Usage: ameow-cli sessions\nRead browser session status and missing authorization conditions. Authorize through the existing browser flow; credentials are never returned.\n",
         "components" => "Usage: ameow-cli [--json] components\n       ameow-cli components check [yt-dlp|gallery-dl]\n       ameow-cli components update COMPONENT | components restore COMPONENT\n       ameow-cli components wait [--timeout SECONDS]\nRead actual preparation, versions, checks and updates from the desktop owner. check uses the official upstream and checks both downloaders when COMPONENT is omitted; busy, cooldown and failure remain per component. update requires a successful check for an installable newer version. restore returns the chosen downloader to Ameow's recommended version. Fixed components update with the application. No arbitrary version or format selection.\nAll mutations may use network/disk and return an operation receipt; acceptance is not activation. Use components wait or query components to inspect each target/active version, stage and error. Wait defaults to no timeout; timeout exits 6 without cancelling. Failed operations exit 4 on wait. A replaced operation is rejected. Requires an existing compatible owner; no automatic startup. On cooldown wait for the reported interval; on failure inspect components/diagnose, correct the condition and explicitly retry.\n",
@@ -163,6 +164,7 @@ fn parse(args: Vec<String>) -> Result<Options, ControlError> {
     let mut request_id = None;
     let mut instance_id = None;
     let mut operation_id = None;
+    let mut cleanup_token = None;
     let mut quality = None;
     let mut output_dir = None;
     let mut start_ms = None;
@@ -178,6 +180,10 @@ fn parse(args: Vec<String>) -> Result<Options, ControlError> {
                 .ok_or_else(|| invalid(format!("{arg} requires a value")))
         };
         match arg.as_str() {
+            "--cleanup-token" if cleanup_token.is_none() => {
+                cleanup_token = Some(serde_json::from_str::<crate::download::queue::CleanupToken>(&value()?)
+                    .map_err(|_| invalid("cleanup-token must be the JSON token returned by show or the cleanup receipt"))?);
+            }
             "--operation-id" if operation_id.is_none() => {
                 let id = value()?;
                 if id.len() != 32 || !id.bytes().all(|byte| byte.is_ascii_hexdigit()) { return Err(invalid("operation ID must be 32 hexadecimal characters")); }
@@ -267,6 +273,7 @@ fn parse(args: Vec<String>) -> Result<Options, ControlError> {
         return Err(invalid("--operation-id requires app wait/status and --instance-id from the receipt"));
     }
     if quality.is_some() && !matches!(name, "submit" | "inspect")
+        || cleanup_token.is_some() && name != "retry"
         || (start_ms.is_some() || end_ms.is_some()) && name != "submit"
         || start_ms.is_some() != end_ms.is_some()
         || precise && (name != "submit" || start_ms.is_none())
@@ -316,7 +323,10 @@ fn parse(args: Vec<String>) -> Result<Options, ControlError> {
         }
         "show" => Action::Request(Command::Show { task_id: one()? }),
         "cancel" => Action::Request(Command::Cancel { task_id: one()? }),
-        "retry" => Action::Request(Command::Retry { task_id: one()? }),
+        "retry" => Action::Request(match cleanup_token {
+            Some(token) => Command::RetryCleanup { task_id: one()?, token },
+            None => Command::Retry { task_id: one()? },
+        }),
         "wait" => Action::Wait {
             task_id: one()?,
             timeout,
@@ -369,6 +379,7 @@ struct CliError {
     error: ControlError,
     request_id: Option<String>,
     instance_id: Option<String>,
+    cleanup_token: Option<crate::download::queue::CleanupToken>,
 }
 impl From<ControlError> for CliError {
     fn from(error: ControlError) -> Self {
@@ -376,6 +387,7 @@ impl From<ControlError> for CliError {
             error,
             request_id: None,
             instance_id: None,
+            cleanup_token: None,
         }
     }
 }
@@ -496,7 +508,65 @@ fn owner_summary(greeting: &Response) -> serde_json::Value {
     serde_json::json!({"instance_id":greeting.instance_id,"protocol_version":greeting.protocol_version,
         "pid":result["pid"].as_u64(),"app_version":result["app_version"].as_str(),"installed_version":result["installed_version"].as_str(),"build_hash":"unknown",
         "startup_pending":result["startup_pending"].as_bool(),"commands_allowed":result["commands_allowed"].as_bool(),
-        "capabilities":{"clip_v1":result["clip_v1"].as_bool(),"precise_clip_v1":result["precise_clip_v1"].as_bool(),"inspection_v1":result["inspection_v1"].as_bool(),"browser_sessions_v1":result["browser_sessions_v1"].as_bool(),"preferences_write_v1":result["preferences_write_v1"].as_bool(),"component_maintenance_v1":result["component_maintenance_v1"].as_bool(),"app_maintenance_v1":result["app_maintenance_v1"].as_bool()}})
+        "capabilities":{"clip_v1":result["clip_v1"].as_bool(),"precise_clip_v1":result["precise_clip_v1"].as_bool(),"inspection_v1":result["inspection_v1"].as_bool(),"task_recovery_v1":result["task_recovery_v1"].as_bool(),"browser_sessions_v1":result["browser_sessions_v1"].as_bool(),"preferences_write_v1":result["preferences_write_v1"].as_bool(),"component_maintenance_v1":result["component_maintenance_v1"].as_bool(),"app_maintenance_v1":result["app_maintenance_v1"].as_bool()}})
+}
+
+fn recovery_command(
+    command: &Command, greeting: &serde_json::Value, replay: bool,
+    show: impl FnOnce(&str) -> Result<serde_json::Value, ControlError>,
+) -> Result<Command, ControlError> {
+    let supported = greeting["task_recovery_v1"] == true;
+    if matches!(command, Command::RetryCleanup { .. }) && !supported {
+        return Err(ControlError::new("E_RECOVERY_UNSUPPORTED", "Selected owner does not support cleanup tokens; request was not sent"));
+    }
+    if supported && !replay && let Command::Retry { task_id } = command {
+        let job = show(task_id)?;
+        if job["inspect_only"] == true && job["phase"] == "Held" {
+            let token = serde_json::from_value(job["cleanup_token"].clone())
+                .map_err(|_| ControlError::new("E_REQUEST_REJECTED", "Held inspection has no live cleanup recipient"))?;
+            return Ok(Command::RetryCleanup { task_id: task_id.clone(), token });
+        }
+    }
+    Ok(command.clone())
+}
+
+#[cfg(test)]
+pub(crate) fn assert_cli_cleanup_recovery_for_test(queue: &crate::download::queue::DownloadCoordinator, job: u64) {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().canonicalize().unwrap();
+    let mut server = super::Server::start(&path).unwrap();
+    let instance = server.instance_id.clone();
+    for index in 0..super::MAX_MUTATIONS {
+        let req = request(Command::Submit { url: String::new(), quality: None, output_dir: None, clip: None },
+            Some(instance.clone()), Some(format!("ordinary_write_{index:04}"))).unwrap();
+        assert!(!server.handle(&req, queue, true).0.ok);
+    }
+    assert_eq!(server.cache.len(), super::MAX_MUTATIONS);
+    let run = |server: &mut super::Server, options: Options| {
+        let client = thread::spawn(move || execute(&options));
+        let until = Instant::now() + Duration::from_secs(5);
+        while !client.is_finished() && Instant::now() < until {
+            server.poll(queue, false, false);
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert!(client.is_finished(), "CLI cleanup transport timed out");
+        client.join().unwrap().map_err(|error| error.error.code).unwrap().0
+    };
+    let task = format!("{instance}:{job}");
+    let root_arg = path.to_string_lossy().into_owned();
+    let options = parse(vec!["retry".into(), task.clone(), "--no-start".into(), "--instance-root".into(), root_arg.clone()]).unwrap();
+    let first = run(&mut server, options);
+    let result = first.result.unwrap();
+    assert_eq!(result["applied"], true);
+    assert_eq!(result["phase"], "Held");
+    let token = serde_json::to_string(&result["requested_cleanup_token"]).unwrap();
+    let replay = parse(vec!["retry".into(), task, "--no-start".into(), "--instance-root".into(), root_arg,
+        "--request-id".into(), first.request_id, "--instance-id".into(), instance, "--cleanup-token".into(), token]).unwrap();
+    let repeated = run(&mut server, replay).result.unwrap();
+    assert_eq!(repeated["applied"], false);
+    assert_eq!(repeated["status"], "already_requested");
+    assert_eq!(repeated["resources_released"], result["resources_released"]);
+    assert_eq!(server.cache.len(), super::MAX_MUTATIONS);
 }
 
 fn response_ok(response: Response) -> Result<Response, ControlError> {
@@ -812,6 +882,11 @@ fn execute(options: &Options) -> Result<(Response, i32), CliError> {
     let owner = owner_summary(&greeting);
     match &options.action {
         Action::Request(command) => {
+            let command = recovery_command(command, greeting.result.as_ref().unwrap_or(&serde_json::Value::Null),
+                options.request_id.is_some(), |task_id| {
+                    response_ok(rpc(&path, &request(Command::Show { task_id: task_id.into() }, Some(instance.clone()), None)?)?)?
+                        .result.ok_or_else(|| ControlError::new("E_PROTOCOL", "show omitted result"))
+                })?;
             let req = request(
                 command.clone(),
                 Some(instance.clone()),
@@ -821,9 +896,10 @@ fn execute(options: &Options) -> Result<(Response, i32), CliError> {
                 error,
                 request_id: Some(req.request_id.clone()),
                 instance_id: Some(instance.clone()),
+                cleanup_token: match &command { Command::RetryCleanup { token, .. } => Some(token.clone()), _ => None },
             };
             let mut reply = response_ok(rpc(&path, &req).map_err(failure)?).map_err(failure)?;
-            match command {
+            match &command {
                 Command::List {} => reply = finish_list(&path, &instance, reply)?,
                 Command::Show { task_id } => {
                     reply = finish_files(&path, &instance, task_id, reply)?
@@ -963,17 +1039,21 @@ fn print_error(json: bool, failure: CliError) -> i32 {
         error,
         request_id,
         instance_id,
+        cleanup_token,
     } = failure;
     let status = error_exit(&error.code);
     if json {
         println!(
             "{}",
-            serde_json::json!({"protocol_version": PROTOCOL_VERSION, "request_id":request_id, "instance_id":instance_id, "ok": false, "error": error})
+            serde_json::json!({"protocol_version": PROTOCOL_VERSION, "request_id":request_id, "instance_id":instance_id, "cleanup_token":cleanup_token, "ok": false, "error": error})
         );
     } else {
         eprintln!("{}: {}", error.code, error.message);
         if let (Some(request_id), Some(instance_id)) = (request_id, instance_id) {
             eprintln!("Request: {request_id}; instance: {instance_id}");
+        }
+        if let Some(token) = cleanup_token {
+            eprintln!("Cleanup token: {}", serde_json::to_string(&token).unwrap());
         }
     }
     status
@@ -1111,6 +1191,37 @@ fn application_receipt_can_be_read_after_owner_exit_and_rejects_wrong_identity()
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn cleanup_replay_keeps_the_original_token_and_old_owners_keep_ordinary_retry() {
+        let task = "instance_current:1";
+        let retry = Command::Retry { task_id: task.into() };
+        let token = crate::download::queue::CleanupToken::Preparation { generation: 2, epoch: 3 };
+        let current = serde_json::json!({"task_recovery_v1":true});
+        let observed = serde_json::json!({"inspect_only":true,"phase":"Held","cleanup_token":token});
+        let cleanup = recovery_command(&retry, &current, false, |_| Ok(observed)).unwrap();
+        assert!(matches!(&cleanup, Command::RetryCleanup { token: actual, .. } if actual == &token));
+        for replay in [false, true] {
+            let repeated = recovery_command(&cleanup, &current, replay, |_| panic!("explicit token must not be refreshed")).unwrap();
+            assert!(matches!(repeated, Command::RetryCleanup { token: actual, .. } if actual == token));
+        }
+        assert!(matches!(recovery_command(&retry, &current, true, |_| panic!("ordinary replay must retain command fingerprint")).unwrap(), Command::Retry { .. }));
+        assert!(matches!(recovery_command(&retry, &serde_json::json!({}), false, |_| panic!("old owners use their original Retry")).unwrap(), Command::Retry { .. }));
+        assert_eq!(recovery_command(&cleanup, &serde_json::json!({}), false, |_| panic!("unsupported tokens must not be sent")).unwrap_err().code, "E_RECOVERY_UNSUPPORTED");
+        let next = crate::download::queue::CleanupToken::Preparation { generation: 2, epoch: 4 };
+        let command = recovery_command(&retry, &current, false, |_| Ok(serde_json::json!({"inspect_only":true,"phase":"Held","cleanup_token":next}))).unwrap();
+        assert!(matches!(command, Command::RetryCleanup { token: actual, .. } if actual == next));
+    }
+
+    #[test]
+    fn cleanup_token_parser_is_explicit_and_limited_to_retry() {
+        let token = r#"{"recipient":"preparation","generation":2,"epoch":3}"#;
+        let options = parse(words(&["retry", "instance_current:1", "--cleanup-token", token])).unwrap();
+        assert!(matches!(options.action, Action::Request(Command::RetryCleanup { token: crate::download::queue::CleanupToken::Preparation { generation: 2, epoch: 3 }, .. })));
+        assert!(parse(words(&["cancel", "instance_current:1", "--cleanup-token", token])).is_err());
+        for token in ["{}", r#"{"recipient":"preparation","generation":2,"epoch":3,"extra":true}"#] {
+            assert!(parse(words(&["retry", "instance_current:1", "--cleanup-token", token])).is_err());
+        }
+    }
     #[test]
     fn inspection_negotiation_and_owner_summary_do_not_infer_support() {
         let old = serde_json::json!({"pid":12,"app_version":"0.5.0","startup_pending":false,"commands_allowed":true});
