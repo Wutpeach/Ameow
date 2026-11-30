@@ -195,6 +195,8 @@ task=$(printf '%s\n' "$job" | jq -r '.result.task_id')
 
 画质等同步偏好保存返回 `saved: true` 即已完成；无需等待 operation。
 
+0.5.4 起，可通过 `ameow-cli settings set encoding auto`、`ameow-cli settings set encoding hardware` 或 `ameow-cli settings set encoding cpu` 保存视频编码偏好；使用前面的完整 CLI 路径调用亦可。它们对应下载设置的自动、GPU、CPU。GPU 不可用时使用 CPU；仅在需要视频重编码时采用编码器，兼容轨道继续复制。修改影响后续新任务，已有任务和重试保留提交时的选择。
+
 组件先检查并等待，读取每项真实检查结果：
 
 ~~~powershell

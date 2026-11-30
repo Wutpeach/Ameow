@@ -9,11 +9,13 @@ import { Aside, Steps } from '@astrojs/starlight/components';
 
 | 平台 | 选择的文件 |
 | --- | --- |
-| Windows x64 安装版 | [安装程序](https://github.com/Wutpeach/Ameow/releases/download/v0.5.3/Ameow_0.5.3_windows_x64_installer.exe) |
-| Windows x64 便携版 | [便携 ZIP](https://github.com/Wutpeach/Ameow/releases/download/v0.5.3/Ameow-0.5.3-windows-x64-portable.zip) |
-| macOS Apple Silicon | [Mac ZIP](https://github.com/Wutpeach/Ameow/releases/download/v0.5.3/Ameow-0.5.3-macos-arm64.zip) |
+| Windows x64 安装版 | [安装程序](https://github.com/Wutpeach/Ameow/releases/download/v0.5.4/Ameow_0.5.4_windows_x64_installer.exe) |
+| Windows x64 便携版 | [便携 ZIP](https://github.com/Wutpeach/Ameow/releases/download/v0.5.4/Ameow-0.5.4-windows-x64-portable.zip) |
+| macOS Apple Silicon | [Mac ZIP](https://github.com/Wutpeach/Ameow/releases/download/v0.5.4/Ameow-0.5.4-macos-arm64.zip) |
 
 Mac 需要 Apple Silicon 和 macOS 13 或更新系统；不支持 Intel Mac、Universal 或 Linux。
+
+独立的 [`Ameow-0.5.4-macos-arm64-aria2-source.tar.gz`](https://github.com/Wutpeach/Ameow/releases/download/v0.5.4/Ameow-0.5.4-macos-arm64-aria2-source.tar.gz) 包含随 Mac App 提供的 aria2 的对应源码与构建材料，普通用户无需下载。
 
 ## Windows
 
@@ -39,7 +41,9 @@ Mac 需要 Apple Silicon 和 macOS 13 或更新系统；不支持 Intel Mac、Un
 
 在[设置的关于页](../desktop/settings/)检查应用更新，按提示下载并重启。下载组件在组件与诊断页单独管理。
 
-**Windows 0.5.2 用户**可按应用提示更新整套版本；也可先退出 Ameow，运行 0.5.3 安装程序并选择原目录。**Windows 0.5.1 用户**请使用 0.5.3 安装程序完成旧布局转换，旧版应用内更新无法完成这一步。便携用户将完整新包解压到新文件夹，并更新旧快捷方式。设置、组件缓存和下载文件无需清空。Mac 按提示更新完整 App，或手动替换应用。
+**Windows 0.5.2 起的用户**可按应用提示更新整套版本；也可先正常退出 Ameow，运行新版本的完整安装程序并选择原目录。**Windows 0.5.1 用户**请使用完整安装程序完成旧布局转换，旧版应用内更新无法完成这一步。便携用户将完整新包解压到新文件夹，运行根目录 `Ameow.exe`，并更新旧快捷方式和开机启动位置。Mac 按提示更新完整 App；手动更新时先正常退出，再用完整新 App 替换原应用。
+
+完整重新安装无需先卸载，也无需清空设置、组件缓存、已授权会话或下载成品。不要只复制主程序替代完整更新。
 
 <Aside title="0.5.3 安装器">
 0.5.3 安装器支持识别旧布局后在原目录升级，也支持 0.5.2 起的完整布局升级和同版修复：先正常退出 Ameow，再运行新安装程序并选择原目录。安装器保留用户数据和无关文件；遇到文件占用、权限或无法确认归属的内容时，会说明未完成的项目，请保留原目录并按提示重试。此流程不改变旧版应用内更新的兼容范围。
@@ -47,7 +51,7 @@ Mac 需要 Apple Silicon 和 macOS 13 或更新系统；不支持 Intel Mac、Un
 
 从 0.5.2 起，Windows 完整安装版和便携版均包含主程序、CLI、浏览器连接组件与扩展；后续应用内更新更新整套文件。完整便携 ZIP 同时用于应用内更新，不再另发单程序更新 ZIP。Mac 继续更新完整 App。两平台的签名更新 JSON 供自动更新使用，无需手动下载。
 
-更新后在组件页配置扩展，按当前路径在浏览器扩展管理页重载 Ameow，再刷新正在使用的网页；详见[扩展安装与连接](../extension/#connection)。
+更新后在组件页配置扩展，复制当前路径。在 `chrome://extensions` 或 `edge://extensions` 重载 Ameow；加载路径已改变时，移除旧加载项，再用“加载解压缩的扩展”选择当前目录。随后刷新正在使用的网页，按需核对权限与同步；详见[扩展安装与连接](../extension/#connection)。
 
 ## Windows 存储与卸载
 

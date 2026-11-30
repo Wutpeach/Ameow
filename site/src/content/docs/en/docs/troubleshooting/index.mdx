@@ -23,6 +23,10 @@ Read the queue message and check the stage:
 
 Retry a failed or partial task when offered; its original quality and folder are retained. Content requiring login or regional access may be unavailable even if it plays in a browser.
 
+Tasks waiting for components continue automatically after preparation succeeds. Media tasks that have already failed need explicit retry. If a Bilibili short link fails before its work is identified, Retry can resolve it again. Restoring browser sync does not automatically retry a download.
+
+Failure to write an auxiliary diagnostic copy does not change the actual download or launch result. If diagnostics are incomplete, include the available message and steps. Required state, output-file, and saving errors still need attention. Do not clear app data as a substitute for troubleshooting.
+
 <span id="component-updates"></span>
 
 ## Component update problems

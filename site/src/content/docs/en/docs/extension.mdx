@@ -21,7 +21,9 @@ Download a whole video or select a clip on supported pages, and optionally autho
 
 The demo on the setup page shows how to load it. Use the extension supplied with your desktop app version.
 
-Windows users upgrading from an older version to 0.5.2 should [fully reinstall](../downloads/#upgrade); Mac continues to update the complete App. Future Windows in-app updates from 0.5.2 update the complete set of files. After updating, set up the extension from Components, reload Ameow at the displayed current path in browser extension management, and refresh the pages you are using. Updating desktop files does not reload browser code.
+Windows users upgrading the older 0.5.1 layout should [fully reinstall](../downloads/#upgrade). Mac updates the complete App. Windows in-app updates from 0.5.2 update the complete set of files. Updating desktop files does not reload browser code.
+
+After updating, set up the extension from Components and copy the current path. Open `chrome://extensions` or `edge://extensions` and select Ameow's reload button. If the path changed, remove the old entry and use Load unpacked to select the current folder. Refresh the pages you are using, then check page tools, site permissions, and sync status. Authorize as needed. A red ring and exclamation mark at Full's lower left can highlight a needed reload; its entry opens Components.
 
 
 <span id="permissions"></span>
@@ -47,7 +49,7 @@ To remove authorization, open the extension on that site and choose Remove. This
 <details>
 <summary>Troubleshoot a sync problem</summary>
 
-First check that you are still signed in to the site in the source browser. To report a problem, select the copy icon next to Diagnostics to copy the report.
+First check that you are still signed in to the site in the source browser. After the connection recovers, a fresh sync no longer waits for an older error report. Errors clear only when the new sync succeeds. If it still fails, follow the connection and permission prompts, then select the copy icon next to Diagnostics to copy the report. Sync does not automatically retry failed downloads.
 
 </details>
 

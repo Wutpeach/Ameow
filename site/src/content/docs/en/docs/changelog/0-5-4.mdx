@@ -1,0 +1,85 @@
+---
+title: "v0.5.4"
+sidebar:
+  label: "v0.5.4 · 2026-11-30"
+---
+
+2026-11-30 · [GitHub Release](https://github.com/Wutpeach/Ameow/releases/tag/v0.5.4)
+
+This release adds multiple connections for eligible downloads and automatic hardware encoding, lets ready download capabilities work while other components are being prepared, and improves encoding progress, component recovery, and browser sync.
+
+## Download and install
+
+See [Download and install](../../downloads/) for downloads. The complete packages serve these purposes:
+
+| Platform and file | Purpose |
+| --- | --- |
+| Windows x64 · `Ameow_0.5.4_windows_x64_installer.exe` | Complete installer, recommended for most users. Open Ameow from the Start menu after installation. |
+| Windows x64 · `Ameow-0.5.4-windows-x64-portable.zip` | Complete portable app. Extract the entire ZIP into a writable folder and run its root `Ameow.exe`. Keep the whole folder structure. |
+| Apple Silicon Mac · `Ameow-0.5.4-macos-arm64.zip` | Complete App. Extract the ZIP, move `Ameow.app` to `/Applications` or `~/Applications`, and open it from Finder. Requires macOS 13 or later. |
+
+The complete Windows portable ZIP also serves in-app updates and includes the app, CLI, browser connection component, and extension. No separate single-program update package is needed. Mac updates replace the complete App. `ameow-update-windows-x64.json` and `ameow-update-macos-arm64.json` are used by the app to check for and install updates; you normally do not need to download them manually. Intel Mac and Linux builds are not available.
+
+The separate `Ameow-0.5.4-macos-arm64-aria2-source.tar.gz` archive holds the matching source and build materials for aria2 bundled with the Mac App and is not needed for ordinary use.
+
+On first use, choose a writable save folder and follow the prompts to prepare download components online. Try ordinary links directly. For page clipping or an existing browser session, configure the extension in Components and grant the permissions you need.
+
+## Upgrading and fully reinstalling
+
+- **Windows 0.5.2 and 0.5.3:** Check for updates in About, then download and restart as prompted. You can also quit Ameow normally, run this release's complete installer, and select the existing installation folder.
+- **Windows 0.5.1:** Quit Ameow normally and run the complete installer in the existing folder to convert a recognized older layout. The 0.5.1 in-app updater cannot perform this conversion.
+- **Windows portable:** Quit the old app, extract the complete new ZIP into a new folder, run its root `Ameow.exe`, and update old shortcuts and login startup. Do not copy only one EXE.
+- **Mac:** Update from About as prompted. You can also quit Ameow normally, extract the complete Mac ZIP, replace the old `Ameow.app`, and reopen it from Finder. Approve system authorization when required.
+
+A full reinstall does not require uninstalling first or clearing settings, component caches, authorized sessions, or finished downloads. The Windows installer supports in-place upgrades and same-version repair. If files are in use, permissions are insufficient, or ownership cannot be confirmed, keep the original folder and follow the instructions.
+
+### Reload the extension and refresh pages after updating
+
+1. Open Settings → Components in the desktop app. Select Set up extension on the browser extension row and copy the current path.
+2. Open `chrome://extensions` or `edge://extensions`. If Ameow already uses the current path, select its reload button. If the path changed, remove the old entry, enable Developer mode, and use Load unpacked to select the current folder. Use Load unpacked for a first installation too.
+3. Refresh video pages, then open the extension to check page tools, site permissions, and sync status. Authorize again if needed.
+
+Updating files on disk does not reload code already running in the browser. A red exclamation mark at Full's lower left highlights an extension that needs reloading. Its entry opens Components, and app update actions remain available in the same popover.
+
+## New and improved
+
+### Multiple connections for eligible downloads
+
+Windows and Mac can use managed aria2 for eligible ordinary HTTP(S) files, with up to four connections per file by default. Actual connections and speed depend on the source, server, and network. Some links will see no speed improvement.
+
+Native on-demand fragments can download in parallel. The queue still runs up to three media tasks at once. Sources requiring native chunked requests, some proxy combinations, and ineligible formats keep their existing download path. Ordinary YouTube videos may also use the native chunked path. Clips keep their existing range processing; images and galleries keep their existing downloader. This release adds no connection-count or rate-limit settings.
+
+If aria2 is not ready, available native downloads continue. A different user-selected yt-dlp version may also retain native transfer. A media task that has already failed does not restart when a component becomes ready. Retry it explicitly when appropriate.
+
+### Automatic hardware encoding and manual control
+
+Download settings adds **Video encoding**, with **Automatic, GPU, and CPU** choices. Automatic prefers a hardware H.264 encoder confirmed to work on your machine. If GPU encoding is unavailable, Ameow uses the CPU. Choosing CPU uses software encoding directly. Your choice is saved. Each task keeps the preference it had when submitted; changes affect new tasks. The CLI supports the same preference through `settings set encoding auto|hardware|cpu`.
+
+Encoders run only when video needs re-encoding. Compatible tracks are copied to avoid unnecessary conversion. Standard SDR videos retain the compatible MP4, H.264, and AAC output policy, along with the selected dimensions, frame timing, and audio tracks. Silent sources stay silent. HDR keeps its existing handling.
+
+Hardware encoding prioritizes shorter waits. File size and image quality can differ from CPU encoding. An identified hardware encoder failure can trigger one CPU recovery attempt within the current operation. Cancellation, network problems, login failures, and other download errors do not trigger this recovery.
+
+### Real encoding progress
+
+Full and the queue show orange Transcoding status while audio or video is actually being re-encoded. Ordinary encoding uses indeterminate progress when no reliable percentage is available. Precise clips can show progress based on actual output media time and a processing-speed multiplier. Copying tracks, merging, and verification are not reported as encoding.
+
+The ring moves more smoothly between downloading, encoding, and completion, while respecting reduced motion. Animation does not invent progress.
+
+### Prepare and recover components as needed
+
+- Video tasks can run when their required components are healthy. A gallery component failure no longer blocks unrelated videos. Tasks waiting for required components retain their quality, folder, and clip range, then continue when preparation succeeds.
+- Temporary network failures receive a limited number of component preparation retries. Manual retry remains available after those attempts stop. Background preparation does not restart media tasks that have already failed.
+- Healthy installations are reused, and problems trigger checks and repair of the affected components. Fixed a Mac gallery dependency cache reuse issue that could lead to verification failures, while retaining integrity checks.
+- Deno and aria2 are optional enhancements. Videos can still be attempted when the basic components are healthy without them. The site and downloader determine available formats; Ameow does not silently lower your selected quality.
+
+### Everyday fixes and reliability
+
+- Updated HTTPS certificate validation to reject distrusted emSign intermediate certificates.
+- You can change or clear the summon shortcut while the drive holding the previous save folder is offline. Choosing a new destination or downloading still requires an available folder.
+- After browser sync recovers, a fresh session snapshot is no longer blocked by reporting an older error. Errors clear only after sync succeeds.
+- If a Bilibili short link fails before its work is identified, Retry can resolve it again with the original quality, folder, and clip range. Retries for an already identified work still check that identity.
+- Failure to save an auxiliary log or diagnostic copy no longer masks the actual launch, recovery, or download result. Required state and output-file failures still report errors.
+- Improved cleanup and quitting after failed Mac transfers, avoiding an indefinite wait caused by incomplete failure cleanup.
+- Extension reload reminders use a clearer red ring and exclamation mark. Popover text aligns to the leading edge, and app update actions remain available alongside the reminder.
+
+[User manual](https://wutpeach.github.io/Ameow/en/docs/) · [Extension setup](https://wutpeach.github.io/Ameow/en/docs/extension/#connection)

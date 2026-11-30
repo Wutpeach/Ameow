@@ -57,6 +57,8 @@ Move closer to the desktop cat to expand the floating window, paste a link or ch
 
 Copy a media link and paste it into the floating window. Up to three tasks run at once while the rest wait. Follow progress, cancel a task or retry a failure in the queue. Completed files go to the folder chosen when the task was submitted.
 
+Eligible ordinary HTTP(S) files can use multiple connections; speed depends on the source and network. Components are prepared as needed, so gallery component problems do not block ready video downloads. When video needs encoding, Ameow prefers an available GPU by default. Choose Automatic, GPU, or CPU under Video encoding in Download settings. Full and the queue show actual encoding in orange; compatible tracks are still copied.
+
 <p align="center">
   <img src="docs/images/readme/paste-link.gif" alt="After a link is pasted into Ameow, the same example task moves from accepted to downloading." width="400">
 </p>

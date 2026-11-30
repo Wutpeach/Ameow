@@ -17,7 +17,7 @@ Record Show / hide Ameow in General. The default is `Ctrl+Shift+F`.
 
 <ManualFigure kind="shortcut" lang="en" />
 
-Leave the field or press Tab to save, press Esc to cancel, or use X to clear and disable it. On Mac the default appears as `⌃⇧F`.
+Leave the field or press Tab to save, press Esc to cancel, or use X to clear and disable it. On Mac the default appears as `⌃⇧F`. You can change or clear the shortcut while the drive holding the old save folder is offline. The save location stays unchanged.
 
 <details>
 <summary>Shortcut conflicts or save failures</summary>
@@ -25,6 +25,16 @@ Leave the field or press Tab to save, press Esc to cancel, or use X to clear and
 An occupied combination or failed save keeps the previous preference. If the original shortcut is also unavailable, a message appears beside the field. A new shortcut takes effect only after a successful save.
 
 </details>
+
+## Video encoding
+
+<span id="encoding"></span>
+
+Choose **Automatic, GPU, or CPU** under Video encoding in Download settings. Automatic prefers a hardware H.264 encoder confirmed to work on your machine. If GPU encoding is unavailable, Ameow uses the CPU. Choosing CPU uses software encoding directly. The choice is saved. Each task and its retries retain the preference from submission.
+
+An encoder runs only when video needs re-encoding. Compatible tracks are copied. Standard SDR output keeps compatible MP4, the selected dimensions, frame timing, and audio tracks. HDR keeps its existing handling. Hardware encoding prioritizes shorter waits; file size and image quality can differ from CPU output.
+
+An identified hardware encoder failure can trigger one CPU recovery attempt within the current operation. Cancellation, network problems, login failures, and other download errors do not trigger this recovery. See [Downloads and queue](../links-and-queue/) for encoding status and progress.
 
 ## Browser sessions
 
@@ -55,7 +65,11 @@ The navigation dot marks an unseen version and clears after viewing; a component
 <details>
 <summary>Component preparation and recovery</summary>
 
-Startup checks stay quiet with a healthy cache. If preparation fails, follow the prompt to retry or confirm restoring the recommended version. A healthy cache with signed proof can recover offline; one without proof needs network access. Failure keeps the original selection. Do not replace cached programs manually or clear app data.
+Components are prepared for the current task's needs. Videos can run when their required components are healthy, even if gallery preparation fails. Tasks waiting for required components keep their quality, folder, and clip range, then continue after preparation succeeds. Preparation does not occupy the three media execution slots.
+
+Healthy installations receive lightweight checks. Problems trigger verification and repair of the affected components. Temporary network failures receive up to three attempts per round, waiting 15 seconds after the first failure and 60 seconds after the second. After those attempts stop, manual retry remains available. Tasks share the attempt budget during one run; restarting can begin a new round. Follow the prompt for local permission, disk, or copy problems instead of repeatedly downloading. Media tasks that have already failed still need explicit retry.
+
+If preparation fails, follow the prompt to retry or confirm restoring the recommended version. A healthy recommended cache with signed proof can recover offline; one without proof needs network access. Failure keeps the original selection. Do not replace cached programs manually or clear app data.
 
 </details>
 
@@ -66,7 +80,8 @@ Startup checks stay quiet with a healthy cache. If preparation fails, follow the
 | --- | --- |
 | yt-dlp | Parse and download videos. |
 | gallery-dl | Download images and galleries. |
-| Deno | Provide the downloader's JavaScript environment. |
+| Deno | Optional JavaScript support. Basic video downloads can still be attempted without it; the downloader determines available formats. |
+| aria2 | Optional transfer over multiple connections for eligible ordinary HTTP(S) files. Native downloading remains available without it. |
 | FFmpeg / ffprobe | Process, merge, and inspect media. |
 
 </details>

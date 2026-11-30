@@ -195,6 +195,8 @@ Read preferences and session status first. Run `settings set` separately when yo
 
 Synchronous preferences such as quality finish when the receipt returns `saved: true`; no operation wait is needed.
 
+Starting with 0.5.4, use `ameow-cli settings set encoding auto`, `ameow-cli settings set encoding hardware`, or `ameow-cli settings set encoding cpu` to save the video encoding preference. You can also invoke them with the full CLI path shown earlier. They correspond to Automatic, GPU, and CPU in Download settings. Ameow uses the CPU if GPU encoding is unavailable. Encoders run only when video needs re-encoding; compatible tracks are copied. Changes affect new tasks. Existing tasks and retries retain the preference from submission.
+
 Check components, wait, and read each actual check result:
 
 ~~~powershell

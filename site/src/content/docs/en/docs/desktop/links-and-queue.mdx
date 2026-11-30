@@ -16,14 +16,18 @@ Copy a [supported media link](../../supported-sites/) and paste it into Ameow. S
 - **Complete:** open the task's submission folder. Clearing a record does not delete files.
 - **Failed or partial:** read the message, copy diagnostics, or retry when offered.
 
-The same unfinished video cannot be submitted twice. Tasks retain their submitted quality and folder; the queue is not retained after exit.
+The same unfinished video cannot be submitted twice. Tasks retain their submitted quality, folder, and video encoding preference. The queue is not retained after exit.
+
+During actual re-encoding, Full and the queue show orange Transcoding status. Ordinary encoding uses indeterminate progress when no reliable percentage is available. Precise clips can show progress from actual output media time and a processing-speed multiplier. Track copying, merging, verification, and saving are separate stages. Wait for completion before using the files. See [Video encoding](../settings/#encoding) for the preference.
+
+Eligible ordinary HTTP(S) files can use multiple connections through aria2, and native on-demand fragments can download in parallel. Speed depends on the source and network. Native chunked requests, some proxy combinations, clips, and ineligible sources keep their existing paths, so not every site will be faster. Available native downloads continue when aria2 is not ready.
 
 <details>
 <summary>Retrying galleries and short links</summary>
 
 - Image tasks created from Imgur image/album or Bluesky post entries retry in the same task, keeping verified files and attempting remaining content in the original work folder.
 - Manual retries for videos and other generic entries create a new task with the original link, quality, and folder. Direct image links from these sites may also use the generic entry.
-- An unidentified Bilibili short-link target cannot be retried. Submit the corresponding BV or av video link instead.
+- If a Bilibili short link fails before its work is identified, Retry can resolve it again with the original link, quality, folder, clip range, and encoding preference. An already identified work is still checked on retry. If resolution keeps failing, you can also submit the corresponding BV or av link.
 
 </details>
 
