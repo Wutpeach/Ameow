@@ -134,12 +134,17 @@ mod tests {
 
 impl Settings {
     pub fn load(path: &Path, defaults: Self) -> Result<Self, String> {
+        Self::read_saved(path).map(|saved| saved.unwrap_or(defaults))
+    }
+
+    fn read_saved(path: &Path) -> Result<Option<Self>, String> {
         super::runtime::check_data_location(path)?;
         match fs::read(path) {
             Ok(bytes) if bytes.len() <= 16_384 => serde_json::from_slice(&bytes)
+                .map(Some)
                 .map_err(|_| "E_SETTINGS_READ: Saved defaults are invalid".into()),
             Ok(_) => Err("E_SETTINGS_READ: Saved defaults exceed size limit".into()),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(defaults),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
             Err(_) => Err("E_SETTINGS_READ: Cannot read saved defaults".into()),
         }
     }
@@ -177,7 +182,13 @@ impl Settings {
         self.shortcut.validate().map_err(|_| "E_SETTINGS_SAVE: Invalid summon shortcut".to_owned())?;
         self.notes_shortcut.validate().map_err(|_| "E_SETTINGS_SAVE: Invalid Notes shortcut".to_owned())?;
         if self.shortcut.conflicts_with(&self.notes_shortcut) {
-            return Err("E_SETTINGS_SAVE: Summon and Notes shortcuts must be different".into());
+            let unchanged = Self::read_saved(path).ok().flatten().is_some_and(|saved| {
+                self.shortcut.conflicts_with(&saved.shortcut)
+                    && self.notes_shortcut.conflicts_with(&saved.notes_shortcut)
+            });
+            if !unchanged {
+                return Err("E_SETTINGS_SAVE: Summon and Notes shortcuts must be different".into());
+            }
         }
         super::runtime::check_data_location(path)?;
         let parent = path
@@ -274,5 +285,40 @@ mod shortcut_tests {
             assert_eq!(fs::read(&path).unwrap(), before);
             assert_eq!(Settings::load(&path, saved.clone()).unwrap(), saved);
         }
+    }
+
+    #[test]
+    fn legacy_conflicting_shortcuts_do_not_block_unrelated_settings() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("settings.json");
+        let defaults = Settings { encoding: Default::default(), quality: Quality::Balanced, output_dir: root.path().into(),
+            theme: Default::default(), language: Default::default(), tray_icon: Default::default(),
+            shortcut: Default::default(), notes_shortcut: crate::shortcut::ShortcutPreference::notes_default() };
+        let original = crate::shortcut::ShortcutPreference::notes_default();
+        let legacy = serde_json::json!({"quality":"Balanced","output_dir":root.path(),"shortcut":original});
+        assert!(legacy.get("notes_shortcut").is_none());
+        fs::write(&path, legacy.to_string()).unwrap();
+        let loaded = Settings::load(&path, defaults).unwrap();
+        assert_eq!(loaded.shortcut, original);
+        assert!(loaded.shortcut.conflicts_with(&loaded.notes_shortcut));
+        let missing = root.path().join("missing.json");
+        assert!(loaded.persist_preferences(&missing).is_err());
+        assert!(!missing.exists());
+        let changed = Settings { quality: Quality::Saver, ..loaded }.persist(&path).unwrap();
+        let changed = Settings { theme: ThemePreference::Dark, ..changed }.persist_preferences(&path).unwrap();
+        let restarted = Settings::load(&path, changed.clone()).unwrap();
+        assert_eq!(restarted, changed);
+        assert_eq!(restarted.shortcut, original);
+        assert_eq!(restarted.notes_shortcut, original);
+        let before = fs::read(&path).unwrap();
+        let new_conflict = Settings { shortcut: Default::default(), notes_shortcut: Default::default(), ..changed.clone() };
+        assert!(new_conflict.persist_preferences(&path).is_err());
+        assert_eq!(fs::read(&path).unwrap(), before);
+        let resolved = Settings { notes_shortcut: crate::shortcut::ShortcutPreference { chord: None }, ..changed.clone() }
+            .persist_preferences(&path).unwrap();
+        let before = fs::read(&path).unwrap();
+        assert!(changed.persist_preferences(&path).is_err());
+        assert_eq!(fs::read(&path).unwrap(), before);
+        assert_eq!(Settings::load(&path, resolved.clone()).unwrap(), resolved);
     }
 }
