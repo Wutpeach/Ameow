@@ -35,6 +35,7 @@ mod full_toolbar;
 mod full_surface;
 mod settings_window;
 mod global_shortcut;
+mod notes_window;
 use ameow_next::login_startup;
 mod app_update_ui;
 mod ui_text;
@@ -55,7 +56,7 @@ use tokens::Palette;
 use ui_tooltip::TooltipExt as _;
 
 const DIAGNOSTIC: &str = "Ameow · Phase 1 mock diagnostic\nE_MOCK_DOWNLOAD: simulated download failure\nNo backend request was made.";
-gpui_kit_assets::icon_assets!(WrenchAsset, [Wrench, ClipboardPaste, List]);
+gpui_kit_assets::icon_assets!(WrenchAsset, [Wrench, ClipboardPaste, List, Pencil]);
 struct Assets;
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> anyhow::Result<Option<Cow<'static, [u8]>>> {
@@ -73,7 +74,7 @@ impl AssetSource for Assets {
             "icons/check.svg" => Some(Cow::Borrowed(include_bytes!("../assets/check.svg"))),
             "icons/eye-off.svg" => Some(Cow::Borrowed(include_bytes!("../assets/eye-off.svg"))),
             "icons/settings.svg" => Some(Cow::Borrowed(include_bytes!("../assets/settings.svg"))),
-            "icons/wrench.svg" | "icons/clipboard-paste.svg" | "icons/list.svg" => WrenchAsset.load(path)?,
+            "icons/wrench.svg" | "icons/clipboard-paste.svg" | "icons/list.svg" | "icons/pencil.svg" => WrenchAsset.load(path)?,
             "icons/sliders-horizontal.svg" => Some(Cow::Borrowed(include_bytes!("../assets/sliders-horizontal.svg"))),
             "icons/download.svg" => Some(Cow::Borrowed(include_bytes!("../assets/download.svg"))),
             "icons/blocks.svg" => Some(Cow::Borrowed(include_bytes!("../assets/blocks.svg"))),
@@ -258,6 +259,15 @@ struct Prototype {
     settings_window: Option<WindowHandle<gpui_component::Root>>,
     shortcut: global_shortcut::Controller,
     shortcut_allowed: bool,
+    notes_shortcut: global_shortcut::Controller,
+    _notes_shortcut_task: Task<()>,
+    notes_store: Option<ameow_next::notes::store::Store>,
+    notes_enabled: bool,
+    notes_window: Option<WindowHandle<gpui_component::Root>>,
+    notes_view: Option<Entity<notes_window::NotesWindow>>,
+    notes_settled: bool,
+    notes_quit_pending:bool,
+    notes_notice:Option<String>,
     _shortcut_task: Task<()>,
     shortcut_reveal: Task<()>,
     shortcut_positioning: bool,
@@ -300,7 +310,7 @@ struct Prototype {
     full_material: full_surface::Material,
     full_bounds: full_surface::BoundsRegistry,
     toolbar: full_toolbar::ToolbarPresentation,
-    toolbar_focus: [FocusHandle; 4],
+    toolbar_focus: [FocusHandle; 5],
     toolbar_last_action: Option<full_toolbar::ToolAction>,
     toolbar_action_count: u64,
     info_focus: FocusHandle,
@@ -374,8 +384,16 @@ impl Prototype {
                 if this.update_in(cx, |this, window, cx| { this.poll_downloads(window, cx); cx.notify(); }).is_err() { break; }
             }
         }));
-        let shortcut = global_shortcut::Controller::default();
+        let mut shortcut = global_shortcut::Controller::default();
+        let notes_store = (!options.fixture).then(notes_window::store_for_instance).and_then(Result::ok);
+        let notes_enabled = notes_store.as_ref().and_then(|s|s.workspace().ok()).is_some_and(|w|w.enabled);
+        let notes_notice=notes_store.as_ref().and_then(|s|s.workspace().err());
+        let mut notes_shortcut = global_shortcut::Controller::default();
+        if !notes_enabled { notes_shortcut.suspend(); }
         let shortcut_allowed = !options.fixture && options.instance.is_some();
+        if shortcut_allowed {if let Some(store)=&notes_store {match notes_window::saved_shortcuts(store){Ok((ameow,notes))=>{shortcut.observe(&ameow);notes_shortcut.observe(&notes);},Err(error)=>{shortcut.error=Some(error.clone());notes_shortcut.error=Some(error);}}}}
+        let notes_signal = notes_shortcut.signal.clone();
+        let notes_shortcut_task = cx.spawn(async move |this,cx| { loop { let id=notes_signal.next().await; if this.update(cx,|this,cx|{if this.notes_shortcut.accepts(id){this.summon_notes(true,cx);}}).is_err(){break;} } });
         let shortcut_signal = shortcut.signal.clone();
         let shortcut_task = cx.spawn_in(window, async move |this, cx| {
             loop {
@@ -410,6 +428,9 @@ impl Prototype {
             downloads,
             settings_window: None,
             shortcut,
+            notes_shortcut,
+            _notes_shortcut_task: notes_shortcut_task,
+            notes_store, notes_enabled, notes_window:None, notes_view:None, notes_settled:false,notes_quit_pending:false,notes_notice,
             shortcut_allowed,
             _shortcut_task: shortcut_task,
             shortcut_reveal: Task::ready(()),
@@ -486,6 +507,7 @@ impl Prototype {
     fn refresh_preferences(&mut self) {
         if self.shortcut_allowed && let Some(settings) = self.downloads.as_ref().and_then(|ui| ui.settings()) {
             self.shortcut.observe(&settings.shortcut);
+            self.notes_shortcut.observe(&settings.notes_shortcut);
         }
         if !self.production_preferences { return; }
         let now = self.now();
@@ -645,7 +667,7 @@ impl Prototype {
                 writer.flush().expect("flush research measurements");
             }
             self.exit_after_ms = None;
-            if self.downloads.is_some() { self.stop_and_exit(cx); } else { cx.quit(); }
+            if self.downloads.is_some() { self.stop_and_exit(cx); } else { self.quit_after_notes(cx); }
         }
         if self.copied_at.is_some_and(|at| now >= at + ui_motion::COPY_FEEDBACK_MS) {
             self.copied_at = None;
@@ -1372,6 +1394,12 @@ impl Render for Prototype {
 }
 fn main() {
     let args: Vec<_> = std::env::args().collect();
+    if args.iter().any(|a|a=="--notes-fixture") {
+        #[cfg(all(feature="notes-fixture",debug_assertions))]
+        { notes_window::fixture::run(&args);return; }
+        #[cfg(not(all(feature="notes-fixture",debug_assertions)))]
+        { eprintln!("Notes fixture requires an explicit debug fixture build");std::process::exit(2); }
+    }
     if args.iter().any(|argument| argument == "--shortcut-native-acceptance") {
         #[cfg(all(feature = "app-update-fixture", debug_assertions))]
         { native_acceptance::run(); return; }

@@ -155,6 +155,11 @@ struct Projection {
     encoding: Option<EncodingPreference>,
     quality: Option<Quality>,
     shortcut: Option<ameow_next::shortcut::ShortcutPreference>,
+    notes_shortcut: Option<ameow_next::shortcut::ShortcutPreference>,
+    notes_shortcut_error: Option<String>,
+    notes_shortcut_pending: bool,
+    notes_enabled: bool,
+    notes_notice:Option<String>,
     shortcut_error: Option<String>,
     shortcut_pending: bool,
     shortcut_failed_save: bool,
@@ -187,6 +192,11 @@ impl Projection {
             reduced: main.model.reduced,
             language: main.language,
             shortcut: ui.and_then(|ui| ui.settings()).map(|settings| settings.shortcut),
+            notes_shortcut: ui.and_then(|ui| ui.settings()).map(|settings| settings.notes_shortcut),
+            notes_shortcut_error: main.notes_shortcut.error.clone(),
+            notes_shortcut_pending: main.notes_shortcut.is_pending(),
+            notes_enabled: main.notes_enabled,
+            notes_notice:main.notes_notice.clone(),
             encoding: ui.and_then(|ui| ui.settings()).map(|settings| settings.encoding),
             quality: ui.and_then(|ui| ui.settings()).map(|settings| settings.quality),
             shortcut_error: main.shortcut.error.clone(),
@@ -270,6 +280,7 @@ enum ButtonStyle {
     Menu,
 }
 pub struct SettingsWindow {
+    shortcut_notes: bool,
     shortcut_recording: bool,
     shortcut_draft: Option<ameow_next::shortcut::ShortcutChord>,
     shortcut_notice: Option<String>,
@@ -385,10 +396,12 @@ impl SettingsWindow {
             }
             let shortcut_saved = !next.shortcut_pending && next.shortcut_error.is_none()
                 && (this.projection.shortcut_pending || (next.shortcut != this.projection.shortcut && matches!(next.status, SettingsStatus::Saved)));
+            let notes_shortcut_saved = !next.notes_shortcut_pending && next.notes_shortcut_error.is_none() && this.projection.notes_shortcut_pending;
             this.browser_setup_observe(&next);
             this.projection = next;
             this.mark_components_seen(cx);
             if shortcut_saved { this.reset_copy_feedback_later("shortcut", cx); }
+            if notes_shortcut_saved { this.reset_copy_feedback_later("notes-shortcut", cx); }
             if update_scheduled { this.show_update_notice(cx); }
             this.refresh_health(false, cx);
             cx.notify();
@@ -414,7 +427,10 @@ impl SettingsWindow {
         let mut control_focus = HashMap::new();
         let shortcut_focus = cx.focus_handle().tab_index(0).tab_stop(true);
         control_focus.insert("shortcut-record".to_owned(), shortcut_focus.clone());
+        let notes_shortcut_focus = cx.focus_handle().tab_index(0).tab_stop(true);
+        control_focus.insert("notes-shortcut-record".to_owned(), notes_shortcut_focus.clone());
         let shortcut_subscriptions = vec![
+            cx.on_focus_out(&notes_shortcut_focus, window, |this, _, _, cx| { this.finish_shortcut(cx); }),
             cx.on_focus_out(&shortcut_focus, window, |this, _, _, cx| {
                 this.finish_shortcut(cx);
             }),
@@ -422,7 +438,7 @@ impl SettingsWindow {
                 if !window.is_window_active() { this.finish_shortcut(cx); }
             }),
             cx.on_release(|this, cx| {
-                let _ = this.main.update(cx, |main, cx| { main.shortcut.resume(); cx.notify(); });
+                let _ = this.main.update(cx, |main, cx| { main.resume_shortcuts(); cx.notify(); });
             }),
         ];
         let mut help_focus_subscriptions = Vec::new();
@@ -437,6 +453,7 @@ impl SettingsWindow {
             control_focus.insert(id.to_owned(), focus);
         }
         let mut this = Self {
+            shortcut_notes: false,
             shortcut_recording: false, shortcut_draft: None, shortcut_notice: None,
             _shortcut_subscriptions: shortcut_subscriptions,
             title_language: projection.language,

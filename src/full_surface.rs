@@ -118,9 +118,11 @@ impl Prototype {
             ToolAction::Folder => self.open_output_directory(cx),
             ToolAction::Queue => self.open_queue(cx),
             ToolAction::Settings => self.open_or_focus_settings(cx),
+            ToolAction::Notes => self.summon_notes(false,cx),
         }
     }
     fn toolbar_enabled(&self, action: ToolAction) -> bool {
+        if action == ToolAction::Notes { return self.notes_store.is_some(); }
         let Some(ui) = &self.downloads else {
             return false;
         };
@@ -129,6 +131,7 @@ impl Prototype {
             ToolAction::Folder => ui.settings().is_some(),
             ToolAction::Queue => ui.queue_available(self.now()),
             ToolAction::Settings => true,
+            ToolAction::Notes => true,
         }
     }
     pub(super) fn owned_pointer_inside(&self) -> bool {

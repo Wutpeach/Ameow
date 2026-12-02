@@ -3,6 +3,7 @@
 compile_error!("dev-tools must never be used in a release build");
 pub mod download;
 pub mod shortcut;
+pub mod notes;
 pub mod browser_sessions;
 #[cfg(any(target_os = "windows", target_os = "macos"))]
 pub mod control;

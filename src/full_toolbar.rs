@@ -15,10 +15,11 @@ pub enum ToolAction {
     Paste,
     Folder,
     Queue,
+    Notes,
     Settings,
 }
 impl ToolAction {
-    pub const ALL: [Self; 4] = [Self::Paste, Self::Folder, Self::Queue, Self::Settings];
+    pub const ALL: [Self; 5] = [Self::Paste, Self::Folder, Self::Queue, Self::Notes, Self::Settings];
     pub fn name(self, english: bool) -> &'static str {
         match (self, english) {
             (Self::Paste, false) => "粘贴下载",
@@ -29,6 +30,8 @@ impl ToolAction {
             (Self::Queue, true) => "Downloads",
             (Self::Settings, false) => "设置",
             (Self::Settings, true) => "Settings",
+            (Self::Notes, false) => "浮动笔记",
+            (Self::Notes, true) => "Notes",
         }
     }
     pub fn icon(self) -> &'static str {
@@ -37,6 +40,7 @@ impl ToolAction {
             Self::Folder => "icons/folder.svg",
             Self::Queue => "icons/list.svg",
             Self::Settings => "icons/settings.svg",
+            Self::Notes => "icons/pencil.svg",
         }
     }
 }
@@ -515,7 +519,7 @@ mod tests {
     }
     #[test]
     fn reduced_motion_fades_together_and_stops_at_rest() {
-        let mut p = ToolbarPresentation::default();
+        let mut p = ToolbarPresentation::new(4);
         p.show(true, 10, true);
         assert_eq!(p.entry(0, 40), p.entry(3, 40));
         assert_eq!(p.entry(3, 80), 1.);

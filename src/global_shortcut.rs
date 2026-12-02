@@ -183,6 +183,7 @@ pub fn error_text(error: &str, language: crate::ui_text::Language) -> String {
         "reserved" => language.text("该组合用于常用系统操作，请换一个", "Choose a different combination for this system shortcut"),
         "platform" => language.text("请在本机重新录入组合键", "Record the shortcut on this computer"),
         "taken" => language.text("组合已被占用", "Shortcut is in use"),
+        "duplicate" => language.text("Ameow 与 Notes 请使用不同组合", "Use different shortcuts for Ameow and Notes"),
         "save" => language.text("保存失败，已保留原设置", "Could not save. Previous settings retained"),
         "save-restore" => language.text("保存失败；原快捷键不可用", "Save failed; previous shortcut unavailable"),
         "taken-restore" => language.text("新组合已被占用；原快捷键也不可用", "New shortcut is in use; previous shortcut is also unavailable"),

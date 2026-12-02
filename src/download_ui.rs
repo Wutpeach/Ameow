@@ -721,6 +721,9 @@ impl DownloadUi {
     pub fn shortcut_save_failed(&self) -> bool {
         self.settings_from_shortcut && matches!(self.settings_status, SettingsStatus::Failed(_))
     }
+    pub fn request_notes_shortcut(&mut self, shortcut:ameow_next::shortcut::ShortcutPreference,now:u64)->bool {
+        if self.settings_pending{return false;}let Some(mut settings)=self.settings() else{return false;};settings.notes_shortcut=shortcut;self.request_settings(settings,now)
+    }
     fn request_settings(&mut self, settings:Settings, now:u64) -> bool {
         self.settings_from_shortcut = false;
         self.settings_pending=self.send(QueueCommand::SaveSettings(settings),now);
@@ -742,7 +745,7 @@ impl DownloadUi {
             self.directory_drop_pending = self.request_output_directory(path, now);
         }
     }
-    fn request_menu_exit(&mut self) {
+    pub(super) fn request_menu_exit(&mut self) {
         self.evidence(serde_json::json!({"type":"exit-request","source":"main-menu"}));
         self.exit_intent.request();
     }
@@ -1858,6 +1861,8 @@ impl Prototype {
                 }
                 UiReply::SettingsRevision { reply, revision } => {
                     self.shortcut.complete(matches!(&reply, CommandReply::SettingsSaved(_)));
+                    self.notes_shortcut.complete(matches!(&reply, CommandReply::SettingsSaved(_)));
+                    if !self.notes_enabled {self.notes_shortcut.suspend();}
                     if let Some(generation) = self.menu_save_generation.take() {
                         self.surface_menu.saved(generation, matches!(reply, CommandReply::SettingsSaved(_)));
                     }
@@ -1900,6 +1905,7 @@ impl Prototype {
                 #[cfg(any(test, all(feature = "app-update-fixture", debug_assertions)))]
                 UiReply::Settings(reply) => {
                     self.shortcut.complete(matches!(&reply, CommandReply::SettingsSaved(_)));
+                    self.notes_shortcut.complete(matches!(&reply, CommandReply::SettingsSaved(_)));
                     if let Some(generation) = self.menu_save_generation.take() {
                         self.surface_menu.saved(generation, matches!(reply, CommandReply::SettingsSaved(_)));
                     }
@@ -1934,7 +1940,7 @@ impl Prototype {
         let snapshot = ui.snapshot.clone();
         if let Some(snapshot) = snapshot {
             if ui.exit_when_stopped && snapshot.stopped {
-                cx.quit();
+                self.quit_after_notes(cx);
                 return;
             }
             ui.present(&mut self.model, &mut self.indicator, now);
@@ -2045,7 +2051,7 @@ impl Prototype {
         });
         match action {
             Some(ExitAction::Quit) => {
-                cx.quit();
+                self.quit_after_notes(cx);
             }
             Some(ExitAction::Stop) => {
                 self.stop_and_exit(cx);
@@ -2055,7 +2061,7 @@ impl Prototype {
         cx.notify();
     }
     pub(super) fn stop_and_exit(&mut self, cx: &mut Context<Self>) {
-        self.shortcut.stop();
+        self.shortcut.suspend();
         if self.preview.is_some() { cx.quit(); return; }
         let now = self.now();
         self.surface_menu.close(now);self.background_clicks.reset();
@@ -2066,7 +2072,7 @@ impl Prototype {
                     .as_ref()
                     .is_some_and(|snapshot| snapshot.stopped)
             {
-                cx.quit();
+                self.quit_after_notes(cx);
                 return;
             }
             if !ui.request_exit_stop(now) {
