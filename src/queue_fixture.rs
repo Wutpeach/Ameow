@@ -101,7 +101,7 @@ pub fn snapshot(jobs: Vec<JobSnapshot>) -> QueueSnapshot {
         jobs,
         settings: Settings { encoding: Default::default(),
             quality: Quality::Balanced,
-            output_dir: PathBuf::new(), theme: Default::default(), language: Default::default(), tray_icon: Default::default(), shortcut: Default::default(),
+            output_dir: PathBuf::new(), theme: Default::default(), language: Default::default(), tray_icon: Default::default(), notes_shortcut: ameow_next::shortcut::ShortcutPreference::notes_default(), shortcut: Default::default(),
         },
         preparing: false,
         preparation_held: false,

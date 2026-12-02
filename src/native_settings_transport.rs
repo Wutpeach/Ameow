@@ -14,7 +14,7 @@ impl DownloadUi {
             output_dir: root.clone(), quality: Quality::Balanced,
             theme: ThemePreference::Light, language: LanguagePreference::Chinese,
             // The owned host never claims the user's default system combination.
-            tray_icon: Default::default(), shortcut: ameow_next::shortcut::ShortcutPreference { chord: None },
+            tray_icon: Default::default(), notes_shortcut: ameow_next::shortcut::ShortcutPreference::notes_default(), shortcut: ameow_next::shortcut::ShortcutPreference { chord: None },
         };
         let backend = composition::download_coordinator(root.join("runtime"), root.join("settings.json"), defaults).unwrap();
         let (commands, receiver) = mpsc::sync_channel(8);

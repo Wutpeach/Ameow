@@ -48,6 +48,8 @@ pub struct Settings {
     pub tray_icon: TrayIconPreference,
     #[serde(default)]
     pub shortcut: crate::shortcut::ShortcutPreference,
+    #[serde(default = "crate::shortcut::ShortcutPreference::notes_default")]
+    pub notes_shortcut: crate::shortcut::ShortcutPreference,
 }
 
 #[cfg(test)]
@@ -59,7 +61,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("settings.json");
         let defaults = Settings { encoding: EncodingPreference::Cpu, quality: Quality::Balanced, output_dir: root.path().into(),
-            theme: Default::default(), language: Default::default(), tray_icon: Default::default(), shortcut: Default::default() };
+            theme: Default::default(), language: Default::default(), tray_icon: Default::default(), notes_shortcut: crate::shortcut::ShortcutPreference::notes_default(), shortcut: Default::default() };
         fs::write(&path, serde_json::json!({"quality":"Balanced","output_dir":root.path()}).to_string()).unwrap();
         assert_eq!(Settings::load(&path, defaults.clone()).unwrap().encoding, EncodingPreference::Auto);
         for encoding in [EncodingPreference::Hardware, EncodingPreference::Cpu, EncodingPreference::Auto] {
@@ -71,7 +73,7 @@ mod tests {
     fn old_settings_default_preferences_and_new_preferences_round_trip() {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("settings.json");
-        let defaults = Settings { encoding: Default::default(), quality: Quality::Saver, output_dir: root.path().into(), theme: ThemePreference::Dark, language: LanguagePreference::English, tray_icon: TrayIconPreference::Apricot, shortcut: Default::default() };
+        let defaults = Settings { encoding: Default::default(), quality: Quality::Saver, output_dir: root.path().into(), theme: ThemePreference::Dark, language: LanguagePreference::English, tray_icon: TrayIconPreference::Apricot, notes_shortcut: crate::shortcut::ShortcutPreference::notes_default(), shortcut: Default::default() };
         fs::write(&path, serde_json::json!({"quality": "Balanced", "output_dir": root.path()}).to_string()).unwrap();
         let old = Settings::load(&path, defaults).unwrap();
         assert_eq!(old.theme, ThemePreference::Light);
@@ -94,7 +96,7 @@ mod tests {
             (TrayIconPreference::AmeowBlue, "ameow_blue"),
             (TrayIconPreference::Apricot, "apricot"),
         ] {
-            let settings = Settings { encoding: Default::default(), quality: Quality::Balanced, output_dir: root.path().into(), theme: Default::default(), language: Default::default(), tray_icon, shortcut: Default::default() };
+            let settings = Settings { encoding: Default::default(), quality: Quality::Balanced, output_dir: root.path().into(), theme: Default::default(), language: Default::default(), tray_icon, notes_shortcut: crate::shortcut::ShortcutPreference::notes_default(), shortcut: Default::default() };
             let saved = settings.persist(&path).unwrap();
             assert_eq!(Settings::load(&path, settings).unwrap(), saved);
             let json: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
@@ -107,7 +109,7 @@ mod tests {
         let output = root.path().join("output");
         fs::create_dir(&output).unwrap();
         let path = root.path().join("settings.json");
-        let first = Settings { encoding: Default::default(), quality: Quality::Balanced, output_dir: output , theme: Default::default(), language: Default::default(), tray_icon: Default::default(), shortcut: Default::default()}.persist(&path).unwrap();
+        let first = Settings { encoding: Default::default(), quality: Quality::Balanced, output_dir: output , theme: Default::default(), language: Default::default(), tray_icon: Default::default(), notes_shortcut: crate::shortcut::ShortcutPreference::notes_default(), shortcut: Default::default()}.persist(&path).unwrap();
         let next = Settings { quality: Quality::Saver, ..first };
         let saved = next.persist(&path).unwrap();
         assert_eq!(saved.quality, Quality::Saver);
@@ -118,11 +120,11 @@ mod tests {
     fn directory_validation_keeps_acknowledged_defaults_and_removes_probe() {
         let root=tempfile::tempdir().unwrap();let output=root.path().join("output");fs::create_dir(&output).unwrap();
         let path=root.path().join("settings.json");
-        let saved=Settings{ encoding: Default::default(),quality:Quality::Balanced,output_dir:output.clone(), theme: Default::default(), language: Default::default(), tray_icon: Default::default(), shortcut: Default::default()}.persist(&path).unwrap();
+        let saved=Settings{ encoding: Default::default(),quality:Quality::Balanced,output_dir:output.clone(), theme: Default::default(), language: Default::default(), tray_icon: Default::default(), notes_shortcut: crate::shortcut::ShortcutPreference::notes_default(), shortcut: Default::default()}.persist(&path).unwrap();
         assert_eq!(fs::read_dir(&output).unwrap().count(),0);
         let before=fs::read(&path).unwrap();let file=root.path().join("file.txt");fs::write(&file,b"ordinary").unwrap();
         for candidate in [file,root.path().join("missing")] {
-            assert!(Settings{ encoding: Default::default(),quality:Quality::Saver,output_dir:candidate, theme: Default::default(), language: Default::default(), tray_icon: Default::default(), shortcut: Default::default()}.persist(&path).is_err());
+            assert!(Settings{ encoding: Default::default(),quality:Quality::Saver,output_dir:candidate, theme: Default::default(), language: Default::default(), tray_icon: Default::default(), notes_shortcut: crate::shortcut::ShortcutPreference::notes_default(), shortcut: Default::default()}.persist(&path).is_err());
             assert_eq!(fs::read(&path).unwrap(),before);
             assert_eq!(Settings::load(&path,saved.clone()).unwrap(),saved);
         }
@@ -166,12 +168,17 @@ impl Settings {
             language: self.language,
             tray_icon: self.tray_icon,
             shortcut: self.shortcut.clone(),
+            notes_shortcut: self.notes_shortcut.clone(),
         };
         saved.persist_preferences(path)
     }
 
     pub(super) fn persist_preferences(&self, path: &Path) -> Result<Self, String> {
         self.shortcut.validate().map_err(|_| "E_SETTINGS_SAVE: Invalid summon shortcut".to_owned())?;
+        self.notes_shortcut.validate().map_err(|_| "E_SETTINGS_SAVE: Invalid Notes shortcut".to_owned())?;
+        if self.shortcut.conflicts_with(&self.notes_shortcut) {
+            return Err("E_SETTINGS_SAVE: Summon and Notes shortcuts must be different".into());
+        }
         super::runtime::check_data_location(path)?;
         let parent = path
             .parent()
@@ -200,10 +207,17 @@ mod shortcut_tests {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("settings.json");
         let defaults = Settings { encoding: Default::default(), quality: Quality::Balanced, output_dir: root.path().into(),
-            theme: Default::default(), language: Default::default(), tray_icon: Default::default(), shortcut: Default::default() };
+            theme: Default::default(), language: Default::default(), tray_icon: Default::default(), notes_shortcut: crate::shortcut::ShortcutPreference::notes_default(), shortcut: Default::default() };
         fs::write(&path, serde_json::json!({"quality":"Balanced","output_dir":root.path()}).to_string()).unwrap();
         let loaded = Settings::load(&path, defaults.clone()).unwrap();
-        assert_eq!(loaded.shortcut.chord.unwrap().accessible_label(), "Control+Shift+F");
+        assert_eq!(loaded.shortcut.chord.as_ref().unwrap().accessible_label(), "Control+Shift+F");
+        assert_eq!(loaded.notes_shortcut, crate::shortcut::ShortcutPreference::notes_default());
+        let mut previous = crate::shortcut::ShortcutPreference::default();
+        previous.chord.as_mut().unwrap().alt = true;
+        fs::write(&path, serde_json::json!({"quality":"Balanced","output_dir":root.path(),"shortcut":previous}).to_string()).unwrap();
+        let legacy = Settings::load(&path, defaults.clone()).unwrap();
+        assert_eq!(legacy.shortcut, previous);
+        assert_eq!(legacy.notes_shortcut, crate::shortcut::ShortcutPreference::notes_default());
         let cleared = Settings { shortcut: crate::shortcut::ShortcutPreference { chord: None }, ..defaults.clone() };
         let saved = cleared.persist(&path).unwrap();
         assert!(saved.shortcut.chord.is_none());
@@ -211,5 +225,54 @@ mod shortcut_tests {
         let json: serde_json::Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
         assert!(json["shortcut"]["chord"].is_null());
         assert!(json["shortcut"].get("enabled").is_none());
+    }
+
+    #[test]
+    fn notes_disabled_and_custom_choices_survive_restart_and_unrelated_saves() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("settings.json");
+        let defaults = Settings { encoding: Default::default(), quality: Quality::Balanced, output_dir: root.path().into(),
+            theme: Default::default(), language: Default::default(), tray_icon: Default::default(),
+            shortcut: Default::default(), notes_shortcut: crate::shortcut::ShortcutPreference::notes_default() };
+        let mut custom = crate::shortcut::ShortcutPreference::notes_default();
+        let chord = custom.chord.as_mut().unwrap();
+        chord.alt = !chord.alt;
+        for notes_shortcut in [crate::shortcut::ShortcutPreference { chord: None }, custom] {
+            let saved = Settings { notes_shortcut: notes_shortcut.clone(), ..defaults.clone() }.persist(&path).unwrap();
+            let loaded = Settings::load(&path, defaults.clone()).unwrap();
+            assert_eq!(loaded, saved);
+            let json: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+            assert_eq!(json["notes_shortcut"], serde_json::to_value(&notes_shortcut).unwrap());
+            let changed = Settings { quality: Quality::Saver, ..loaded }.persist(&path).unwrap();
+            let changed = Settings { theme: ThemePreference::Dark, language: LanguagePreference::Chinese, ..changed }
+                .persist_preferences(&path).unwrap();
+            let restarted = Settings::load(&path, defaults.clone()).unwrap();
+            assert_eq!(restarted, changed);
+            assert_eq!(restarted.notes_shortcut, notes_shortcut);
+            assert_eq!(restarted.shortcut, defaults.shortcut);
+        }
+    }
+
+    #[test]
+    fn duplicate_or_invalid_notes_shortcuts_leave_saved_settings_unchanged() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("settings.json");
+        let saved = Settings { encoding: Default::default(), quality: Quality::Balanced, output_dir: root.path().into(),
+            theme: Default::default(), language: Default::default(), tray_icon: Default::default(),
+            shortcut: Default::default(), notes_shortcut: crate::shortcut::ShortcutPreference::notes_default() }
+            .persist(&path).unwrap();
+        let before = fs::read(&path).unwrap();
+        let mut invalid = saved.notes_shortcut.clone();
+        invalid.chord.as_mut().unwrap().key = "escape".into();
+        for (candidate, reason) in [
+            (Settings { notes_shortcut: saved.shortcut.clone(), ..saved.clone() }, "must be different"),
+            (Settings { shortcut: saved.notes_shortcut.clone(), ..saved.clone() }, "must be different"),
+            (Settings { notes_shortcut: invalid, ..saved.clone() }, "Invalid Notes shortcut"),
+        ] {
+            assert!(candidate.persist_preferences(&path).unwrap_err().contains(reason));
+            assert!(candidate.persist(&path).unwrap_err().contains(reason));
+            assert_eq!(fs::read(&path).unwrap(), before);
+            assert_eq!(Settings::load(&path, saved.clone()).unwrap(), saved);
+        }
     }
 }

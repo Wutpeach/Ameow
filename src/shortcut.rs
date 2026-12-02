@@ -1,4 +1,4 @@
-//! The one desktop summon preference; native registration belongs to the GUI instance.
+//! Desktop summon preferences; native registration belongs to the GUI instance.
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -85,6 +85,20 @@ impl ShortcutChord {
 }
 
 impl ShortcutPreference {
+    pub fn notes_default() -> Self {
+        Self { chord: Some(ShortcutChord { platform: ShortcutPlatform::current(), key: "n".into(),
+            key_code: if cfg!(target_os = "macos") { 45 } else { 0x4e },
+            control: true, alt: !cfg!(target_os = "macos"), shift: true, command: false }) }
+    }
+
+    pub fn conflicts_with(&self, other: &Self) -> bool {
+        self.chord.as_ref().zip(other.chord.as_ref()).is_some_and(|(a, b)| {
+            a.platform == b.platform && a.key_code == b.key_code
+                && a.control == b.control && a.alt == b.alt
+                && a.shift == b.shift && a.command == b.command
+        })
+    }
+
     pub fn validate(&self) -> Result<(), &'static str> {
         if let Some(chord) = &self.chord { chord.validate()?; }
         Ok(())
@@ -124,6 +138,34 @@ mod tests {
         assert_eq!(c.validate(), Err("reserved"));
         c.alt = true; c.key_code = 0x57;
         assert!(c.validate().is_err());
+    }
+    #[test]
+    fn notes_default_is_independent_and_uses_the_native_n_key() {
+        let notes = ShortcutPreference::notes_default();
+        let chord = notes.chord.as_ref().unwrap();
+        assert_eq!(chord.platform, ShortcutPlatform::current());
+        assert_eq!(chord.key, "n");
+        assert_eq!(chord.key_code, if cfg!(target_os = "macos") { 45 } else { 0x4e });
+        assert_eq!(chord.accessible_label(), if cfg!(target_os = "macos") {
+            "Control+Shift+N"
+        } else { "Control+Alt+Shift+N" });
+        assert!(notes.validate().is_ok());
+        assert!(!notes.conflicts_with(&ShortcutPreference::default()));
+    }
+    #[test]
+    fn shortcut_conflicts_use_native_bindings_and_ignore_disabled_choices() {
+        let notes = ShortcutPreference::notes_default();
+        let mut same = notes.clone();
+        same.chord.as_mut().unwrap().key = "N".into();
+        assert!(same.validate().is_ok());
+        assert!(notes.conflicts_with(&same));
+        let chord = same.chord.as_mut().unwrap();
+        chord.alt = !chord.alt;
+        assert!(!notes.conflicts_with(&same));
+        let disabled = ShortcutPreference { chord: None };
+        assert!(!notes.conflicts_with(&disabled));
+        assert!(!disabled.conflicts_with(&notes));
+        assert!(!disabled.conflicts_with(&disabled));
     }
     #[test]
     fn platform_display_keeps_modifier_meanings_and_readable_accessibility_names() {

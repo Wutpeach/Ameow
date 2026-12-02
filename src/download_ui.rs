@@ -177,7 +177,7 @@ impl DownloadUi {
                     else { RuntimeRootSource::DefaultApplicationSupport };
                 let settings_path = match &isolated { Some(root) => root.join("settings.json"), None => value("--settings-path").map(PathBuf::from).unwrap_or_else(|| root.join("ui-settings.json")) };
                 let output_dir = match &isolated { Some(root) => root.join("output"), None => value("--output").map(PathBuf::from).map_or_else(crate::tray::downloads_directory, Ok)? };
-                let defaults = Settings { encoding: Default::default(), quality: Quality::Balanced, output_dir, theme: Default::default(), language: Default::default(), tray_icon: Default::default(), shortcut: Default::default() };
+                let defaults = Settings { encoding: Default::default(), quality: Quality::Balanced, output_dir, theme: Default::default(), language: Default::default(), tray_icon: Default::default(), notes_shortcut: ameow_next::shortcut::ShortcutPreference::notes_default(), shortcut: Default::default() };
                 #[cfg(all(windows, debug_assertions, feature = "cancel-fixture"))]
                 if let Some(origin) = value("--cancel-fixture") {
                     if isolated.is_none() { return Err("Cancel fixture requires --instance-root".into()); }
@@ -3610,7 +3610,7 @@ mod tests {
         use super::*;
         let (mut ui,receiver)=row_ui(JobPhase::Failure,false);
         let old=ui.snapshot.as_ref().unwrap().settings.clone();
-        let newer=Settings{ encoding: Default::default(),quality:Quality::Balanced,output_dir:PathBuf::from("new-acknowledged-folder"),theme:Default::default(),language:Default::default(), tray_icon:Default::default(), shortcut: Default::default()};
+        let newer=Settings{ encoding: Default::default(),quality:Quality::Balanced,output_dir:PathBuf::from("new-acknowledged-folder"),theme:Default::default(),language:Default::default(), tray_icon:Default::default(), notes_shortcut: ameow_next::shortcut::ShortcutPreference::notes_default(), shortcut: Default::default()};
         ui.settings_pending=true;ui.complete_settings(CommandReply::SettingsSaved(newer.clone()), 0);
         assert_eq!(ui.snapshot.as_ref().unwrap().settings,old);
         ui.request_quality(Quality::Saver,101);
@@ -4134,7 +4134,7 @@ mod tests {
         let mut ui = DownloadUi::with_transport(commands, evidence, replies, Arc::new(Mutex::new(None)));
         ui.fixture = true;
         for command in [QueueCommand::Submit { url: "https://youtu.be/jNQXAC9IVRw".into() },
-            QueueCommand::SaveSettings(Settings { encoding: Default::default(), quality: Quality::Balanced, output_dir: PathBuf::new(), theme: Default::default(), language: Default::default(), tray_icon: Default::default(), shortcut: Default::default() }),
+            QueueCommand::SaveSettings(Settings { encoding: Default::default(), quality: Quality::Balanced, output_dir: PathBuf::new(), theme: Default::default(), language: Default::default(), tray_icon: Default::default(), notes_shortcut: ameow_next::shortcut::ShortcutPreference::notes_default(), shortcut: Default::default() }),
             QueueCommand::RetryPreparation] {
             assert!(!ui.send(command, 100));
             assert!(receiver.try_recv().is_err());
@@ -4308,7 +4308,7 @@ mod tests {
             settings: Settings { encoding: Default::default(),
                 quality: Quality::Balanced,
                 output_dir: std::env::temp_dir(),
-                theme: Default::default(), language: Default::default(), tray_icon: Default::default(), shortcut: Default::default(),
+                theme: Default::default(), language: Default::default(), tray_icon: Default::default(), notes_shortcut: ameow_next::shortcut::ShortcutPreference::notes_default(), shortcut: Default::default(),
             },
             unfinished: 0,
             failures: 0,
@@ -4729,7 +4729,7 @@ mod tests {
         let settings = Settings { encoding: Default::default(),
             quality: Quality::Balanced,
             output_dir: root.path().into(),
-            theme: Default::default(), language: Default::default(), tray_icon: Default::default(), shortcut: Default::default(),
+            theme: Default::default(), language: Default::default(), tray_icon: Default::default(), notes_shortcut: ameow_next::shortcut::ShortcutPreference::notes_default(), shortcut: Default::default(),
         };
         let mut snapshot = QueueSnapshot {
             browser_sessions: Default::default(),
@@ -4828,7 +4828,7 @@ mod shortcut_settings_tests {
         let mut ui = DownloadUi::with_transport(commands, evidence, replies, Arc::new(Mutex::new(None)));
         let old = Settings { encoding: Default::default(), quality: Quality::Saver, output_dir: PathBuf::from("owned-output"),
             theme: ThemePreference::Dark, language: LanguagePreference::English,
-            tray_icon: TrayIconPreference::Apricot, shortcut: Default::default() };
+            tray_icon: TrayIconPreference::Apricot, notes_shortcut: ameow_next::shortcut::ShortcutPreference::notes_default(), shortcut: Default::default() };
         ui.acknowledged_settings = Some(old.clone());
         let preference = ameow_next::shortcut::ShortcutPreference { chord: Some(ameow_next::shortcut::ShortcutChord {
             platform: ameow_next::shortcut::ShortcutPlatform::Windows, key: "f9".into(), key_code: 0x78,
@@ -4865,7 +4865,7 @@ mod shortcut_settings_tests {
         let (_, replies) = mpsc::channel();
         let mut ui = DownloadUi::with_transport(commands, evidence, replies, Arc::new(Mutex::new(None)));
         ui.acknowledged_settings = Some(Settings { encoding: Default::default(), quality: Quality::Saver, output_dir: PathBuf::from("owned-output"),
-            theme: Default::default(), language: Default::default(), tray_icon: Default::default(), shortcut: Default::default() });
+            theme: Default::default(), language: Default::default(), tray_icon: Default::default(), notes_shortcut: ameow_next::shortcut::ShortcutPreference::notes_default(), shortcut: Default::default() });
         assert!(ui.request_shortcut(ameow_next::shortcut::ShortcutPreference { chord: None }, 1));
         let _ = receiver.try_recv().unwrap();
         ui.complete_settings(CommandReply::Error("owned shortcut failure".into()), 2);
