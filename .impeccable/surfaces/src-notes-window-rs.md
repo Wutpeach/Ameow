@@ -25,4 +25,6 @@ FINISH: unreviewed and undocumented is unfinished; this build ends with the fini
 
 ## Verification boundary
 
+Notes 使用同一 Ameow 宿主内的 Rust/GPUI 原生编辑层，不接 WebView。窗口隐藏与功能停用须可区分：隐藏继续最近笔记，停用先保存再释放本工具窗口、输入、后台任务和快捷键，不影响下载或笔记数据。启用/打开不受下载引擎准备失败阻挡；未使用时按需持有资源，不扩展为多进程或插件界面。
+
 实际Rust值与设计正文/sidecar随实现同步。原生中文输入、焦点、剪贴板和图文保存按平台留证；工程检查不能代替本人输入手感。首轮可丢弃编辑器probe不代表本界面已实现或已获本人UX通过。
