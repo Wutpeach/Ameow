@@ -1406,9 +1406,6 @@ impl SettingsWindow {
                                 settings_message(l, error), cx))),
                     ),
             )
-            .child(self.notice_bar("download_page", status))
-            .child(self.notice_bar("download-health", self.health.as_ref()
-                .and_then(|health| health.as_ref().err()).map(|error| (settings_message(l, error), true))))
             .child(div().mt(px(12.)).min_h(px(tokens::SETTINGS_ROW_HEIGHT)).flex().items_center().justify_between().gap(px(12.))
                 .child(div().flex_1().min_w(px(0.)).text_size(px(13.)).child(l.text("默认画质", "Default quality")))
                 .child(self.preference_select(4, l.text("默认画质", "Default quality"), self.projection.quality.is_some() && !self.projection.pending && !self.picker_pending, cx)))
@@ -1420,6 +1417,9 @@ impl SettingsWindow {
                             "Automatic uses a usable GPU first. CPU is used when GPU encoding is unavailable or fails.").into(), cx)))
                 .child(self.preference_select(3, l.text("视频编码", "Video encoding"), enabled, cx)))
             .child(self.browser_sessions_section(cx))
+            .child(self.notice_bar("download_page", status))
+            .child(self.notice_bar("download-health", self.health.as_ref()
+                .and_then(|health| health.as_ref().err()).map(|error| (settings_message(l, error), true))))
             .into_any_element()
     }
     fn session_command(&mut self, command: ameow_next::download::queue::QueueCommand, cx: &mut Context<Self>) {
