@@ -198,7 +198,7 @@ impl Prototype {
                 }
                 cx.notify();
             }))
-            .on_scroll(cx.listener(|this, event: &ScrollWheelEvent, _, cx| {
+            .on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| {
                 if !this.toolbar.overflow() || event.modifiers.control {
                     return;
                 }

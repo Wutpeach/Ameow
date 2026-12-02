@@ -569,6 +569,10 @@ impl DownloadUi {
             .as_ref()
             .map(|snapshot| snapshot.settings.clone()))
     }
+    fn full_menu_quality_state(&self) -> (Option<Quality>, bool) {
+        let quality = self.settings().map(|settings| settings.quality);
+        (quality, self.settings_pending || quality.is_none())
+    }
     fn fail_startup(&mut self, error: String) {
         if self.bridge_config_pending {
             self.bridge_config_pending = false;
@@ -2270,8 +2274,7 @@ impl Prototype {
         let p = Palette::new(self.night);
         let material = crate::tokens::NeutralMaterial::new(self.night);
         let now = self.now();
-        let quality = self.surface_menu.requested_quality.or_else(|| self.downloads.as_ref().and_then(|ui| ui.settings()).map(|s| s.quality));
-        let busy = self.downloads.as_ref().is_none_or(|ui| ui.settings_pending || ui.settings().is_none());
+        let (quality, busy) = self.downloads.as_ref().map(DownloadUi::full_menu_quality_state).unwrap_or((None, true));
         let language = self.downloads.as_ref().map_or_else(Default::default, |ui| ui.language);
         let selected = quality.map(|q| match q { Quality::Highest => 0., Quality::Balanced => 1., Quality::Saver => 2. });
         let segment_x = self.ui_motion.value_for("menu-quality-position", selected.unwrap_or(1.), 170);
@@ -3362,6 +3365,33 @@ mod tests {
         assert!(menu.is_open() && menu.hint.is_some());
         assert!(!ui.settings_pending);
         assert!(ui.request_quality(Quality::Saver, 50));
+    }
+    #[test]
+    fn full_menu_selection_stays_committed_while_saving_and_after_failure() {
+        use super::*;
+        let (mut ui, receiver) = row_ui(JobPhase::Failure, false);
+        let mut menu = crate::context_menu::Menu::default();
+        let confirmed = ui.settings().unwrap().quality;
+        menu.open(Some(confirmed), 0);
+        let requested = if confirmed == Quality::Saver { Quality::Highest } else { Quality::Saver };
+        assert_eq!(ui.full_menu_quality_state(), (Some(confirmed), false));
+        assert!(ui.request_quality(requested, 10));
+        menu.requested_quality = Some(requested);
+        let QueueCommand::SaveSettings(settings) = receiver.try_recv().unwrap() else { panic!("settings command") };
+        assert_eq!(settings.quality, requested);
+        assert_eq!(ui.full_menu_quality_state(), (Some(confirmed), true));
+        assert!(!ui.request_quality(confirmed, 11));
+        ui.complete_settings(CommandReply::Error("E_SETTINGS_SAVE".into()), 20);
+        menu.saved(menu.generation(), false);
+        assert_eq!(ui.full_menu_quality_state(), (Some(confirmed), false));
+        assert!(menu.is_open());
+        assert!(menu.hint.is_some());
+        assert!(ui.request_quality(requested, 30));
+        let QueueCommand::SaveSettings(settings) = receiver.try_recv().unwrap() else { panic!("settings command") };
+        ui.complete_settings(CommandReply::SettingsSaved(settings), 40);
+        menu.saved(menu.generation(), true);
+        assert_eq!(ui.full_menu_quality_state(), (Some(requested), false));
+        assert!(menu.is_open());
     }
     #[test]
     fn dropped_directory_feedback_waits_for_its_own_ack_and_expires() {

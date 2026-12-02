@@ -421,6 +421,7 @@ impl ToolbarPresentation {
             || self.velocity.abs() >= 5.
             || (self.y - self.target).abs() >= 0.35
     }
+    #[cfg(test)]
     pub fn mask_alpha(&self, y: f32) -> f32 {
         if !self.overflow() {
             return 1.;
