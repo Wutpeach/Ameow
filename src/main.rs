@@ -260,7 +260,7 @@ struct Prototype {
     shortcut: global_shortcut::Controller,
     shortcut_allowed: bool,
     notes_shortcut: global_shortcut::Controller,
-    _notes_shortcut_task: Task<()>,
+    _notes_shortcut_task: Option<Task<()>>,
     notes_store: Option<ameow_next::notes::store::Store>,
     notes_enabled: bool,
     notes_window: Option<WindowHandle<gpui_component::Root>>,
@@ -393,8 +393,6 @@ impl Prototype {
         if !notes_enabled { notes_shortcut.suspend(); }
         let shortcut_allowed = !options.fixture && options.instance.is_some();
         if shortcut_allowed {if let Some(store)=&notes_store {match notes_window::saved_shortcuts(store){Ok((ameow,notes))=>{shortcut.observe(&ameow);notes_shortcut.observe(&notes);},Err(error)=>{shortcut.error=Some(error.clone());notes_shortcut.error=Some(error);}}}}
-        let notes_signal = notes_shortcut.signal.clone();
-        let notes_shortcut_task = cx.spawn(async move |this,cx| { loop { let id=notes_signal.next().await; if this.update(cx,|this,cx|{if this.notes_shortcut.accepts(id){this.summon_notes(true,cx);}}).is_err(){break;} } });
         let shortcut_signal = shortcut.signal.clone();
         let shortcut_task = cx.spawn_in(window, async move |this, cx| {
             loop {
@@ -404,7 +402,7 @@ impl Prototype {
                 }).is_err() { break; }
             }
         });
-        Self {
+        let mut this = Self {
             surface_menu: context_menu::Menu::default(),
             full_material: full_surface::Material::default(),
             full_bounds: full_surface::BoundsRegistry::default(),
@@ -430,7 +428,7 @@ impl Prototype {
             settings_window: None,
             shortcut,
             notes_shortcut,
-            _notes_shortcut_task: notes_shortcut_task,
+            _notes_shortcut_task: None,
             notes_store, notes_enabled, notes_window:None, notes_view:None, notes_settled:false,notes_quit_pending:false,notes_notice,notes_permit_pending:None,
             shortcut_allowed,
             _shortcut_task: shortcut_task,
@@ -474,7 +472,9 @@ impl Prototype {
             ui_motion: ui_motion::Motion::default(),
             tooltips: ui_tooltip::Host::new(cx),
             queue_motion_rows: Vec::new(),
-        }
+        };
+        this.start_notes_listener(cx);
+        this
     }
     fn now(&self) -> u64 {
         self.clock.elapsed().as_millis() as u64

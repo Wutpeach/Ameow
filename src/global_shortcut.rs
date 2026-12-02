@@ -25,6 +25,9 @@ impl Signal {
             waker.wake();
         }
     }
+    pub fn clear_waiter(&self) {
+        *self.waker.lock().unwrap() = None;
+    }
     pub async fn next(&self) -> u32 {
         std::future::poll_fn(|cx| {
             let mut waker = self.waker.lock().unwrap();

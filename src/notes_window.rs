@@ -524,6 +524,7 @@ impl NotesWindow {
                             Settle::Disable => {
                                 main.notes_enabled = false;
                                 main.notes_shortcut.suspend();
+                                main.stop_notes_listener();
                                 main.notes_window = None;
                                 main.notes_view = None;
                             }
@@ -1864,6 +1865,22 @@ fn restored_bounds(saved: Option<[f32; 4]>, cx: &App) -> Bounds<Pixels> {
     Bounds::new(point(px(b[0]), px(b[1])), size(px(b[2]), px(b[3])))
 }
 impl Prototype {
+    pub(super) fn start_notes_listener(&mut self, cx: &mut Context<Self>) {
+        if !self.notes_enabled || self._notes_shortcut_task.is_some() { return; }
+        let signal = self.notes_shortcut.signal.clone();
+        self._notes_shortcut_task = Some(cx.spawn(async move |this, cx| {
+            loop {
+                let id = signal.next().await;
+                if this.update(cx, |m, cx| {
+                    if m.notes_shortcut.accepts(id) { m.summon_notes(true, cx); }
+                }).is_err() { break; }
+            }
+        }));
+    }
+    fn stop_notes_listener(&mut self) {
+        self._notes_shortcut_task = None;
+        self.notes_shortcut.signal.clear_waiter();
+    }
     pub(super) fn poll_notes_exit(&mut self, cx: &mut Context<Self>) {
         let Some(gate) = self.downloads.as_ref().map(|ui| ui.exit_permit.clone()) else {
             return;
@@ -2042,9 +2059,11 @@ impl Prototype {
                 self.notes_notice = None;
                 self.notes_enabled = enabled;
                 if enabled {
+                    self.start_notes_listener(cx);
                     self.notes_shortcut.resume();
                 } else {
                     self.notes_shortcut.suspend();
+                    self.stop_notes_listener();
                 }
             }
             Err(e) => self.notes_notice = Some(e),
@@ -2057,6 +2076,7 @@ impl Prototype {
         }
         self.shortcut.stop();
         self.notes_shortcut.stop();
+        self.stop_notes_listener();
         cx.quit();
     }
     pub(super) fn settle_notes_before_stop(&mut self, cx: &mut Context<Self>) -> bool {

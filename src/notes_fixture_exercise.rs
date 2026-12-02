@@ -160,6 +160,14 @@ pub(super) async fn host_exit(
 ) {
     use std::os::windows::fs::OpenOptionsExt;
     external_exit(view, main, cx).await;
+    cx.update(|_, cx| main.update(cx, |m, cx| {
+        m.start_notes_listener(cx);
+        assert!(m._notes_shortcut_task.is_some());
+        m.stop_notes_listener();
+        assert!(m._notes_shortcut_task.is_none());
+        m.start_notes_listener(cx);
+        assert!(m._notes_shortcut_task.is_some());
+    })).unwrap();
     cx.update(|w, cx| {
         let receipt = crate::settings_window::notes_fixture_clear_shortcuts(w, cx);
         let root = &view.read(cx).store.root;
