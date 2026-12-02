@@ -445,8 +445,9 @@ async fn neighbours(
         .unwrap();
     saved(&view, cx).await;
     assert_eq!(gate.current().unwrap().status, ExitStatus::Granted);
-    cx.update(|w, cx| crate::settings_window::notes_fixture_enabled(main.clone(), false, w, cx))
-        .unwrap();
+    cx.update(|_,cx|main.update(cx,|m,_|m.suspend_shortcuts())).unwrap();
+    cx.update(|w,cx|crate::settings_window::notes_fixture_finish_recording(main.clone(),w,cx)).unwrap();
+    assert!(!cx.update(|_,cx|main.read(cx).notes_shortcut.is_suspended()).unwrap());
     assert!(
         cx.update(|_, cx| main.read(cx).notes_enabled && main.read(cx).notes_view.is_some())
             .unwrap()
@@ -493,7 +494,7 @@ async fn neighbours(
         output,
         serde_json::json!({"case":"b-neighbours","ordinaryQuitRejectedDuringExternalSave":true,
         "pendingUpdateDeniedBeforeDisable":true,"disableDidNotStopDownload":true,
-        "grantedUpdateNotPreemptedByDisable":true,"cancelRestoredEditing":true,
+        "grantedUpdateNotPreemptedByDisable":true,"recordingFinishRestoredRegistrationState":true,"cancelRestoredEditing":true,
         "externalPermitDeniedDuringOrdinarySave":true,"ordinaryQuitSentStopOnlyAfterItsSave":true}),
     );
     cx.update(|w, cx| {

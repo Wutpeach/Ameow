@@ -2716,3 +2716,14 @@ pub(super) fn notes_fixture_enabled(main: Entity<Prototype>, enabled: bool, wind
     let settings = cx.new(|cx| SettingsWindow::new(main, projection, window, cx));
     settings.update(cx, |s, cx| s.change_notes_enabled(enabled, cx));
 }
+
+#[cfg(all(feature = "notes-fixture", debug_assertions))]
+pub(super) fn notes_fixture_finish_recording(main: Entity<Prototype>, window: &mut Window, cx: &mut App) {
+    let projection = Projection::from_main(main.read(cx));
+    let settings = cx.new(|cx| SettingsWindow::new(main, projection, window, cx));
+    settings.update(cx, |s, cx| {
+        s.shortcut_recording = true;
+        s.shortcut_draft = None;
+        s.change_notes_enabled(false, cx);
+    });
+}

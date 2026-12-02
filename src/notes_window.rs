@@ -1951,7 +1951,7 @@ impl Prototype {
         self.notes_shortcut.suspend();
     }
     pub(super) fn resume_shortcuts(&mut self) {
-        if self.notes_entries_closed() {
+        if self.notes_quit != QuitState::Open {
             return;
         }
         self.shortcut.resume();
