@@ -3,8 +3,10 @@
 ## 1. 原生编辑接缝
 
 - [x] 1.1 核对 UI main374d1441 与资源释放回执，安全更新独立分支并逐文件复核根 dirty/.codex/本任务 AGENTS；证据见 handoff 的 BASELINE-UPDATED.json 和 startup-baseline/MANIFEST.json。
-- [ ] 1.2 在真实 GPUI 原生编辑窗口运行最小 Rust 纵切，记录实际 IME 组合/取消、Unicode 选区、统一 undo/redo、基础格式/图片及文件保存重读；分别列 Windows/Mac 的真实输入、脚本与未知，不把构建当通过。
-- [ ] 1.3 根据原生纵切证据确定文档模型与内部格式，回填 design 的会话/附件事务、输入映射和实际依赖；生产方向固定 Rust/GPUI，遇真实不可行点回来源主聊，不回退 WebView 或降级批准能力。
+- [x] 1.2 在真实 GPUI 原生编辑窗口运行最小 Rust 纵切，记录实际 IME 组合/取消、Unicode 选区、统一 undo/redo、基础格式/图片及文件保存重读；分别列 Windows/Mac 的真实输入、脚本与未知，不把构建当通过。
+- [x] 1.3 根据原生纵切证据确定文档模型与内部格式，回填 design 的会话/附件事务、输入映射和实际依赖；生产方向固定 Rust/GPUI，遇真实不可行点回来源主聊，不回退 WebView 或降级批准能力。
+
+纵切证据位于 handoff 的 native-editor-probe/RESULTS.md 与 mac-native/REPORT.md：Windows/Mac 各 7 项模型测试、Windows 隐藏像素及 Mac 真实中文提交/取消、跨段方向选区/图文撤销、保存重启/写失败恢复。候选框定位、Windows 实际输入、图片单独命中及剪贴板等保留待测，继续在任务 3.2 / 5.1 / 6.1 记录产品实际覆盖；这里完成的是原生接缝试验与实现决策，不代表本人 UX 或完整首版通过。
 
 ## 2. 本地笔记与保存权威
 
