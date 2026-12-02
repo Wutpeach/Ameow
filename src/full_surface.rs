@@ -150,7 +150,7 @@ impl Prototype {
         owned_hit(
             g,
             self.toolbar.visible(self.now()),
-            self.toolbar.hovered,
+            self.toolbar.label,
             local,
         )
     }
@@ -418,6 +418,7 @@ impl Prototype {
         };
         serde_json::json!({
             "painted_bounds_local_xywh": self.full_bounds.0.borrow().clone(),
+            "native_input_region": self.native.as_ref().map(crate::native::Native::input_region_snapshot),
             "body": screen(0., 0., g.surface, g.surface), "surface": "synth", "source_glow": 0.25,
             "stage": format!("{:?}", self.model.stage), "progress_target": self.model.progress.target, "preview": self.preview.is_some(),
             "toolbar": {"open": self.toolbar.is_open(), "visible": self.toolbar.visible(now),
@@ -432,27 +433,27 @@ impl Prototype {
             "menu": {"open": self.surface_menu.is_open(), "alpha": self.surface_menu.menu_alpha(now, self.model.reduced), "selected": self.surface_menu.selected,
                 "quality_plate": self.ui_motion.sampled("menu-quality-position"), "quality_requested": self.surface_menu.requested_quality.map(|q| format!("{q:?}"))},
             "info": {"visible": self.preparation_indicator_visible(), "hover": self.downloads.as_ref().is_some_and(|ui| ui.preparation_hovered),
+                "accessible_label": self.downloads.as_ref().map(crate::download_ui::DownloadUi::full_notification_label),
                 "alpha": self.ui_motion.sampled("full-preparation-popup"), "pinned": self.full_info_pinned,
                 "bounds": screen(12., 164., 24., 24.)}
         })
     }
 }
 pub fn owned_hit(g: Geometry, toolbar_visible: bool, name: Option<usize>, local: [f32; 2]) -> bool {
-    let [x, y] = local;
-    let core =
-        x >= -g.gutter && x < g.native - g.gutter && y >= -g.gutter && y < g.native - g.gutter;
-    let toolbar = toolbar_visible
-        && x >= 200.
-        && x < 200. + full_toolbar::GAP + 34.
-        && (8. ..=192.).contains(&y);
-    let label = toolbar_visible
-        && name.is_some_and(|i| {
-            x >= 200. + full_toolbar::GAP + 28.
-                && x < 200. + full_toolbar::GAP + 34. + 82.
-                && y >= 9. + i as f32 * full_toolbar::PITCH
-                && y < 47. + i as f32 * full_toolbar::PITCH
-        });
-    core || toolbar || label
+    let [x, y] = local.map(|v| v + g.gutter);
+    native_input_rects(g, toolbar_visible, name).iter().any(|r| x >= r[0] && y >= r[1] && x < r[2] && y < r[3])
+}
+pub fn native_input_rects(g: Geometry, toolbar_visible: bool, name: Option<usize>) -> Vec<[f32; 4]> {
+    let mut rects = vec![[0., 0., g.native, g.native]];
+    if toolbar_visible {
+        let x = g.gutter + 200.;
+        rects.push([x, g.gutter + 8., x + full_toolbar::GAP + 34., g.gutter + 192.]);
+        if let Some(index) = name {
+            let y = g.gutter + 9. + index as f32 * full_toolbar::PITCH;
+            rects.push([x + full_toolbar::GAP + 28., y, x + full_toolbar::GAP + 34. + 82., y + 38.]);
+        }
+    }
+    rects
 }
 #[cfg(test)]
 mod tests {

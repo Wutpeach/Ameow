@@ -744,6 +744,7 @@ impl Prototype {
                 g.native - 2. * g.gutter,
                 g.gutter,
                 if self.toolbar.visible(now) { full_toolbar::RIGHT_EXTENSION } else { 0. },
+                &full_surface::native_input_rects(g, self.toolbar.visible(now), self.toolbar.label),
                 cx,
             )
                 .expect("atomic native geometry");

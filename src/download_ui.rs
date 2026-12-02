@@ -569,6 +569,23 @@ impl DownloadUi {
             .as_ref()
             .map(|snapshot| snapshot.settings.clone()))
     }
+    pub(super) fn full_notification_label(&self) -> String {
+        let Some(snapshot) = &self.snapshot else { return String::new(); };
+        let ui = self;
+        let update = ui.updates.snapshot();
+        let update_attention = update.full_attention();
+        let extension_attention = ui.extension_pending();
+        let component_visible = preparation_popup_visible(snapshot, ameow_next::download::progress::now_ms(), update_attention || extension_attention);
+        let (component_headline, component_message) = preparation_popup_copy(snapshot, ui.language);
+        let mut accessible_status = Vec::new();
+        if component_visible {
+            accessible_status.push(component_headline);
+            if let Some(message) = component_message { accessible_status.push(message.into()); }
+        }
+        if update_attention { accessible_status.push(format!("{}，{}", crate::app_update_ui::headline(&update, ui.language), crate::app_update_ui::full_label(&update, ui.language))); }
+        if extension_attention { accessible_status.push(ui.language.text("浏览器扩展需要重载，查看提示", "Browser extension needs reloading. Show notification").into()); }
+        accessible_status.join(ui.language.text("；", "; "))
+    }
     fn full_menu_quality_state(&self) -> (Option<Quality>, bool) {
         let quality = self.settings().map(|settings| settings.quality);
         (quality, self.settings_pending || quality.is_none())
@@ -2737,9 +2754,11 @@ impl Prototype {
                 })
     }
     pub(super) fn preparation_animation_delay(&self) -> Option<u64> {
-        let snapshot = self.downloads.as_ref()?.snapshot.as_ref()?;
+        let ui = self.downloads.as_ref()?;
+        let snapshot = ui.snapshot.as_ref()?;
         let preparation = &snapshot.preparation;
         (self.preparation_indicator_visible()
+            && !ui.extension_pending() && !snapshot.preparation_held && !snapshot.preparation_owner_lost
             && preparation_visible(snapshot, ameow_next::download::progress::now_ms())
             && !self.model.reduced
             && matches!(
@@ -2770,6 +2789,7 @@ impl Prototype {
             || snapshot.preparation_owner_lost;
         let ready = preparation.phase == PreparationPhase::Ready && !failed;
         let component_visible = preparation_popup_visible(snapshot, ameow_next::download::progress::now_ms(), update_attention || extension_attention);
+        let update_only = update_attention && !component_visible;
         let popup = self.ui_motion.presence_for("full-preparation-popup", (ui.preparation_hovered || self.full_info_pinned) && (!ready || update_attention || extension_attention), 170, 100, 65);
         let fraction = preparation_fraction(preparation);
         let now = self.now();
@@ -2918,7 +2938,7 @@ impl Prototype {
             .child(
                 gpui_base::Button::new("component-preparation-status")
                     .track_focus(&self.info_focus)
-                    .accessibility_label(ui.language.text("查看提醒", "Show notifications"))
+                    .accessibility_label(ui.full_notification_label())
                     .relative().size(px(24.)).flex_none().rounded_full()
                     .border_1().border_color(transparent_black())
                     .cursor_pointer()
@@ -2930,7 +2950,15 @@ impl Prototype {
                         if let Some(ui) = &mut this.downloads { ui.preparation_hovered = this.full_info_pinned; }
                         cx.notify();
                     }))
-                    .child(svg().path("icons/info.svg").size(px(16.)).text_color(p.neutral))
+                    .when(!update_only || extension_attention, |button| button.child(indicator::preparation_ring(
+                        p, fraction, failed || extension_attention, ready && !extension_attention, now, self.model.reduced,
+                    )))
+                    .when(update_only && !extension_attention, |button| button.child(svg().path(crate::app_update_ui::popup_icon(&update))
+                        .absolute().left(px(4.)).top(px(4.)).size(px(16.)).text_color(p.neutral)))
+                    .when((failed && !update_only) || extension_attention, |button| button.child(div().absolute().inset_0()
+                        .flex().items_center().justify_center().text_size(px(10.)).text_color(p.red).child("!")))
+                    .when(ready && !extension_attention && !update_only, |button| button.child(svg().path("icons/check.svg")
+                        .absolute().left(px(7.)).top(px(7.)).size(px(10.)).text_color(p.green)))
                     .child(self.full_bounds.probe("info")),
             )
             .child(self.full_bounds.probe("info-region"))
@@ -3392,6 +3420,22 @@ mod tests {
         menu.saved(menu.generation(), true);
         assert_eq!(ui.full_menu_quality_state(), (Some(requested), false));
         assert!(menu.is_open());
+    }
+    #[test]
+    fn full_notification_accessible_name_retains_real_extension_and_component_failure_status() {
+        use super::*;
+        let (mut ui, _) = row_ui(JobPhase::Failure, false);
+        ui.language = crate::ui_text::Language::Chinese;
+        ui.extension.pending = true;
+        assert!(ui.full_notification_label().contains("浏览器扩展需要重载"));
+        ui.language = crate::ui_text::Language::English;
+        assert!(ui.full_notification_label().contains("Browser extension needs reloading"));
+        ui.extension.pending = false;
+        ui.language = crate::ui_text::Language::Chinese;
+        let snapshot = Arc::make_mut(ui.snapshot.as_mut().unwrap());
+        snapshot.preparation.phase = PreparationPhase::Failed;
+        assert!(ui.full_notification_label().contains("失败"));
+        assert_ne!(ui.full_notification_label(), "查看提醒");
     }
     #[test]
     fn dropped_directory_feedback_waits_for_its_own_ack_and_expires() {

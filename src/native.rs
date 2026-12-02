@@ -16,6 +16,7 @@ use windows::{
         Graphics::Gdi::{
             GetMonitorInfoW, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint,
             MonitorFromWindow,
+            CombineRgn, CreateRectRgn, DeleteObject, HRGN, RGN_OR, SetWindowRgn,
         },
         UI::{
             HiDpi::{GetDpiForWindow, GetDpiForMonitor, MDT_EFFECTIVE_DPI}, Input::KeyboardAndMouse::GetAsyncKeyState,
@@ -24,6 +25,8 @@ use windows::{
     },
     core::{Error, Result},
 };
+#[cfg(any(test, all(feature = "app-update-fixture", debug_assertions)))]
+use windows::Win32::Graphics::Gdi::{GetWindowRgn, GetRgnBox, PtInRegion};
 
 pub struct Native {
     pub hwnd: HWND,
@@ -31,6 +34,8 @@ pub struct Native {
     latest: Rc<Cell<Option<[i32; 4]>>>,
     research: Rc<RefCell<NativeResearch>>,
     probe: String,
+    last_region: Vec<[i32; 4]>,
+    latest_region: Rc<RefCell<Vec<[i32; 4]>>>,
 }
 
 /// Opt-in CPU timing only. SetWindowPos includes synchronous GPUI resize callbacks;
@@ -44,6 +49,8 @@ struct NativeResearch {
     skipped_count: u64,
     unchanged_count: u64,
     last_applied: Option<[i32; 4]>,
+    applied_region: Vec<[i32; 4]>,
+    region_apply_count: u64,
 }
 impl NativeResearch {
     fn new(metrics_path: Option<String>) -> Self {
@@ -53,6 +60,7 @@ impl NativeResearch {
             always_framechanged: true,
             request_count: 0, apply_count: 0, skipped_count: 0, unchanged_count: 0,
             last_applied: None,
+            applied_region: Vec::new(), region_apply_count: 0,
         }
     }
     fn window_event(&mut self, event: &str, hwnd: HWND, result: Option<bool>) {
@@ -110,6 +118,30 @@ fn is_topmost(hwnd: HWND) -> bool {
 
 fn pointer_inside(first_apply_complete: bool, p: [f32; 2], r: [i32; 4]) -> bool {
     first_apply_complete && p[0] >= r[0] as f32 && p[0] < r[2] as f32 && p[1] >= r[1] as f32 && p[1] < r[3] as f32
+}
+
+fn device_region(rects: &[[f32; 4]], scale: f32) -> Vec<[i32; 4]> {
+    rects.iter().map(|r| [(r[0] * scale).floor() as i32, (r[1] * scale).floor() as i32,
+        (r[2] * scale).ceil() as i32, (r[3] * scale).ceil() as i32]).collect()
+}
+struct OwnedRegion(HRGN);
+impl Drop for OwnedRegion { fn drop(&mut self) { unsafe { let _ = DeleteObject(self.0.into()); } } }
+fn create_input_region(rects: &[[i32; 4]]) -> Result<OwnedRegion> {
+    let result = OwnedRegion(unsafe { CreateRectRgn(0, 0, 0, 0) });
+    if result.0.is_invalid() { return Err(Error::from_win32()); }
+    for &[left, top, right, bottom] in rects {
+        let part = OwnedRegion(unsafe { CreateRectRgn(left, top, right, bottom) });
+        if part.0.is_invalid() { return Err(Error::from_win32()); }
+        if unsafe { CombineRgn(Some(result.0), Some(result.0), Some(part.0), RGN_OR) }.0 == 0 { return Err(Error::from_win32()); }
+    }
+    Ok(result)
+}
+fn apply_input_region(hwnd: HWND, rects: &[[i32; 4]]) -> Result<()> {
+    let region = create_input_region(rects)?;
+    if unsafe { SetWindowRgn(hwnd, Some(region.0), false) } == 0 { return Err(Error::from_win32()); }
+    // SetWindowRgn transfers ownership to the OS; it does not copy the HRGN.
+    std::mem::forget(region);
+    Ok(())
 }
 
 /// Runs only after Render releases Window: geometry messages synchronously call GPUI.
@@ -173,6 +205,7 @@ impl Native {
             latest: Rc::new(Cell::new(None)),
             research: Rc::new(RefCell::new(research)),
             probe: "normal".into(),
+            last_region: Vec::new(), latest_region: Rc::default(),
         }
     }
     /// Diagnostic stimuli only, not product window behavior. Both controls follow
@@ -200,11 +233,17 @@ impl Native {
             (geometry.native * scale).round() as i32, (geometry.native * scale).round() as i32];
         self.last = Some(rect);
         self.latest.set(Some(rect));
+        let region = vec![[0, 0, rect[2], rect[3]]];
+        self.last_region = region.clone();
+        *self.latest_region.borrow_mut() = region.clone();
         let latest = self.latest.clone();
+        let latest_region = self.latest_region.clone();
         let research = self.research.clone();
         let hwnd = self.hwnd;
         cx.foreground_executor().spawn(async move {
-            if latest.get() != Some(rect) { return Err("Summon placement superseded".into()); }
+            if latest.get() != Some(rect) || *latest_region.borrow() != region { return Err("Summon placement superseded".into()); }
+            apply_input_region(hwnd, &region).map_err(|error| error.to_string())?;
+            { let mut r = research.borrow_mut(); r.applied_region = region; r.region_apply_count += 1; }
             apply_window_bounds(hwnd, rect, false, true, &research).map_err(|error| error.to_string())?;
             research.borrow_mut().last_applied = Some(rect);
             Ok(())
@@ -214,9 +253,10 @@ impl Native {
         // The toolkit visibility cache can lag an externally hidden/restored popup.
         unsafe { IsWindowVisible(self.hwnd).as_bool() && !IsIconic(self.hwnd).as_bool() }
     }
-    pub fn apply_extended(&mut self, anchor: [f32; 2], surface: f32, gutter: f32, right: f32, cx: &App) -> Result<()> {
+    pub fn apply_extended(&mut self, anchor: [f32; 2], surface: f32, gutter: f32, right: f32, input_rects: &[[f32; 4]], cx: &App) -> Result<()> {
         let scale = self.scale();
         let size = ((surface + gutter * 2.) * scale).round() as i32;
+        let region = device_region(input_rects, scale);
         let mut rect = [
             (anchor[0] - gutter * scale).round() as i32,
             (anchor[1] - gutter * scale).round() as i32,
@@ -240,12 +280,14 @@ impl Native {
         let topmost = unsafe {
             GetWindowLongPtrW(self.hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST.0 as isize != 0
         };
-        if self.last != Some(rect) || !topmost {
+        if self.last != Some(rect) || self.last_region != region || !topmost {
             // GPUI on_resize updates Window. Calling SetWindowPos during Render
             // reenters a borrowed Window and leaves its cached viewport stale.
             // Run atomically on the foreground executor after that borrow ends.
             self.latest.set(Some(rect));
+            *self.latest_region.borrow_mut() = region.clone();
             let latest = self.latest.clone();
+            let latest_region = self.latest_region.clone();
             let hwnd = self.hwnd;
             let research = self.research.clone();
             let (id, queued_us) = {
@@ -255,7 +297,7 @@ impl Native {
             };
             cx.foreground_executor()
                 .spawn(async move {
-                    if latest.get() != Some(rect) {
+                    if latest.get() != Some(rect) || *latest_region.borrow() != region {
                         let mut r=research.borrow_mut();r.skipped_count+=1;
                         let now=r.clock.elapsed().as_micros();
                         r.emit(&format!(r#"{{"type":"native_skip","id":{id},"queued_us":{queued_us},"timestamp_us":{now},"requested":{rect:?}}}"#));
@@ -267,7 +309,13 @@ impl Native {
                     // already in that band above the shell's drag image.
                     let needs_topmost=unsafe {GetWindowLongPtrW(hwnd,GWL_EXSTYLE) & WS_EX_TOPMOST.0 as isize == 0};
                     if needs_topmost || previous.is_none() { research.borrow_mut().window_event("apply_before", hwnd, None); }
-                    let result = apply_window_bounds(hwnd, rect, previous.is_none(), framechanged, &research);
+                    if research.borrow().applied_region != region {
+                        apply_input_region(hwnd, &region).expect("native input region");
+                        let mut r = research.borrow_mut(); r.applied_region = region.clone(); r.region_apply_count += 1;
+                    }
+                    let result = if previous != Some(rect) || needs_topmost {
+                        apply_window_bounds(hwnd, rect, previous.is_none(), framechanged, &research)
+                    } else { Ok(()) };
                     if needs_topmost || previous.is_none() { research.borrow_mut().window_event("apply_after", hwnd, Some(result.is_ok())); }
                     result.expect("atomic native bounds");
                     let end_us=research.borrow().clock.elapsed().as_micros();
@@ -281,10 +329,34 @@ impl Native {
                 })
                 .detach();
             self.last = Some(rect);
+            self.last_region = device_region(input_rects, scale);
         } else {
             self.research.borrow_mut().unchanged_count += 1;
         }
         Ok(())
+    }
+    #[cfg(any(test, all(feature = "app-update-fixture", debug_assertions)))]
+    pub fn input_region_snapshot(&self) -> serde_json::Value {
+        let Ok(region) = create_input_region(&[]) else { return serde_json::json!({"error":"create-region"}); };
+        let kind = unsafe { GetWindowRgn(self.hwnd, region.0) }.0;
+        let mut bounds = RECT::default();
+        unsafe { let _ = GetRgnBox(region.0, &mut bounds); }
+        let research = self.research.borrow();
+        let scale = self.scale();
+        let mut points: Vec<_> = research.applied_region.iter().map(|r| [(r[0] + r[2]) / 2, (r[1] + r[3]) / 2]).collect();
+        points.push([(304. * scale).round() as i32, (184. * scale).round() as i32]);
+        let actual = self.bounds();
+        let own_thread = unsafe { GetWindowThreadProcessId(self.hwnd, None) };
+        serde_json::json!({"platform":"windows", "mode":"SetWindowRgn", "os_region_kind":kind,
+            "os_bounds_ltrb":[bounds.left,bounds.top,bounds.right,bounds.bottom],
+            "applied_rects_device_ltrb":research.applied_region, "apply_count":research.region_apply_count,
+            "os_membership":points.into_iter().map(|p| {
+                let hit = unsafe { WindowFromPoint(POINT { x:actual[0] + p[0], y:actual[1] + p[1] }) };
+                serde_json::json!({"point":p, "inside":kind != 0 && unsafe {PtInRegion(region.0,p[0],p[1]).as_bool()},
+                    "within_window_rect":p[0] >= 0 && p[1] >= 0 && p[0] < actual[2]-actual[0] && p[1] < actual[3]-actual[1],
+                    "window_from_point_is_self":hit == self.hwnd, "window_from_point_hwnd":hit.0 as usize,
+                    "window_from_point_thread":unsafe {GetWindowThreadProcessId(hit,None)}, "own_thread":own_thread})
+            }).collect::<Vec<_>>()})
     }
     pub fn bounds(&self) -> [i32; 4] {
         let mut r = RECT::default();
@@ -355,12 +427,32 @@ impl Native {
 mod tests {
     use super::*;
     use windows::core::w;
+    #[test]
+    fn native_region_excludes_added_blank_and_preserves_tools_names_bridge_and_compact_at_dpi() {
+        let geometry = crate::model::Geometry::at(1.);
+        for scale in [1., 1.25, 1.5, 2.] {
+            for name in [None, Some(0), Some(3)] {
+                let rects = crate::full_surface::native_input_rects(geometry, true, name);
+                let region = create_input_region(&device_region(&rects, scale)).unwrap();
+                let inside = |x: f32, y: f32| unsafe { PtInRegion(region.0, ((x + geometry.gutter) * scale).floor() as i32, ((y + geometry.gutter) * scale).floor() as i32).as_bool() };
+                assert!(!inside(290., 170.), "added blank must not be an OS region at scale {scale}");
+                for [x, y] in [[100.,100.], [206.,40.], [229.,28.], [229.,130.]] { assert!(inside(x,y)); }
+                assert_eq!(inside(290.,25.), name == Some(0));
+                assert_eq!(inside(290.,130.), name == Some(3));
+            }
+            let compact = crate::model::Geometry::at(0.);
+            let region = create_input_region(&device_region(&crate::full_surface::native_input_rects(compact, false, None), scale)).unwrap();
+            assert!(unsafe {PtInRegion(region.0, (40. * scale) as i32, (40. * scale) as i32).as_bool()});
+            assert!(!unsafe {PtInRegion(region.0, (81. * scale) as i32, (40. * scale) as i32).as_bool()});
+        }
+    }
 
     #[test]
     fn startup_pointer_waits_for_completed_apply_not_a_queued_rect() {
         let rect = [504, 304, 80, 80];
         let native = Native {
             hwnd: HWND::default(), last: Some(rect), latest: Rc::new(Cell::new(Some(rect))),
+            last_region: Vec::new(), latest_region: Rc::default(),
             research: Rc::new(RefCell::new(NativeResearch::new(None))), probe: "normal".into(),
         };
         assert!(!native.pointer_ready(), "queued native bounds do not authorize pointer input");
