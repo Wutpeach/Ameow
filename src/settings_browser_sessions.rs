@@ -159,15 +159,16 @@ impl SettingsWindow {
     }
     pub(super) fn browser_sessions_section(&self, cx: &mut Context<Self>) -> AnyElement {
         let p = Palette::new(self.projection.night); let l = self.projection.language;
+        let material = tokens::NeutralMaterial::new(p.night);
         let status = self.projection.queue.as_ref().map(|q| q.browser_sessions.clone()).unwrap_or_default();
-        let mut body = div().mt(px(24.)).border_t_1().border_color(p.border).pt(px(20.))
-            .child(div().text_size(px(15.)).font_weight(FontWeight::MEDIUM).child(l.text("浏览器会话", "Browser sessions")));
+        let mut body = div().mt(px(16.)).border_t_1().border_color(material.control_edge()).pt(px(12.))
+            .child(div().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).child(l.text("浏览器会话", "Browser sessions")));
         if status.error.is_some() {
             body = body.child(div().mt(px(12.)).child(inline_notice(p, l.text("会话暂不可用，请重试。", "Sessions are unavailable. Try again."), true)));
         } else if status.notice.as_ref().is_some_and(|s| s != "installed") {
             body = body.child(div().mt(px(12.)).child(inline_notice(p, l.text("操作未完成，请重试。", "The operation did not finish. Try again."), true)));
         }
-        let mut badges = div().mt(px(16.)).flex().flex_wrap().gap(px(12.));
+        let mut badges = div().mt(px(12.)).flex().flex_wrap().gap(px(10.));
         for site in &status.sites {
             let (name, icon) = brand(&site.site); let name = name.to_owned();
             let id = site.grant_id.clone(); let key = format!("browser-site:{id}");
@@ -182,16 +183,16 @@ impl SettingsWindow {
             let focus_for_paint = focus.clone(); let focused_for_paint = focused.clone();
             let control = gpui_base::Button::new(SharedString::from(key)).track_focus(&focus).disabled(self.passive.get())
                 .accessibility_label(tip.clone()).w(px(100.)).min_h(px(90.)).flex().flex_col().items_center().gap(px(4.))
-                .border_1().border_color(transparent_black()).rounded(px(8.)).overflow_hidden()
-                .when(is_open, |s| s.bg(p.badge.opacity(0.4)))
-                .when(self.keyboard_focus, |s| s.focus(move |s| s.rounded(px(8.)).border_color(p.blue).bg(p.badge.opacity(0.4))))
+                .border_1().border_color(transparent_black()).rounded(px(tokens::FIELD_RADIUS)).overflow_hidden()
+                .when(is_open, |s| s.bg(material.control_hover()))
+                .when(self.keyboard_focus, |s| s.focus(move |s| s.rounded(px(tokens::FIELD_RADIUS)).border_color(p.blue).bg(material.control_hover())))
                 .on_prepaint(move |_, window, _| {
                     let next = focus_for_paint.is_focused(window);
                     if focused_for_paint.replace(next) != next { window.request_animation_frame(); }
                 })
                 .tooltip_above(&self.tooltips, move |_, cx| cx.new(|_| HelpTooltip { text: tooltip.clone(), night: p.night }).into())
-                .cursor_pointer().hover(move |s| s.rounded(px(8.)).bg(p.badge.opacity(0.4)))
-                .active(move |s| s.rounded(px(8.)).bg(p.border))
+                .cursor_pointer().hover(move |s| s.rounded(px(tokens::FIELD_RADIUS)).bg(material.control_hover()))
+                .active(move |s| s.rounded(px(tokens::FIELD_RADIUS)).bg(material.well()))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.browser_ui.selected = if this.browser_ui.selected.as_deref() == Some(id.as_str()) { None } else { Some(id.clone()) };
                     this.browser_ui.menu_focus_pending = this.browser_ui.selected.is_some() && this.keyboard_focus;
@@ -206,7 +207,7 @@ impl SettingsWindow {
             let mut item = container.relative().flex_none().child(control);
             if keyboard_hint {
                 item = item.child(div().absolute().left_0().bottom(px(84.)).child(deferred(anchored().anchor(gpui::Anchor::BottomLeft)
-                    .snap_to_window_with_margin(Edges::all(px(12.))).child(div().max_w(px(260.)).p(px(8.)).rounded(px(6.))
+                    .snap_to_window_with_margin(Edges::all(px(12.))).child(div().max_w(px(260.)).p(px(8.)).rounded(px(tokens::FIELD_RADIUS))
                         .bg(p.surface).border_1().border_color(p.control_border()).text_size(px(12.)).child(break_long(&tip))))));
             }
             if is_open && !self.passive.get() { item = item.child(self.browser_site_menu(site, cx)); }
@@ -217,10 +218,11 @@ impl SettingsWindow {
 
     fn browser_site_menu(&self, site: &SiteView, cx: &mut Context<Self>) -> Div {
         let p = Palette::new(self.projection.night); let l = self.projection.language;
+        let material = tokens::NeutralMaterial::new(p.night);
         let domain = site.site.clone(); let grant = site.grant_id.clone();
         let report = session_diagnostic(site, l); let copy_report = report.clone();
-        let mut panel = div().w(px(280.)).max_w_full().p(px(8.)).rounded(px(8.)).bg(p.surface)
-            .border_1().border_color(p.control_border()).occlude().flex().flex_col().gap(px(4.))
+        let mut panel = div().w(px(280.)).max_w_full().p(px(4.)).rounded(px(tokens::MENU_RADIUS)).bg(material.menu_fill())
+            .border_1().border_color(material.control_edge()).shadow(material.menu_shadow()).occlude().flex().flex_col().gap(px(4.))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_mouse_down_out(cx.listener(|this, _, window, cx| {
                 let menu_has_focus = ["browser-site-remove", "browser-site-diagnostics", "browser-copy-diagnostic"].iter()
@@ -229,16 +231,16 @@ impl SettingsWindow {
                 if menu_has_focus { window.focus(&this.focus, cx); }
                 cx.notify();
             }))
-            .child(self.button("browser-site-remove", l.text("移除", "Remove"), true, ButtonStyle::Menu, cx, move |this, window, cx| {
+            .child(self.button("browser-site-remove", div().flex().items_center().gap(px(7.)).child(svg().path("icons/trash-2.svg").size(px(14.))).child(l.text("移除", "Remove")), true, ButtonStyle::Menu, cx, move |this, window, cx| {
                 if this.projection.preview {
                     if let Some(snapshot) = this.projection.queue.as_mut() { std::sync::Arc::make_mut(snapshot).browser_sessions.sites.retain(|s| s.grant_id != grant); }
                 } else { this.session_command(ameow_next::download::queue::QueueCommand::RemoveBrowserSession { site: domain.clone(), grant_id: grant.clone() }, cx); }
                 this.browser_ui.selected = None; this.browser_ui.details = false; window.focus(&this.focus, cx); cx.notify();
             }))
-            .child(self.button("browser-site-diagnostics", l.text("诊断", "Diagnostics"), true, ButtonStyle::Menu, cx, |this, _, cx| { this.browser_ui.details = !this.browser_ui.details; cx.notify(); }));
+            .child(self.button("browser-site-diagnostics", div().flex().items_center().gap(px(7.)).child(svg().path("icons/file-text.svg").size(px(14.))).child(l.text("诊断", "Diagnostics")), true, ButtonStyle::Menu, cx, |this, _, cx| { this.browser_ui.details = !this.browser_ui.details; cx.notify(); }));
         if self.browser_ui.details {
             let copied = self.copy_feedback.contains_key("browser-diagnostic") && !self.browser_ui.copy_error;
-            panel = panel.child(div().p(px(8.)).rounded(px(6.)).bg(p.badge.opacity(0.55)).flex().items_start().gap(px(8.))
+            panel = panel.child(div().p(px(8.)).rounded(px(tokens::FIELD_RADIUS)).bg(p.badge.opacity(0.55)).flex().items_start().gap(px(8.))
                 .child(div().flex_1().min_w(px(0.)).text_size(px(12.)).child(break_long(&report)))
                 .child(self.icon_button("browser-copy-diagnostic", if copied { "icons/check.svg" } else { "icons/copy.svg" },
                     if copied { l.text("已复制", "Copied") } else { l.text("复制诊断报告", "Copy diagnostic report") }, true, cx, move |this, window, cx| {
@@ -269,6 +271,7 @@ impl SettingsWindow {
 
     pub(super) fn browser_guide(&self, cx: &mut Context<Self>) -> AnyElement {
         let p = Palette::new(self.projection.night); let l = self.projection.language;
+        let material = tokens::NeutralMaterial::new(p.night);
         let page = div().w_full().flex().flex_col()
             .child(div().flex().items_center().gap(px(8.))
                 .child(self.icon_button("browser-guide-back", "icons/chevron-left.svg", l.text("返回", "Back"), true, cx, |this, window, cx| this.close_browser_guide(window, cx)))
@@ -277,7 +280,7 @@ impl SettingsWindow {
         let path = self.browser_ui.path.as_ref().map(|s| s.to_string_lossy().into_owned())
             .unwrap_or_else(|| if error.is_some() { l.text("配置未完成", "Setup incomplete").into() } else { "—".into() });
         let copied = self.copy_feedback.contains_key("browser-extension");
-        let mut path_row = div().mt(px(24.)).h(px(56.)).flex_none().px(px(12.)).rounded(px(8.)).bg(p.badge.opacity(0.55)).flex().items_center().gap(px(8.))
+        let mut path_row = div().mt(px(16.)).h(px(44.)).flex_none().px(px(12.)).rounded(px(tokens::THEME_CARD_RADIUS)).bg(material.well()).flex().items_center().gap(px(8.))
             .child(div().id("browser-extension-path-preview").flex_1().min_w(px(0.)).text_size(px(12.)).font(tokens::ui_font())
                 .text_color(if error.is_some() || self.browser_ui.copy_error { error_text(p) } else { p.primary_text() })
                 .child(div().truncate().child(if self.browser_ui.copy_error { l.text("复制失败", "Copy failed").into() } else { path.clone() }))
@@ -310,6 +313,7 @@ impl SettingsWindow {
 
     fn browser_demo(&self, _cx: &mut Context<Self>) -> AnyElement {
         let p = Palette::new(self.projection.night);
+        let material = tokens::NeutralMaterial::new(p.night);
         let l = self.projection.language;
         let reduced = self.projection.reduced;
         let at = if reduced { 0.80 } else { (self.browser_ui.elapsed.as_secs_f32() % 5.) / 5. };
@@ -330,7 +334,7 @@ impl SettingsWindow {
             .child(div().font_weight(FontWeight::MEDIUM).child(l.text("扩展", "Extensions"))).child(developer);
         let load = div().flex().items_center().gap(px(8.)).opacity(0.35 + 0.65 * toggle)
             .child(pin("2", p)).child(demo_anchor(anchors.clone(), 1,
-                div().px(px(8.)).py(px(4.)).rounded(px(6.)).border_1().border_color(p.border)
+                div().px(px(8.)).py(px(4.)).rounded(px(tokens::FIELD_RADIUS)).border_1().border_color(p.border)
                     .bg(if (0.307..0.335).contains(&at) { p.badge } else { p.surface })
                     .child(l.text("加载已解压的扩展", "Load unpacked")).into_any_element()));
         let browser = div().w_full().rounded(px(8.)).border_1().border_color(p.border).bg(p.surface).overflow_hidden()
@@ -370,7 +374,7 @@ impl SettingsWindow {
             }
         }
         let header = div().font_weight(FontWeight::MEDIUM).child(l.text("操作演示", "Demo"));
-        div().mt(px(24.)).p(px(12.)).rounded(px(8.)).bg(p.badge).child(header).child(div().mt(px(12.)).child(stage)).into_any_element()
+        div().mt(px(16.)).p(px(12.)).rounded(px(tokens::THEME_CARD_RADIUS)).bg(material.well()).child(header).child(div().mt(px(12.)).child(stage)).into_any_element()
     }
 
     pub(super) fn browser_demo_tick(&mut self, window: &mut Window) {

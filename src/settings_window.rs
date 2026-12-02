@@ -9,6 +9,7 @@ use crate::{
 };
 use ameow_next::download::settings::{LanguagePreference, ThemePreference, TrayIconPreference};
 use ameow_next::download::encoding::EncodingPreference;
+use ameow_next::download::request::Quality;
 use gpui::{prelude::*, *};
 use gpui_component::Root;
 #[cfg(target_os = "windows")]
@@ -38,6 +39,8 @@ mod components;
 mod notices;
 #[path = "settings_shortcut.rs"]
 mod shortcut_ui;
+#[path = "settings_appearance.rs"]
+mod appearance;
 
 actions!(ameow_settings, [TabForward, TabBackward]);
 struct SettingsKeyBindings;
@@ -53,7 +56,7 @@ fn component_dot(p: Palette, label: &'static str, id: &'static str) -> AnyElemen
 
 fn inline_notice(p: Palette, message: impl Into<String>, danger: bool) -> Div {
     let color = if danger { error_text(p) } else { p.neutral };
-    div().p(px(10.)).rounded(px(6.))
+    div().p(px(10.)).rounded(px(tokens::FIELD_RADIUS))
         .bg(if danger { p.red.opacity(if p.night { 0.12 } else { 0.07 }) } else { p.badge.opacity(0.55) })
         .flex().items_start().gap(px(8.))
         .child(svg().path(if danger { "icons/circle-alert.svg" } else { "icons/info.svg" })
@@ -150,6 +153,7 @@ struct Projection {
     language: Language,
     preferences: Option<(ThemePreference, LanguagePreference, TrayIconPreference)>,
     encoding: Option<EncodingPreference>,
+    quality: Option<Quality>,
     shortcut: Option<ameow_next::shortcut::ShortcutPreference>,
     shortcut_error: Option<String>,
     shortcut_pending: bool,
@@ -184,6 +188,7 @@ impl Projection {
             language: main.language,
             shortcut: ui.and_then(|ui| ui.settings()).map(|settings| settings.shortcut),
             encoding: ui.and_then(|ui| ui.settings()).map(|settings| settings.encoding),
+            quality: ui.and_then(|ui| ui.settings()).map(|settings| settings.quality),
             shortcut_error: main.shortcut.error.clone(),
             shortcut_pending: main.shortcut.is_pending(),
             shortcut_failed_save: ui.is_some_and(|ui| ui.shortcut_save_failed()),
@@ -217,12 +222,18 @@ enum Page {
     Components,
     About,
 }
-#[derive(Clone, Copy)]
-enum PreferenceKind { Theme, Language, TrayIcon, Encoding }
-impl PreferenceKind {
-    const ALL: [Self; 4] = [Self::Theme, Self::Language, Self::TrayIcon, Self::Encoding];
+impl Page {
+    const ALL: [Self; 4] = [Self::General, Self::Download, Self::Components, Self::About];
     fn id(self) -> &'static str {
-        match self { Self::Theme => "theme-menu", Self::Language => "language-menu", Self::TrayIcon => "tray-icon-menu", Self::Encoding => "encoding-menu" }
+        match self { Self::General => "nav-general", Self::Download => "nav-download", Self::Components => "nav-components", Self::About => "nav-about" }
+    }
+}
+#[derive(Clone, Copy)]
+enum PreferenceKind { Theme, Language, TrayIcon, Encoding, Quality }
+impl PreferenceKind {
+    const ALL: [Self; 5] = [Self::Theme, Self::Language, Self::TrayIcon, Self::Encoding, Self::Quality];
+    fn id(self) -> &'static str {
+        match self { Self::Theme => "theme-menu", Self::Language => "language-menu", Self::TrayIcon => "tray-icon-menu", Self::Encoding => "encoding-menu", Self::Quality => "quality-menu" }
     }
     fn labels(self, l: Language) -> [&'static str; 3] {
         match self {
@@ -230,18 +241,22 @@ impl PreferenceKind {
             Self::Language => [l.text("跟随系统", "System"), "简体中文", "English"],
             Self::TrayIcon => [l.text("跟随外观", "Follow appearance"), "Ameow Blue", "Apricot"],
             Self::Encoding => [l.text("自动", "Automatic"), "GPU", "CPU"],
+            Self::Quality => [l.text("最高", "Highest"), l.text("均衡", "Balanced"), l.text("省流", "Saver")],
         }
     }
     fn selected(self, projection: &Projection) -> Option<usize> {
         if matches!(self, Self::Encoding) {
             return projection.encoding.map(|value| match value { EncodingPreference::Auto => 0, EncodingPreference::Hardware => 1, EncodingPreference::Cpu => 2 });
         }
+        if matches!(self, Self::Quality) {
+            return projection.quality.map(|value| match value { Quality::Highest => 0, Quality::Balanced => 1, Quality::Saver => 2 });
+        }
         let (theme, language, icon) = projection.preferences?;
         Some(match self {
             Self::Theme => match theme { ThemePreference::System => 0, ThemePreference::Light => 1, ThemePreference::Dark => 2 },
             Self::Language => match language { LanguagePreference::System => 0, LanguagePreference::Chinese => 1, LanguagePreference::English => 2 },
             Self::TrayIcon => match icon { TrayIconPreference::FollowAppearance => 0, TrayIconPreference::AmeowBlue => 1, TrayIconPreference::Apricot => 2 },
-            Self::Encoding => unreachable!(),
+            Self::Encoding | Self::Quality => unreachable!(),
         })
     }
  }
@@ -269,6 +284,8 @@ pub struct SettingsWindow {
     page: Page,
     scroll: ScrollHandle,
     control_focus: RefCell<HashMap<String, FocusHandle>>,
+    #[cfg(any(test, all(feature = "app-update-fixture", debug_assertions)))]
+    acceptance_bounds: Rc<RefCell<HashMap<String, Bounds<Pixels>>>>,
     reveal_focus: Rc<Cell<bool>>,
     picker_pending: bool,
     open_pending: bool,
@@ -309,7 +326,8 @@ impl SettingsWindow {
         serde_json::json!({
             "selects": self.selects.iter().map(|s| serde_json::json!({
                 "id": s.kind.id(), "value": s.kind.selected(&self.projection),
-                "ack": s.kind.selected(&self.projection), "open": s.open,
+                "ack": s.kind.selected(&self.projection), "open": s.open, "cursor": s.cursor,
+                "presentation": if matches!(s.kind, PreferenceKind::Theme | PreferenceKind::TrayIcon) { "choices" } else { "menu" },
                 "focused": if s.open { s.menu.is_focused(window) } else { s.trigger.is_focused(window) },
             })).collect::<Vec<_>>(),
             "disabled": self.projection.preferences.is_none() || self.projection.pending || self.picker_pending,
@@ -323,6 +341,12 @@ impl SettingsWindow {
             "shortcut_repair_focused":self.control_focus.borrow().get("shortcut-repair").is_some_and(|focus| focus.is_focused(window)),
             "page": match self.page {Page::General=>"general",Page::Download=>"download",Page::Components=>"components",Page::About=>"about"},
             "browser_sessions": self.projection.queue.as_ref().map(|q| &q.browser_sessions),
+            "controls": self.acceptance_bounds.borrow().iter().map(|(id, bounds)| serde_json::json!({
+                "id": id, "bounds": [f32::from(bounds.origin.x), f32::from(bounds.origin.y), f32::from(bounds.size.width), f32::from(bounds.size.height)],
+                "focused": self.control_focus.borrow().get(id).is_some_and(|focus| focus.is_focused(window)),
+            })).collect::<Vec<_>>(),
+            "appearance": { "theme": PreferenceKind::Theme.selected(&self.projection), "tray": PreferenceKind::TrayIcon.selected(&self.projection) },
+            "scale_factor": window.scale_factor(),
         })
     }
     fn new(
@@ -426,6 +450,8 @@ impl SettingsWindow {
             page: Page::General,
             scroll: ScrollHandle::new(),
             control_focus: RefCell::new(control_focus),
+            #[cfg(any(test, all(feature = "app-update-fixture", debug_assertions)))]
+            acceptance_bounds: Rc::new(RefCell::new(HashMap::new())),
             reveal_focus: Rc::new(Cell::new(false)),
             picker_pending: false,
             open_pending: false,
@@ -590,9 +616,10 @@ impl SettingsWindow {
     fn help_panel(&self, id: &str, text: String, cx: &mut Context<Self>) -> Div {
         let presence = self.motion.presence(format!("help:{id}"), !self.passive.get() && self.help_open == Some(id));
         let p = Palette::new(self.projection.night);
-        let panel = div().relative().top(px(presence.travel(-4.))).opacity(presence.alpha)
-            .w(px(252.)).p(px(10.)).rounded(px(6.)).bg(p.surface)
-            .border_1().border_color(p.control_border()).occlude()
+        let material = tokens::NeutralMaterial::new(p.night);
+        let panel = div().relative().top(px(if self.projection.reduced { 0. } else { presence.travel(-4.) })).opacity(presence.alpha)
+            .w(px(252.)).p(px(10.)).rounded(px(tokens::MENU_RADIUS)).bg(material.menu_fill())
+            .border_1().border_color(material.control_edge()).occlude()
             .text_color(p.primary_text()).text_size(px(12.)).line_height(px(18.))
             .child(text)
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -630,7 +657,7 @@ impl SettingsWindow {
         let switch = self.focusable_control("startup-switch", switch_enabled, cx)
             .w(px(40.))
             .h(px(32.))
-            .rounded(px(6.))
+            .rounded(px(tokens::FIELD_RADIUS))
             .border_1()
             .border_color(transparent_black())
             .flex()
@@ -638,7 +665,7 @@ impl SettingsWindow {
             .justify_end()
             .child(div().relative().w(px(32.)).h(px(18.)).rounded(px(9.)).bg(p.control_border())
                 .child(div().absolute().inset_0().rounded_full().bg(p.blue.opacity(thumb)))
-                .child(div().absolute().left(px(3. + 14. * thumb)).top(px(3.)).size(px(12.)).rounded_full().bg(p.surface)))
+                .child(div().absolute().left(px(3. + 14. * thumb)).top(px(3.)).size(px(12.)).rounded_full().bg(rgb(if p.night { 0xe7ebf1 } else { 0xffffff }))))
             .opacity(if switch_enabled { 1. } else { 0.45 })
             .when(switch_enabled, |s| {
                 s.cursor_pointer()
@@ -725,17 +752,11 @@ impl SettingsWindow {
                 switch.into_any_element(),
             )).child(self.notice_bar("startup", startup_status)))
             .child(row(
-                l.text("主题", "Theme"),
-                self.preference_select(0, l.text("主题", "Theme"), enabled, cx),
-            ))
-            .child(row(
                 l.text("语言", "Language"),
                 self.preference_select(1, l.text("语言", "Language"), enabled, cx),
             ))
-            .child(row(
-                l.text("托盘图标", "Tray icon"),
-                self.preference_select(2, l.text("托盘图标", "Tray icon"), enabled, cx),
-            ));
+            .child(self.appearance_choices(PreferenceKind::Theme, enabled, cx))
+            .child(self.appearance_choices(PreferenceKind::TrayIcon, enabled, cx));
         let status = if let Some((message, danger)) = &self.notice {
             Some((settings_message(l, message), *danger))
         } else if let Some(error) = &self.projection.error {
@@ -789,21 +810,22 @@ impl SettingsWindow {
         let select = &self.selects[index];
         let enabled = enabled && !self.passive.get();
         let p = Palette::new(self.projection.night);
+        let material = tokens::NeutralMaterial::new(p.night);
         let labels = select.kind.labels(self.projection.language);
         let selected = select.kind.selected(&self.projection);
         let value_label = selected.map_or(self.projection.language.text("不可用", "Unavailable"), |i| labels[i]);
         let id = select.kind.id();
         let open = select.open && enabled;
         let presence = self.motion.presence(format!("select:{id}"), open);
-        let cursor_y = self.motion.value(format!("select-cursor:{id}"), select.cursor as f32 * 30.);
+        let cursor_y = self.motion.value(format!("select-cursor:{id}"), select.cursor as f32 * 31.);
         self.control_focus.borrow_mut().insert(id.to_owned(), select.trigger.clone());
         let (container, _) = self.control_container(id, enabled, cx);
         let owner = cx.entity(); let confirm = owner.clone();
         let trigger_bounds = Rc::new(Cell::new(None::<Bounds<Pixels>>));
         let measured_trigger = trigger_bounds.clone();
-        let trigger = div().id(("preference-trigger", index)).h(px(32.)).w_full().px(px(10.)).rounded(px(6.))
-            .border_1().border_color(if open { p.blue } else { p.control_border() }).bg(p.surface)
-            .flex().items_center().justify_between().gap(px(8.)).text_size(px(13.))
+        let trigger = div().id(("preference-trigger", index)).h(px(32.)).w_full().px(px(10.)).rounded(px(tokens::FIELD_RADIUS))
+            .border_1().border_color(if open { p.blue } else { material.control_edge() }).bg(material.control_fill())
+            .flex().items_center().justify_between().gap(px(8.)).text_size(px(12.))
             .text_color(if enabled { p.primary_text() } else { p.disabled_text() })
             .child(value_label)
             .child(svg().path("icons/chevron-down.svg").size(px(12.)).text_color(p.neutral))
@@ -818,10 +840,9 @@ impl SettingsWindow {
             .child(div().on_children_prepainted(move |children, _, _| measured_trigger.set(children.first().copied())).child(trigger));
         if presence.visible() {
             let mut menu = div().id(("preference-popup", index)).relative().w(px(tokens::SETTINGS_CONTROL_WIDTH)).p(px(4.))
-                .rounded(px(8.)).border_1().border_color(p.border).bg(p.surface).occlude()
-                .opacity(presence.alpha).top(px(presence.travel(-4.)))
-                .shadow(vec![BoxShadow { inset: false, color: gpui::black().opacity(0.12 * presence.alpha.powi(3)),
-                    offset: point(px(0.), px(2.)), blur_radius: px(10.), spread_radius: px(0.) }])
+                .rounded(px(tokens::MENU_RADIUS)).border_1().border_color(material.control_edge()).bg(material.menu_fill()).occlude()
+                .opacity(presence.alpha).top(px(if self.projection.reduced { 0. } else { presence.travel(-4.) }))
+                .shadow(material.menu_shadow())
                 .when(open, |s| s.track_focus(&select.menu))
                 .role(Role::ListBox).aria_label(label)
                 .on_mouse_down_out(cx.listener(move |this, event: &MouseDownEvent, window, cx| {
@@ -835,10 +856,10 @@ impl SettingsWindow {
                 .on_action(cx.listener(move |this, _: &gpui_base::actions::SelectUp, _, cx| {
                     if this.selects[index].open { this.selects[index].cursor = (this.selects[index].cursor + 2) % 3; cx.notify(); cx.stop_propagation(); }
                 }))
-                .child(div().absolute().left(px(4.)).right(px(4.)).top(px(4. + cursor_y)).h(px(30.)).rounded(px(4.)).bg(p.badge));
+                .child(div().absolute().left(px(4.)).right(px(4.)).top(px(4. + cursor_y)).h(px(31.)).rounded(px(tokens::MENU_ITEM_RADIUS)).bg(material.control_hover()));
             for (option, text) in labels.into_iter().enumerate() {
-                menu = menu.child(div().id(("preference-option", option)).relative().h(px(30.)).px(px(8.))
-                    .flex().items_center().justify_between().text_size(px(13.)).text_color(p.primary_text())
+                menu = menu.child(div().id(("preference-option", option)).relative().h(px(31.)).px(px(9.)).rounded(px(tokens::MENU_ITEM_RADIUS))
+                    .flex().items_center().justify_between().text_size(px(12.)).text_color(p.primary_text())
                     .role(Role::ListBoxOption).aria_label(text).aria_selected(selected == Some(option))
                     .when(open && select.cursor == option, |s| s.aria_active_descendant())
                     .child(text).when(selected == Some(option), |s| s.child(svg().path("icons/check.svg").size(px(12.)).text_color(p.neutral)))
@@ -848,6 +869,16 @@ impl SettingsWindow {
                         if this.selects[index].open { this.selects[index].cursor = option; this.confirm_preference(index, window, cx); }
                     }))));
             }
+            #[cfg(any(test, all(feature = "app-update-fixture", debug_assertions)))]
+            {
+                let measured = self.acceptance_bounds.clone();
+                menu = menu.on_children_prepainted(move |children, _, _| {
+                    let mut measured = measured.borrow_mut();
+                    for (option, bounds) in children.into_iter().skip(1).enumerate() {
+                        measured.insert(format!("{id}-option-{option}"), bounds);
+                    }
+                });
+            }
             root = root.child(div().absolute().right_0().top(px(38.)).child(deferred(
                 anchored().anchor(gpui::Anchor::TopRight).snap_to_window_with_margin(Edges::all(px(12.))).child(menu))));
         }
@@ -855,6 +886,22 @@ impl SettingsWindow {
     }
     fn select_option(&mut self, kind: PreferenceKind, index: usize, cx: &mut Context<Self>) {
         if index >= 3 || self.projection.pending || self.picker_pending { cx.notify(); return; }
+        if matches!(kind, PreferenceKind::Quality) {
+            let next = [Quality::Highest, Quality::Balanced, Quality::Saver][index];
+            if self.projection.preview {
+                self.projection.quality = Some(next);
+            } else if self.projection.quality.is_some_and(|old| old != next) {
+                let admitted = self.main.update(cx, |main, cx| {
+                    let now = main.now();
+                    let admitted = main.downloads.as_mut().is_some_and(|ui| ui.request_quality(next, now));
+                    cx.notify();
+                    admitted
+                }).unwrap_or(false);
+                if !admitted { self.notice = Some(("当前无法保存，若另一个设置正在保存，请稍后重试".into(), true)); }
+            }
+            cx.notify();
+            return;
+        }
         if matches!(kind, PreferenceKind::Encoding) {
             let next = [EncodingPreference::Auto, EncodingPreference::Hardware, EncodingPreference::Cpu][index];
             if self.projection.preview {
@@ -878,7 +925,7 @@ impl SettingsWindow {
                     PreferenceKind::Theme => ([ThemePreference::System, ThemePreference::Light, ThemePreference::Dark][index], language, icon),
                     PreferenceKind::Language => (theme, [LanguagePreference::System, LanguagePreference::Chinese, LanguagePreference::English][index], icon),
                     PreferenceKind::TrayIcon => (theme, language, [TrayIconPreference::FollowAppearance, TrayIconPreference::AmeowBlue, TrayIconPreference::Apricot][index]),
-                    PreferenceKind::Encoding => unreachable!(),
+                    PreferenceKind::Encoding | PreferenceKind::Quality => unreachable!(),
                 });
                 match kind {
                     PreferenceKind::Theme if index != 0 => self.projection.night = index == 2,
@@ -1073,7 +1120,13 @@ impl SettingsWindow {
         let tracked = focus.clone();
         let scroll = self.scroll.clone();
         let reveal = self.reveal_focus.clone();
+        #[cfg(any(test, all(feature = "app-update-fixture", debug_assertions)))]
+        let measured = self.acceptance_bounds.clone();
         let container = div().on_children_prepainted(move |children, window, _| {
+            #[cfg(any(test, all(feature = "app-update-fixture", debug_assertions)))]
+            if let Some(bounds) = children.iter().copied().reduce(|a, b| a.union(&b)) {
+                measured.borrow_mut().insert(id.clone(), bounds);
+            }
             // Reveal only on keyboard traversal, so wheel scrolling never fights the focused control.
             if !enabled || id == "close-settings" || !reveal.get() || !focus.is_focused(window) { return; }
             if let Some(bounds) = children.into_iter().reduce(|a, b| a.union(&b)) {
@@ -1102,6 +1155,7 @@ impl SettingsWindow {
         action: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) -> AnyElement {
         let p = Palette::new(self.projection.night);
+        let material = tokens::NeutralMaterial::new(p.night);
         let quiet = matches!(style, ButtonStyle::Quiet | ButtonStyle::Menu);
         let enabled = enabled && !self.passive.get();
         let (container, focus) = self.control_container(id, enabled, cx);
@@ -1121,29 +1175,29 @@ impl SettingsWindow {
             .items_center()
             .justify_center()
             .when(style == ButtonStyle::Menu, |s| s.w_full().justify_start())
-            .rounded(px(tokens::CONTROL_RADIUS))
+            .rounded(px(tokens::FIELD_RADIUS))
             .border_1()
             .border_color(if quiet {
                 transparent_black()
             } else {
-                p.control_border()
+                material.control_edge()
             })
             .bg(if quiet {
                 transparent_black()
             } else {
-                p.surface
+                material.control_fill()
             })
             .text_color(if enabled {
                 p.primary_text()
             } else {
                 p.disabled_text()
             })
-            .text_size(px(tokens::CONTROL_FONT_SIZE))
+            .text_size(px(12.))
             .line_height(px(tokens::CONTROL_LINE_HEIGHT))
             .child(label)
             .when(enabled, |s| {
                 s.cursor_pointer()
-                    .hover(move |s| s.bg(p.badge))
+                    .hover(move |s| s.bg(material.control_hover())).active(move |s| s.bg(material.well()))
                     .when(self.keyboard_focus, |s| {
                         s.focus(move |s| s.border_color(p.blue))
                     })
@@ -1153,6 +1207,7 @@ impl SettingsWindow {
     }
     fn nav(&self, page: Page, label: &'static str, cx: &mut Context<Self>) -> AnyElement {
         let p = Palette::new(self.projection.night);
+        let material = tokens::NeutralMaterial::new(p.night);
         let selected = self.page == page;
         let icon = match page {
             Page::General => "icons/sliders-horizontal.svg",
@@ -1160,11 +1215,13 @@ impl SettingsWindow {
             Page::Components => "icons/blocks.svg",
             Page::About => "icons/info.svg",
         };
-        div()
-            .id(label)
+        let id = page.id();
+        let (container, focus) = self.control_container(id, true, cx);
+        container.child(div()
+            .id(id).role(Role::Tab).aria_label(label).aria_selected(selected)
             .h(px(36.))
-            .px(px(8.))
-            .rounded(px(6.))
+            .px(px(10.))
+            .rounded(px(tokens::FIELD_RADIUS))
             .flex()
             .items_center()
             .gap(px(8.))
@@ -1175,24 +1232,30 @@ impl SettingsWindow {
                 p.neutral
             })
             .text_size(px(13.))
-            .focusable()
-            .tab_index(0)
+            .track_focus(&focus)
             .cursor_pointer()
             .border_1()
             .border_color(transparent_black())
             .when(self.keyboard_focus, |s| {
                 s.focus(move |s| s.border_color(p.blue))
             })
-            .when(!selected, |s| s.hover(move |s| s.bg(p.badge)))
-            .child(svg().path(icon).size(px(14.)).flex_none()
+            .when(!selected, |s| s.hover(move |s| s.bg(material.control_hover())).active(move |s| s.bg(material.well())))
+            .child(svg().path(icon).size(px(15.)).flex_none()
                 .text_color(if selected { p.primary_text() } else { p.neutral }))
             .whitespace_nowrap()
             .child(div().relative().child(label)
                 .when(page == Page::Components && self.components_unread(), |s| s.child(div().absolute().right(px(-7.)).top(px(-1.)).child(component_dot(p, self.projection.language.text("有未查看的更新", "Unread update"), "component-navigation-unread")))))
-            .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
-                if event.keystroke.key == "enter" || event.keystroke.key == "space" {
+            .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
+                let target = match event.keystroke.key.as_str() {
+                    "enter" | "space" => Some(page),
+                    "up" | "left" => Some(Page::ALL[(page as usize + 3) % 4]),
+                    "down" | "right" => Some(Page::ALL[(page as usize + 1) % 4]),
+                    "home" => Some(Page::General), "end" => Some(Page::About), _ => None,
+                };
+                if let Some(page) = target {
                     for select in &mut this.selects { select.open = false; }
                     this.page = page;
+                    if let Some(focus) = this.control_focus.borrow().get(page.id()) { window.focus(focus, cx); }
                     this.browser_ui.guide = 0;
                     if page == Page::Components { this.components_seen.clear(); this.mark_components_seen(cx); }
                     this.browser_ui.clear_menu();
@@ -1217,7 +1280,7 @@ impl SettingsWindow {
                 this.help_open = None;
                 this.scroll.set_offset(point(px(0.), px(0.)));
                 cx.notify();
-            }))
+            })))
             .into_any_element()
     }
     fn reset_copy_feedback_later(&mut self, id: &'static str, cx: &mut Context<Self>) {
@@ -1254,6 +1317,7 @@ impl SettingsWindow {
     }
     fn download_page(&self, cx: &mut Context<Self>) -> AnyElement {
         let p = Palette::new(self.projection.night);
+        let material = tokens::NeutralMaterial::new(p.night);
         let l = self.projection.language;
         let enabled =
             self.projection.path.is_some() && !self.projection.pending && !self.picker_pending;
@@ -1316,8 +1380,8 @@ impl SettingsWindow {
                             )),
                     )
                     .child(
-                        div().w_full().min_h(px(44.)).pl(px(12.)).pr(px(6.)).py(px(6.))
-                            .rounded(px(6.)).bg(p.badge.opacity(0.55)).flex().items_center().gap(px(8.))
+                        div().w_full().min_h(px(40.)).pl(px(11.)).pr(px(4.)).py(px(3.))
+                            .rounded(px(tokens::THEME_CARD_RADIUS)).border_1().border_color(material.control_edge()).bg(material.well()).flex().items_center().gap(px(8.))
                             .flex_none().min_w(px(0.))
                             .when(read_error.is_some(), |s| s.child(svg().path("icons/circle-alert.svg")
                                 .size(px(14.)).flex_none().text_color(error_text(p))))
@@ -1344,7 +1408,10 @@ impl SettingsWindow {
             .child(self.notice_bar("download_page", status))
             .child(self.notice_bar("download-health", self.health.as_ref()
                 .and_then(|health| health.as_ref().err()).map(|error| (settings_message(l, error), true))))
-            .child(div().mt(px(24.)).min_h(px(tokens::SETTINGS_ROW_HEIGHT)).flex().items_center().gap(px(12.))
+            .child(div().mt(px(12.)).min_h(px(tokens::SETTINGS_ROW_HEIGHT)).flex().items_center().justify_between().gap(px(12.))
+                .child(div().flex_1().min_w(px(0.)).text_size(px(13.)).child(l.text("默认画质", "Default quality")))
+                .child(self.preference_select(4, l.text("默认画质", "Default quality"), self.projection.quality.is_some() && !self.projection.pending && !self.picker_pending, cx)))
+            .child(div().min_h(px(tokens::SETTINGS_ROW_HEIGHT)).flex().items_center().gap(px(12.))
                 .child(div().flex_1().flex().items_center().gap(px(6.)).text_size(px(13.))
                     .child(l.text("视频编码", "Video encoding"))
                     .child(self.help_button("encoding-help", l.text("视频编码说明", "Video encoding help"),
@@ -1401,20 +1468,22 @@ impl SettingsWindow {
         action: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) -> AnyElement {
         let p = Palette::new(self.projection.night);
+        let material = tokens::NeutralMaterial::new(p.night);
         let enabled = enabled && !self.passive.get();
         let arrival = self.motion.change(format!("icon:{id}"), icon);
         let (container, focus) = self.control_container(id, enabled, cx);
         let label = label.into();
         container.flex_none().child(
             gpui_base::Button::new(id).track_focus(&focus).disabled(!enabled).accessibility_label(label.clone())
-                .size(px(tokens::CONTROL_HEIGHT)).flex().items_center().justify_center().rounded(px(tokens::CONTROL_RADIUS))
-                .border_1().border_color(transparent_black())
+                .size(px(if id == "close-settings" { 24. } else { tokens::CONTROL_HEIGHT })).flex().items_center().justify_center().rounded(px(if id == "close-settings" { 9999. } else { 8. }))
+                .border_1().border_color(if id == "close-settings" { material.control_edge() } else { transparent_black() })
+                .bg(if id == "close-settings" { material.control_fill() } else { transparent_black() })
                 .text_color(if enabled { p.neutral } else { p.disabled_text() })
                 .when(id != "close-settings" && (id != "update-restart" || self.help_open != Some("update-restart-notice")), |s| s
                     .tooltip_above(&self.tooltips, move |_, cx| cx.new(|_| HelpTooltip { text: label.clone(), night: p.night }).into()))
-                .child(svg().path(icon).size(px(tokens::ICON_SIZE)).opacity(0.4 + 0.6 * arrival).text_color(if enabled { p.neutral } else { p.disabled_text() }))
+                .child(svg().path(icon).size(px(if id == "close-settings" { 13. } else { tokens::ICON_SIZE })).opacity(0.4 + 0.6 * arrival).text_color(if enabled { p.neutral } else { p.disabled_text() }))
                 .when(enabled, |s| s.cursor_pointer()
-                    .hover(move |s| tokens::icon_hover(s, p).text_color(p.primary_text()))
+                    .hover(move |s| s.bg(material.control_hover()).text_color(p.primary_text()))
                     .active(move |s| s.bg(p.border))
                     .when(self.keyboard_focus, |s| s.focus(move |s| s.border_color(p.blue)))
                     .on_click(cx.listener(move |this, _, window, cx| action(this, window, cx)))),
@@ -1471,7 +1540,7 @@ impl SettingsWindow {
             .focusable_control(id, enabled, cx)
             .w(px(40.))
             .h(px(32.))
-            .rounded(px(6.))
+            .rounded(px(tokens::FIELD_RADIUS))
             .border_1()
             .border_color(transparent_black())
             .flex()
@@ -1480,7 +1549,7 @@ impl SettingsWindow {
             .child(
                 div().relative().w(px(32.)).h(px(18.)).rounded(px(9.)).bg(p.control_border())
                     .child(div().absolute().inset_0().rounded_full().bg(p.blue.opacity(thumb)))
-                    .child(div().absolute().left(px(3. + 14. * thumb)).top(px(3.)).size(px(12.)).rounded_full().bg(p.surface)),
+                    .child(div().absolute().left(px(3. + 14. * thumb)).top(px(3.)).size(px(12.)).rounded_full().bg(rgb(if p.night { 0xe7ebf1 } else { 0xffffff }))),
             )
             .opacity(if enabled { 1. } else { 0.45 })
             .when(enabled, |s| {
@@ -1593,7 +1662,7 @@ pub(super) struct HelpTooltip {
 impl Render for HelpTooltip {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let p = Palette::new(self.night);
-        div().max_w(px(280.)).p(px(8.)).rounded(px(6.)).bg(p.surface)
+        div().max_w(px(280.)).p(px(8.)).rounded(px(tokens::FIELD_RADIUS)).bg(p.surface)
             .border_1().border_color(p.border).text_color(p.primary_text())
             .font(tokens::desktop_ui_font()).text_size(px(12.)).line_height(px(18.))
             .child(self.text.clone())
@@ -1617,7 +1686,7 @@ impl Render for ValueTooltip {
         div()
             .max_w(px(340.))
             .p(px(8.))
-            .rounded(px(6.))
+            .rounded(px(tokens::FIELD_RADIUS))
             .bg(p.surface)
             .border_1()
             .border_color(p.border)
@@ -1629,25 +1698,20 @@ impl Render for ValueTooltip {
 }
 impl Render for SettingsWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        #[cfg(any(test, all(feature = "app-update-fixture", debug_assertions)))]
+        self.acceptance_bounds.borrow_mut().clear();
         if self.title_language != self.projection.language {
             self.title_language = self.projection.language;
             window.set_window_title(self.title_language.text("Ameow · 设置", "Ameow · Settings"));
         }
         tokens::sync_kit_theme(self.projection.night, cx);
         self.motion.begin(self.projection.reduced);
-        if let Some(kind) = self.preview_select.take() {
-            let trigger = self.selects.iter().find(|s| s.kind.id() == kind.id()).unwrap().trigger.clone();
-            // Dispatch after the trigger exists in the rendered focus tree.
-            window.on_next_frame(move |window, cx| {
-                trigger.focus(window, cx);
-                trigger.dispatch_action(&gpui_base::actions::Confirm { secondary: false }, window, cx);
-            });
-        }
         let p = Palette::new(self.projection.night);
+        let material = tokens::NeutralMaterial::new(p.night);
         let l = self.projection.language;
         let reveal = self.reveal_focus.clone();
         let scroll = self.scroll.clone();
-        let nav_y = self.motion.value("settings-nav", self.page as u8 as f32 * 40.);
+        let nav_y = self.motion.value("settings-nav", self.page as u8 as f32 * 41.);
         let next_page = (self.page, self.notices_open);
         if self.shown_page != next_page { self.previous_page = Some(self.shown_page); self.shown_page = next_page; }
         let arrival = self.motion.change("settings-page", format!("{}:{}", self.page as u8, self.notices_open));
@@ -1659,6 +1723,22 @@ impl Render for SettingsWindow {
         let forward = self.previous_page.is_none_or(|(page, notices)| (self.page as u8, self.notices_open) >= (page as u8, notices));
         let direction = if forward { 1. } else { -1. };
         let current = build(self, self.page, self.notices_open, cx);
+        if let Some(kind) = self.preview_select.take() {
+            let trigger = match kind {
+                PreferenceKind::Theme => self.control_focus.borrow().get("theme-light").cloned(),
+                PreferenceKind::TrayIcon => self.control_focus.borrow().get("tray-appearance").cloned(),
+                _ => Some(self.selects.iter().find(|s| s.kind.id() == kind.id()).unwrap().trigger.clone()),
+            };
+            // Dispatch after the trigger exists in the rendered focus tree.
+            window.on_next_frame(move |window, cx| {
+                if let Some(trigger) = trigger {
+                    trigger.focus(window, cx);
+                    if !matches!(kind, PreferenceKind::Theme | PreferenceKind::TrayIcon) {
+                        trigger.dispatch_action(&gpui_base::actions::Confirm { secondary: false }, window, cx);
+                    }
+                }
+            });
+        }
         if self.browser_ui.menu_focus_pending {
             self.browser_ui.menu_focus_pending = false;
             if let Some(focus) = self.control_focus.borrow().get("browser-site-diagnostics").cloned() {
@@ -1686,12 +1766,12 @@ impl Render for SettingsWindow {
             let outgoing = build(self, old_page, notices, cx);
             self.passive.set(false);
             content = content.child(div().id("settings-outgoing-page").absolute().inset_0().overflow_hidden()
-                .top(px(-direction * arrival * 5.)).opacity(1. - arrival)
+                .top(px(if self.projection.reduced { 0. } else { -direction * arrival * 5. })).opacity(1. - arrival)
                 .capture_any_mouse_down(|_, _, cx| cx.stop_propagation())
                 .capture_key_down(|_, _, cx| cx.stop_propagation()).child(outgoing));
         }
         content = content.child(div().relative().w_full().when(self.notices_open, |s| s.h_full())
-            .top(px(direction * (1. - arrival) * 5.)).opacity(arrival).child(current));
+            .top(px(if self.projection.reduced { 0. } else { direction * (1. - arrival) * 5. })).opacity(arrival).child(current));
         let root = div().on_children_prepainted(move |_, _, _| reveal.set(false))
             .id("settings-root")
             .key_context("AmeowSettings")
@@ -1705,8 +1785,9 @@ impl Render for SettingsWindow {
             }))
             .relative()
             .size_full()
+            .rounded(px(tokens::SETTINGS_RADIUS)).border_1().border_color(material.rim()).overflow_hidden()
             .flex()
-            .bg(p.surface)
+            .bg(material.settings_film())
             .text_color(p.primary_text())
             .font(tokens::desktop_ui_font())
             .text_size(px(13.))
@@ -1780,21 +1861,22 @@ impl Render for SettingsWindow {
                     cx.stop_propagation();
                 }
             }))
+            .child(div().absolute().inset_0().rounded(px(tokens::SETTINGS_RADIUS)).bg(material.reflection()))
             .child(
-                div()
+                div().id("settings-navigation").role(Role::TabList).aria_label(l.text("设置页面", "Settings pages"))
                     .relative().w(px(144.))
                     .h_full()
                     .flex_none()
-                    .p(px(12.))
-                    .pt(px(16.))
-                    .bg(p.badge.opacity(0.55))
+                    .px(px(10.))
+                    .py(px(15.))
+                    .bg(transparent_black())
                     .border_r_1()
-                    .border_color(p.border)
+                    .border_color(if p.night { transparent_black() } else { material.control_edge().opacity(0.5) })
                     .flex()
                     .flex_col()
-                    .gap(px(4.))
+                    .gap(px(5.))
                     .when(cfg!(target_os = "macos"), |sidebar| {
-                        sidebar.relative().pt(px(28. + 16.)).child(
+                        sidebar.relative().pt(px(28. + 15.)).child(
                             div()
                                 .absolute()
                                 .top_0()
@@ -1804,7 +1886,7 @@ impl Render for SettingsWindow {
                                 .window_control_area(WindowControlArea::Drag),
                         )
                     })
-                    .child(div().absolute().left(px(12.)).right(px(12.)).top(px(16. + nav_y + if cfg!(target_os = "macos") { 28. } else { 0. })).h(px(36.)).rounded(px(6.)).bg(p.border))
+                    .child(div().absolute().left(px(10.)).right(px(10.)).top(px(15. + nav_y + if cfg!(target_os = "macos") { 28. } else { 0. })).h(px(36.)).rounded(px(tokens::FIELD_RADIUS)).bg(material.selected_nav()))
                     .child(self.nav(Page::General, l.text("常规", "General"), cx))
                     .child(self.nav(Page::Download, l.text("下载", "Download"), cx))
                     .child(self.nav(Page::Components, l.text("组件与诊断", "Components"), cx))
@@ -1819,7 +1901,7 @@ impl Render for SettingsWindow {
                     .flex_col()
                     .child(
                         div()
-                            .h(px(28.))
+                            .h(px(30.))
                             .flex_none()
                             .flex()
                             .items_center()
@@ -1845,9 +1927,9 @@ impl Render for SettingsWindow {
                             .flex_1()
                             .min_w(px(0.))
                             .min_h(px(0.))
-                            .px(px(24.))
-                            .pt(px(8.))
-                            .pb(px(24.))
+                            .px(px(22.))
+                            .pt(px(7.))
+                            .pb(px(12.))
                             .track_focus(&self.focus)
                             .when(!self.notices_open, |s| s.overflow_y_scroll())
                             .when(self.notices_open, |s| s.overflow_hidden())
@@ -2207,6 +2289,7 @@ impl Prototype {
         projection.preferences = Some((if self.night { ThemePreference::Dark } else { ThemePreference::Light },
             LanguagePreference::System, TrayIconPreference::FollowAppearance));
         projection.encoding = Some(EncodingPreference::Auto);
+        projection.quality = Some(Quality::Balanced);
         projection.error = None;
         projection.pending = false;
         projection.status = SettingsStatus::Idle;
@@ -2319,6 +2402,7 @@ impl Prototype {
                     "language-menu" => Some(PreferenceKind::Language),
                     "tray-menu" => Some(PreferenceKind::TrayIcon),
                     "encoding-menu" => Some(PreferenceKind::Encoding),
+                    "quality-menu" => Some(PreferenceKind::Quality),
                     _ => None,
                 };
                 view.health = Some(Ok(()));
@@ -2430,6 +2514,7 @@ impl Prototype {
                 }),
                 display_id: display,
                 kind: WindowKind::Normal,
+                window_background: WindowBackgroundAppearance::Transparent,
                 show: false,
                 focus: false,
                 is_movable: true,
@@ -2439,7 +2524,7 @@ impl Prototype {
             },
             move |window, cx| {
                 let view = cx.new(|cx| SettingsWindow::new(main, projection, window, cx));
-                cx.new(|cx| Root::new(view, window, cx))
+                cx.new(|cx| Root::new(view, window, cx).bg(transparent_black()))
             },
         ) {
             Ok(handle) => {
