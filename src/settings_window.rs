@@ -839,7 +839,18 @@ impl SettingsWindow {
             .on_confirm(move |window, cx| confirm.update(cx, |this, cx| this.confirm_preference(index, window, cx)))
             .child(div().on_children_prepainted(move |children, _, _| measured_trigger.set(children.first().copied())).child(trigger));
         if presence.visible() {
-            let mut menu = div().id(("preference-popup", index)).relative().w(px(tokens::SETTINGS_CONTROL_WIDTH)).p(px(4.))
+            let menu = div();
+            #[cfg(any(test, all(feature = "app-update-fixture", debug_assertions)))]
+            let menu = {
+                let measured = self.acceptance_bounds.clone();
+                menu.on_children_prepainted(move |children, _, _| {
+                    let mut measured = measured.borrow_mut();
+                    for (option, bounds) in children.into_iter().skip(1).enumerate() {
+                        measured.insert(format!("{id}-option-{option}"), bounds);
+                    }
+                })
+            };
+            let mut menu = menu.id(("preference-popup", index)).relative().w(px(tokens::SETTINGS_CONTROL_WIDTH)).p(px(4.))
                 .rounded(px(tokens::MENU_RADIUS)).border_1().border_color(material.control_edge()).bg(material.menu_fill()).occlude()
                 .opacity(presence.alpha).top(px(if self.projection.reduced { 0. } else { presence.travel(-4.) }))
                 .shadow(material.menu_shadow())
@@ -868,16 +879,6 @@ impl SettingsWindow {
                     })).on_click(cx.listener(move |this, _, window, cx| {
                         if this.selects[index].open { this.selects[index].cursor = option; this.confirm_preference(index, window, cx); }
                     }))));
-            }
-            #[cfg(any(test, all(feature = "app-update-fixture", debug_assertions)))]
-            {
-                let measured = self.acceptance_bounds.clone();
-                menu = menu.on_children_prepainted(move |children, _, _| {
-                    let mut measured = measured.borrow_mut();
-                    for (option, bounds) in children.into_iter().skip(1).enumerate() {
-                        measured.insert(format!("{id}-option-{option}"), bounds);
-                    }
-                });
             }
             root = root.child(div().absolute().right_0().top(px(38.)).child(deferred(
                 anchored().anchor(gpui::Anchor::TopRight).snap_to_window_with_margin(Edges::all(px(12.))).child(menu))));
