@@ -2172,8 +2172,18 @@ fn show(handle: WindowHandle<Root>, first: Option<Anchor>, cx: &mut App) {
                         return;
                     }
                     if let Some(a) = first {
+                        // The hidden-title normal HWND retains WS_CAPTION's nonclient fill.
+                        // GPUI owns the chrome; keep the system menu and minimize styles.
+                        let style = GetWindowLongPtrW(target, GWL_STYLE);
+                        SetWindowLongPtrW(target, GWL_STYLE, style & !(WS_CAPTION.0 as isize));
                         let scale = (GetDpiForWindow(target) as f32 / 96.).max(1.);
                         let r = side_bounds(a.main, a.work, scale);
+                        // A frame-only change can leave GPUI's old client viewport cached.
+                        // Stage a resize while still hidden, then show only the final bounds.
+                        let _ = SetWindowPos(
+                            target, None, 0, 0, r[2] + 1, r[3],
+                            SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
+                        );
                         let _ = SetWindowPos(
                             target,
                             Some(HWND_TOPMOST),
@@ -2181,7 +2191,7 @@ fn show(handle: WindowHandle<Root>, first: Option<Anchor>, cx: &mut App) {
                             r[1],
                             r[2],
                             r[3],
-                            SWP_SHOWWINDOW | SWP_NOOWNERZORDER | SWP_NOACTIVATE,
+                            SWP_SHOWWINDOW | SWP_NOOWNERZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
                         );
                     } else {
                         let _ = ShowWindow(target, if preview { SW_SHOWNOACTIVATE } else { SW_RESTORE });
