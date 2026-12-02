@@ -657,7 +657,7 @@ impl DownloadUi {
         } else { self.acknowledged_revision = Some(revision); }
         result
     }
-    fn request_quality(&mut self,quality:Quality,now:u64) -> bool {
+    pub(crate) fn request_quality(&mut self,quality:Quality,now:u64) -> bool {
         if self.settings_pending{return false;}
         let Some(mut settings)=self.settings() else{return false;};
         settings.quality=quality;self.request_settings(settings,now)
