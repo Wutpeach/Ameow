@@ -98,6 +98,7 @@ pub struct Lifecycle {
     isolated: bool,
     operation: Option<Receipt>,
     notified: bool,
+    notes_exit: Option<std::sync::Arc<crate::notes::lifecycle::ExitPermit>>,
 }
 impl Lifecycle {
     pub fn configure(&mut self, root: &Path, instance: &str, isolated: bool) {
@@ -144,6 +145,30 @@ impl Lifecycle {
             error: None,
             new_instance_id: None,
         };
+        if self.notes_exit.is_some() {
+            receipt.phase = "waiting_notes".into();
+            write_receipt(root, &receipt).map_err(err)?;
+            self.operation = Some(receipt);
+            queue.reserve_app_update();
+            return Ok(self.snapshot(false));
+        }
+        self.launch_observer(queue, receipt)
+    }
+    pub(crate) fn attach_notes_exit(
+        &mut self,
+        gate: std::sync::Arc<crate::notes::lifecycle::ExitPermit>,
+    ) {
+        self.notes_exit = Some(gate);
+    }
+    fn launch_observer(
+        &mut self,
+        queue: &DownloadCoordinator,
+        mut receipt: Receipt,
+    ) -> Result<Value, super::ControlError> {
+        let err = |message: String| super::ControlError::new("E_LIFECYCLE", message);
+        let root = self.root.as_ref().expect("configured lifecycle owner");
+        let id = receipt.id.clone();
+        receipt.phase = "starting_observer".into();
         write_receipt(root, &receipt).map_err(err)?;
         let current = std::env::current_exe().map_err(|e| err(e.to_string()))?;
         // Use this version's helper; an older stable CLI may not know the private observer mode.
@@ -219,7 +244,9 @@ impl Lifecycle {
         match &self.operation {
             Some(op) => {
                 let mut result = json!(op);
-                result["phase"] = json!(if stopped {
+                result["phase"] = json!(if op.phase == "waiting_notes" {
+                    "waiting_for_notes"
+                } else if stopped {
                     "queue_stopped"
                 } else {
                     "waiting_for_tasks"
@@ -230,6 +257,45 @@ impl Lifecycle {
         }
     }
     pub fn poll(&mut self, queue: &DownloadCoordinator) -> bool {
+        if self
+            .operation
+            .as_ref()
+            .is_some_and(|r| r.phase == "waiting_notes")
+        {
+            if !queue.app_update_idle() {
+                return false;
+            }
+            let gate = self.notes_exit.as_ref().expect("Notes exit owner").clone();
+            let request = gate.request(crate::notes::lifecycle::ExitKind::Control);
+            match request.status {
+                crate::notes::lifecycle::ExitStatus::Requested => return false,
+                crate::notes::lifecycle::ExitStatus::Denied => {
+                    let mut receipt = self.operation.take().unwrap();
+                    receipt.phase = "failed".into();
+                    receipt.done = true;
+                    receipt.success = Some(false);
+                    receipt.error = Some("E_NOTES_SAVE".into());
+                    let _ = write_receipt(self.root.as_ref().unwrap(), &receipt);
+                    queue.cancel_app_update_drain();
+                    gate.cancel(request.id);
+                    return false;
+                }
+                crate::notes::lifecycle::ExitStatus::Granted => {
+                    let mut receipt = self.operation.take().unwrap();
+                    if let Err(error) = self.launch_observer(queue, receipt.clone()) {
+                        receipt.phase = "failed".into();
+                        receipt.done = true;
+                        receipt.success = Some(false);
+                        receipt.error = Some(error.to_string());
+                        let _ = write_receipt(self.root.as_ref().unwrap(), &receipt);
+                        queue.cancel_app_update_drain();
+                        gate.cancel(request.id);
+                        return false;
+                    }
+                }
+            }
+        }
+
         if self.operation.is_some() && !self.notified && queue.drain_for_app_update() {
             self.notified = true;
             return true;
@@ -432,6 +498,42 @@ fn observer(args: &[std::ffi::OsString]) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn notes_denial_never_stops_queue_or_starts_observer_and_retry_is_fresh() {
+        use crate::notes::lifecycle::{ExitKind, ExitPermit, ExitStatus};
+        for action in ["quit", "restart"] {
+            let root = tempfile::tempdir().unwrap();
+            let queue = DownloadCoordinator::update_test_queue(root.path());
+            let gate = std::sync::Arc::new(ExitPermit::default());
+            let mut lifecycle = Lifecycle::default();
+            lifecycle.configure(root.path(), &"b".repeat(32), true);
+            lifecycle.attach_notes_exit(gate.clone());
+            let reply = lifecycle.request(action, true, &queue).unwrap();
+            let id = reply["id"].as_str().unwrap();
+            assert_eq!(reply["phase"], "waiting_for_notes");
+            assert!(!queue.snapshot().stopping);
+            assert_eq!(
+                read_receipt(root.path(), id).unwrap().phase,
+                "waiting_notes"
+            );
+            assert!(!lifecycle.poll(&queue));
+            let request = gate.current().unwrap();
+            assert_eq!(request.kind, ExitKind::Control);
+            assert_eq!(request.status, ExitStatus::Requested);
+            assert!(gate.reject(request.id));
+            assert!(!lifecycle.poll(&queue));
+            assert!(!queue.snapshot().stopping);
+            let failed = read_receipt(root.path(), id).unwrap();
+            assert_eq!(failed.error.as_deref(), Some("E_NOTES_SAVE"));
+            assert_eq!(failed.success, Some(false));
+            assert!(lifecycle.operation.is_none());
+            assert!(queue.submit("https://youtu.be/00000000001".into()).is_ok());
+            let retry = gate.request(ExitKind::Control);
+            assert_ne!(retry.id, request.id);
+            assert!(!gate.grant(request.id));
+            assert_eq!(retry.status, ExitStatus::Requested);
+        }
+    }
     #[test]
     fn receipt_atomic_handoff_preserves_complete_data_while_observed() {
         let root = tempfile::tempdir().unwrap();

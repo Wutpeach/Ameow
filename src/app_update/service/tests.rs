@@ -203,6 +203,74 @@ fn macos_failed_authorization_persists_error_and_requires_manual_retry() {
     assert!(handle.shared.closing.load(Ordering::Acquire));
 }
 #[test]
+fn notes_granted_automatic_restart_keeps_permission_during_queue_shutdown() {
+    use crate::notes::lifecycle::{ExitPermit, ExitStatus};
+    let root = tempfile::tempdir().unwrap();
+    let (handle, session, queue) = restart_fixture(root.path());
+    let gate = Arc::new(ExitPermit::default());
+    session.attach_host_exit(gate.clone());
+    handle.poll(&queue, Some(&session));
+    let requested = gate.current().unwrap();
+    assert!(!queue.snapshot().stopping);
+    assert!(gate.grant(requested.id));
+    handle.poll(&queue, Some(&session));
+    assert!(queue.snapshot().stopping);
+    // The real owner polls the service repeatedly while the queue releases work.
+    for _ in 0..3 { handle.poll(&queue, Some(&session)); }
+    assert_eq!(gate.current().unwrap().status, ExitStatus::Granted);
+    assert!(session.host_exit_allowed());
+}
+#[test]
+fn notes_scheduled_restart_saves_late_edits_before_grant_and_failed_permission_keeps_ready() {
+    use crate::notes::{lifecycle::ExitPermit, model::Envelope, store::{Session as NoteSession, Store}};
+    let root = tempfile::tempdir().unwrap();
+    let (handle, session, queue) = restart_fixture(root.path());
+    handle.shared.view.lock().unwrap().preferences.auto_update = false;
+    let gate = Arc::new(ExitPermit::default());
+    session.attach_host_exit(gate.clone());
+    let store = Store::new(root.path().join("separate-notes"));
+    let mut note = NoteSession::new(Envelope::blank(), false).unwrap();
+    note.editor.replace("before scheduling").unwrap();
+    store.save(&note.snapshot().unwrap()).unwrap();
+    let job = queue.submit("https://youtu.be/00000000001".into()).unwrap();
+    assert!(handle.send(Action::Restart));
+    handle.poll(&queue, Some(&session));
+    assert_eq!(handle.snapshot().update.phase, Phase::WaitingForTasks);
+    assert!(gate.current().is_none());
+    assert!(!queue.snapshot().stopping);
+    note.editor.replace(" · typed while scheduled").unwrap();
+    assert!(queue.cancel(job));
+    handle.poll(&queue, Some(&session));
+    let first = gate.current().unwrap();
+    assert!(!session.host_exit_allowed());
+    assert!(gate.reject(first.id));
+    handle.poll(&queue, Some(&session));
+    assert_eq!(handle.snapshot().update.phase, Phase::Ready);
+    assert_eq!(handle.snapshot().update.error.as_deref(), Some("E_NOTES_SAVE"));
+    assert!(!queue.snapshot().stopping);
+    let another = queue.submit("https://youtu.be/00000000002".into()).unwrap();
+    assert!(queue.cancel(another));
+    note.editor.replace(" · typed after failure").unwrap();
+    assert!(handle.send(Action::Restart));
+    handle.poll(&queue, Some(&session));
+    let retry = gate.current().unwrap();
+    assert_ne!(retry.id, first.id);
+    assert!(!gate.grant(first.id));
+    assert!(!handle.shared.closing.load(Ordering::Acquire));
+    let snapshot = note.snapshot().unwrap();
+    store.save(&snapshot).unwrap();
+    note.editor.set_locked(true);
+    assert!(gate.grant(retry.id));
+    handle.poll(&queue, Some(&session));
+    assert!(handle.shared.closing.load(Ordering::Acquire));
+    assert!(session.host_exit_allowed());
+    assert_eq!(store.read(&snapshot.note_id).unwrap().snapshot, snapshot.snapshot);
+    assert!(snapshot.snapshot.doc.plain().ends_with("typed after failure"));
+    assert!(note.editor.replace("late input").is_err());
+    // No helper or installer is launched. Session's precommit test separately
+    // covers the granted token to restart.json boundary with its fake queue owner.
+}
+#[test]
 fn manual_restart_with_tasks_schedules_one_drain_without_a_second_choice(){
     let root=tempfile::tempdir().unwrap();let(h,s,q)=restart_fixture(root.path());
     h.shared.view.lock().unwrap().preferences.auto_update=false;

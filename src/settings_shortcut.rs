@@ -19,6 +19,11 @@ fn keycaps(chord: &ShortcutChord) -> Vec<String> {
 }
 
 impl SettingsWindow {
+    pub(super) fn clear_shortcut(&mut self, notes: bool, cx: &mut Context<Self>) {
+        self.cancel_shortcut(cx);
+        self.shortcut_notes = notes;
+        self.save_shortcut(ShortcutPreference { chord: None }, cx);
+    }
     pub(crate) fn shortcut_blocked(&self) -> bool {
         self.picker_pending || self.shortcut_recording
     }
@@ -53,29 +58,45 @@ impl SettingsWindow {
             cx.notify();
         }
     }
-    pub(super) fn shortcut_accessibility_label(&self) -> String {
+    fn shortcut_label(&self, notes: bool) -> String {
         let l = self.projection.language;
-        let value = self
-            .shortcut_draft
-            .as_ref()
-            .or_else(|| {
-                (if self.shortcut_notes {
-                    &self.projection.notes_shortcut
-                } else {
-                    &self.projection.shortcut
-                })
-                .as_ref()
-                .and_then(|p| p.chord.as_ref())
+        let value = (if self.shortcut_notes == notes {
+            self.shortcut_draft.as_ref()
+        } else {
+            None
+        })
+        .or_else(|| {
+            (if notes {
+                &self.projection.notes_shortcut
+            } else {
+                &self.projection.shortcut
             })
-            .map(|chord| chord.accessible_label())
-            .unwrap_or_else(|| l.text("未设置", "Not set").into());
+            .as_ref()
+            .and_then(|p| p.chord.as_ref())
+        })
+        .map(|chord| chord.accessible_label())
+        .unwrap_or_else(|| l.text("未设置", "Not set").into());
         format!(
             "{}: {value}",
-            l.text("修改呼出快捷键", "Change summon shortcut")
+            if notes {
+                l.text("修改 Notes 快捷键", "Change Notes shortcut")
+            } else {
+                l.text("修改呼出快捷键", "Change summon shortcut")
+            }
         )
     }
     fn begin_shortcut(&mut self, notes: bool, window: &mut Window, cx: &mut Context<Self>) {
         if self.projection.pending || self.picker_pending {
+            return;
+        }
+        if !self.projection.preview
+            && self
+                .main
+                .update(cx, |main, _| {
+                    main.shortcut.is_pending() || main.notes_shortcut.is_pending()
+                })
+                .unwrap_or(true)
+        {
             return;
         }
         self.copy_feedback.remove(if self.shortcut_notes {
@@ -202,9 +223,10 @@ impl SettingsWindow {
                     return Err("duplicate".into());
                 }
                 main.resume_shortcuts();
+                let enabled = !self.shortcut_notes || main.notes_enabled;
                 let result = main
                     .shortcut_controller(self.shortcut_notes)
-                    .prepare(preference.clone())
+                    .prepare_for(preference.clone(), enabled)
                     .and_then(|()| {
                         let now = main.now();
                         if main.downloads.as_mut().is_some_and(|ui| {
@@ -367,7 +389,7 @@ impl SettingsWindow {
                     l.text("正在保存呼出快捷键", "Saving summon shortcut")
                         .into()
                 } else {
-                    self.shortcut_accessibility_label()
+                    self.shortcut_label(notes)
                 })
                 .w_full()
                 .h_full()
@@ -462,9 +484,7 @@ impl SettingsWindow {
             enabled,
             cx,
             move |this, window, cx| {
-                this.finish_shortcut(cx);
-                this.shortcut_notes = notes;
-                this.save_shortcut(ShortcutPreference { chord: None }, cx);
+                this.clear_shortcut(notes, cx);
                 if let Some(focus) = this.control_focus.borrow().get(if this.shortcut_notes {
                     "notes-shortcut-record"
                 } else {

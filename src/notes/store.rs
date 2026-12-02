@@ -6,6 +6,7 @@ use std::{
     io::Write,
     path::{Path, PathBuf},
 };
+pub const MAX_NOTE_FILE_BYTES: usize = 64 * 1024 * 1024;
 
 #[derive(Clone, Debug)]
 pub struct Store {
@@ -26,6 +27,43 @@ impl Default for Workspace {
             bounds: None,
         }
     }
+}
+/// Stored logical bounds are constrained to an available display after monitor changes.
+pub fn recover_bounds(saved: Option<[f32; 4]>, displays: &[[f32; 4]]) -> [f32; 4] {
+    let first = displays.first().copied().unwrap_or([0., 0., 1280., 800.]);
+    let requested = saved
+        .filter(|b| b.iter().all(|v| v.is_finite()))
+        .unwrap_or([
+            first[0] + (first[2] - 400.) / 2.,
+            first[1] + (first[3] - 440.) / 2.,
+            400.,
+            440.,
+        ]);
+    let display = displays.iter().copied().find(|r| {
+        requested[0] >= r[0]
+            && requested[0] < r[0] + r[2]
+            && requested[1] >= r[1]
+            && requested[1] < r[1] + r[3]
+    });
+    let area = display.unwrap_or(first);
+    let w = requested[2].clamp(320., 1600.).min((area[2] - 32.).max(1.));
+    let h = requested[3].clamp(280., 1400.).min((area[3] - 32.).max(1.));
+    let x = if display.is_some() {
+        requested[0]
+    } else {
+        area[0] + (area[2] - w) / 2.
+    };
+    let y = if display.is_some() {
+        requested[1]
+    } else {
+        area[1] + (area[3] - h) / 2.
+    };
+    [
+        x.clamp(area[0] + 16., area[0] + area[2] - w - 16.),
+        y.clamp(area[1] + 16., area[1] + area[3] - h - 16.),
+        w,
+        h,
+    ]
 }
 #[derive(Clone, Debug)]
 pub struct Receipt {
@@ -75,6 +113,9 @@ impl Session {
         }
     }
     pub fn set_deleted(&mut self, deleted: bool) -> Result<()> {
+        if self.editor.is_locked() {
+            return Err("Notes is finishing exit".into());
+        }
         self.editor.ready()?;
         self.envelope.deleted_at = deleted.then(now);
         self.editor.revision += 1;
@@ -132,7 +173,7 @@ impl Store {
             fs::symlink_metadata(&path).map_err(|e| format!("读取笔记失败 / Read note: {e}"))?;
         if !metadata.is_file()
             || metadata.file_type().is_symlink()
-            || metadata.len() > 24 * 1024 * 1024
+            || metadata.len() > MAX_NOTE_FILE_BYTES as u64
         {
             return Err("Invalid note file".into());
         }
@@ -173,6 +214,10 @@ impl Store {
     }
     pub fn save(&self, e: &Envelope) -> Result<()> {
         e.validate()?;
+        let bytes = serde_json::to_vec(e).map_err(|error| error.to_string())?;
+        if bytes.len() > MAX_NOTE_FILE_BYTES {
+            return Err("单篇文字与格式超过保存容量，输入已保留 / Note text and formatting exceed storage capacity; input retained".into());
+        }
         let path = self.note_dir(&e.note_id)?.join("note.json");
         if path.exists() {
             let old = self.read(&e.note_id)?;
@@ -182,15 +227,14 @@ impl Store {
         }
         for asset in e.snapshot.doc.assets() {
             let path = self.asset_path(&e.note_id, &asset)?;
-            let bytes = fs::read(path).map_err(|_| "图片副本尚不可用 / Image copy unavailable")?;
-            if format!("{:x}", Sha256::digest(&bytes)) != asset.split('.').next().unwrap_or("") {
-                return Err("Image copy is damaged".into());
+            // Copies are immutable and verified before publication; saving text only checks availability.
+            let metadata =
+                fs::metadata(path).map_err(|_| "图片副本尚不可用 / Image copy unavailable")?;
+            if !metadata.is_file() || metadata.len() == 0 {
+                return Err("图片副本尚不可用 / Image copy unavailable".into());
             }
         }
-        atomic_write(
-            &path,
-            &serde_json::to_vec_pretty(e).map_err(|e| e.to_string())?,
-        )
+        atomic_write(&path, &bytes)
     }
     pub fn import_file(&self, note: &str, path: &Path) -> Result<String> {
         let m = fs::metadata(path).map_err(|e| format!("读取图片失败 / Read image: {e}"))?;
@@ -271,6 +315,97 @@ pub(crate) fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn acknowledged_large_note_can_be_read_by_the_same_store() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Store::new(tmp.path());
+        let mut note = Envelope::blank();
+        let text = std::iter::repeat_n("a".repeat(60), 99_999)
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert_eq!(text.len(), 6_099_938);
+        let mut editor = Editor::new(&note).unwrap();
+        editor.replace(&text).unwrap();
+        note.snapshot = editor.state;
+        note.revision = editor.revision;
+        store.save(&note).unwrap();
+        let bytes = fs::metadata(store.note_dir(&note.note_id).unwrap().join("note.json"))
+            .unwrap()
+            .len();
+        eprintln!(
+            "CAPACITY_REPRO body={} serialized={} blocks={}",
+            text.len(),
+            bytes,
+            note.snapshot.doc.blocks.len()
+        );
+        assert_eq!(
+            store.read(&note.note_id).unwrap().snapshot.doc.plain(),
+            text
+        );
+    }
+    #[test]
+    fn encoded_capacity_rejection_preserves_readable_previous_revision_and_dirty_input() {
+        use crate::notes::model::{Block, BlockKind, Inline, Marks};
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Store::new(tmp.path());
+        let mut session = Session::new(Envelope::blank(), false).unwrap();
+        session
+            .editor
+            .replace("previous readable revision")
+            .unwrap();
+        let previous = session.snapshot().unwrap();
+        store.save(&previous).unwrap();
+        let path = store.note_dir(&previous.note_id).unwrap().join("note.json");
+        let bytes = fs::read(&path).unwrap();
+        let marks = Marks {
+            link: Some(format!("https://example.com/{}", "a".repeat(8100))),
+            ..Default::default()
+        };
+        session.editor.state.doc.blocks = (1..=9000)
+            .map(|id| {
+                std::sync::Arc::new(Block {
+                    id,
+                    kind: BlockKind::Paragraph,
+                    content: vec![Inline::Text {
+                        text: "a".into(),
+                        marks: marks.clone(),
+                    }],
+                })
+            })
+            .collect();
+        session.editor.state.doc.next_id = 9001;
+        session.editor.revision += 1;
+        let oversized = session.snapshot().unwrap();
+        oversized.validate().unwrap();
+        assert!(serde_json::to_vec(&oversized).unwrap().len() > MAX_NOTE_FILE_BYTES);
+        assert!(
+            store
+                .save(&oversized)
+                .unwrap_err()
+                .contains("storage capacity")
+        );
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+        assert_eq!(
+            store.read(&previous.note_id).unwrap().revision,
+            previous.revision
+        );
+        assert!(session.dirty());
+        assert_eq!(session.editor.state.doc.blocks.len(), 9000);
+    }
+    #[test]
+    fn remembered_window_is_reachable_after_monitor_removal() {
+        let primary = [0., 0., 1920., 1080.];
+        let second = [1920., 0., 1280., 720.];
+        let saved = Some([2500., 200., 400., 440.]);
+        assert_eq!(
+            recover_bounds(saved, &[primary, second]),
+            [2500., 200., 400., 440.]
+        );
+        let recovered = recover_bounds(saved, &[primary]);
+        assert!(recovered[0] >= 0. && recovered[0] + recovered[2] <= 1920.);
+        assert!(recovered[1] >= 0. && recovered[1] + recovered[3] <= 1080.);
+        assert_eq!(&recover_bounds(None, &[primary])[2..], &[400., 440.]);
+    }
     #[test]
     fn image_copy_survives_source_removal_undo_recent_delete_and_restore() {
         let tmp = tempfile::tempdir().unwrap();

@@ -5,6 +5,7 @@ use crate::{
     tokens::{self, Palette},
     ui_text::Language,
 };
+use ameow_next::notes::lifecycle::{ExitKind, ExitPermit, ExitRequest, ExitStatus};
 use ameow_next::notes::{
     self,
     model::{self, BlockKind, Envelope, Inline, ListStyle, Mark},
@@ -36,10 +37,39 @@ enum Panel {
     Link,
     Preview,
 }
+enum Message {
+    Error(String),
+    Composition,
+}
+impl Message {
+    fn text(&self, language: Language) -> String {
+        match self {
+            Self::Error(error) => error.clone(),
+            Self::Composition => language
+                .text(
+                    "请先完成输入法组合，再退出或停用",
+                    "Finish composition before quitting or disabling Notes",
+                )
+                .into(),
+        }
+    }
+}
 #[derive(Clone, Copy)]
 pub(super) enum Settle {
     Quit,
     Disable,
+    Permit(ExitRequest),
+}
+impl Settle {
+    fn recovery(self) -> bool {
+        !matches!(
+            self,
+            Self::Permit(ExitRequest {
+                kind: ExitKind::Update { interactive: false },
+                ..
+            })
+        )
+    }
 }
 pub(super) struct NotesWindow {
     handle: AnyWindowHandle,
@@ -54,12 +84,14 @@ pub(super) struct NotesWindow {
     panel: Panel,
     preview: Option<String>,
     preview_bookmark: Option<u64>,
-    message: Option<String>,
+    message: Option<Message>,
+    exported: Option<PathBuf>,
     language: Language,
     night: bool,
     layout: Option<CurrentLayout>,
     scroll: ScrollHandle,
     selecting: bool,
+    reveal_caret: bool,
     save_task: Option<Task<()>>,
     debounce: Option<Task<()>>,
     operations: Vec<Task<()>>,
@@ -67,9 +99,14 @@ pub(super) struct NotesWindow {
     pending_imports: Vec<PendingImport>,
     workspace_dirty: bool,
     settle: Option<Settle>,
+    external_exit: Option<(u64, std::sync::Arc<ExitPermit>)>,
     last_composition_cancel: Option<std::time::Instant>,
     #[cfg(all(feature = "notes-fixture", debug_assertions))]
     trace: Option<PathBuf>,
+    #[cfg(all(feature = "notes-fixture", debug_assertions))]
+    hidden_fixture: bool,
+    #[cfg(all(feature = "notes-fixture", debug_assertions))]
+    task_probe_style: Option<u8>,
     _subscriptions: Vec<Subscription>,
     pub(super) visible: bool,
 }
@@ -114,6 +151,25 @@ impl CurrentLayout {
     }
 }
 impl NotesWindow {
+    pub(super) fn matches_preferences(&self, night: bool, language: Language) -> bool {
+        self.night == night && self.language == language
+    }
+    pub(super) fn preferences(
+        &mut self,
+        night: bool,
+        language: Language,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.night = night;
+        self.language = language;
+        if matches!(self.panel, Panel::Browse | Panel::Deleted) {
+            self.field.update(cx, |field, cx| {
+                field.set_placeholder(language.text("搜索笔记", "Search notes"), window, cx)
+            });
+        }
+        cx.notify();
+    }
     fn new(
         main: Option<WeakEntity<Prototype>>,
         store: Store,
@@ -173,12 +229,14 @@ impl NotesWindow {
             panel: Panel::Editor,
             preview: None,
             preview_bookmark: None,
-            message: (!errors.is_empty()).then(|| errors.join("\n")),
+            message: (!errors.is_empty()).then(|| Message::Error(errors.join("\n"))),
+            exported: None,
             language,
             night,
             layout: None,
             scroll: ScrollHandle::new(),
             selecting: false,
+            reveal_caret: false,
             save_task: None,
             debounce: None,
             operations: Vec::new(),
@@ -186,9 +244,14 @@ impl NotesWindow {
             pending_imports: Vec::new(),
             workspace_dirty: false,
             settle: None,
+            external_exit: None,
             last_composition_cancel: None,
             #[cfg(all(feature = "notes-fixture", debug_assertions))]
             trace: None,
+            #[cfg(all(feature = "notes-fixture", debug_assertions))]
+            hidden_fixture: false,
+            #[cfg(all(feature = "notes-fixture", debug_assertions))]
+            task_probe_style: None,
             _subscriptions: subscriptions,
             visible: false,
         }
@@ -228,14 +291,18 @@ impl NotesWindow {
         cx: &mut Context<Self>,
     ) {
         if let Err(e) = result {
-            self.message = Some(e);
+            self.message = Some(Message::Error(e));
+        } else if !self.all_sessions().any(|s| s.editor.composing())
+            && matches!(self.message, Some(Message::Composition))
+        {
+            self.message = None;
         }
         if !self.pending_imports.is_empty() {
             self.apply_imports(window, cx);
         }
         window.notify_text_input_changed(&self.focus);
         window.notify_text_selection_changed(&self.focus);
-        self.ensure_caret_visible(window);
+        self.reveal_caret = true;
         #[cfg(all(feature = "notes-fixture", debug_assertions))]
         if let Some(path) = &self.trace {
             use std::io::Write;
@@ -252,10 +319,20 @@ impl NotesWindow {
             }
         }
         let _ = event;
+        let main = self.main.clone();
+        cx.defer(move |cx| {
+            if let Some(main) = main {
+                let _ = main.update(cx, |main, _| {
+                    if let Some(ui) = &main.downloads {
+                        ui.updates.user_interaction();
+                    }
+                });
+            }
+        });
         self.schedule_save(cx);
         cx.notify();
     }
-    fn ensure_caret_visible(&mut self, window: &Window) {
+    fn ensure_caret_visible(&mut self, window: &Window) -> bool {
         if let Some((p, h)) = self
             .current_layout(window)
             .and_then(|l| l.caret(self.current.editor.state.selection.head))
@@ -272,8 +349,10 @@ impl NotesWindow {
             if dy != px(0.) {
                 let offset = self.scroll.offset();
                 self.scroll.set_offset(point(offset.x, offset.y + dy));
+                return true;
             }
         }
+        false
     }
     fn schedule_save(&mut self, cx: &mut Context<Self>) {
         self.debounce = Some(cx.spawn(async |view, cx| {
@@ -304,7 +383,10 @@ impl NotesWindow {
         self.remember_position();
         let mut work = Vec::new();
         let mut snapshot_error = None;
-        for s in self.all_sessions().filter(|s| s.dirty()) {
+        for s in self
+            .all_sessions()
+            .filter(|s| s.dirty() && !s.editor.composing())
+        {
             match s.snapshot() {
                 Ok(e) => work.push((
                     Receipt {
@@ -321,7 +403,7 @@ impl NotesWindow {
             }
         }
         if let Some(error) = snapshot_error {
-            self.message = Some(error);
+            self.message = Some(Message::Error(error));
             self.failed_settle(cx);
             return;
         }
@@ -366,14 +448,15 @@ impl NotesWindow {
                         Ok(()) => {}
                         Err(e) => {
                             v.workspace_dirty = true;
-                            v.message = Some(e);
+                            v.message = Some(Message::Error(e));
                             failed = true;
                         }
                     }
                 }
                 if failed {
+                    let recovery = v.settle.is_some_and(Settle::recovery);
                     v.failed_settle(cx);
-                    v.reveal_error(cx);
+                    v.reveal_error(recovery, cx);
                 } else if v.all_sessions().any(Session::dirty) || v.workspace_dirty {
                     v.save_now(cx);
                 } else {
@@ -384,12 +467,20 @@ impl NotesWindow {
         }));
         self.workspace_dirty = false;
     }
-    fn reveal_error(&mut self, cx: &mut Context<Self>) {
-        self.message = self
-            .message
-            .take()
-            .or_else(|| self.all_sessions().find_map(|s| s.error.clone()));
+    fn reveal_error(&mut self, activate: bool, cx: &mut Context<Self>) {
+        self.message = self.message.take().or_else(|| {
+            self.all_sessions()
+                .find_map(|s| s.error.clone())
+                .map(Message::Error)
+        });
         let h = self.handle;
+        if !activate {
+            return;
+        }
+        #[cfg(all(feature = "notes-fixture", debug_assertions))]
+        if self.hidden_fixture {
+            return;
+        }
         cx.defer(move |cx| {
             let _ = h.update(cx, |_, w, cx| native::show(w, cx));
         });
@@ -404,6 +495,17 @@ impl NotesWindow {
             return;
         }
         if let Some(action) = self.settle.take() {
+            if let Settle::Permit(request) = action {
+                let granted = self
+                    .external_exit
+                    .as_ref()
+                    .is_some_and(|(id, gate)| *id == request.id && gate.grant(request.id));
+                if !granted {
+                    self.external_exit = None;
+                    self.lock_editing(false);
+                }
+                return;
+            }
             let main = self.main.clone();
             let h = self.handle;
             cx.defer(move |cx| {
@@ -412,7 +514,12 @@ impl NotesWindow {
                         match action {
                             Settle::Quit => {
                                 main.notes_settled = true;
-                                main.quit_after_notes(cx);
+                                main.notes_quit_pending = false;
+                                if main.downloads.is_some() {
+                                    main.stop_and_exit(cx);
+                                } else {
+                                    main.quit_after_notes(cx);
+                                }
                             }
                             Settle::Disable => {
                                 main.notes_enabled = false;
@@ -420,6 +527,7 @@ impl NotesWindow {
                                 main.notes_window = None;
                                 main.notes_view = None;
                             }
+                            Settle::Permit(_) => unreachable!(),
                         }
                         cx.notify();
                     });
@@ -433,6 +541,7 @@ impl NotesWindow {
         }
     }
     fn failed_settle(&mut self, cx: &mut Context<Self>) {
+        self.lock_editing(false);
         match self.settle.take() {
             Some(Settle::Disable) => {
                 self.workspace.enabled = true;
@@ -453,6 +562,13 @@ impl NotesWindow {
                     }
                 });
             }
+            Some(Settle::Permit(request)) => {
+                if let Some((id, gate)) = self.external_exit.take() {
+                    if id == request.id {
+                        gate.reject(id);
+                    }
+                }
+            }
             None => {}
         }
     }
@@ -460,15 +576,8 @@ impl NotesWindow {
         if self.all_sessions().any(|s| s.editor.composing()) {
             self.settle = Some(action);
             self.failed_settle(cx);
-            self.message = Some(
-                self.language
-                    .text(
-                        "请先完成输入法组合，再退出或停用",
-                        "Finish composition before quitting or disabling Notes",
-                    )
-                    .into(),
-            );
-            self.reveal_error(cx);
+            self.message = Some(Message::Composition);
+            self.reveal_error(action.recovery(), cx);
             cx.notify();
             return;
         }
@@ -476,8 +585,32 @@ impl NotesWindow {
             self.workspace.enabled = false;
             self.workspace_dirty = true;
         }
+        self.lock_editing(true);
         self.settle = Some(action);
         self.save_now(cx);
+    }
+    fn settle_external(
+        &mut self,
+        request: ExitRequest,
+        gate: std::sync::Arc<ExitPermit>,
+        cx: &mut Context<Self>,
+    ) {
+        self.external_exit = Some((request.id, gate));
+        self.settle(Settle::Permit(request), cx);
+    }
+    fn cancel_external(&mut self, id: u64, cx: &mut Context<Self>) {
+        if self
+            .external_exit
+            .as_ref()
+            .is_some_and(|(current, _)| *current == id)
+        {
+            self.external_exit = None;
+            if matches!(self.settle, Some(Settle::Permit(_))) {
+                self.settle = None;
+            }
+            self.lock_editing(false);
+            cx.notify();
+        }
     }
     fn hide(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.remember_bounds(window);
@@ -488,12 +621,18 @@ impl NotesWindow {
         self.selecting = false;
         cx.notify();
     }
+    fn lock_editing(&mut self, locked: bool) {
+        self.current.editor.set_locked(locked);
+        for s in self.others.values_mut() {
+            s.editor.set_locked(locked);
+        }
+    }
     fn select(&mut self, anchor: usize, head: usize, window: &mut Window, cx: &mut Context<Self>) {
         let r = self.current.editor.select(anchor, head);
         self.changed("selection", r, window, cx);
     }
     fn switch(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
-        if self.current.editor.composing() {
+        if self.current.editor.composing() || self.current.editor.is_locked() {
             return;
         }
         if let Some(id) = self.preview_bookmark.take() {
@@ -518,7 +657,7 @@ impl NotesWindow {
         cx.notify();
     }
     fn new_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.current.editor.composing() {
+        if self.current.editor.composing() || self.current.editor.is_locked() {
             return;
         }
         let s = Session::new(Envelope::blank(), false).unwrap();
@@ -527,7 +666,7 @@ impl NotesWindow {
         self.switch(id, window, cx);
     }
     fn panel(&mut self, panel: Panel, window: &mut Window, cx: &mut Context<Self>) {
-        if self.current.editor.composing() {
+        if self.current.editor.composing() || self.current.editor.is_locked() {
             return;
         }
         if self.panel == Panel::Preview && panel != Panel::Preview {
@@ -582,11 +721,14 @@ impl NotesWindow {
                 self.pending_imports.push(pending);
                 continue;
             }
+            let locked = s.editor.is_locked();
+            s.editor.set_locked(false);
             let r = s
                 .editor
                 .insert_at_bookmark(pending.target.bookmark, &pending.document);
+            s.editor.set_locked(locked);
             if let Err(e) = r {
-                self.message = Some(e);
+                self.message = Some(Message::Error(e));
             }
             self.imports -= 1;
         }
@@ -595,7 +737,7 @@ impl NotesWindow {
         self.schedule_save(cx);
     }
     fn import(&mut self, source: Import, window: &mut Window, cx: &mut Context<Self>) {
-        if self.current.editor.composing() {
+        if self.current.editor.composing() || self.current.editor.is_locked() {
             return;
         }
         let target = self.insertion_target();
@@ -641,7 +783,7 @@ impl NotesWindow {
                                 s.editor.forget_bookmark(target.bookmark);
                             }
                             v.imports -= 1;
-                            v.message = Some(e);
+                            v.message = Some(Message::Error(e));
                         }
                     }
                     v.save_now(cx);
@@ -650,7 +792,7 @@ impl NotesWindow {
             }));
     }
     fn choose_image(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.current.editor.composing() {
+        if self.current.editor.composing() || self.current.editor.is_locked() {
             return;
         }
         let target = self.insertion_target();
@@ -692,7 +834,7 @@ impl NotesWindow {
         let snapshot = match self.current.snapshot() {
             Ok(e) => e,
             Err(e) => {
-                self.message = Some(e);
+                self.message = Some(Message::Error(e));
                 return;
             }
         };
@@ -718,14 +860,13 @@ impl NotesWindow {
                             })
                             .await;
                         let _ = view.update(cx, |v, cx| {
-                            v.message = Some(match result {
-                                Ok(path) => format!(
-                                    "{} {}",
-                                    v.language.text("已导出到", "Exported to"),
-                                    path.display()
-                                ),
-                                Err(e) => e,
-                            });
+                            match result {
+                                Ok(path) => {
+                                    v.exported = Some(path);
+                                    v.message = None;
+                                }
+                                Err(e) => v.message = Some(Message::Error(e)),
+                            }
                             cx.notify();
                         });
                     }
@@ -734,7 +875,7 @@ impl NotesWindow {
     }
     fn delete_current(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Err(e) = self.current.set_deleted(true) {
-            self.message = Some(e);
+            self.message = Some(Message::Error(e));
             return;
         }
         let next = self
@@ -758,7 +899,7 @@ impl NotesWindow {
         self.save_now(cx);
     }
     fn permanently_delete(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
-        if self.save_task.is_some() || self.imports > 0 {
+        if self.current.editor.is_locked() || self.save_task.is_some() || self.imports > 0 {
             return;
         }
         let Some(s) = self.others.get(&id) else {
@@ -767,7 +908,7 @@ impl NotesWindow {
         match s.snapshot() {
             Ok(_) => {}
             Err(e) => {
-                self.message = Some(e);
+                self.message = Some(Message::Error(e));
                 return;
             }
         };
@@ -792,7 +933,8 @@ impl NotesWindow {
             if prompt.await == Ok(1) {
                 let reserved = view
                     .update(cx, |v, _| {
-                        if v.save_task.is_some()
+                        if v.current.editor.is_locked()
+                            || v.save_task.is_some()
                             || v.imports > 0
                             || v.others
                                 .get(&id)
@@ -821,7 +963,7 @@ impl NotesWindow {
                         }
                         Err(e) => {
                             v.others.insert(id, session);
-                            v.message = Some(e);
+                            v.message = Some(Message::Error(e));
                         }
                     }
                     cx.notify();
@@ -1043,17 +1185,38 @@ impl NotesWindow {
                     match style {
                         ListStyle::Task { checked } => {
                             let id = block.id;
+                            let (task_color, task_position) = {
+                                #[cfg(all(feature = "notes-fixture", debug_assertions))]
+                                {
+                                    self.task_probe_style
+                                        .map_or((true, false), |s| (s & 1 != 0, s & 2 != 0))
+                                }
+                                #[cfg(not(all(feature = "notes-fixture", debug_assertions)))]
+                                {
+                                    (true, false)
+                                }
+                            };
                             row = row.child(
                                 gpui_base::Button::new(("task", id))
                                     .accessibility_label(
                                         self.language.text("切换待办", "Toggle task"),
                                     )
                                     .size(px(20.))
+                                    .when(task_position, |s| {
+                                        s.flex().items_center().justify_center()
+                                    })
                                     .rounded(px(4.))
                                     .border_1()
                                     .border_color(p.neutral.opacity(0.4))
                                     .when(*checked, |s| {
-                                        s.child(svg().path("icons/check.svg").size(px(12.)))
+                                        s.child(
+                                            svg()
+                                                .path("icons/check.svg")
+                                                .size(px(12.))
+                                                .when(task_color, |s| {
+                                                    s.text_color(p.primary_text())
+                                                }),
+                                        )
                                     })
                                     .on_click(cx.listener(move |v, _, w, cx| {
                                         let r = v.current.editor.toggle_task(id);
@@ -1551,8 +1714,39 @@ impl Render for NotesWindow {
                 ))
             })
             .child(content)
+            .when(self.current.editor.is_locked(), |s| {
+                s.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .occlude()
+                        .bg(material.menu_fill().opacity(0.88))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(l.text("正在完成退出…", "Finishing exit…")),
+                )
+            })
+            .when_some(self.exported.clone(), |s, path| {
+                s.child(
+                    self.menu_item(
+                        "notes-exported",
+                        l.text("已导出 · 打开文件夹", "Exported · Open folder")
+                            .into(),
+                        cx,
+                        move |v, _, cx| {
+                            cx.reveal_path(&path);
+                            v.exported = None;
+                            cx.notify();
+                        },
+                    ),
+                )
+            })
             .when_some(
-                self.message.clone().or_else(|| self.current.error.clone()),
+                self.message
+                    .as_ref()
+                    .map(|m| m.text(l))
+                    .or_else(|| self.current.error.clone()),
                 |s, message| {
                     s.child(
                         div()
@@ -1653,33 +1847,47 @@ pub(super) fn saved_shortcuts(
     }
 }
 fn restored_bounds(saved: Option<[f32; 4]>, cx: &App) -> Bounds<Pixels> {
-    let displays = cx.displays();
-    let work = displays.first().map(|d| d.bounds()).unwrap_or(Bounds::new(
-        point(px(0.), px(0.)),
-        size(px(1280.), px(800.)),
-    ));
-    let mut b = saved
-        .map(|b| {
-            Bounds::new(
-                point(px(b[0]), px(b[1])),
-                size(px(b[2].clamp(320., 1600.)), px(b[3].clamp(280., 1400.))),
-            )
+    let displays = cx
+        .displays()
+        .iter()
+        .map(|d| {
+            let b = d.bounds();
+            [
+                b.origin.x.into(),
+                b.origin.y.into(),
+                b.size.width.into(),
+                b.size.height.into(),
+            ]
         })
-        .unwrap_or_else(|| Bounds::centered(None, size(px(400.), px(440.)), cx));
-    if !displays.iter().any(|d| {
-        let r = d.bounds();
-        b.origin.x >= r.left()
-            && b.origin.x + px(80.) <= r.right()
-            && b.origin.y >= r.top()
-            && b.origin.y + px(40.) <= r.bottom()
-    }) {
-        b.origin = point(work.origin.x + px(40.), work.origin.y + px(40.));
-    }
-    b.size.width = b.size.width.min(work.size.width);
-    b.size.height = b.size.height.min(work.size.height);
-    b
+        .collect::<Vec<_>>();
+    let b = notes::store::recover_bounds(saved, &displays);
+    Bounds::new(point(px(b[0]), px(b[1])), size(px(b[2]), px(b[3])))
 }
 impl Prototype {
+    pub(super) fn poll_notes_exit(&mut self, cx: &mut Context<Self>) {
+        let Some(gate) = self.downloads.as_ref().map(|ui| ui.exit_permit.clone()) else {
+            return;
+        };
+        let request = gate.current();
+        if let Some(id) = self.notes_permit_pending {
+            if request.is_none_or(|r| r.id != id || r.status == ExitStatus::Denied) {
+                self.notes_permit_pending = None;
+                if let Some(view) = &self.notes_view {
+                    view.update(cx, |v, cx| v.cancel_external(id, cx));
+                }
+            }
+        }
+        if let Some(request) = request.filter(|r| r.status == ExitStatus::Requested) {
+            if self.notes_permit_pending != Some(request.id) {
+                self.notes_permit_pending = Some(request.id);
+                if let Some(view) = &self.notes_view {
+                    view.update(cx, |v, cx| v.settle_external(request, gate, cx));
+                } else {
+                    gate.grant(request.id);
+                }
+            }
+        }
+    }
     pub(super) fn shortcut_controller(
         &mut self,
         notes: bool,
@@ -1701,6 +1909,14 @@ impl Prototype {
         }
     }
     pub(super) fn summon_notes(&mut self, toggle: bool, cx: &mut Context<Self>) {
+        if self
+            .downloads
+            .as_ref()
+            .and_then(|ui| ui.exit_permit.current())
+            .is_some_and(|r| r.status == ExitStatus::Granted)
+        {
+            return;
+        }
         if !self.notes_enabled {
             self.set_notes_enabled(true, cx);
             if !self.notes_enabled {
@@ -1836,18 +2052,24 @@ impl Prototype {
         cx.notify();
     }
     pub(super) fn quit_after_notes(&mut self, cx: &mut Context<Self>) {
-        if !self.notes_settled {
-            if let Some(view) = &self.notes_view {
-                if self.notes_quit_pending {
-                    return;
-                }
-                self.notes_quit_pending = true;
-                view.update(cx, |v, cx| v.settle(Settle::Quit, cx));
-                return;
-            }
+        if !self.settle_notes_before_stop(cx) {
+            return;
         }
         self.shortcut.stop();
         self.notes_shortcut.stop();
         cx.quit();
+    }
+    pub(super) fn settle_notes_before_stop(&mut self, cx: &mut Context<Self>) -> bool {
+        if !self.notes_settled {
+            if let Some(view) = &self.notes_view {
+                if self.notes_quit_pending {
+                    return false;
+                }
+                self.notes_quit_pending = true;
+                view.update(cx, |v, cx| v.settle(Settle::Quit, cx));
+                return false;
+            }
+        }
+        true
     }
 }

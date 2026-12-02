@@ -705,6 +705,38 @@
         "gap": "12px",
         "nativeRightExtension": "122px"
       }
+    },
+    "nativeNotes": {
+      "sourceFiles": [
+        "src/notes_window.rs",
+        "src/notes_editor.rs",
+        "src/notes_native.rs",
+        "src/notes/model.rs",
+        "src/tokens.rs"
+      ],
+      "initialClient": [
+        400,
+        440
+      ],
+      "minimumClient": [
+        320,
+        280
+      ],
+      "headerHeight": 42,
+      "bodyTypography": {
+        "font": "tokens::DESKTOP_FONT",
+        "size": 15,
+        "lineHeight": 22
+      },
+      "bodyPadding": 16,
+      "iconTarget": 28,
+      "iconGlyph": 15,
+      "material": "tokens::NeutralMaterial",
+      "colors": "tokens::Palette",
+      "controlRadius": "tokens::CONTROL_RADIUS",
+      "layout": "当前篇为主；浏览、格式、图预览同窗按需展开",
+      "lifecycle": "隐藏保留续写；停用成功flush后释放Notes资源；不依赖下载引擎",
+      "evidence": "Windows隐藏原生图文已绘制；产品真实输入和本人UX按平台分别验收"
     }
   },
   "components": [

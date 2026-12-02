@@ -268,6 +268,7 @@ struct Prototype {
     notes_settled: bool,
     notes_quit_pending:bool,
     notes_notice:Option<String>,
+    notes_permit_pending:Option<u64>,
     _shortcut_task: Task<()>,
     shortcut_reveal: Task<()>,
     shortcut_positioning: bool,
@@ -430,7 +431,7 @@ impl Prototype {
             shortcut,
             notes_shortcut,
             _notes_shortcut_task: notes_shortcut_task,
-            notes_store, notes_enabled, notes_window:None, notes_view:None, notes_settled:false,notes_quit_pending:false,notes_notice,
+            notes_store, notes_enabled, notes_window:None, notes_view:None, notes_settled:false,notes_quit_pending:false,notes_notice,notes_permit_pending:None,
             shortcut_allowed,
             _shortcut_task: shortcut_task,
             shortcut_reveal: Task::ready(()),
@@ -504,7 +505,7 @@ impl Prototype {
             });
         }));
     }
-    fn refresh_preferences(&mut self) {
+    fn refresh_preferences(&mut self,cx:&mut Context<Self>) {
         if self.shortcut_allowed && let Some(settings) = self.downloads.as_ref().and_then(|ui| ui.settings()) {
             self.shortcut.observe(&settings.shortcut);
             self.notes_shortcut.observe(&settings.notes_shortcut);
@@ -520,6 +521,9 @@ impl Prototype {
             (self.night, self.language) = self.system_preferences.effective(settings.theme, settings.language);
         }
         if let Some(ui) = &mut self.downloads { ui.language = self.language; }
+        if let(Some(handle),Some(view))=(self.notes_window,self.notes_view.clone()){
+            if !view.read(cx).matches_preferences(self.night,self.language){let night=self.night;let language=self.language;let _=handle.update(cx,|_,window,cx|view.update(cx,|v,cx|v.preferences(night,language,window,cx)));}
+        }
         let icon = self.downloads.as_ref().and_then(|ui| ui.settings()).map(|s| s.tray_icon).unwrap_or_default();
         if let Some(tray) = &mut self.tray {
             if let Err(error) = tray.set_preferences(self.language, icon, self.night) {
@@ -657,7 +661,7 @@ impl Prototype {
         }
     }
     fn advance(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.refresh_preferences();
+        self.refresh_preferences(cx);
         if self.instance.as_ref().is_some_and(|instance| instance.take_restore_request().unwrap_or(false)) {
             self.restore_downloads(window, cx);
         }

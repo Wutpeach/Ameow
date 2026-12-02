@@ -144,7 +144,7 @@ impl NotesWindow {
                                                 s.editor.forget_bookmark(target.bookmark);
                                             }
                                             v.imports -= 1;
-                                            v.message = Some(e);
+                                            v.message = Some(Message::Error(e));
                                         }
                                     }
                                     v.save_now(cx);
@@ -183,6 +183,10 @@ impl NotesWindow {
         cx: &mut Context<Self>,
     ) {
         let key = event.keystroke.key.as_str();
+        if self.current.editor.is_locked() {
+            cx.stop_propagation();
+            return;
+        }
         let mods = event.keystroke.modifiers;
         let primary = if cfg!(target_os = "macos") {
             mods.platform
@@ -305,22 +309,7 @@ impl NotesWindow {
             }
         } else {
             match key {
-                "backspace" | "delete" => {
-                    let s = self.current.editor.state.selection.clone();
-                    if s.anchor == s.head {
-                        let target = if key == "backspace" {
-                            self.current.editor.previous(s.head)
-                        } else {
-                            self.current.editor.next(s.head)
-                        };
-                        self.current
-                            .editor
-                            .select(s.head, target)
-                            .and_then(|_| self.current.editor.replace(""))
-                    } else {
-                        self.current.editor.replace("")
-                    }
-                }
+                "backspace" | "delete" => self.current.editor.delete(key == "backspace"),
                 "enter" => self.current.editor.replace("\n"),
                 "left" | "right" | "home" | "end" | "up" | "down" => {
                     let s = self.current.editor.state.selection.clone();
@@ -407,7 +396,7 @@ impl Element for Surface {
             editor_host::collect_leaf_geometry(std::mem::take(&mut self.decorations), || {
                 child.prepaint(window, cx)
             });
-        self.owner.update(cx, |view, _| {
+        let reveal = self.owner.update(cx, |view, _| {
             view.layout = Some(CurrentLayout {
                 generation: self.generation,
                 viewport: window.viewport_size(),
@@ -415,7 +404,17 @@ impl Element for Surface {
                 leaves: self.leaves.clone(),
                 geometry,
             });
+            if view.reveal_caret {
+                view.reveal_caret = false;
+                view.ensure_caret_visible(window)
+            } else {
+                false
+            }
         });
+        if reveal {
+            let owner = self.owner.clone();
+            window.on_next_frame(move |_, cx| owner.update(cx, |_, cx| cx.notify()));
+        }
     }
     fn paint(
         &mut self,
@@ -491,6 +490,9 @@ impl EntityInputHandler for NotesWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.current.editor.is_locked() {
+            return;
+        }
         if text.is_empty() && self.current.editor.composing() {
             self.last_composition_cancel = Some(std::time::Instant::now());
         }
@@ -505,6 +507,9 @@ impl EntityInputHandler for NotesWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.current.editor.is_locked() {
+            return;
+        }
         if text.is_empty() && self.current.editor.composing() {
             self.last_composition_cancel = Some(std::time::Instant::now());
         }

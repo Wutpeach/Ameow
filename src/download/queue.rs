@@ -3795,15 +3795,17 @@ impl DownloadCoordinator {
         if safe_to_stop { stop_shared(&self.shared); }
         lock(&self.shared.model).stopped
     }
+    /// Reversible waiting phase. Notes permission is required before the later stop.
+    pub fn reserve_app_update(&self){let _ordered=lock(&self.shared.command_gate);lock(&self.shared.model).app_update_draining=true;}
     #[cfg(test)]
     pub(crate) fn update_test_queue(root:&std::path::Path)->Self { let queue=tests::fake_backend(root);lock(&queue.shared.model).preparation_requested=false;queue }
-    #[cfg(all(test, target_os = "macos"))]
+    #[cfg(test)]
     pub(crate) fn update_test_start_owner(&self) -> JoinHandle<()> {
         self.shared.dispatch_test_exit.store(false, std::sync::atomic::Ordering::Release);
         let shared = self.shared.clone();
         thread::spawn(move || dispatch(shared))
     }
-    #[cfg(all(test, target_os = "macos"))]
+    #[cfg(test)]
     pub(crate) fn update_test_stop_owner(&self) {
         self.shared.dispatch_test_exit.store(true, std::sync::atomic::Ordering::Release);
     }

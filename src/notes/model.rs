@@ -179,6 +179,29 @@ impl Default for Document {
     }
 }
 impl Document {
+    fn marks_at(&self, byte: usize, prefer_left: bool) -> Marks {
+        let (index, local) = self.locate(byte);
+        let block = &self.blocks[index];
+        let mut offset = 0;
+        let mut previous = Marks::default();
+        for inline in &block.content {
+            let end = offset + inline.len();
+            if let Inline::Text { marks, .. } = inline {
+                if local < end && (local > offset || !prefer_left || offset == 0) {
+                    return marks.clone();
+                }
+                if local == offset && prefer_left && offset > 0 {
+                    return previous;
+                }
+                previous = marks.clone();
+            }
+            if local < end {
+                return previous;
+            }
+            offset = end;
+        }
+        previous
+    }
     pub fn fragment(&self, range: Range<usize>) -> Result<Self> {
         self.boundary(range.start)?;
         self.boundary(range.end)?;
@@ -452,8 +475,18 @@ struct Composition {
 struct Change {
     range: Range<usize>,
     inserted: usize,
+    before: HashMap<u64, Selection>,
+    after: HashMap<u64, Selection>,
 }
 impl Change {
+    fn new(range: Range<usize>, inserted: usize) -> Self {
+        Self {
+            range,
+            inserted,
+            before: HashMap::new(),
+            after: HashMap::new(),
+        }
+    }
     fn position(&self, p: usize) -> usize {
         if p < self.range.start {
             p
@@ -473,6 +506,8 @@ impl Change {
         Self {
             range: self.range.start..self.range.start + self.inserted,
             inserted: self.range.len(),
+            before: self.after.clone(),
+            after: self.before.clone(),
         }
     }
 }
@@ -483,6 +518,7 @@ pub enum Mark {
 }
 #[derive(Clone, Debug)]
 pub struct Editor {
+    locked: bool,
     pub state: Snapshot,
     pub revision: u64,
     pub generation: u64,
@@ -496,6 +532,7 @@ pub struct Editor {
 }
 impl Editor {
     pub fn insert_fragment(&mut self, fragment: &Document) -> Result<()> {
+        self.writable()?;
         self.ready()?;
         fragment.validate()?;
         let before = self.state.clone();
@@ -535,10 +572,7 @@ impl Editor {
         }
         self.state.doc.blocks.splice(a..=b, inserted);
         let head = range.start + fragment.byte_len();
-        self.apply_change(Change {
-            range,
-            inserted: fragment.byte_len(),
-        });
+        self.apply_change(Change::new(range, fragment.byte_len()));
         self.state.selection = Selection { anchor: head, head };
         self.commit(before);
         Ok(())
@@ -546,6 +580,7 @@ impl Editor {
     pub fn new(note: &Envelope) -> Result<Self> {
         note.validate()?;
         Ok(Self {
+            locked: false,
             state: note.snapshot.clone(),
             revision: note.revision,
             generation: 0,
@@ -570,6 +605,19 @@ impl Editor {
     pub fn ready(&self) -> Result<()> {
         if self.composing() {
             Err("请先完成输入法组合 / Finish composition first".into())
+        } else {
+            Ok(())
+        }
+    }
+    pub fn is_locked(&self) -> bool {
+        self.locked
+    }
+    pub fn set_locked(&mut self, locked: bool) {
+        self.locked = locked;
+    }
+    fn writable(&self) -> Result<()> {
+        if self.locked {
+            Err("Notes 正在完成退出 / Notes is finishing exit".into())
         } else {
             Ok(())
         }
@@ -603,11 +651,13 @@ impl Editor {
         self.generation += 1;
     }
     pub fn select(&mut self, anchor: usize, head: usize) -> Result<()> {
+        self.writable()?;
         self.ready()?;
         self.state.doc.boundary(anchor)?;
         self.state.doc.boundary(head)?;
         if self.state.selection != (Selection { anchor, head }) {
             self.state.selection = Selection { anchor, head };
+            self.state.typing_marks = self.state.doc.marks_at(anchor.min(head), anchor == head);
             self.revision += 1;
             self.generation += 1;
         }
@@ -623,21 +673,38 @@ impl Editor {
             .state
             .doc
             .replace(range.clone(), text, &self.state.typing_marks, image)?;
-        self.apply_change(Change {
-            inserted: head - range.start,
-            range,
-        });
+        self.apply_change(Change::new(range.clone(), head - range.start));
         self.state.selection = Selection { anchor: head, head };
         Ok(())
     }
     pub fn replace(&mut self, text: &str) -> Result<()> {
+        self.writable()?;
         self.ready()?;
         let before = self.state.clone();
         self.replace_range(self.state.selection.range(), text, None)?;
         self.commit(before);
         Ok(())
     }
+    pub fn delete(&mut self, backward: bool) -> Result<()> {
+        self.writable()?;
+        self.ready()?;
+        let before = self.state.clone();
+        let s = &self.state.selection;
+        let range = if s.anchor == s.head {
+            if backward {
+                self.previous(s.head)..s.head
+            } else {
+                s.head..self.next(s.head)
+            }
+        } else {
+            s.range()
+        };
+        self.replace_range(range, "", None)?;
+        self.commit(before);
+        Ok(())
+    }
     pub fn insert_image(&mut self, asset: String, alt: String) -> Result<()> {
+        self.writable()?;
         self.ready()?;
         if !valid_asset(&asset) {
             return Err("Invalid asset".into());
@@ -652,12 +719,14 @@ impl Editor {
         Ok(())
     }
     fn format(&mut self, mut f: impl FnMut(&mut Marks)) -> Result<()> {
+        self.writable()?;
         self.ready()?;
         let before = self.state.clone();
         let range = self.state.selection.range();
         if range.is_empty() {
             f(&mut self.state.typing_marks);
         } else {
+            f(&mut self.state.typing_marks);
             for (i, (block, base)) in self.state.doc.leaves().into_iter().enumerate() {
                 let a = range.start.max(base);
                 let b = range.end.min(base + block.len());
@@ -722,6 +791,7 @@ impl Editor {
         self.format(|m| m.link = link.clone())
     }
     pub fn block_kind(&mut self, kind: BlockKind) -> Result<()> {
+        self.writable()?;
         self.ready()?;
         let before = self.state.clone();
         let range = self.state.selection.range();
@@ -737,6 +807,7 @@ impl Editor {
         Ok(())
     }
     pub fn toggle_task(&mut self, id: u64) -> Result<()> {
+        self.writable()?;
         self.ready()?;
         let before = self.state.clone();
         if let Some(b) = self.state.doc.blocks.iter_mut().find(|b| b.id == id) {
@@ -751,10 +822,11 @@ impl Editor {
         Ok(())
     }
     pub fn undo(&mut self) -> Result<()> {
+        self.writable()?;
         self.ready()?;
         if let Some((a, b, change)) = self.undo.pop() {
             if let Some(change) = &change {
-                self.rebase_bookmarks(&change.inverse());
+                self.restore_bookmarks(&change.inverse());
             }
             self.state = (*a).clone();
             self.redo.push((a, b, change));
@@ -765,10 +837,11 @@ impl Editor {
         Ok(())
     }
     pub fn redo(&mut self) -> Result<()> {
+        self.writable()?;
         self.ready()?;
         if let Some((a, b, change)) = self.redo.pop() {
             if let Some(change) = &change {
-                self.rebase_bookmarks(change);
+                self.restore_bookmarks(change);
             }
             self.state = (*b).clone();
             self.undo.push((a, b, change));
@@ -820,6 +893,7 @@ impl Editor {
         text: &str,
         selected16: Option<Range<usize>>,
     ) -> Result<()> {
+        self.writable()?;
         let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
         let text = normalized.as_str();
         let local = selected16.map(|r| from_utf16(text, r)).transpose()?;
@@ -856,6 +930,7 @@ impl Editor {
         Ok(())
     }
     pub fn native_commit(&mut self, range16: Option<Range<usize>>, text: &str) -> Result<()> {
+        self.writable()?;
         if text.is_empty() && self.composing() {
             self.cancel_composition();
             return Ok(());
@@ -876,6 +951,8 @@ impl Editor {
                 range: c.original_range.clone(),
                 inserted: self.state.doc.byte_len() + c.original_range.len()
                     - c.before.doc.byte_len(),
+                before: c.bookmarks.clone(),
+                after: self.bookmarks.clone(),
             });
         }
         self.composition = None;
@@ -888,6 +965,8 @@ impl Editor {
                 range: c.original_range.clone(),
                 inserted: self.state.doc.byte_len() + c.original_range.len()
                     - c.before.doc.byte_len(),
+                before: c.bookmarks.clone(),
+                after: self.bookmarks.clone(),
             });
             self.commit(c.before);
         }
@@ -905,8 +984,19 @@ impl Editor {
             *target = change.selection(target);
         }
     }
-    fn apply_change(&mut self, change: Change) {
+    fn restore_bookmarks(&mut self, change: &Change) {
+        for (id, target) in &mut self.bookmarks {
+            *target = change
+                .after
+                .get(id)
+                .cloned()
+                .unwrap_or_else(|| change.selection(target));
+        }
+    }
+    fn apply_change(&mut self, mut change: Change) {
+        change.before = self.bookmarks.clone();
         self.rebase_bookmarks(&change);
+        change.after = self.bookmarks.clone();
         self.pending_change = Some(change);
     }
     pub fn bookmark(&mut self) -> u64 {
@@ -919,6 +1009,7 @@ impl Editor {
         self.bookmarks.remove(&id);
     }
     pub fn insert_at_bookmark(&mut self, id: u64, fragment: &Document) -> Result<()> {
+        self.writable()?;
         self.ready()?;
         let target = self
             .bookmarks
@@ -981,6 +1072,71 @@ pub fn from_utf16(text: &str, range: Range<usize>) -> Result<Range<usize>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn saved_exit_snapshot_is_readable_but_late_edits_are_frozen() {
+        let mut e = Editor::new(&Envelope::blank()).unwrap();
+        e.replace("已保存").unwrap();
+        let before = e.state.clone();
+        e.set_locked(true);
+        assert!(e.ready().is_ok());
+        assert!(e.replace("迟到输入").is_err());
+        assert!(e.native_commit(None, "迟到中文").is_err());
+        assert!(e.toggle(Mark::Bold).is_err());
+        assert_eq!(e.state, before);
+        e.set_locked(false);
+        e.replace("继续").unwrap();
+        assert_eq!(e.state.doc.plain(), "已保存继续");
+    }
+    #[test]
+    fn backspace_undo_restores_collapsed_caret_not_an_artificial_selection() {
+        let mut e = Editor::new(&Envelope::blank()).unwrap();
+        e.replace("abc").unwrap();
+        let old = e.state.clone();
+        e.delete(true).unwrap();
+        assert_eq!(e.state.doc.plain(), "ab");
+        e.undo().unwrap();
+        assert_eq!(e.state, old);
+        e.replace("d").unwrap();
+        assert_eq!(e.state.doc.plain(), "abcd");
+    }
+    #[test]
+    fn pending_import_position_survives_deleting_its_surroundings_and_undo() {
+        let mut e = Editor::new(&Envelope::blank()).unwrap();
+        e.replace("abcdef").unwrap();
+        e.select(2, 2).unwrap();
+        let target = e.bookmark();
+        e.select(0, 6).unwrap();
+        e.replace("").unwrap();
+        e.undo().unwrap();
+        let mut image = Document::default();
+        Arc::make_mut(&mut image.blocks[0])
+            .content
+            .push(Inline::Image {
+                asset: format!("{}.png", "a".repeat(64)),
+                alt: String::new(),
+            });
+        e.insert_at_bookmark(target, &image).unwrap();
+        assert_eq!(e.state.doc.plain(), format!("ab{OBJECT}cdef"));
+    }
+    #[test]
+    fn replacement_and_composition_inherit_selected_marks_and_caret_override() {
+        let mut e = Editor::new(&Envelope::blank()).unwrap();
+        e.replace("word tail").unwrap();
+        e.select(0, 4).unwrap();
+        e.toggle(Mark::Bold).unwrap();
+        e.toggle(Mark::Italic).unwrap();
+        e.native_mark(None, "ni", None).unwrap();
+        e.native_commit(None, "你").unwrap();
+        assert!(
+            matches!(&e.state.doc.blocks[0].content[0],Inline::Text{marks,..}if marks.bold&&marks.italic)
+        );
+        e.select(0, 0).unwrap();
+        e.toggle(Mark::Bold).unwrap();
+        e.replace("x").unwrap();
+        assert!(
+            matches!(&e.state.doc.blocks[0].content[0],Inline::Text{marks,..}if !marks.bold&&marks.italic)
+        );
+    }
     #[test]
     fn delayed_import_tracks_original_range_through_typing_undo_and_composition() {
         let mut e = Editor::new(&Envelope::blank()).unwrap();

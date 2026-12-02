@@ -2678,3 +2678,34 @@ mod tests {
         assert!(directory_health(&folder).is_err());
     }
 }
+#[cfg(all(feature = "notes-fixture", debug_assertions, windows))]
+pub(super) fn notes_fixture_clear_shortcuts(window: &mut Window, cx: &mut App) -> serde_json::Value {
+    for notes in [false, true] {
+        let mut options = crate::Options::from_args();
+        options.fixture = true;
+        options.preview = false;
+        options.preview_session = None;
+        let main = cx.new(|cx| Prototype::new(options, window, cx));
+        let (ui, commands) = crate::download_ui::DownloadUi::notes_test_transport();
+        main.update(cx, |m, _| { m.downloads = Some(ui); m.shortcut_allowed = true; });
+        let projection = Projection::from_main(main.read(cx));
+        let settings = cx.new(|cx| SettingsWindow::new(main.clone(), projection, window, cx));
+        settings.update(cx, |s, cx| {
+            s.shortcut_recording = true;
+            s.shortcut_notes = notes;
+            let mut chord = ameow_next::shortcut::ShortcutPreference::notes_default().chord.unwrap();
+            chord.key = "j".into();
+            chord.key_code = 0x4a;
+            s.shortcut_draft = Some(chord);
+            s.clear_shortcut(notes, cx);
+            assert!(!s.shortcut_recording);
+            assert!(s.shortcut_draft.is_none());
+        });
+        let ameow_next::download::queue::QueueCommand::SaveSettings(saved) = commands.try_recv().unwrap()
+            else { panic!("expected one preference save") };
+        assert!(if notes { saved.notes_shortcut.chord.is_none() } else { saved.shortcut.chord.is_none() });
+        assert!(commands.try_recv().is_err(), "X must not first save its draft");
+    }
+    serde_json::json!({"bothTools":true,"draftDiscarded":true,"saveMessagesPerTool":1,"savedChord":null,
+        "method":"actual SettingsWindow clear handler and isolated command capture; no keyboard input"})
+}

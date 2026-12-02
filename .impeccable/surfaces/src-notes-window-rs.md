@@ -2,7 +2,11 @@
 version: 1
 slug: "src-notes-window-rs"
 primary_target: "src/notes_window.rs"
-related_targets: []
+related_targets:
+  - "src/notes_editor.rs"
+  - "src/notes_native.rs"
+  - "src/notes/model.rs"
+  - "src/notes/store.rs"
 ---
 
 # Notes
@@ -27,4 +31,6 @@ FINISH: unreviewed and undocumented is unfinished; this build ends with the fini
 
 Notes 使用同一 Ameow 宿主内的 Rust/GPUI 原生编辑层，不接 WebView。窗口隐藏与功能停用须可区分：隐藏继续最近笔记，停用先保存再释放本工具窗口、输入、后台任务和快捷键，不影响下载或笔记数据。启用/打开不受下载引擎准备失败阻挡；未使用时按需持有资源，不扩展为多进程或插件界面。
 
-实际Rust值与设计正文/sidecar随实现同步。原生中文输入、焦点、剪贴板和图文保存按平台留证；工程检查不能代替本人输入手感。首轮可丢弃编辑器probe不代表本界面已实现或已获本人UX通过。
+实际Rust值与设计正文/sidecar随实现同步。原生中文输入、焦点、剪贴板和图文保存按平台留证；工程检查不能代替本人输入手感。生产界面已接入同宿主，原生编辑器直接投影稳定块与合并文本run，不展示Markdown源码或probe诊断栏。所有文字、格式、图片共享一份选区与事务历史。常态无保存成功状态条；保存失败提供局部重试，退出结算时临时遮住编辑以防迟到输入。待办勾使用本窗口明确的主文字颜色，不改变共享SVG。
+
+冻结 a94300dc 的 Mac 实测覆盖中文组合提交/取消、跨段反向替换与统一undo/redo、图片移除恢复、逐篇history和写失败恢复。后续修复的 Windows 隐藏原生像素、模拟回调与消息捕获各有独立证据，不等同真实键盘或最新Mac输入通过。最终产品UX、候选框定位和两端系统剪贴板/拖入/选择仍由对应平台继续验收。

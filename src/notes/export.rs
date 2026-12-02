@@ -10,16 +10,28 @@ pub enum Format {
     Markdown,
 }
 pub fn text(doc: &Document) -> String {
+    let mut number = 0;
     doc.blocks
         .iter()
         .map(|b| {
+            if !matches!(
+                b.kind,
+                BlockKind::ListItem {
+                    style: ListStyle::Ordered
+                }
+            ) {
+                number = 0;
+            }
             let prefix = match b.kind {
                 BlockKind::ListItem {
                     style: ListStyle::Unordered,
                 } => "• ",
                 BlockKind::ListItem {
                     style: ListStyle::Ordered,
-                } => "1. ",
+                } => {
+                    number += 1;
+                    ""
+                }
                 BlockKind::ListItem {
                     style: ListStyle::Task { checked: true },
                 } => "[x] ",
@@ -27,6 +39,16 @@ pub fn text(doc: &Document) -> String {
                     style: ListStyle::Task { checked: false },
                 } => "[ ] ",
                 _ => "",
+            };
+            let prefix = if matches!(
+                b.kind,
+                BlockKind::ListItem {
+                    style: ListStyle::Ordered
+                }
+            ) {
+                format!("{number}. ")
+            } else {
+                prefix.into()
             };
             format!(
                 "{prefix}{}",
@@ -57,6 +79,14 @@ pub fn markdown(doc: &Document) -> String {
     doc.blocks
         .iter()
         .map(|b| {
+            if !matches!(
+                b.kind,
+                BlockKind::ListItem {
+                    style: ListStyle::Ordered
+                }
+            ) {
+                number = 0;
+            }
             let prefix = match b.kind {
                 BlockKind::Heading { level } => format!("{} ", "#".repeat(level as usize)),
                 BlockKind::ListItem {
@@ -153,6 +183,30 @@ pub fn export(store: &Store, note: &Envelope, parent: &Path, format: Format) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn mixed_lists_restart_numbering_in_both_exports() {
+        let mut e = Editor::new(&Envelope::blank()).unwrap();
+        e.replace("one\ntwo\nbullet\nrestart").unwrap();
+        e.select(0, 7).unwrap();
+        e.block_kind(BlockKind::ListItem {
+            style: ListStyle::Ordered,
+        })
+        .unwrap();
+        e.select(8, 14).unwrap();
+        e.block_kind(BlockKind::ListItem {
+            style: ListStyle::Unordered,
+        })
+        .unwrap();
+        e.select(15, 22).unwrap();
+        e.block_kind(BlockKind::ListItem {
+            style: ListStyle::Ordered,
+        })
+        .unwrap();
+        let plain = text(&e.state.doc);
+        assert!(plain.contains("1. one\n2. two"));
+        assert!(plain.ends_with("1. restart"));
+        assert!(markdown(&e.state.doc).ends_with("1. restart\n"));
+    }
     #[test]
     fn moved_markdown_bundle_uses_own_relative_image_and_missing_assets_do_not_succeed() {
         let tmp = tempfile::tempdir().unwrap();

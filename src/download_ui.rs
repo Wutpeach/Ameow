@@ -84,6 +84,7 @@ impl ExitIntent {
     }
 }
 pub struct DownloadUi {
+    pub exit_permit:Arc<ameow_next::notes::lifecycle::ExitPermit>,
     #[cfg(all(feature="app-update-fixture",debug_assertions))]
     update_ui_step:Option<u64>,
     pub updates: ameow_next::app_update::service::Handle,
@@ -153,9 +154,16 @@ pub enum SettingsStatus {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum CancelFeedback { Sending, Accepted }
 impl DownloadUi {
+    #[cfg(all(feature="notes-fixture",debug_assertions))]
+    pub(crate) fn notes_test_transport()->(Self,Receiver<QueueCommand>){let(commands,receiver)=mpsc::sync_channel(8);let(evidence,_)=mpsc::sync_channel(1);let(_,replies)=mpsc::channel();let mut ui=Self::with_transport(commands,evidence,replies,Arc::new(Mutex::new(None)));ui.snapshot=Some(Arc::new(crate::queue_fixture::snapshot(Vec::new())));(ui,receiver)}
+    #[cfg(all(feature="notes-fixture",debug_assertions))]
+    pub(crate) fn notes_fixture_stopped(&mut self){if let Some(snapshot)=&mut self.snapshot{Arc::make_mut(snapshot).stopping=true;Arc::make_mut(snapshot).stopped=true;}}
     pub fn start() -> Self {
         let launch = ameow_next::control::launch_session(&std::env::args().collect::<Vec<_>>()).expect("validated launcher session").map(Arc::new);
+        let exit_permit=Arc::new(ameow_next::notes::lifecycle::ExitPermit::default());
+        if let Some(session)=&launch{session.attach_host_exit(exit_permit.clone());}
         let worker_launch = launch.clone();
+        let worker_exit=exit_permit.clone();
         let (commands, receiver) = mpsc::sync_channel(64);
         let (evidence, evidence_receiver) = mpsc::sync_channel(64);
         let (sender, replies) = mpsc::channel();
@@ -218,6 +226,7 @@ impl DownloadUi {
             let control_root = ameow_next::control::root(value("--instance-root").map(PathBuf::from));
             let mut control = match control_root.and_then(|root| ameow_next::control::Server::start(&root)) {
                 Ok(mut server) => {
+                    server.attach_notes_exit(worker_exit.clone());
                     server.attach_maintenance(updates.clone(), upstream.clone(), value("--instance-root").is_some());
                     let native_sender = sender.clone();
                     server.attach_native_preferences(ameow_next::control::native_preferences::Handle::new(move |request| {
@@ -353,6 +362,7 @@ impl DownloadUi {
             ));
         }
         let mut ui = Self::with_transport(commands, evidence, replies, latest);
+        ui.exit_permit=exit_permit;
         ui.app_update = launch;
         ui
     }
@@ -450,6 +460,7 @@ impl DownloadUi {
         replies: Receiver<UiReply>, latest: Arc<Mutex<Option<Arc<QueueSnapshot>>>>,
     ) -> Self {
         Self {
+            exit_permit:Arc::new(ameow_next::notes::lifecycle::ExitPermit::default()),
             language: Default::default(),
             commands,
             evidence,
@@ -1767,6 +1778,7 @@ impl Prototype {
         if let Some(ui)=&self.downloads{ui.evidence(serde_json::json!({"type":"fixture-open-surface","surface":request.surface,"step":request.step}));}
     }
     pub(super) fn poll_downloads(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.poll_notes_exit(cx);
         #[cfg(all(feature="app-update-fixture",debug_assertions))]
         self.poll_update_ui_fixture(cx);
         if let Some(session) = self.downloads.as_ref().and_then(|ui| ui.app_update.as_ref()) {
@@ -1862,7 +1874,6 @@ impl Prototype {
                 UiReply::SettingsRevision { reply, revision } => {
                     self.shortcut.complete(matches!(&reply, CommandReply::SettingsSaved(_)));
                     self.notes_shortcut.complete(matches!(&reply, CommandReply::SettingsSaved(_)));
-                    if !self.notes_enabled {self.notes_shortcut.suspend();}
                     if let Some(generation) = self.menu_save_generation.take() {
                         self.surface_menu.saved(generation, matches!(reply, CommandReply::SettingsSaved(_)));
                     }
@@ -1972,7 +1983,7 @@ impl Prototype {
                 "preparation_hovered":ui.preparation_hovered}));
         }
         // Hidden main windows do not render, but settings and tray projections still observe us.
-        self.refresh_preferences();
+        self.refresh_preferences(cx);
         self.process_exit_request(cx);
         self.model.tick(now);
         cx.notify();
@@ -2061,6 +2072,7 @@ impl Prototype {
         cx.notify();
     }
     pub(super) fn stop_and_exit(&mut self, cx: &mut Context<Self>) {
+        if !self.settle_notes_before_stop(cx){return;}
         self.shortcut.suspend();
         if self.preview.is_some() { cx.quit(); return; }
         let now = self.now();

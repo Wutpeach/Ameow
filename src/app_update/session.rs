@@ -21,6 +21,7 @@ use std::{
 #[cfg(all(test, target_os = "macos"))]
 use std::time::Duration;
 pub struct Session {
+    host_exit:std::sync::Mutex<Option<std::sync::Arc<crate::notes::lifecycle::ExitPermit>>>,
     root: PathBuf,
     ticket: Ticket,
     pub coordinator: std::sync::Arc<Coordinator>,
@@ -208,7 +209,7 @@ impl Session {
     #[cfg(test)]
     pub(super) fn for_test(install:Install)->Self {
         Self {root:install.root.join("test-session"),ticket:Ticket{nonce:"test".into(),version:BUILD_VERSION.into(),install:install.root.clone(),bundle:None,supervisor:None,privileged:None},
-            coordinator:std::sync::Arc::new(Coordinator::new(install)),native_ready:AtomicBool::new(false),accepted:AtomicBool::new(true),quit:AtomicBool::new(false),sent_ready:AtomicBool::new(false),restart:AtomicBool::new(false),
+            coordinator:std::sync::Arc::new(Coordinator::new(install)),native_ready:AtomicBool::new(false),accepted:AtomicBool::new(true),quit:AtomicBool::new(false),host_exit:std::sync::Mutex::new(None),sent_ready:AtomicBool::new(false),restart:AtomicBool::new(false),
             #[cfg(target_os="macos")] helper:Mutex::new(None),
             #[cfg(target_os="macos")] owner_sequence:AtomicU64::new(0),
             #[cfg(target_os="macos")] owner_attested:AtomicBool::new(false),
@@ -254,6 +255,7 @@ impl Session {
             root: install.root.join(format!("direct-{nonce}")), ticket,
             coordinator,
             native_ready: AtomicBool::new(false), accepted: AtomicBool::new(true), quit: AtomicBool::new(false),
+            host_exit:std::sync::Mutex::new(None),
             sent_ready: AtomicBool::new(true), restart: AtomicBool::new(false), helper: Mutex::new(None),
             owner_sequence: AtomicU64::new(0),
             owner_attested: AtomicBool::new(false),
@@ -306,6 +308,7 @@ impl Session {
             native_ready: AtomicBool::new(false),
             accepted: AtomicBool::new(false),
             quit: AtomicBool::new(false),
+            host_exit:std::sync::Mutex::new(None),
             sent_ready: AtomicBool::new(false),
             restart: AtomicBool::new(false),
             #[cfg(target_os = "macos")]
@@ -337,6 +340,10 @@ impl Session {
     pub fn request_restart(&self) {
         self.restart.store(true, Ordering::Release);
     }
+    pub fn attach_host_exit(&self,permit:std::sync::Arc<crate::notes::lifecycle::ExitPermit>){*self.host_exit.lock().unwrap()=Some(permit);}
+    pub(crate) fn prepare_host_exit(&self,interactive:bool)->Result<bool,String>{use crate::notes::lifecycle::{ExitKind,ExitStatus};let guard=self.host_exit.lock().unwrap();let Some(gate)=guard.as_ref()else{return Ok(true);};match gate.request(ExitKind::Update{interactive}).status{ExitStatus::Granted=>Ok(true),ExitStatus::Requested=>Ok(false),ExitStatus::Denied=>Err("E_NOTES_SAVE".into())}}
+    pub(crate) fn host_exit_allowed(&self)->bool{use crate::notes::lifecycle::{ExitKind,ExitStatus};self.host_exit.lock().unwrap().as_ref().is_none_or(|gate|gate.current().is_some_and(|r|matches!(r.kind,ExitKind::Update{..})&&r.status==ExitStatus::Granted))}
+    pub(crate) fn cancel_host_exit(&self){use crate::notes::lifecycle::ExitKind;if let Some(gate)=self.host_exit.lock().unwrap().as_ref(){if let Some(r)=gate.current().filter(|r|matches!(r.kind,ExitKind::Update{..})){gate.cancel(r.id);}}}
     #[cfg(target_os = "macos")]
     pub fn attest_download_owner(&self, ready: bool) {
         self.owner_attested.store(ready, Ordering::Release);
@@ -348,6 +355,7 @@ impl Session {
     }
     pub fn cancel_restart(&self, queue: &DownloadCoordinator) -> bool {
         if queue.cancel_app_update_drain() {
+            self.cancel_host_exit();
             #[cfg(target_os = "macos")]
             { self.helper.lock().unwrap().take(); }
             self.restart.store(false, Ordering::Release);
@@ -499,6 +507,7 @@ impl Session {
                 super::launcher::audit(&self.ticket.install, &format!("fixture-observation-write-failed: {error}"), BUILD_VERSION, Some(std::process::id()));
             }
         }
+        if self.restart.load(Ordering::Acquire)&&!self.host_exit_allowed(){if queue.app_update_idle(){let _=self.prepare_host_exit(true)?;}return Ok(());}
         #[cfg(target_os = "macos")]
         if self.restart.load(Ordering::Acquire) && let Some(bundle) = &self.ticket.bundle {
             let mut helper = self.helper.lock().map_err(|_| "E_APP_UPDATE_OWNER")?;
@@ -542,6 +551,15 @@ impl Session {
 #[cfg(all(test, not(target_os = "macos")))]
 mod audit_tests {
     use super::*;
+    #[test]fn notes_permission_precedes_restart_commit_and_stale_permission_cannot_go(){
+        use crate::notes::lifecycle::{ExitPermit,ExitStatus};let root=tempfile::tempdir().unwrap();let install=Install::fixture(root.path().join("install")).unwrap();super::super::tests::prepare(&install,"9.0.1",1);let session=Session::for_test(install);std::fs::create_dir_all(&session.root).unwrap();let gate=std::sync::Arc::new(ExitPermit::default());session.attach_host_exit(gate.clone());let queue=DownloadCoordinator::update_test_queue(root.path());session.request_restart();session.poll(&queue).unwrap();
+        let request=gate.current().unwrap();assert_eq!(request.status,ExitStatus::Requested);assert!(!queue.snapshot().stopping);assert!(!session.root.join("restart.json").exists());assert!(!session.quit.load(Ordering::Acquire));
+        gate.reject(request.id);assert_eq!(session.poll(&queue).unwrap_err(),"E_NOTES_SAVE");assert!(!queue.snapshot().stopping);assert!(session.cancel_restart(&queue));assert!(!gate.grant(request.id));
+        session.request_restart();session.poll(&queue).unwrap();let retry=gate.current().unwrap();assert_ne!(retry.id,request.id);assert!(gate.grant(retry.id));
+        struct Owner<'a>(&'a DownloadCoordinator,Option<std::thread::JoinHandle<()>>);impl Drop for Owner<'_>{fn drop(&mut self){self.0.update_test_stop_owner();if let Some(owner)=self.1.take(){owner.join().unwrap();}}}let _owner=Owner(&queue,Some(queue.update_test_start_owner()));
+        for _ in 0..100{session.poll(&queue).unwrap();if session.quit.load(Ordering::Acquire){break;}std::thread::sleep(std::time::Duration::from_millis(10));}
+        assert!(queue.snapshot().stopping);assert!(session.quit.load(Ordering::Acquire));assert!(session.root.join("restart.json").is_file());
+    }
 
     #[test]
     fn unwritable_audit_preserves_ready_and_acceptance() {
