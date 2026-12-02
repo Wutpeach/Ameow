@@ -233,11 +233,14 @@ impl Native {
         gutter: f32,
         cx: &App,
     ) -> anyhow::Result<()> {
+        self.apply_extended(anchor, surface, gutter, 0., cx)
+    }
+    pub fn apply_extended(&mut self, anchor: [f32; 2], surface: f32, gutter: f32, right: f32, cx: &App) -> anyhow::Result<()> {
         let size = (surface + gutter * 2.).round() as i32;
         let mut rect = [
             (anchor[0] - gutter).round() as i32,
             (anchor[1] - gutter).round() as i32,
-            size,
+            size + right.round() as i32,
             size,
         ];
         if self.probe == "origin-only" {

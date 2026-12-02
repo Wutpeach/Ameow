@@ -423,7 +423,7 @@ impl DownloadUi {
     }
     fn presentation_time(&self, now: u64) -> u64 { if self.named_preview.is_some() { 0 } else { now } }
     fn row_visible(&self, job: &JobSnapshot, now: u64) -> bool { self.presentation.visible(job, self.presentation_time(now)) }
-    fn queue_available(&self, now: u64) -> bool {
+    pub(super) fn queue_available(&self, now: u64) -> bool {
         self.snapshot.as_ref().is_some_and(|s| s.jobs.iter().any(|job| self.row_visible(job, now)))
     }
     fn dismiss_empty_queue(&mut self, now: u64) -> bool {
@@ -2175,6 +2175,7 @@ impl Prototype {
                 if let Some(ui) = &mut self.downloads {
                     if ui.settings_pending || ui.settings().is_some_and(|s| s.quality == quality) { return; }
                     if ui.request_quality(quality, now) {
+                        self.surface_menu.requested_quality = Some(quality);
                         self.menu_save_generation = Some(self.surface_menu.generation());
                         self.surface_menu.hint = Some("正在保存画质…".into());
                     } else if !ui.settings_pending {
@@ -2215,7 +2216,7 @@ impl Prototype {
                     this.background_clicks.reset(); cx.stop_propagation();
                 }))
         });
-        let close = div().id("surface-menu-close").size(px(FULL_CLOSE_HIT_SIZE)).flex_none()
+        let close = div().id("surface-menu-close").track_focus(&self.menu_focus[6]).size(px(FULL_CLOSE_HIT_SIZE)).flex_none()
             .flex().items_center().justify_center().cursor_pointer()
             .child(div().size(px(crate::tokens::FULL_CLOSE_DISC_SIZE)).flex_none().flex().items_center().justify_center().rounded_full()
                 .border_1().border_color(if self.surface_menu.keyboard_selected(6) { p.neutral } else { transparent_black() })
@@ -2227,7 +2228,8 @@ impl Prototype {
             .on_hover(cx.listener(|this, inside, _, cx| {
                 this.surface_menu.hover(6, *inside, this.now()); cx.notify();
             }))
-            .on_click(cx.listener(|this, _, _, cx| this.surface_menu_action(Action::Close, cx)));
+            .role(Role::Button).aria_label(language.text("关闭右键菜单", "Close context menu"))
+            .on_click(cx.listener(|this, _, window, cx| { this.surface_menu_action(Action::Close, cx); window.focus(&this.focus, cx); }));
         let header = div().absolute().left(px(FULL_CLOSE_SIDE)).right(px(FULL_CLOSE_SIDE))
             .top(px(FULL_CLOSE_TOP)).h(px(FULL_CLOSE_HIT_SIZE))
             .flex().items_center().gap(px(6.))
@@ -2243,7 +2245,7 @@ impl Prototype {
             .child(close);
         div().id("surface-menu-page").absolute().left(px(g.gutter)).top(px(g.gutter))
             .size(px(200.)).rounded(px(20.)).overflow_hidden()
-            .top(px(g.gutter + (1. - self.surface_menu.menu_alpha(now, self.model.reduced)) * 4.))
+            .top(px(g.gutter))
             .opacity(self.surface_menu.menu_alpha(now, self.model.reduced))
             .when(!self.surface_menu.is_open(), |s| s
                 .capture_any_mouse_down(cx.listener(|this, event: &MouseDownEvent, _, cx| {
@@ -2261,22 +2263,23 @@ impl Prototype {
                     this.model.locks.drag = false; this.model.locks_changed(this.now()); cx.notify();
                 }
             }))
-            .child(header).child(self.surface_menu_rows(cx)).into_any_element()
+            .child(header).child(self.surface_menu_rows(cx)).child(self.full_bounds.probe("menu")).into_any_element()
     }
     fn surface_menu_rows(&self, cx: &mut Context<Self>) -> AnyElement {
         use crate::context_menu::Menu;
         let p = Palette::new(self.night);
+        let material = crate::tokens::NeutralMaterial::new(self.night);
         let now = self.now();
-        let quality = self.downloads.as_ref().and_then(|ui| ui.settings()).map(|s| s.quality);
+        let quality = self.surface_menu.requested_quality.or_else(|| self.downloads.as_ref().and_then(|ui| ui.settings()).map(|s| s.quality));
         let busy = self.downloads.as_ref().is_none_or(|ui| ui.settings_pending || ui.settings().is_none());
         let language = self.downloads.as_ref().map_or_else(Default::default, |ui| ui.language);
         let selected = quality.map(|q| match q { Quality::Highest => 0., Quality::Balanced => 1., Quality::Saver => 2. });
-        let segment_x = self.ui_motion.value("menu-quality-position", selected.unwrap_or(1.));
+        let segment_x = self.ui_motion.value_for("menu-quality-position", selected.unwrap_or(1.), 170);
         let mut segments = div().absolute().left(px(12.)).top(px(0.)).w(px(176.)).h(px(32.))
-            .flex().items_center().gap(px(2.)).p(px(2.)).rounded(px(7.))
-            .border_1().border_color(p.border)
+            .flex().items_center().gap(px(2.)).p(px(2.)).rounded(px(16.))
+            .border_1().border_color(material.control_edge()).bg(material.well())
             .when(selected.is_some(), |s| s.child(div().absolute().left(px(2. + segment_x * (170. / 3.)))
-                .top(px(2.)).w(px(164. / 3.)).h(px(26.)).rounded(px(4.)).bg(p.badge)));
+                .top(px(2.)).w(px(164. / 3.)).h(px(26.)).rounded(px(13.)).bg(material.selected_segment())));
         for (index, (value, label, help)) in [
             (Quality::Highest, language.text("最高", "Best"), language.text("最高可得", "Best available")),
             (Quality::Balanced, language.text("均衡", "Balanced"), language.text("最高 1080p", "Up to 1080p")),
@@ -2285,10 +2288,12 @@ impl Prototype {
             let checked = quality == Some(value);
             let highlight = self.surface_menu.highlight(index, now, self.model.reduced);
             let button = div().id(SharedString::from(format!("surface-menu-quality-{index}")))
+                .track_focus(&self.menu_focus[index])
                 .h_full().flex_1().min_w(px(0.)).flex().items_center().justify_center()
-                .rounded(px(4.)).border_1()
+                .rounded(px(13.)).border_1()
                 .border_color(if self.surface_menu.keyboard_selected(index) { p.neutral.opacity(0.6) } else { transparent_black() })
                 .bg(p.neutral.opacity(highlight * if p.night { 0.1 } else { 0.04 }))
+                .role(Role::MenuItemRadio).aria_label(label).aria_toggled(if checked { Toggled::True } else { Toggled::False })
                 .text_size(px(12.)).text_color(p.primary_text())
                 .font_weight(if checked { FontWeight::MEDIUM } else { FontWeight::NORMAL })
                 .opacity(if busy { 0.5 } else { 1. })
@@ -2304,7 +2309,7 @@ impl Prototype {
                     if this.surface_menu.is_open() && !busy
                         && let Some(action) = Menu::action(index) { this.surface_menu_action(action, cx); }
                 }))
-                .child(label);
+                .child(label).child(self.full_bounds.probe(format!("menu-quality-{index}")));
             segments = segments.child(button);
         }
         let mut content = div().absolute().left(px(0.)).top(px(40.)).w(px(200.)).h(px(160.)).child(segments)
@@ -2313,7 +2318,7 @@ impl Prototype {
         let hover_y = self.ui_motion.value("menu-row-position", match hovered { Some(4) => 70., Some(5) => 110., _ => 38. });
         let hover_alpha = self.ui_motion.presence("menu-row-highlight", hovered.is_some()).alpha;
         content = content.child(div().absolute().left(px(12.)).top(px(hover_y)).w(px(176.)).h(px(30.))
-            .rounded(px(6.)).bg(p.neutral.opacity(hover_alpha * if p.night { 0.12 } else { 0.06 })));
+            .rounded(px(crate::tokens::MENU_ITEM_RADIUS)).bg(p.neutral.opacity(hover_alpha * if p.night { 0.12 } else { 0.06 })));
         for (index, top, label, icon) in [
             (3, 38., language.text("设置", "Settings"), MenuIcon::Settings),
             (4, 70., language.text("隐藏到托盘", "Hide to tray"), MenuIcon::Hide),
@@ -2322,12 +2327,14 @@ impl Prototype {
             let highlight = self.surface_menu.highlight(index, now, self.model.reduced);
             let color = if index == 5 && highlight > 0. { p.red } else { p.neutral };
             let row = div().id(SharedString::from(format!("surface-menu-action-{index}")))
+                .track_focus(&self.menu_focus[index])
                 .absolute().left(px(12.)).top(px(top)).w(px(176.)).h(px(30.))
-                .px(px(8.)).flex().items_center().gap(px(10.)).rounded(px(6.))
+                .px(px(8.)).flex().items_center().gap(px(10.)).rounded(px(crate::tokens::MENU_ITEM_RADIUS))
                 .border_1().border_color(if self.surface_menu.keyboard_selected(index) { color.opacity(0.5) } else { transparent_black() })
                 .when(index == 5, |s| s.bg(p.red.opacity(highlight * if p.night { 0.05 } else { 0.025 })))
+                .role(Role::MenuItem).aria_label(label)
                 .text_size(px(12.)).text_color(color).cursor_pointer()
-                .child(surface_menu_icon(icon, color)).child(label)
+                .child(surface_menu_icon(icon, color)).child(label).child(self.full_bounds.probe(format!("menu-action-{index}")))
                 .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
                     this.background_clicks.reset(); cx.stop_propagation();
                 }))
@@ -2753,15 +2760,14 @@ impl Prototype {
         let update_attention = update.full_attention();
         let extension_attention = ui.extension_pending();
         let p = Palette::new(self.night);
+        let material = crate::tokens::NeutralMaterial::new(self.night);
         let g = self.model.geometry();
         let failed = preparation.phase == PreparationPhase::Failed
             || snapshot.preparation_held
             || snapshot.preparation_owner_lost;
         let ready = preparation.phase == PreparationPhase::Ready && !failed;
         let component_visible = preparation_popup_visible(snapshot, ameow_next::download::progress::now_ms(), update_attention || extension_attention);
-        let update_only = update_attention && !component_visible;
-        let extension_only = extension_attention && !component_visible && !update_attention;
-        let popup = self.ui_motion.presence("full-preparation-popup", ui.preparation_hovered && (!ready || update_attention || extension_attention));
+        let popup = self.ui_motion.presence_for("full-preparation-popup", (ui.preparation_hovered || self.full_info_pinned) && (!ready || update_attention || extension_attention), 170, 100, 65);
         let fraction = preparation_fraction(preparation);
         let now = self.now();
         let can_retry = ui.preparation_retry_available();
@@ -2779,10 +2785,10 @@ impl Prototype {
             .overflow_y_scroll()
             .flex()
             .flex_col()
-            .rounded(px(9.))
-            .bg(p.surface)
+            .rounded(px(crate::tokens::MENU_RADIUS))
+            .bg(material.menu_fill()).shadow(material.menu_shadow())
             .border_1()
-            .border_color(p.border)
+            .border_color(material.control_edge())
             .text_color(p.neutral)
             .text_size(px(9.));
         if component_visible {
@@ -2843,7 +2849,7 @@ impl Prototype {
                 component_details = component_details.child(div().flex().justify_end().child(
                     gpui_base::Button::new("preparation-retry")
                         .accessibility_label(ui.language.text("重试准备组件", "Retry component setup"))
-                        .min_h(px(24.)).px(px(8.)).flex().items_center().rounded(px(5.))
+                        .min_h(px(24.)).px(px(8.)).flex().items_center().rounded(px(crate::tokens::MENU_ITEM_RADIUS))
                         .border_1().border_color(transparent_black()).bg(p.badge)
                         .text_size(px(10.)).text_color(p.primary_text()).cursor_pointer()
                         .hover(move |s| s.bg(p.border)).focus(move |s| s.border_color(p.neutral))
@@ -2869,7 +2875,7 @@ impl Prototype {
             let label = ui.language.text("浏览器扩展需要重载", "Reload browser extension");
             details = details.child(gpui_base::Button::new("extension-update")
                 .accessibility_label(label).w_full().min_h(px(36.)).h_auto().px(px(10.)).py(px(8.))
-                .flex().items_start().justify_start().gap(px(6.)).rounded(px(8.)).border_1().border_color(transparent_black())
+                .flex().items_start().justify_start().gap(px(6.)).rounded(px(crate::tokens::MENU_ITEM_RADIUS)).border_1().border_color(transparent_black())
                 .when(component_visible || update_attention, |s| s.border_t_1().border_color(p.border))
                 .text_color(p.primary_text()).text_size(px(10.)).line_height(px(14.))
                 .cursor_pointer().hover(move |s| s.bg(p.badge)).active(move |s| s.bg(p.border))
@@ -2891,7 +2897,7 @@ impl Prototype {
             .items_start()
             .on_hover(cx.listener(|this, hovered, _, cx| {
                 if let Some(ui) = &mut this.downloads {
-                    ui.preparation_hovered = *hovered;
+                    ui.preparation_hovered = *hovered || this.full_info_pinned;
                 }
                 cx.notify();
             }))
@@ -2901,66 +2907,30 @@ impl Prototype {
             )
             .when(popup.visible(), |indicator| {
                 // Keep the popover, bridge and ring inside one real hover hitbox.
-                indicator.child(div().relative().top(px(popup.travel(4.))).opacity(popup.alpha).pb(px(6.))
+                indicator.child(div().relative().top(px(if self.model.reduced { 0. } else { popup.travel(4.) })).opacity(popup.alpha).pb(px(6.))
                     .when(!popup.open, |s| s.capture_any_mouse_down(|_, _, cx| cx.stop_propagation())
                         .capture_key_down(|_, _, cx| cx.stop_propagation())).child(details))
             },
             )
             .child(
                 gpui_base::Button::new("component-preparation-status")
-                    .accessibility_label(if update_only {
-                        format!("{}，{}", crate::app_update_ui::headline(&update, ui.language), crate::app_update_ui::full_label(&update, ui.language))
-                    } else if extension_only { ui.language.text("浏览器扩展需要重载", "Reload browser extension").into() }
-                    else { ui.language.text("组件状态", "Component status").into() })
-                    .disabled(!extension_only && (!update_only || crate::app_update_ui::popup_action(&update).is_none()))
-                    .relative()
-                    .size(px(crate::tokens::SMALL_ICON_BUTTON_SIZE))
-                    .flex_none()
-                    .rounded_full()
-                    .bg(p.badge)
+                    .track_focus(&self.info_focus)
+                    .accessibility_label(ui.language.text("查看提醒", "Show notifications"))
+                    .relative().size(px(24.)).flex_none().rounded_full()
+                    .border_1().border_color(transparent_black())
+                    .cursor_pointer()
                     .hover(move |s| crate::tokens::icon_hover(s, p))
-                    .when(extension_only || update_only && crate::app_update_ui::popup_action(&update).is_some(), |button| button.cursor_pointer())
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if update_only { this.full_update_action(cx); }
-                        else if extension_only { this.open_component_settings(cx); }
+                    .active(move |s| s.bg(p.border))
+                    .focus(move |s| s.border_color(p.neutral))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.full_info_pinned = !this.full_info_pinned;
+                        if let Some(ui) = &mut this.downloads { ui.preparation_hovered = this.full_info_pinned; }
+                        cx.notify();
                     }))
-                    .when(!update_only || extension_attention, |ring| ring.child(indicator::preparation_ring(
-                        p,
-                        fraction,
-                        failed || extension_attention,
-                        ready && !extension_attention,
-                        now,
-                        self.model.reduced,
-                    )))
-                    .when(update_only && !extension_attention, |ring| ring.child(
-                        svg().path(crate::app_update_ui::popup_icon(&update))
-                            .absolute().left(px(4.)).top(px(4.)).size(px(crate::tokens::ICON_SIZE))
-                            .text_color(p.neutral)))
-                    .when(failed && !update_only || extension_attention, |ring| {
-                        ring.child(
-                            div()
-                                .absolute()
-                                .inset_0()
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .text_size(px(10.))
-                                .text_color(p.red)
-                                .child("!"),
-                        )
-                    })
-                    .when(ready && !extension_attention && !update_only, |ring| {
-                        ring.child(
-                            svg()
-                                .path("icons/check.svg")
-                                .absolute()
-                                .left(px(7.))
-                                .top(px(7.))
-                                .size(px(10.))
-                                .text_color(p.green),
-                        )
-                    }),
+                    .child(svg().path("icons/info.svg").size(px(16.)).text_color(p.neutral))
+                    .child(self.full_bounds.probe("info")),
             )
+            .child(self.full_bounds.probe("info-region"))
             .into_any_element()
     }
 

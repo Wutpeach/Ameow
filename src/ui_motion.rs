@@ -39,6 +39,16 @@ impl Motion {
         track.value.sample(now)
     }
     pub fn value(&self, id: impl Into<String>, target: f32) -> f32 { self.track(id.into(), target, target, FEEDBACK_MS) }
+    pub fn value_for(&self, id: impl Into<String>, target: f32, duration: u64) -> f32 { self.track(id.into(), target, target, duration) }
+    pub fn presence_for(&self, id: impl Into<String>, open: bool, enter: u64, exit: u64, reduced: u64) -> Presence {
+        let duration = if self.reduced.get() { reduced } else if open { enter } else { exit };
+        let now = self.now.get();
+        let mut tracks = self.tracks.borrow_mut();
+        let track = tracks.entry(id.into()).or_insert_with(|| Track { value: Scalar::new(0.), seen: self.frame.get(), tag: None });
+        track.seen = self.frame.get();
+        track.value.set(if open { 1. } else { 0. }, now, duration, false);
+        Presence { alpha: track.value.sample(now), open }
+    }
     pub fn presence(&self, id: impl Into<String>, open: bool) -> Presence {
         Presence { alpha: self.track(id.into(), if open { 1. } else { 0. }, 0., if open { ENTER_MS } else { EXIT_MS }), open }
     }
@@ -62,6 +72,7 @@ impl Motion {
         notices.get(id).map(|(text, danger)| (text.clone(), *danger, presence))
     }
     pub fn moving(&self) -> bool { self.tracks.borrow().values().any(|track| track.seen == self.frame.get() && track.value.moving(self.now.get())) }
+    pub fn sampled(&self, id: &str) -> Option<f32> { self.tracks.borrow().get(id).map(|track| track.value.sample(self.now.get())) }
     pub fn reveal(&self, id: &str, presence: Presence, child: impl IntoElement) -> Div {
         let height = self.heights.borrow_mut().entry(id.into()).or_insert_with(|| Rc::new(Cell::new(0.))).clone();
         let measured = height.clone();
@@ -87,6 +98,21 @@ mod tests {
         let midway = value.sample(60); assert!(midway > 0. && midway < 1.);
         value.set(0., 60, EXIT_MS, false); assert_eq!(value.sample(60), midway);
         assert!(value.sample(90) < midway); assert_eq!(value.sample(170), 0.); assert!(!value.moving(170));
+    }
+    #[test]
+    fn timed_popup_reverses_without_a_stale_close_and_reduced_motion_still_fades() {
+        let motion = Motion::default(); motion.begin(false);
+        motion.presence_for("info", true, 170, 100, 65);
+        motion.now.set(60); let before = motion.presence_for("info", true, 170, 100, 65).alpha;
+        assert_eq!(motion.presence_for("info", false, 170, 100, 65).alpha, before);
+        motion.now.set(80); let closing = motion.presence_for("info", false, 170, 100, 65).alpha;
+        assert_eq!(motion.presence_for("info", true, 170, 100, 65).alpha, closing);
+        motion.now.set(250); assert_eq!(motion.presence_for("info", true, 170, 100, 65).alpha, 1.);
+        motion.reduced.set(true); motion.presence_for("info", false, 170, 100, 65);
+        motion.now.set(280); let mid = motion.presence_for("info", false, 170, 100, 65).alpha;
+        assert!(mid > 0. && mid < 1.);
+        motion.now.set(315); assert!(!motion.presence_for("info", false, 170, 100, 65).visible());
+        assert!(!motion.moving());
     }
     #[test]
     fn repeated_target_does_not_restart_a_transition() {

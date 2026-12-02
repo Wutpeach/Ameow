@@ -31,6 +31,8 @@ mod context_menu;
 mod ui_motion;
 mod ui_tooltip;
 mod surface_actions;
+mod full_toolbar;
+mod full_surface;
 mod settings_window;
 mod global_shortcut;
 use ameow_next::login_startup;
@@ -53,7 +55,7 @@ use tokens::Palette;
 use ui_tooltip::TooltipExt as _;
 
 const DIAGNOSTIC: &str = "Ameow · Phase 1 mock diagnostic\nE_MOCK_DOWNLOAD: simulated download failure\nNo backend request was made.";
-gpui_kit_assets::icon_assets!(WrenchAsset, [Wrench]);
+gpui_kit_assets::icon_assets!(WrenchAsset, [Wrench, ClipboardPaste, List]);
 struct Assets;
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> anyhow::Result<Option<Cow<'static, [u8]>>> {
@@ -71,7 +73,7 @@ impl AssetSource for Assets {
             "icons/check.svg" => Some(Cow::Borrowed(include_bytes!("../assets/check.svg"))),
             "icons/eye-off.svg" => Some(Cow::Borrowed(include_bytes!("../assets/eye-off.svg"))),
             "icons/settings.svg" => Some(Cow::Borrowed(include_bytes!("../assets/settings.svg"))),
-            "icons/wrench.svg" => WrenchAsset.load(path)?,
+            "icons/wrench.svg" | "icons/clipboard-paste.svg" | "icons/list.svg" => WrenchAsset.load(path)?,
             "icons/sliders-horizontal.svg" => Some(Cow::Borrowed(include_bytes!("../assets/sliders-horizontal.svg"))),
             "icons/download.svg" => Some(Cow::Borrowed(include_bytes!("../assets/download.svg"))),
             "icons/blocks.svg" => Some(Cow::Borrowed(include_bytes!("../assets/blocks.svg"))),
@@ -295,6 +297,16 @@ struct Prototype {
     hover_enabled: bool,
     spring_hover: magnetic_spring::Hover,
     ui_motion: ui_motion::Motion,
+    full_material: full_surface::Material,
+    full_bounds: full_surface::BoundsRegistry,
+    toolbar: full_toolbar::ToolbarPresentation,
+    toolbar_focus: [FocusHandle; 4],
+    toolbar_last_action: Option<full_toolbar::ToolAction>,
+    toolbar_action_count: u64,
+    info_focus: FocusHandle,
+    full_info_pinned: bool,
+    menu_focus: [FocusHandle; 7],
+    toolbar_keyboard: bool,
     tooltips: ui_tooltip::Host,
     queue_motion_rows: Vec<ameow_next::download::queue::JobSnapshot>,
 }
@@ -303,7 +315,13 @@ impl Prototype {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         let menu_activation = cx.observe_window_activation(window, |this, window, cx| {
-            if !window.is_window_active() { this.model.keyboard(false, this.now()); }
+            if !window.is_window_active() {
+                this.model.keyboard(false, this.now());
+                this.toolbar.cancel(this.now(), this.model.reduced);
+                this.toolbar.hover(None, this.now(), this.model.reduced);
+                this.full_info_pinned = false;
+                if let Some(ui) = &mut this.downloads { ui.preparation_hovered = false; }
+            }
             if this.preview.is_none() && !window.is_window_active() && this.surface_menu.is_open() {
                 this.close_menu(cx);
             }
@@ -369,6 +387,16 @@ impl Prototype {
         });
         Self {
             surface_menu: context_menu::Menu::default(),
+            full_material: full_surface::Material::default(),
+            full_bounds: full_surface::BoundsRegistry::default(),
+            toolbar: full_toolbar::ToolbarPresentation::default(),
+            toolbar_focus: std::array::from_fn(|_| cx.focus_handle()),
+            toolbar_last_action: None,
+            toolbar_action_count: 0,
+            info_focus: cx.focus_handle(),
+            full_info_pinned: false,
+            menu_focus: std::array::from_fn(|_| cx.focus_handle()),
+            toolbar_keyboard: false,
             instance: options.instance,
             production_preferences: !options.fixture,
             preview: options.preview_session,
@@ -515,6 +543,8 @@ impl Prototype {
         if !self.model.target_full || self.model.fullness < 0.999 { return; }
         if self.downloads.as_ref().is_some_and(|ui| ui.queue_open || ui.exit_open) { return; }
         let quality = self.downloads.as_ref().and_then(|ui| ui.settings()).map(|s| s.quality);
+        self.full_info_pinned = false;
+        if let Some(ui) = &mut self.downloads { ui.preparation_hovered = false; }
         self.surface_menu.open(quality, self.now());
         self.model.locks.menu = true;
         self.background_clicks.reset();
@@ -527,6 +557,11 @@ impl Prototype {
             && !self.model.locks.menu && !self.model.locks.drop
     }
     fn key(&mut self, key: &str, cx: &mut Context<Self>) {
+        if key == "escape" && (self.full_info_pinned || self.downloads.as_ref().is_some_and(|ui| ui.preparation_hovered)) {
+            self.full_info_pinned = false;
+            if let Some(ui) = &mut self.downloads { ui.preparation_hovered = false; }
+            cx.notify(); return;
+        }
         if key == "escape" && self.model.locks.drop { self.end_external_drop(cx); return; }
         if self.surface_menu.is_open() {
             if let Some(action) = self.surface_menu.key(key) { self.surface_menu_action(action, cx); }
@@ -581,11 +616,12 @@ impl Prototype {
     fn clamp_anchor(&mut self, target: Geometry) {
         if let Some(native) = &self.native {
             let scale = native.scale();
-            let work = if self.drag.is_some() {
+            let mut work = if self.drag.is_some() {
                 native.work_area_at(Native::cursor())
             } else {
                 native.work_area()
             };
+            if target.surface > 100. { work[2] -= full_toolbar::RIGHT_EXTENSION * scale; }
             self.anchor = model::reachable_anchor(
                 self.anchor,
                 Geometry {
@@ -670,7 +706,7 @@ impl Prototype {
         } else {
             let feedback_replay = self.preview.as_ref().is_some_and(|p| p.scene().directory_feedback().is_some()
                 || (p.scene().surface == "full" && p.scene().state == "success"));
-            self.model.pointer(!feedback_replay && self.native.as_ref().is_some_and(Native::inside), now);
+            self.model.pointer(!feedback_replay && self.owned_pointer_inside(), now);
         }
         self.model.tick(now);
         if let Some(preview) = &self.preview {
@@ -695,16 +731,19 @@ impl Prototype {
             );
         }
         let g = self.model.geometry();
+        self.toolbar.show(self.model.target_full && self.model.fullness > 0.72, now, self.model.reduced);
+        self.toolbar.tick(now, self.model.reduced);
         if !self.shortcut_positioning {
             #[cfg(target_os = "macos")]
             self.native.as_mut().unwrap().set_compact(!self.model.target_full && self.model.fullness < 0.02, cx);
             self.native
             .as_mut()
             .unwrap()
-            .apply(
+            .apply_extended(
                 self.anchor,
                 g.native - 2. * g.gutter,
                 g.gutter,
+                if self.toolbar.visible(now) { full_toolbar::RIGHT_EXTENSION } else { 0. },
                 cx,
             )
                 .expect("atomic native geometry");
@@ -904,7 +943,7 @@ impl Render for Prototype {
             .copied_at
             .map(|at| (at + ui_motion::COPY_FEEDBACK_MS).saturating_sub(now).max(1));
         let exit_delay = self.exit_after_ms.map(|at| at.saturating_sub(now).max(1));
-        let hover_delay = (hover_moving || self.surface_menu.animating(now, self.model.reduced)).then_some(16);
+        let hover_delay = (hover_moving || self.surface_menu.animating(now, self.model.reduced) || self.toolbar.animating(now)).then_some(16);
         let preparation_delay = self.preparation_animation_delay();
         let queue_delay = self.downloads.as_mut().and_then(|ui| ui.queue_animation_delay(now, self.model.reduced));
         let delay = [motion_delay, copy_delay, exit_delay, hover_delay, preparation_delay, queue_delay, mascot_delay, reveal_delay]
@@ -984,12 +1023,16 @@ impl Render for Prototype {
                 MouseButton::Right,
                 cx.listener(|this, _, window, cx| {
                     window.focus(&this.focus, cx);
-                    if this.downloads.is_some() {this.show_context_menu(cx);} else {
+                    if this.downloads.is_some() {this.show_context_menu(cx); if this.surface_menu.is_open() { window.focus(&this.menu_focus[this.surface_menu.selected], cx); }} else {
                         this.model.locks.menu = !this.model.locks.menu;
                         this.model.locks_changed(this.now());cx.notify();
                     }
                 }),
-            );
+            ).child(self.full_bounds.probe("body"));
+        let material_image = self.full_material.image(p, stage, window.scale_factor(), window, cx);
+        let material = canvas(|_, _, _| (), move |bounds, _, window, _| {
+            let _ = window.paint_image(bounds, bounds, Corners::default(), material_image, 0, false);
+        }).absolute().left(px(g.gutter)).top(px(g.gutter)).size(px(200.)).opacity(alpha);
         let slot = div()
             .id("persistent-state-slot")
             .absolute()
@@ -1134,6 +1177,7 @@ impl Render for Prototype {
             .size(px(g.native))
             .child(shadow)
             .child(surface_paint)
+            .when(alpha > 0.001, |group| group.child(material))
             .child(surface)
             .when(content_alpha > 0.001, |group| group.child(main_content))
             .when(menu_open, |group| group.child(self.surface_menu_page(cx)));
@@ -1158,7 +1202,7 @@ impl Render for Prototype {
                     // A deferred GPUI hover may describe the hidden bootstrap HWND.
                     // Windows uses the same applied, current native bounds as polling.
                     #[cfg(target_os = "windows")]
-                    let inside = this.native.as_ref().is_some_and(Native::inside);
+                    let inside = this.owned_pointer_inside();
                     #[cfg(not(target_os = "windows"))]
                     let inside = *inside;
                     this.model.pointer(inside, this.now());
@@ -1166,17 +1210,43 @@ impl Render for Prototype {
                 cx.notify();
             }))
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
+                this.toolbar_keyboard = false;
                 if let Some(ui) = &this.downloads { ui.updates.user_interaction(); }
-                this.background_clicks.motion([event.position.x.into(),event.position.y.into()]);cx.notify();
+                this.background_clicks.motion([event.position.x.into(),event.position.y.into()]);
+                this.toolbar.drag(event.position.y.into(), this.now(), this.model.reduced);
+                cx.notify();
             }))
             .on_scroll(cx.listener(|this, _, _, _| {
                 if let Some(ui) = &this.downloads { ui.updates.user_interaction(); }
             }))
-            .capture_any_mouse_down(cx.listener(|this, _, _, _| {
+            .capture_any_mouse_down(cx.listener(|this, event: &MouseDownEvent, window, cx| {
                 if let Some(ui) = &this.downloads { ui.updates.user_interaction(); }
+                if this.surface_menu.is_open() && !this.full_bounds.contains("menu", event.position) {
+                    this.close_menu(cx); window.focus(&this.focus, cx); cx.stop_propagation();
+                }
+                if this.full_info_pinned && !this.full_bounds.contains("info-region", event.position) {
+                    this.full_info_pinned = false;
+                    if let Some(ui) = &mut this.downloads { ui.preparation_hovered = false; }
+                    cx.notify();
+                }
+            }))
+            .on_mouse_up(MouseButton::Left, cx.listener(|this, event: &MouseUpEvent, _, cx| {
+                this.toolbar.release(event.position.y.into(), this.now(), this.model.reduced); cx.notify();
+            }))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(|this, event: &MouseUpEvent, _, cx| {
+                this.toolbar.release(event.position.y.into(), this.now(), this.model.reduced); cx.notify();
             }))
             .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                this.toolbar_keyboard = true;
                 if let Some(ui) = &this.downloads { ui.updates.user_interaction(); }
+                if (event.keystroke.key == "f10" && event.keystroke.modifiers.shift) || event.keystroke.key == "contextmenu" {
+                    this.show_context_menu(cx);
+                    if this.surface_menu.is_open() { window.focus(&this.menu_focus[this.surface_menu.selected], cx); }
+                    cx.stop_propagation(); return;
+                }
+                if event.keystroke.key == "escape" && this.full_info_pinned {
+                    this.key("escape", cx); window.focus(&this.info_focus, cx); cx.stop_propagation(); return;
+                }
                 #[cfg(any(test, all(feature = "app-update-fixture", debug_assertions)))]
                 if this.shortcut_allowed && this.instance.is_none() && let Some(ui) = &this.downloads {
                     ui.evidence(serde_json::json!({"type":"native-key-target", "key":event.keystroke.key,
@@ -1194,9 +1264,11 @@ impl Render for Prototype {
                         "shift-tab"
                     } else { event.keystroke.key.as_str() };
                     this.key(key, cx);
+                    if this.surface_menu.is_open() { window.focus(&this.menu_focus[this.surface_menu.selected], cx); }
+                    else { window.focus(&this.focus, cx); }
                     cx.stop_propagation();
                 } else if event.keystroke.key == "tab"
-                    && this.downloads.as_ref().is_some_and(|ui| ui.queue_open)
+                    && (this.toolbar.is_open() || this.downloads.as_ref().is_some_and(|ui| ui.queue_open))
                 {
                     if event.keystroke.modifiers.shift { window.focus_prev(cx); }
                     else { window.focus_next(cx); }
@@ -1232,6 +1304,7 @@ impl Render for Prototype {
             }))
             .child(visual_group)
             .child(overlays)
+            .when(self.toolbar.visible(now), |root| root.child(self.full_toolbar(g, window, cx)))
             .when(self.downloads.is_none() && self.model.locks.menu, |s| {
                 s.child(self.menu(cx))
             }).tooltip_root(&self.tooltips);
