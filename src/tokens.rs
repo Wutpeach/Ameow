@@ -1,5 +1,4 @@
-//! Measured Penpot tokens, 2026-10-06. Raw Night values take precedence over
-//! resolvedValue, which can still reflect the active Light token-set alias.
+//! Ameow semantic roles, measured floating geometry, and approved desktop materials.
 use crate::model::Stage;
 use gpui::{BoxShadow, Font, FontFallbacks, Hsla, Styled, font, point, px, rgb};
 
@@ -18,12 +17,67 @@ pub const CONTROL_HEIGHT: f32 = 32.;
 pub const CONTROL_RADIUS: f32 = 6.;
 pub const CONTROL_FONT_SIZE: f32 = 13.;
 pub const CONTROL_LINE_HEIGHT: f32 = 20.;
-pub const SETTINGS_ROW_HEIGHT: f32 = 48.;
+pub const SETTINGS_ROW_HEIGHT: f32 = 38.;
 pub const SETTINGS_CONTROL_WIDTH: f32 = 192.;
+pub const FIELD_RADIUS: f32 = 10.;
+pub const MENU_RADIUS: f32 = 14.;
+pub const MENU_ITEM_RADIUS: f32 = 10.;
+pub const SETTINGS_RADIUS: f32 = 20.;
+pub const THEME_CARD_RADIUS: f32 = 12.;
+pub const THEME_PREVIEW_RADIUS: f32 = 8.;
 pub const ICON_SIZE: f32 = 16.;
 pub const SMALL_ICON_BUTTON_SIZE: f32 = 24.;
 pub const FULL_ACTION_SIZE: f32 = 16.;
 pub const FULL_CLOSE_DISC_SIZE: f32 = 18.;
+
+/// Neutral film and controls shared by desktop surfaces. Semantic colors stay in Palette.
+#[derive(Clone, Copy)]
+pub struct NeutralMaterial {
+    night: bool,
+}
+impl NeutralMaterial {
+    pub fn new(night: bool) -> Self { Self { night } }
+    pub fn control_fill(self) -> Hsla {
+        rgb(if self.night { 0xe7ebf1 } else { 0xffffff }).opacity(if self.night { 0.035 } else { 0.36 }).into()
+    }
+    pub fn control_hover(self) -> Hsla {
+        rgb(if self.night { 0xe7ebf1 } else { 0xffffff }).opacity(if self.night { 0.065 } else { 0.66 }).into()
+    }
+    pub fn control_edge(self) -> Hsla {
+        rgb(if self.night { 0xe7ebf1 } else { 0x57657b }).opacity(if self.night { 0.10 } else { 0.13 }).into()
+    }
+    pub fn menu_fill(self) -> Hsla { rgb(if self.night { 0x2f343e } else { 0xfafbfd }).into() }
+    pub fn well(self) -> Hsla {
+        rgb(if self.night { 0x000000 } else { 0x6d7b90 }).opacity(if self.night { 0.10 } else { 0.065 }).into()
+    }
+    pub fn selected_segment(self) -> Hsla {
+        rgb(if self.night { 0xe7edf7 } else { 0xffffff }).opacity(if self.night { 0.075 } else { 0.86 }).into()
+    }
+    pub fn selected_nav(self) -> Hsla {
+        rgb(if self.night { 0xebeff5 } else { 0xffffff }).opacity(if self.night { 0.06 } else { 0.62 }).into()
+    }
+    pub fn rim(self) -> Hsla {
+        rgb(if self.night { 0xe7ecf4 } else { 0xffffff }).opacity(if self.night { 0.10 } else { 0.94 }).into()
+    }
+    pub fn settings_film(self) -> gpui::Background {
+        use gpui::{linear_color_stop, linear_gradient};
+        if self.night {
+            linear_gradient(180., linear_color_stop(rgb(0x2d3037), 0.), linear_color_stop(rgb(0x282b32), 1.))
+        } else {
+            linear_gradient(145., linear_color_stop(rgb(0xfdfdfd), 0.), linear_color_stop(rgb(0xf1f4f8), 1.))
+        }
+    }
+    pub fn reflection(self) -> gpui::Background {
+        use gpui::{linear_color_stop, linear_gradient};
+        let white: Hsla = rgb(0xedf2f9).into();
+        linear_gradient(180., linear_color_stop(white.opacity(if self.night { 0.014 } else { 0.20 }), 0.),
+            linear_color_stop(white.opacity(0.), 0.55))
+    }
+    pub fn menu_shadow(self) -> Vec<BoxShadow> {
+        vec![BoxShadow { inset: false, color: gpui::black().opacity(if self.night { 0.26 } else { 0.10 }),
+            offset: point(px(0.), px(5.)), blur_radius: px(14.), spread_radius: px(-4.) }]
+    }
+}
 
 // Only the action below the download ring carries a hover shadow.
 pub fn state_action_shadow(color: Hsla) -> Vec<BoxShadow> {

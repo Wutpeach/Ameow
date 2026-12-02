@@ -1,6 +1,6 @@
 //! Main-Surface menu state. No native windows, input polling, or settings authority.
 use ameow_next::download::request::Quality;
-pub const FADE_MS: u64 = crate::ui_motion::ENTER_MS;
+pub const FADE_MS: u64 = 160;
 pub const HOVER_MS: u64 = 90;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
@@ -16,6 +16,7 @@ pub struct Menu {
     pub selected: usize,
     // Quality-control tooltip only; Full has no temporary status text at its bottom.
     pub hint: Option<String>,
+    pub requested_quality: Option<Quality>,
     generation: u64,
     presence: crate::ui_motion::Scalar,
     quality_focus: usize,
@@ -44,6 +45,7 @@ impl Menu {
     pub fn open(&mut self, current: Option<Quality>, now: u64) {
         self.generation += 1;
         self.open = true;
+        self.requested_quality = None;
         self.presence.set(1., now, FADE_MS, false);
         self.reset_selection();
         self.quality_focus = match current {
@@ -56,7 +58,7 @@ impl Menu {
     pub fn close(&mut self, now: u64) {
         if self.open {
             self.generation += 1;
-            self.presence.set(0., now, crate::ui_motion::EXIT_MS, false);
+            self.presence.set(0., now, 100, false);
         }
         self.open = false;
     }
@@ -70,6 +72,7 @@ impl Menu {
         } else {
             self.hint = Some("保存失败，请重试".into());
         }
+        self.requested_quality = None;
     }
     fn reset_selection(&mut self) {
         self.selected = 0;
@@ -256,6 +259,21 @@ mod tests {
         assert_eq!(menu.hint.as_deref(), Some("new-session-pending"));
         assert_eq!(menu.key("enter"), Some(Action::Quality(Quality::Saver)));
         assert!(menu.is_open());
+    }
+    #[test]
+    fn failed_quality_save_restores_committed_selection_and_old_ack_cannot_retire_new_intent() {
+        let mut menu = Menu::default();
+        menu.open(Some(Quality::Balanced), 0);
+        let old = menu.generation();
+        menu.requested_quality = Some(Quality::Highest);
+        menu.saved(old, false);
+        assert_eq!(menu.requested_quality, None);
+        assert!(menu.hint.is_some());
+        assert!(menu.is_open());
+        menu.close(20); menu.open(Some(Quality::Balanced), 30);
+        menu.requested_quality = Some(Quality::Saver);
+        menu.saved(old, true);
+        assert_eq!(menu.requested_quality, Some(Quality::Saver));
     }
     #[test]
     fn menu_lock_does_not_pause_terminal_expiry_and_release_uses_current_stage_and_pointer() {

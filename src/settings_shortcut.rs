@@ -1,5 +1,18 @@
 use super::*;
-use ameow_next::shortcut::ShortcutPreference;
+use ameow_next::shortcut::{ShortcutChord, ShortcutPlatform, ShortcutPreference};
+
+fn keycaps(chord: &ShortcutChord) -> Vec<String> {
+    let mac = chord.platform == ShortcutPlatform::Macos;
+    let mut keys = Vec::new();
+    for (pressed, windows, macos) in [
+        (chord.control, "Ctrl", "⌃"), (chord.alt, "Alt", "⌥"),
+        (chord.shift, "Shift", "⇧"), (chord.command, "Win", "⌘"),
+    ] {
+        if pressed { keys.push(if mac { macos } else { windows }.to_owned()); }
+    }
+    keys.push(chord.key.to_ascii_uppercase());
+    keys
+}
 
 impl SettingsWindow {
     pub(crate) fn shortcut_blocked(&self) -> bool { self.picker_pending || self.shortcut_recording }
@@ -82,6 +95,7 @@ impl SettingsWindow {
     pub(super) fn shortcut_section(&self, cx: &mut Context<Self>) -> AnyElement {
         let l = self.projection.language;
         let p = Palette::new(self.projection.night);
+        let material = tokens::NeutralMaterial::new(p.night);
         let preference = self.projection.shortcut.clone().unwrap_or_default();
         let enabled = self.projection.shortcut.is_some() && !self.projection.pending && !self.picker_pending && !self.passive.get();
         let combo = self.shortcut_draft.as_ref().or(preference.chord.as_ref());
@@ -101,12 +115,20 @@ impl SettingsWindow {
             gpui_base::Button::new("shortcut-record").track_focus(&focus).disabled(!enabled)
                 .accessibility_label(if saving { l.text("正在保存呼出快捷键", "Saving summon shortcut").into() } else { self.shortcut_accessibility_label() })
                 .w_full().h_full().px(px(10.)).flex().items_center().justify_start().gap(px(6.))
-                .rounded(px(tokens::CONTROL_RADIUS)).border_1().border_color(transparent_black())
+                .rounded(px(tokens::FIELD_RADIUS)).border_1().border_color(transparent_black())
                 .text_size(px(tokens::CONTROL_FONT_SIZE)).line_height(px(tokens::CONTROL_LINE_HEIGHT))
                 .text_color(if enabled { p.primary_text() } else { p.neutral })
-                .child(div().min_w(px(0.)).truncate().child(label))
+                .child(if !saving && (!self.shortcut_recording || self.shortcut_draft.is_some()) && combo.is_some() {
+                    div().flex_1().min_w(px(0.)).flex().items_center().justify_center().gap(px(4.))
+                        .children(keycaps(combo.unwrap()).into_iter().map(|key| {
+                            div().min_w(px(20.)).h(px(20.)).px(px(4.)).rounded(px(5.))
+                                .border_1().border_color(material.control_edge()).bg(material.control_fill())
+                                .text_size(px(11.)).line_height(px(18.)).text_center().child(key)
+                        })).into_any_element()
+                } else { div().flex_1().min_w(px(0.)).truncate().text_size(px(12.)).child(label).into_any_element() })
+                .when(!saved && !self.shortcut_recording && !saving, |s| s.child(svg().path("icons/pencil.svg").size(px(13.)).flex_none().text_color(p.neutral)))
                 .when(saved, |s| s.child(svg().path("icons/check.svg").size(px(14.)).flex_none().text_color(p.green)))
-                .when(enabled, |s| s.cursor_pointer().hover(move |s| s.bg(p.badge)).active(move |s| s.bg(p.border))
+                .when(enabled, |s| s.cursor_pointer().hover(move |s| s.bg(material.control_hover())).active(move |s| s.bg(material.well()))
                     .when(self.keyboard_focus, |s| s.focus(move |s| s.border_color(p.blue)))
                     .when(!self.shortcut_recording, |s| s.tooltip_above(&self.tooltips, move |_, cx| cx.new(|_| HelpTooltip { text: hint.clone(), night: p.night }).into()))
                     .on_click(cx.listener(|this, _, window, cx| this.begin_shortcut(window, cx)))));
@@ -117,13 +139,13 @@ impl SettingsWindow {
                 if let Some(focus) = this.control_focus.borrow().get("shortcut-record") { window.focus(focus, cx); }
             });
         let controls = div().w(px(tokens::SETTINGS_CONTROL_WIDTH)).h(px(tokens::CONTROL_HEIGHT))
-            .flex_none().flex().items_center().rounded(px(tokens::CONTROL_RADIUS))
-            .border_1().border_color(if error.is_some() { error_text(p) } else if self.shortcut_recording { p.blue } else { p.control_border() })
-            .bg(if self.shortcut_recording { p.badge.opacity(0.55) } else { p.surface }).child(recorder)
+            .flex_none().flex().items_center().rounded(px(tokens::FIELD_RADIUS))
+            .border_1().border_color(if error.is_some() { error_text(p) } else if self.shortcut_recording { p.blue } else { material.control_edge() })
+            .bg(if self.shortcut_recording { material.well() } else { material.control_fill() }).child(recorder)
             .when(combo.is_some(), |s| s.child(div()
                 // Keep recorder focus until clear handles the click, so blur cannot save its draft first.
                 .capture_any_mouse_down(|_, window, _| window.prevent_default()).child(clear)));
-        div().mt(px(24.)).flex().flex_col().gap(px(8.))
+        div().mt(px(12.)).border_t_1().border_color(material.control_edge()).pt(px(8.)).flex().flex_col().gap(px(4.))
             .child(div().text_size(px(13.)).font_weight(FontWeight::MEDIUM).child(l.text("快捷键", "Shortcut")))
             .child(div().min_h(px(tokens::SETTINGS_ROW_HEIGHT)).flex().items_center().justify_between().gap(px(12.))
                 .child(div().child(l.text("呼出／隐藏 Ameow", "Show / hide Ameow"))).child(controls))
@@ -133,7 +155,7 @@ impl SettingsWindow {
                 let accessible = format!("{reason}. {}", l.text("修改快捷键", "Change shortcut"));
                 s.child(container.child(gpui_base::Button::new("shortcut-repair").track_focus(&focus).disabled(!enabled)
                     .accessibility_label(accessible).w_full().min_h(px(36.)).h_auto().px(px(10.)).py(px(8.)).gap(px(8.))
-                    .rounded(px(tokens::CONTROL_RADIUS)).border_1().border_color(transparent_black())
+                    .rounded(px(tokens::FIELD_RADIUS)).border_1().border_color(transparent_black())
                     .bg(p.red.opacity(if p.night { 0.12 } else { 0.07 })).text_color(error_text(p))
                     .text_size(px(tokens::CONTROL_FONT_SIZE)).line_height(px(tokens::CONTROL_LINE_HEIGHT))
                     .child(svg().path("icons/circle-alert.svg").size(px(14.)).flex_none().text_color(error_text(p)))

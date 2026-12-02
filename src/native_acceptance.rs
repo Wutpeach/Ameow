@@ -96,6 +96,10 @@ pub(super) fn run() {
                                         Some("settings") => view.open_or_focus_settings(cx),
                                         Some("reduced") => { view.model.set_reduced(true, view.now()); cx.notify(); },
                                         Some("motion") => { view.model.set_reduced(false, view.now()); cx.notify(); },
+                                        Some("full") => { view.model.keyboard(true, view.now()); cx.notify(); },
+                                        Some("menu") => view.show_context_menu(cx),
+                                        Some("menu-close") => view.close_menu(cx),
+                                        Some("info") => { if let Some(ui) = &mut view.downloads { ui.preparation_hovered = command["open"].as_bool().unwrap_or(true); } cx.notify(); },
                                         _ => {},
                                     }
                                 }
@@ -109,6 +113,7 @@ pub(super) fn run() {
                     }).ok()).flatten();
                     let state = serde_json::json!({
                         "controls": controls,
+                        "full_ui": view.full_acceptance_snapshot(),
                         "settings":ui.settings(), "pending":ui.settings_pending,
                         "status":format!("{:?}",ui.settings_status),
                         "night":view.night, "language":format!("{:?}",view.language),

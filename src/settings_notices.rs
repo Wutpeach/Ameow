@@ -1,6 +1,6 @@
 //! About's local, virtualized reader for the current executable's notice text.
 use super::{Page, SettingsWindow};
-use crate::{tokens::Palette, ui_text::Language};
+use crate::{tokens::{self, Palette}, ui_text::Language};
 use gpui::{prelude::*, *};
 use std::sync::OnceLock;
 
@@ -65,6 +65,7 @@ impl SettingsWindow {
     pub(super) fn notices_page(&self, cx: &mut Context<Self>) -> AnyElement {
         let l: Language = self.projection.language;
         let p = Palette::new(self.projection.night);
+        let material = tokens::NeutralMaterial::new(p.night);
         let scroll = self.notices_scroll.clone();
         div()
             .size_full()
@@ -76,7 +77,7 @@ impl SettingsWindow {
                     .flex()
                     .items_center()
                     .gap(px(8.))
-                    .pb(px(16.))
+                    .pb(px(12.))
                     .child(self.icon_button(
                         "close-notices",
                         "icons/arrow-left.svg",
@@ -85,7 +86,7 @@ impl SettingsWindow {
                         cx,
                         |this, window, cx| this.close_notices(window, cx),
                     ))
-                    .child(div().flex_1().min_w(px(0.)).text_size(px(15.)).line_height(px(20.))
+                    .child(div().flex_1().min_w(px(0.)).text_size(px(13.)).line_height(px(20.))
                         .font_weight(FontWeight::MEDIUM)
                         .child(l.text("第三方许可", "Third-party licenses"))),
             )
@@ -100,9 +101,9 @@ impl SettingsWindow {
                     .min_w(px(0.))
                     .flex()
                     .flex_col()
-                    .rounded(px(6.))
+                    .rounded(px(tokens::FIELD_RADIUS))
                     .border_1()
-                    .border_color(p.control_border())
+                    .border_color(material.control_edge()).bg(material.well())
                     .overflow_hidden()
                     .when(!self.passive.get(), |s| s.track_focus(&self.notices_focus))
                     .when(self.keyboard_focus, |s| {

@@ -306,8 +306,9 @@ impl SettingsWindow {
     }
     fn component_restore_menu(&self, bounds: Rc<Cell<Option<Bounds<Pixels>>>>, cx: &mut Context<Self>) -> AnyElement {
         let l = self.projection.language; let p = Palette::new(self.projection.night);
-        div().id("component-restore-menu").w(px(208.)).p(px(4.)).rounded(px(6.)).bg(p.surface)
-            .border_1().border_color(p.control_border()).occlude()
+        let material = tokens::NeutralMaterial::new(p.night);
+        div().id("component-restore-menu").w(px(208.)).p(px(4.)).rounded(px(tokens::MENU_RADIUS)).bg(material.menu_fill())
+            .border_1().border_color(material.control_edge()).shadow(material.menu_shadow()).occlude()
             .on_click(|_, _, cx| cx.stop_propagation())
             .on_mouse_down_out(cx.listener(move |this, event: &MouseDownEvent, _, cx| {
                 if bounds.get().is_some_and(|bounds| bounds.contains(&event.position)) { return; }
@@ -401,7 +402,7 @@ impl SettingsWindow {
                     let menu = self.component_restore_menu(bounds, cx); self.passive.set(passive);
                     anchor = anchor.child(div().absolute().right_0().top(px(36.))
                         .child(deferred(anchored().anchor(gpui::Anchor::TopRight).snap_to_window_with_margin(Edges::all(px(12.)))
-                            .child(div().relative().top(px(presence.travel(-4.))).opacity(presence.alpha).child(menu)))));
+                            .child(div().relative().top(px(if self.projection.reduced { 0. } else { presence.travel(-4.) })).opacity(presence.alpha).child(menu)))));
                 }
                 actions = actions.child(anchor);
             }
@@ -522,7 +523,7 @@ impl SettingsWindow {
                 body = body.child(div().pl(px(22.)).text_size(px(12.)).line_height(px(18.)).text_color(p.neutral)
                     .child(format!("{} {:.1} MB", l.text("已准备", "Prepared"), snapshot.preparation.downloaded_bytes as f64 / 1_000_000.)));
             }
-            diagnostic = diagnostic.child(div().p(px(10.)).rounded(px(6.))
+            diagnostic = diagnostic.child(div().p(px(10.)).rounded(px(tokens::FIELD_RADIUS))
                 .bg(if danger { p.red.opacity(if p.night { 0.12 } else { 0.07 }) } else { p.badge.opacity(0.55) })
                 .border_1().border_color(p.border)
                 .child(body));

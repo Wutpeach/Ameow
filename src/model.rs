@@ -31,6 +31,9 @@ impl Scalar {
         }
     }
     pub fn moving(&self, now: u64) -> bool { self.from != self.target && now < self.at.saturating_add(self.duration) }
+    pub fn retime(&mut self, now: u64, duration: u64) {
+        self.from = self.sample(now); self.at = now; self.duration = duration;
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -2,165 +2,206 @@
 name: Ameow
 description: 安静地呈现下载，以克制的图形、就近的反馈和一致的交互表达状态。
 colors:
-  blue-light: "#0285ff"
-  blue-dark: "#3d9aff"
-  orange-light: "#ef720d"
-  orange-dark: "#f68f3c"
-  green-light: "#199a4d"
-  green-dark: "#3cbb72"
-  red-light: "#e3474c"
-  red-dark: "#ee5c61"
-  error-text-light: "#b8323c"
-  popup-action-light: "#006acb"
-  popup-action-dark: "#3d9aff"
-  popup-action-hover-light: "#005bab"
-  popup-action-hover-dark: "#75b5ff"
-  popup-action-text-light: "#ffffff"
-  popup-action-text-dark: "#102338"
-  popup-success-text-light: "#16733b"
-  popup-success-text-dark: "#3cbb72"
-  surface-light: "#ffffff"
-  surface-dark: "#232427"
-  neutral-light: "#62656b"
-  neutral-dark: "#a5a8ad"
-  border-light: "#ecedef"
-  border-dark: "#2e3033"
-  badge-light: "#f2f2f3"
-  badge-dark: "#2b2c2f"
-  primary-text-light: "hsl(220 4.3902439024% 16%)"
-  primary-text-dark: "hsl(217.5 4.6511627907% 90%)"
+  blue-light: '#0285ff'
+  blue-dark: '#3d9aff'
+  orange-light: '#ef720d'
+  orange-dark: '#f68f3c'
+  green-light: '#199a4d'
+  green-dark: '#3cbb72'
+  red-light: '#e3474c'
+  red-dark: '#ee5c61'
+  error-text-light: '#b8323c'
+  popup-action-light: '#006acb'
+  popup-action-dark: '#3d9aff'
+  popup-action-hover-light: '#005bab'
+  popup-action-hover-dark: '#75b5ff'
+  popup-action-text-light: '#ffffff'
+  popup-action-text-dark: '#102338'
+  popup-success-text-light: '#16733b'
+  popup-success-text-dark: '#3cbb72'
+  surface-light: '#ffffff'
+  surface-dark: '#232427'
+  neutral-light: '#62656b'
+  neutral-dark: '#a5a8ad'
+  border-light: '#ecedef'
+  border-dark: '#2e3033'
+  badge-light: '#f2f2f3'
+  badge-dark: '#2b2c2f'
+  primary-text-light: hsl(220 4.3902439024% 16%)
+  primary-text-dark: hsl(217.5 4.6511627907% 90%)
+  settings-film-light-start: '#fdfdfd'
+  settings-film-light-end: '#f1f4f8'
+  settings-film-dark-start: '#2d3037'
+  settings-film-dark-end: '#282b32'
+  desktop-menu-light: '#fafbfd'
+  desktop-menu-dark: '#2f343e'
+  full-film-light-middle: '#fbfbfb'
+  full-film-light-end: '#f5f6f7'
+  full-film-dark-start: '#303236'
+  full-film-dark-middle: '#2c2e32'
+  full-film-dark-end: '#282a2e'
 typography:
   body:
-    fontFamily: "Segoe UI, Microsoft YaHei UI, sans-serif"
-    fontSize: "13px"
+    fontFamily: Segoe UI, Microsoft YaHei UI, sans-serif
+    fontSize: 13px
     fontWeight: 400
-    lineHeight: "20px"
+    lineHeight: 20px
   title:
-    fontFamily: "Segoe UI, Microsoft YaHei UI, sans-serif"
-    fontSize: "15px"
+    fontFamily: Segoe UI, Microsoft YaHei UI, sans-serif
+    fontSize: 15px
     fontWeight: 500
   caption:
-    fontFamily: "Segoe UI, Microsoft YaHei UI, sans-serif"
-    fontSize: "12px"
+    fontFamily: Segoe UI, Microsoft YaHei UI, sans-serif
+    fontSize: 12px
     fontWeight: 400
-    lineHeight: "18px"
+    lineHeight: 18px
   floating:
-    fontFamily: "JetBrains Mono, Microsoft YaHei UI, monospace"
-    fontSize: "12px"
+    fontFamily: JetBrains Mono, Microsoft YaHei UI, monospace
+    fontSize: 12px
     fontWeight: 400
   queue:
-    fontFamily: "JetBrains Mono, Microsoft YaHei UI, monospace"
-    fontSize: "10px"
+    fontFamily: JetBrains Mono, Microsoft YaHei UI, monospace
+    fontSize: 10px
     fontWeight: 400
   queue-status:
-    fontFamily: "JetBrains Mono, Microsoft YaHei UI, monospace"
-    fontSize: "8px"
+    fontFamily: JetBrains Mono, Microsoft YaHei UI, monospace
+    fontSize: 8px
     fontWeight: 400
-    lineHeight: "14px"
+    lineHeight: 14px
+  desktop-label:
+    fontFamily: Segoe UI, Microsoft YaHei UI, sans-serif
+    fontSize: 11px
+    fontWeight: 400
+    lineHeight: 16px
+  desktop-option:
+    fontFamily: Segoe UI, Microsoft YaHei UI, sans-serif
+    fontSize: 12px
+    fontWeight: 400
+    lineHeight: 20px
 rounded:
-  icon: "4px"
-  control: "6px"
-  dropdown: "8px"
-  panel: "12px"
-  full: "20px"
-  compact: "30px"
-  circle: "9999px"
+  icon: 4px
+  control: 6px
+  dropdown: 8px
+  panel: 12px
+  field: 10px
+  menu: 14px
+  menu-item: 10px
+  settings: 20px
+  theme-card: 12px
+  theme-preview: 8px
+  full: 20px
+  compact: 30px
+  circle: 9999px
+  settings-icon: 8px
 spacing:
-  xxs: "2px"
-  xs: "4px"
-  sm: "8px"
-  md: "12px"
-  lg: "16px"
-  xl: "24px"
-  xxl: "32px"
+  xxs: 2px
+  xs: 4px
+  sm: 8px
+  md: 12px
+  lg: 16px
+  xl: 24px
+  xxl: 32px
 components:
   page-video-toolbar:
-    height: "32px"
-    expandedWidth: "156px"
-    iconSize: "16px"
-    brandIconSize: "16px"
-    idleOpacity: "0.6"
-    playerInset: "10px"
-    typography: "{typography.body}"
-    rounded: "{rounded.circle}"
+    height: 32px
+    typography: '{typography.body}'
+    rounded: '{rounded.circle}'
   page-video-controls:
-    layout: "video / full-width timeline / icon toolbar"
-    timelineHeight: "64px"
-    markerInteraction: "empty: add / marked: clear; direct edge drag"
-    markerShape: "single: full / range: inward in-out caps"
-    playhead: "neutral solid pointed grip / full-height thin line / 28px hit width"
-    focusShortcut: "F: marker or selection / full timeline"
-    textSelection: "display: none / host editable: native"
-    controlHeight: "32px"
-    downloadAction: "Ameow monochrome icon + 下载 capsule"
-    closeAction: "backdrop / Escape"
-    desktopPadding: "8px 10px"
-    typography: "{typography.body}"
+    typography: '{typography.body}'
   browser-popup:
-    width: "240px"
-    padding: "12px"
-    brandType: "13px / 600"
-    siteType: "15px / 600"
-    sectionType: "13px / 400"
-    sectionGap: "4px"
-    sectionPadding: "0px"
-    rowHeight: "36px"
-    actionSize: "88px × 32px"
-    iconSize: "14px"
-    statusDot: "6px"
-    toggleTrack: "36px × 20px"
-    toggleHit: "36px × 32px"
-    actionColor: "{colors.popup-action-light}"
-    actionTextColor: "{colors.popup-action-text-light}"
+    width: 240px
+    padding: 12px
   button-standard:
-    backgroundColor: "{colors.surface-light}"
-    textColor: "{colors.primary-text-light}"
-    typography: "{typography.body}"
-    rounded: "{rounded.control}"
-    padding: "0 12px"
-    height: "32px"
+    backgroundColor: '{colors.surface-light}'
+    textColor: '{colors.primary-text-light}'
+    typography: '{typography.body}'
+    rounded: '{rounded.control}'
+    padding: 0 12px
+    height: 32px
   button-full-info:
-    textColor: "{colors.neutral-light}"
-    rounded: "{rounded.circle}"
-    size: "24px"
+    backgroundColor: transparent
+    textColor: '{colors.neutral-light}'
+    rounded: '{rounded.circle}'
+    size: 24px
   button-popover-icon:
-    textColor: "{colors.neutral-light}"
-    rounded: "{rounded.icon}"
-    size: "24px"
+    textColor: '{colors.neutral-light}'
+    rounded: '{rounded.icon}'
+    size: 24px
   button-settings-icon:
-    backgroundColor: "transparent"
-    textColor: "{colors.neutral-light}"
-    rounded: "{rounded.control}"
-    size: "32px"
+    backgroundColor: transparent
+    textColor: '{colors.neutral-light}'
+    rounded: '{rounded.settings-icon}'
+    size: 32px
   button-full-close:
-    rounded: "{rounded.circle}"
-    size: "28px"
+    rounded: '{rounded.circle}'
+    size: 28px
   button-state-action:
-    rounded: "{rounded.circle}"
-    size: "16px"
+    rounded: '{rounded.circle}'
+    size: 16px
   chip-queue-summary:
-    backgroundColor: "{colors.badge-light}"
-    textColor: "{colors.neutral-light}"
-    typography: "{typography.queue}"
-    rounded: "{rounded.control}"
-    padding: "0 6px"
-    height: "22px"
+    backgroundColor: '{colors.badge-light}'
+    textColor: '{colors.neutral-light}'
+    typography: '{typography.queue}'
+    rounded: '{rounded.control}'
+    padding: 0 6px
+    height: 22px
   input-path:
-    textColor: "{colors.primary-text-light}"
-    typography: "{typography.floating}"
-    rounded: "{rounded.control}"
-    padding: "6px 6px 6px 12px"
+    textColor: '{colors.primary-text-light}'
+    typography: '{typography.floating}'
+    rounded: '{rounded.field}'
+    padding: 6px 6px 6px 12px
   nav-settings:
-    textColor: "{colors.neutral-light}"
-    typography: "{typography.body}"
-    rounded: "{rounded.control}"
-    padding: "0 8px"
-    height: "36px"
+    textColor: '{colors.neutral-light}'
+    typography: '{typography.body}'
+    rounded: '{rounded.field}'
+    padding: 0 8px
+    height: 36px
+  full-toolbar:
+    width: 34px
+    height: 184px
+    typography: '{typography.desktop-label}'
   notice-inline:
-    textColor: "{colors.neutral-light}"
-    typography: "{typography.caption}"
-    rounded: "{rounded.control}"
-    padding: "10px"
+    textColor: '{colors.neutral-light}'
+    typography: '{typography.caption}'
+    rounded: '{rounded.field}'
+    padding: 10px
+  full-surface:
+    size: 200px
+    rounded: '{rounded.full}'
+  full-toolbar-button:
+    size: 28px
+    rounded: '{rounded.circle}'
+    textColor: '{colors.neutral-light}'
+  settings-window:
+    width: 580px
+    height: 440px
+    rounded: '{rounded.settings}'
+  settings-field:
+    width: 192px
+    height: 32px
+    rounded: '{rounded.field}'
+    typography: '{typography.desktop-option}'
+  settings-menu:
+    width: 192px
+    rounded: '{rounded.menu}'
+    padding: 4px
+  settings-menu-item:
+    height: 31px
+    rounded: '{rounded.menu-item}'
+    padding: 0 9px
+    typography: '{typography.desktop-option}'
+  theme-card:
+    rounded: '{rounded.theme-card}'
+    padding: 4px
+    typography: '{typography.desktop-label}'
+  theme-preview:
+    height: 57px
+    rounded: '{rounded.theme-preview}'
+  button-full-info-alert:
+    size: 24px
+    rounded: '{rounded.circle}'
+    backgroundColor: transparent
+    textColor: '{colors.red-light}'
 ---
 
 # Design System: Ameow
@@ -169,12 +210,15 @@ components:
 
 **Creative North Star: “安静地呈现下载”**
 
-Ameow 的界面用圆环、图标、短标签和稳定的布局呈现下载。操作靠近对象，状态反馈发生在原位；已经由图形、标题或当前值表达的信息，不再堆成副标题、长按钮或说明段落。Compact 只承担收起外观，下载信息集中在 Full；设置与诊断按需提供完整信息。
+Ameow围绕具体的日常任务提供随叫随到的小工具。每个工具用清楚的默认流程，帮助用户快速开始、专注当前对象、完成后自然回到原工作。功能范围主动取舍，核心流程保持完整可靠；界面优先呈现当前所需的信息与操作，低频能力按需展开，反馈及时而克制。新增能力以是否改善核心使用流程判断，不追求覆盖专业软件的全部功能。
 
-本文记录截至 2026-11-24 的用户确认边界与现行代码配置。设计边界约束后续修改；具体实现值以 [tokens.rs](src/tokens.rs)、[download_ui.rs](src/download_ui.rs)、[settings_window.rs](src/settings_window.rs)、[settings_components.rs](src/settings_components.rs)、[settings_browser_sessions.rs](src/settings_browser_sessions.rs) 和对应 owner 为准。发现差异时先查用户最新决定与受影响实现，不能把偶发现象或旧证据中的废弃样式重新立为规则。
+Ameow 的界面小巧、精致，以轻中性雾面、细轮廓和局部柔光形成层次，有选择地使用高光与平底。圆环、图标、短标签和稳定布局呈现下载；操作靠近对象，状态反馈发生在原位。已经由图形、标题或当前值表达的信息，不再堆成副标题、长按钮或说明段落。Compact 只承担收起外观，下载信息集中在 Full；设置与诊断按需提供完整信息。专注当前对象不限制多任务、后台队列或独立工具窗口，小巧也不意味着固定窗口尺寸或牺牲可读性。
+
+本文记录截至 2026-12-02 的用户确认边界与现行代码配置。Artifact 33 的整版桌面 Demo 已获主线落地授权，原生实现与本人最终体验分别验证。设计边界约束后续修改；具体实现值以 [tokens.rs](src/tokens.rs)、[download_ui.rs](src/download_ui.rs)、[settings_window.rs](src/settings_window.rs)、[settings_components.rs](src/settings_components.rs)、[settings_browser_sessions.rs](src/settings_browser_sessions.rs) 和对应 owner 为准。发现差异时先查用户最新决定与受影响实现，不能把偶发现象或旧证据中的废弃样式重新立为规则。
 
 **Key Characteristics:**
 
+- 围绕具体日常任务主动取舍范围，核心保存、取消、恢复与失败闭环完整可靠。
 - 密度紧凑，标题、状态、操作各司其职。
 - 按容器选择形状，同类同密度操作保持一致。
 - 以中性色承载操作，以语义色区分真实状态。
@@ -211,15 +255,23 @@ surface 承载窗口，badge 提供轻量底色，border 划分边界，neutral 
 
 ### 窗口与密度
 
-Compact 可见表面为 60px，圆角取 compact；Full 可见表面为 200px，圆角取 full。外侧 gutter 分别为 10px、14px，对应原生窗口为 80px、228px。表面尺寸、原生窗口边界与按钮点击范围是不同概念，不能互相替代。中间形变由 [model.rs](src/model.rs) 的 Geometry 管理。
+Compact 可见表面为 60px，圆角取 compact；Full 可见表面为 200px，圆角取 full。外侧 gutter 分别为 10px、14px，基础正方形 carrier 分别为 80px、228px。Full 工具条可见时，原生窗口向右增加 122px，容纳工具、名称和桥接命中区；主体仍为 200×200，Compact 的 carrier 与磁吸形变不变。表面尺寸、原生窗口边界与按钮点击范围是不同概念，不能互相替代。中间形变由 [model.rs](src/model.rs) 的 Geometry 管理，扩展和共同命中见 [full_surface.rs](src/full_surface.rs)。
+
+Full 默认使用批准的 synth 中性底膜、细轮廓和弱纵向反射，状态光源为 25%，原环笔画与语义色保留。浅色底膜为白／#fbfbfb／#f5f6f7，深色为 #303236／#2c2e32／#282a2e；实际透明度与低强度源分布由缓存原生绘制维护，不为环体添加更重高光。工具按钮保持中性。
+
+外置工具条仅随 Full 展开，按当前四个真实动作显示粘贴下载、打开目录、下载队列和设置。按钮 28px、pitch 34px、viewport 184px、主体间距 12px；只有目标轻放大，按钮命中固定，名称在右侧居中。四项当前不产生溢出；可变数量的滚拖与边界逻辑保持有限，确有溢出才使用底部蒙版：140px 前全不透明、150px 为 .35、176px 为 0，滚到底撤下末端遮蔽。禁止为了展示滚动添加占位工具。
 
 设置页沿用原生桌面布局与 spacing 尺度，不凭网页经验添加未经确认的移动端断点。子页返回入口位于标题前或同一标题行，不在标题下另占一行。关于页先呈现更新操作，版本、GitHub、第三方许可置于页尾，明确的动作可用带可访问名称的图标表达。
 
-设置的同类标签／控件行使用 48px 最小高；常规下拉与快捷键字段共用 192px 右侧列、32px 控件高，字段值左对齐。常规、下载、组件与更新开关复用同一行节奏，段落之间以 24px 区分；必要多行内容可增高。正文／控件使用 13px，短标题使用 15px，分组标题使用 13px 中等字重；12px 仅用于版本、路径、许可正文与已包装的辅助信息。不要为页面整齐裁掉必要说明、缩小长标签或移动焦点顺序。
+设置保持 580×440 的紧凑桌面布局，外窗 20px、字段与文字动作 10px、菜单 14px／内部选项 10px／内距 4px。同类标签／控件行使用 38px 最小高；文字菜单与快捷键字段共用 192px 右侧列、32px 控件高，字段值左对齐。必要多行内容可增高并沿原滚动与焦点可见机制处理。正文使用 13px，文字菜单值 12px，短标题使用 15px，分组标题使用 13px 中等字重；主题和托盘紧凑标签使用 11px。不要为页面整齐裁掉必要说明或移动焦点顺序。
+
+开机启动与语言各占一行。主题为浅色、深色、跟随系统三张原生缩略预览，卡片 12px、内图 8px、内距 4px；选中只一圈外轮廓。托盘图标为中性共享分段胶囊，复用现有跟随外观、Ameow Blue、Apricot 的真实 PNG，不另造样式。语言、默认画质与编码保留文字菜单。默认画质与 Full 菜单读取同一确认值，并走同一个真实保存 owner；pending 禁用、失败保留确认值。快捷键用真实修饰键帽、Mac 原生符号与编辑图标表达，站点动作继续保留文字。
+
+设置底面与控件复用 `NeutralMaterial`：浅色膜由 #fdfdfd 到 #f1f4f8，深色由 #2d3037 到 #282b32；侧栏与主内容共底，选中导航使用局部中性底片。文字菜单为浅 #fafbfd／深 #2f343e，使用细轮廓和有偏移的轻阴影。原生渐变表达中性膜与反射，不声称浏览器 backdrop blur 或真实折射。通用 Kit 的 control 6px 与队列原有密度继续由其所属组件维护。
 
 **The Stable Settings Rule.** 设置页的内部读取、配置和偏好保存使用原控件禁用或中性占位，不插入短暂过程行。对会影响后续内容位置的状态区域预留空间；真实失败、权限及主动更新进度继续就近表达，保留详情与恢复操作。
 
-下载页的「视频编码」复用48px设置行与192px下拉，提供自动、GPU、CPU；保存期间使用原控件禁用。GPU不可用/编码器失败使用CPU的说明放在就近信息按钮，保持正常页面简洁。能力检测不插入启动过程行、不覆盖已保存选择。
+下载页的「视频编码」复用38px设置行与192px文字菜单，提供自动、GPU、CPU；保存期间使用原控件禁用。GPU不可用/编码器失败使用CPU的说明放在就近信息按钮，保持正常页面简洁。能力检测不插入启动过程行、不覆盖已保存选择。
 
 ### 队列
 
@@ -237,13 +289,13 @@ Compact 可见表面为 60px，圆角取 compact；Full 可见表面为 200px，
 
 **The One Halo Rule.** 只有下载状态环下方的操作按钮保留光晕，包括下载中取消和失败后复制。例外由 state_action_shadow 显式添加：纵向偏移 2.4px，模糊 4.8px，扩散 0，角色色透明度 0.3；取消使用红色，复制使用中性色。
 
-设置、队列、托盘、Full 左下信息入口、Full 内部浮窗、菜单关闭及退出异常操作都只用底色反馈，不添加按钮阴影或光晕。窗口和菜单容器的结构性阴影、状态环自身发光不属于按钮光晕，不随此规则删除。现有设置下拉容器阴影为黑色透明度 0.12、偏移 0/2px、模糊 10px；托盘容器为浅色 0.10／深色 0.20、偏移 0/1px、模糊 8px。
+设置、队列、托盘、Full 左下信息入口、Full 内部浮窗、菜单关闭及退出异常操作都只用中性底色反馈，不添加按钮阴影或光晕；Full info 常态不画底色。窗口和菜单容器的结构性阴影、状态环自身发光不属于按钮光晕，不随此规则删除。设置文字菜单容器使用黑色透明度浅色 0.10／深色 0.26、偏移 0/5px、模糊 14px、扩散 -4px；托盘容器保留浅色 0.10／深色 0.20、偏移 0/1px、模糊 8px。
 
 ## Shapes
 
-**The Container Shape Rule.** Full 本体上的小图标按钮使用圆形底；Full 内部浮窗、设置页、托盘弹窗中的普通图标按钮使用圆角矩形。不能因为浮窗在 Full 内部就把它的按钮也做成圆形。
+**The Container Shape Rule.** Full 本体上的小图标按所属圆形区域反馈，info 常态纯图标；Full 内部浮窗、设置页、托盘弹窗中的普通图标按钮使用圆角矩形。不能因为浮窗在 Full 内部就把它的按钮也做成圆形。
 
-标准控件使用 control 圆角，小型浮窗图标按钮使用 icon 圆角，下拉容器使用 dropdown。Full 菜单与退出异常的右上关闭仍是共用的圆形关闭控件。相同用途、相同密度统一尺寸；不同容器与密度不机械共用一个按钮大小。
+通用 Kit 标准控件保留 control 圆角，小型浮窗图标按钮保留 icon 圆角；本轮设置字段与文字动作使用 field、文字菜单使用 menu／menu-item、主题卡与内图分别使用 theme-card／theme-preview。设置普通图标按钮为8px圆角。Full 菜单与退出异常的右上关闭仍是共用的圆形关闭控件。相同用途、相同密度统一尺寸；不同容器与密度不机械共用一个按钮大小。
 
 **The Hit Target Rule.** 点击范围与可见底色分开。Full 右上关闭点击范围 28px，队列 X 点击范围 24px；二者可见圆底均为 18px，图标不随点击范围缩放。保留键盘焦点以及可见底色外、点击范围内的悬停和按压反馈。
 
@@ -251,7 +303,7 @@ Compact 可见表面为 60px，圆角取 compact；Full 可见表面为 200px，
 
 ### 组件更新提醒
 
-组件列表首行是浏览器扩展，显示版本、必要待处理橙点、重载行内提示和32px扳手图标的配置入口，悬停提示与可访问名称为“配置扩展”；版本与其他组件共用对齐的版本列和操作列。配置入口复用原配置与快速通用演示，返回/Escape回组件页并恢复入口焦点；减少动态为静态，离开/不可见时暂停。下载页保留站点授权同步，不重复配置演示入口。组件与诊断各用13px中等字重的分组标题；组件标题行右侧复用32px中性刷新图标，悬停说明与可访问名称为“检查更新”，检查yt-dlp/gallery-dl，不另放悬空文字按钮。两者的检查、失败和冷却独立；版本为12px普通文本，组件版本列统一右对齐；可用新版使用32px透明底的圆角矩形图标按钮，内置16px向上箭头，悬停提示与可访问名称包含组件名及“更新至”目标版本。组件各行预留相同操作列宽度，更多只恢复推荐，不提供任意版本或重复升级。固定Deno/FFmpeg与Mac随应用组件只显示真实版本，扩展版本未知时留空；不显示“随 Ameow 提供”等来源或设计意图说明。导航右上6px静态橙点表示未查看的新版本，看到该版本后清除；行点表示仍可更新或待重载，查看不清除，不兼容新版不显示更新点。保留Palette.orange、48px行节奏与32px中性操作。扩展待重载原句“请在浏览器扩展管理页重新加载 Ameow，再刷新正在使用的网页。”保留，不新增连接标签、多浏览器或开关，不另造引导。Full扩展条目独立定位组件首行；下载器可选更新只在设置，应用提醒开关只过滤应用更新。底部集中现有诊断与必要恢复。
+组件列表首行是浏览器扩展，显示版本、必要待处理橙点、重载行内提示和32px扳手图标的配置入口，悬停提示与可访问名称为“配置扩展”；版本与其他组件共用对齐的版本列和操作列。配置入口复用原配置与快速通用演示，返回/Escape回组件页并恢复入口焦点；减少动态为静态，离开/不可见时暂停。下载页保留站点授权同步，不重复配置演示入口。组件与诊断各用13px中等字重的分组标题；组件标题行右侧复用32px中性刷新图标，悬停说明与可访问名称为“检查更新”，检查yt-dlp/gallery-dl，不另放悬空文字按钮。两者的检查、失败和冷却独立；版本为12px普通文本，组件版本列统一右对齐；可用新版使用32px透明底的圆角矩形图标按钮，内置16px向上箭头，悬停提示与可访问名称包含组件名及“更新至”目标版本。组件各行预留相同操作列宽度，更多只恢复推荐，不提供任意版本或重复升级。固定Deno/FFmpeg与Mac随应用组件只显示真实版本，扩展版本未知时留空；不显示“随 Ameow 提供”等来源或设计意图说明。导航右上6px静态橙点表示未查看的新版本，看到该版本后清除；行点表示仍可更新或待重载，查看不清除，不兼容新版不显示更新点。保留Palette.orange、38px行节奏与32px中性操作。扩展待重载原句“请在浏览器扩展管理页重新加载 Ameow，再刷新正在使用的网页。”保留，不新增连接标签、多浏览器或开关，不另造引导。Full扩展条目独立定位组件首行；下载器可选更新只在设置，应用提醒开关只过滤应用更新。底部集中现有诊断与必要恢复。
 
 ### 浏览器会话与配置扩展
 
@@ -280,7 +332,7 @@ Popup采用2026-11-22用户验收的紧凑界面：宽240px、内边距12px，�
 **The Contextual Icon Rule.** 设置中的检查更新、配置扩展、复制、打开链接及下载/重启更新等明确动作使用熟悉的图标，保留动作提示、可访问名称和键盘操作。菜单选项、恢复推荐版本、错误重试及“更改目录”等需要说明意图的操作保留短文字；图标化以动作是否容易辨识为依据。
 
 - 标准按钮高 32px、横向内边距 12px、使用 control 圆角和 body 字级；通用图标为 16px。设置图标按钮为 32px、默认透明底，悬停显示中性浅底，保留按下与键盘焦点反馈；小型浮窗图标按钮为 24px。
-- Full 左下信息入口与退出异常左下信息入口共用大小、位置与圆形底色。
+- Full 左下信息入口常态纯图标，保留原图标与24×24命中区；hover／press使用轻中性反馈，键盘focus保留。退出异常入口沿自身容器语义，信息浮窗使用统一菜单控件。
 - 复制真实成功后在原位切换 check，约 2000ms 后恢复；重复成功重置反馈时间。失败保留可解释原因与恢复入口，不能显示成功勾。Gallery 可以演示反馈，但不写入真实剪贴板。
 
 ### Tooltip
@@ -309,7 +361,7 @@ Gallery 的 full.success／full.directory-saved 共用真实绘制与生命周�
 
 只有应用更新需要提示时仅显示更新信息；组件确在下载、安装修复或异常时才同时显示组件信息。更新图标、版本、动作合成一个默认中性的整行按钮，交互底色覆盖整行。准备失败的复制图标为 16px，置于标题行右侧，保留正常按钮尺寸与圆角矩形底，不再缩成夹在标题后的微小图标。
 
-扩展确需重载时，Full 左下复用组件异常入口的红色圆环叹号和原圆形底色，重载文字仅置于对应浮窗条目，点击仍定位组件首行。该图形只表达待处理提醒，不将扩展状态写成组件故障或 App 更新冲突；组件与应用更新条目保留各自真实状态。
+扩展确需重载时，Full 左下复用组件异常入口的红色圆环叹号，常态纯图标，保留24px命中及中性hover／press／focus；重载文字仅置于对应浮窗条目，点击仍定位组件首行。该图形只表达待处理提醒，不将扩展状态写成组件故障或 App 更新冲突；组件与应用更新条目保留各自真实状态。
 
 **The Quiet Startup Rule.** 命中缓存后的正常启动自检静默进行，Full 左下不显示组件提示，也不闪“组件已就绪”。实际下载、安装修复及异常保留进度与恢复入口；仅依据本次准备过程决定提示，过去下载或失败的历史不能让新一次正常自检亮起。后台完整性校验与本地版本检测继续执行。
 
@@ -333,7 +385,9 @@ macOS 只有菜单栏（系统托盘）使用 AppKit 原生菜单，字体、间
 
 普通 UI 动效由 [ui_motion.rs](src/ui_motion.rs) 原生适配 motion-primitives 的 Animated Background、Transition Panel、Morphing Popover 行为，用于菜单、选中态、选项卡、开关、托盘和 Full 信息浮窗。它不是 React 运行时依赖，也不要求删除 GPUI Kit 的控件与渲染基础。
 
-通用反馈 150ms、进入 180ms、退出 110ms；下载成功及目录保存成功保留约 1500ms 后使用 180ms 纯淡出，再按原 owner 收起窗口；Reduced 保留停留、到期直接撤下，新任务或提示不等待退场。标量缓动为 1−(1−t)³，快速反向从当前可见值继续，不重播或越界。减少动态时直接呈现正确终态；休止时不持续请求动画帧。
+通用反馈 150ms、进入 180ms、退出 110ms；下载成功及目录保存成功保留约 1500ms 后使用 180ms 纯淡出，再按原 owner 收起窗口；Reduced 保留停留、到期直接撤下，新任务或提示不等待退场。标量缓动为 1−(1−t)³，快速反向从当前可见值继续，不重播或越界。减少动态时按该组件规则呈现正确终态；休止时不持续请求动画帧。
+
+Full 菜单进入 160ms／退出 100ms，info 浮窗进入 170ms／退出 100ms，画质共享中性底片 170ms 从当前值改目标，Full 外框不整体缩放。工具条每项 240ms，相邻 28ms、错峰封顶 84ms，首项立即开始并轻移 4px，仅 Full 展开触发，反向从当前父子层外观接续。短中文名称含汉字且不超过四个 grapheme 时，每字 180ms、相邻 25ms、2px 轻移；其他名称整词 130ms。低模糊由主体和四份低透明同形文字在 1.4px 内有限叠绘并收敛为单条清晰文字，完整父按钮可访问名称不拆碎。快速换词取消旧目标，同词重入接当前态。Reduced 工具条 70ms、名称 65ms 同时淡变，无位移、模糊或错峰，info 使用65ms淡变；其余反馈保留原组件语义。
 
 **The Signature Motion Rule.** 磁吸、Compact／Full 形变与状态环由各自 owner 管理。展开不重新加入弹性；Full→Compact 保留按实际窗口尺寸调过、已验收的克制弹性；保留单层 6px 磁吸和无边缘 glow。普通 UI 调整不能顺带重调这些手感或照搬网页弹簧参数。
 

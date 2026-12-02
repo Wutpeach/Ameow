@@ -143,6 +143,7 @@ pub struct Native {
     window: Retained<NSWindow>,
     latest: Rc<Cell<Option<[i32; 4]>>>,
     last: Option<[i32; 4]>,
+    input_rects: Vec<[f32; 4]>,
     probe: String,
     metrics: Option<File>,
     frame_changed_always: bool,
@@ -167,6 +168,7 @@ impl Native {
             window,
             latest: Rc::new(Cell::new(None)),
             last: None,
+            input_rects: Vec::new(),
             probe: "normal".into(),
             metrics: metrics_path.map(|path| File::create(path).expect("Native metrics")),
             frame_changed_always: true,
@@ -226,18 +228,13 @@ impl Native {
     pub fn ready_for_update(&self) -> bool {
         self.shown.get() && self.window.isVisible()
     }
-    pub fn apply(
-        &mut self,
-        anchor: [f32; 2],
-        surface: f32,
-        gutter: f32,
-        cx: &App,
-    ) -> anyhow::Result<()> {
+    pub fn apply_extended(&mut self, anchor: [f32; 2], surface: f32, gutter: f32, right: f32, input_rects: &[[f32; 4]], cx: &App) -> anyhow::Result<()> {
+        if self.input_rects != input_rects { self.input_rects = input_rects.to_vec(); }
         let size = (surface + gutter * 2.).round() as i32;
         let mut rect = [
             (anchor[0] - gutter).round() as i32,
             (anchor[1] - gutter).round() as i32,
-            size,
+            size + right.round() as i32,
             size,
         ];
         if self.probe == "origin-only" {
@@ -274,6 +271,11 @@ impl Native {
             self.last = Some(rect);
         }
         Ok(())
+    }
+    #[cfg(any(test, all(feature = "app-update-fixture", debug_assertions)))]
+    pub fn input_region_snapshot(&self) -> serde_json::Value {
+        serde_json::json!({"platform":"macos","mode":"existing-transparent-AppKit-backing",
+            "requested_rects_dip_ltrb":self.input_rects,"os_region_override":false,"native_pass_through_verified":false})
     }
     pub fn bounds(&self) -> [i32; 4] {
         rect_edges(self.window.frame()).map(|value| value.round() as i32)

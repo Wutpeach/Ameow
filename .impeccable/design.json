@@ -1,6 +1,6 @@
 {
   "schemaVersion": 2,
-  "generatedAt": "2026-11-24T09:20:37.766493Z",
+  "generatedAt": "2026-12-02T09:06:59.619476+00:00",
   "title": "Design System: Ameow",
   "extensions": {
     "fullStatusFeedback": {
@@ -8,8 +8,12 @@
       "ringContinuity": "上一帧真实弧角/弧长/颜色接续；阶段和已知/未知切换180ms cubic ease-out，成功收环220ms；快速打断从当前帧继续，Reduced即时目标、休止不唤醒，业务/比例可用性不等待动画"
     },
     "encodingPreference": {
-      "layout": "下载页48px设置行，192px下拉，沿用原有主题、焦点及禁用状态",
-      "choices": ["自动 / Automatic", "GPU", "CPU"],
+      "layout": "下载页38px设置行，192px文字菜单与10px圆角，沿用原有主题、焦点及禁用状态",
+      "choices": [
+        "自动 / Automatic",
+        "GPU",
+        "CPU"
+      ],
       "help": "就近信息按钮说明GPU不可用或编码器失败时使用CPU；后台检测不覆盖已保存选择"
     },
     "progressSemantics": {
@@ -290,6 +294,171 @@
       "popup-success-text-dark": {
         "displayName": "Popup 成功文字（深色）",
         "role": "success"
+      },
+      "settings-film-light-start": {
+        "displayName": "浅色设置上层雾面",
+        "role": "neutral",
+        "canonical": "#fdfdfd",
+        "tonalRamp": [
+          "oklch(0.15 0.00000 89.88)",
+          "oklch(0.25 0.00000 89.88)",
+          "oklch(0.35 0.00000 89.88)",
+          "oklch(0.45 0.00000 89.88)",
+          "oklch(0.58 0.00000 89.88)",
+          "oklch(0.72 0.00000 89.88)",
+          "oklch(0.84 0.00000 89.88)",
+          "oklch(0.95 0.00000 89.88)"
+        ]
+      },
+      "settings-film-light-end": {
+        "displayName": "浅色设置下层雾面",
+        "role": "neutral",
+        "canonical": "#f1f4f8",
+        "tonalRamp": [
+          "oklch(0.15 0.00208 255.48)",
+          "oklch(0.25 0.00347 255.48)",
+          "oklch(0.35 0.00485 255.48)",
+          "oklch(0.45 0.00624 255.48)",
+          "oklch(0.58 0.00624 255.48)",
+          "oklch(0.72 0.00624 255.48)",
+          "oklch(0.84 0.00357 255.48)",
+          "oklch(0.95 0.00111 255.48)"
+        ]
+      },
+      "settings-film-dark-start": {
+        "displayName": "深色设置上层雾面",
+        "role": "neutral",
+        "canonical": "#2d3037",
+        "tonalRamp": [
+          "oklch(0.15 0.00442 267.12)",
+          "oklch(0.25 0.00736 267.12)",
+          "oklch(0.35 0.01031 267.12)",
+          "oklch(0.45 0.01325 267.12)",
+          "oklch(0.58 0.01325 267.12)",
+          "oklch(0.72 0.01325 267.12)",
+          "oklch(0.84 0.00757 267.12)",
+          "oklch(0.95 0.00237 267.12)"
+        ]
+      },
+      "settings-film-dark-end": {
+        "displayName": "深色设置下层雾面",
+        "role": "neutral",
+        "canonical": "#282b32",
+        "tonalRamp": [
+          "oklch(0.15 0.00449 267.09)",
+          "oklch(0.25 0.00749 267.09)",
+          "oklch(0.35 0.01049 267.09)",
+          "oklch(0.45 0.01348 267.09)",
+          "oklch(0.58 0.01348 267.09)",
+          "oklch(0.72 0.01348 267.09)",
+          "oklch(0.84 0.00770 267.09)",
+          "oklch(0.95 0.00241 267.09)"
+        ]
+      },
+      "desktop-menu-light": {
+        "displayName": "浅色文字菜单",
+        "role": "neutral",
+        "canonical": "#fafbfd",
+        "tonalRamp": [
+          "oklch(0.15 0.00095 264.54)",
+          "oklch(0.25 0.00159 264.54)",
+          "oklch(0.35 0.00222 264.54)",
+          "oklch(0.45 0.00286 264.54)",
+          "oklch(0.58 0.00286 264.54)",
+          "oklch(0.72 0.00286 264.54)",
+          "oklch(0.84 0.00163 264.54)",
+          "oklch(0.95 0.00051 264.54)"
+        ]
+      },
+      "desktop-menu-dark": {
+        "displayName": "深色文字菜单",
+        "role": "neutral",
+        "canonical": "#2f343e",
+        "tonalRamp": [
+          "oklch(0.15 0.00637 264.26)",
+          "oklch(0.25 0.01061 264.26)",
+          "oklch(0.35 0.01485 264.26)",
+          "oklch(0.45 0.01910 264.26)",
+          "oklch(0.58 0.01910 264.26)",
+          "oklch(0.72 0.01910 264.26)",
+          "oklch(0.84 0.01091 264.26)",
+          "oklch(0.95 0.00341 264.26)"
+        ]
+      },
+      "full-film-light-middle": {
+        "displayName": "浅色Full中层雾面",
+        "role": "neutral",
+        "canonical": "#fbfbfb",
+        "tonalRamp": [
+          "oklch(0.15 0.00000 89.88)",
+          "oklch(0.25 0.00000 89.88)",
+          "oklch(0.35 0.00000 89.88)",
+          "oklch(0.45 0.00000 89.88)",
+          "oklch(0.58 0.00000 89.88)",
+          "oklch(0.72 0.00000 89.88)",
+          "oklch(0.84 0.00000 89.88)",
+          "oklch(0.95 0.00000 89.88)"
+        ]
+      },
+      "full-film-light-end": {
+        "displayName": "浅色Full下层雾面",
+        "role": "neutral",
+        "canonical": "#f5f6f7",
+        "tonalRamp": [
+          "oklch(0.15 0.00057 247.84)",
+          "oklch(0.25 0.00095 247.84)",
+          "oklch(0.35 0.00133 247.84)",
+          "oklch(0.45 0.00171 247.84)",
+          "oklch(0.58 0.00171 247.84)",
+          "oklch(0.72 0.00171 247.84)",
+          "oklch(0.84 0.00098 247.84)",
+          "oklch(0.95 0.00031 247.84)"
+        ]
+      },
+      "full-film-dark-start": {
+        "displayName": "深色Full上层雾面",
+        "role": "neutral",
+        "canonical": "#303236",
+        "tonalRamp": [
+          "oklch(0.15 0.00255 264.46)",
+          "oklch(0.25 0.00424 264.46)",
+          "oklch(0.35 0.00594 264.46)",
+          "oklch(0.45 0.00764 264.46)",
+          "oklch(0.58 0.00764 264.46)",
+          "oklch(0.72 0.00764 264.46)",
+          "oklch(0.84 0.00437 264.46)",
+          "oklch(0.95 0.00136 264.46)"
+        ]
+      },
+      "full-film-dark-middle": {
+        "displayName": "深色Full中层雾面",
+        "role": "neutral",
+        "canonical": "#2c2e32",
+        "tonalRamp": [
+          "oklch(0.15 0.00258 264.45)",
+          "oklch(0.25 0.00430 264.45)",
+          "oklch(0.35 0.00602 264.45)",
+          "oklch(0.45 0.00774 264.45)",
+          "oklch(0.58 0.00774 264.45)",
+          "oklch(0.72 0.00774 264.45)",
+          "oklch(0.84 0.00442 264.45)",
+          "oklch(0.95 0.00138 264.45)"
+        ]
+      },
+      "full-film-dark-end": {
+        "displayName": "深色Full下层雾面",
+        "role": "neutral",
+        "canonical": "#282a2e",
+        "tonalRamp": [
+          "oklch(0.15 0.00262 264.44)",
+          "oklch(0.25 0.00436 264.44)",
+          "oklch(0.35 0.00611 264.44)",
+          "oklch(0.45 0.00785 264.44)",
+          "oklch(0.58 0.00785 264.44)",
+          "oklch(0.72 0.00785 264.44)",
+          "oklch(0.84 0.00449 264.44)",
+          "oklch(0.95 0.00140 264.44)"
+        ]
       }
     },
     "typographyMeta": {
@@ -316,6 +485,14 @@
       "queue-status": {
         "displayName": "队列状态",
         "purpose": "仅限第二行状态槽"
+      },
+      "desktop-label": {
+        "displayName": "紧凑桌面标签",
+        "purpose": "工具名称、主题卡与托盘胶囊；Mac由原生字体owner提供。"
+      },
+      "desktop-option": {
+        "displayName": "桌面文字选项",
+        "purpose": "语言、默认画质与编码等文字菜单；完整语义保留。"
       }
     },
     "shadows": [
@@ -326,8 +503,8 @@
       },
       {
         "name": "settings-dropdown",
-        "value": "0 2px 10px rgba(0,0,0,.12)",
-        "purpose": "下拉容器结构阴影；不授予内部按钮光晕。"
+        "value": "light: 0 5px 14px -4px rgba(0,0,0,.10); dark: 0 5px 14px -4px rgba(0,0,0,.26)",
+        "purpose": "Native desktop text menus; neutral structural elevation."
       },
       {
         "name": "tray-container-light",
@@ -384,10 +561,151 @@
       {
         "name": "signature-owners",
         "value": "magnetic_spring / model / indicator",
-        "purpose": "独立特效 owner；6px 单层磁吸，展开无弹性，收起保留已验收调参，不受普通 UI 默认参数覆盖。"
+        "purpose": "独立特效 owner；6px 单层磁吸，展开无弹性，收起保留已验收调参，不受普通 UI 默认参数覆盖。 Full工具和浮层使用fullDesktop中的专属短时序，休止无额外帧。"
       }
     ],
-    "breakpoints": []
+    "breakpoints": [],
+    "desktopControls": {
+      "source": "Artifact 33, 2026-12-02 用户批准主线落地；实际值见 src/tokens.rs 和 src/settings_appearance.rs",
+      "settings": {
+        "rowMinHeight": 38,
+        "contentInset": 22,
+        "themeCardInset": 4,
+        "menuInset": 4,
+        "menuRowHeight": 31,
+        "geometrySource": "components.settings-window / components.settings-field"
+      },
+      "settingsFilm": {
+        "light": [
+          "{colors.settings-film-light-start}",
+          "{colors.settings-film-light-end}"
+        ],
+        "dark": [
+          "{colors.settings-film-dark-start}",
+          "{colors.settings-film-dark-end}"
+        ],
+        "darkSidebar": "shared background",
+        "menuLight": "{colors.desktop-menu-light}",
+        "menuDark": "{colors.desktop-menu-dark}"
+      },
+      "selection": "Theme one outer contour; tray shared neutral plate and original PNG styles; confirmed owner values only",
+      "quality": "Settings and Full share confirmed DownloadUi quality and request_quality; pending disables, failure retains previous confirmed value",
+      "nativeMaterial": "Native GPUI gradients and neutral controls, not a claim of browser backdrop blur or physical refraction",
+      "roundingSource": "DESIGN.md rounded.field/menu/menu-item/settings/theme-card/theme-preview/settings-icon"
+    },
+    "fullDesktop": {
+      "source": "Artifact 33 approved 2026-12-02; src/full_surface.rs and src/full_toolbar.rs",
+      "surface": {
+        "mode": "synth",
+        "sourceGlow": 0.25,
+        "filmLight": [
+          "{colors.surface-light}",
+          "{colors.full-film-light-middle}",
+          "{colors.full-film-light-end}"
+        ],
+        "filmDark": [
+          "{colors.full-film-dark-start}",
+          "{colors.full-film-dark-middle}",
+          "{colors.full-film-dark-end}"
+        ],
+        "nativeCarrier": 228,
+        "nativeRightExtension": 122,
+        "ring": "original semantic indicator",
+        "geometrySource": "components.full-surface"
+      },
+      "toolbar": {
+        "pitch": 34,
+        "gap": 12,
+        "actions": [
+          "Paste URL",
+          "Open folder",
+          "Downloads",
+          "Settings"
+        ],
+        "overflow": "none for current four actions",
+        "mask": {
+          "solidUntil": 140,
+          "alphaAt150": 0.35,
+          "zeroAt": 176,
+          "atBottom": "unmasked"
+        },
+        "hitRegions": "body, bridge, toolbar and active name share ownership",
+        "geometrySource": "components.full-toolbar / components.full-toolbar-button"
+      },
+      "info": {
+        "hit": [
+          24,
+          24
+        ],
+        "icon": "original glyph for the real component/update/extension state",
+        "idle": "transparent; original SVG",
+        "feedback": "state-specific glyph/color/name; no idle container; neutral hover/press and keyboard focus"
+      },
+      "motion": {
+        "quality": 170,
+        "menuEnter": 160,
+        "infoEnter": 170,
+        "exit": 100,
+        "entryEach": 240,
+        "stagger": 28,
+        "staggerCap": 84,
+        "entryTravel": 4,
+        "nameEach": 180,
+        "nameStagger": 25,
+        "wholeWord": 130,
+        "nameTravel": 2,
+        "nameBlurRadius": 1.4,
+        "reducedToolbar": 70,
+        "reducedName": 65,
+        "reducedInfo": 65
+      },
+      "text": "Unicode graphemes for short Chinese labels; complete accessible button name; paint-only finite blur approximation",
+      "limits": "Native cached film and finite text compositing approximate the comp; no claim of OS refraction or measured FPS"
+    },
+    "componentDetails": {
+      "page-video-toolbar": {
+        "expandedWidth": "156px",
+        "iconSize": "16px",
+        "brandIconSize": "16px",
+        "idleOpacity": "0.6",
+        "playerInset": "10px"
+      },
+      "page-video-controls": {
+        "layout": "video / full-width timeline / icon toolbar",
+        "timelineHeight": "64px",
+        "markerInteraction": "empty: add / marked: clear; direct edge drag",
+        "markerShape": "single: full / range: inward in-out caps",
+        "playhead": "neutral solid pointed grip / full-height thin line / 28px hit width",
+        "focusShortcut": "F: marker or selection / full timeline",
+        "textSelection": "display: none / host editable: native",
+        "controlHeight": "32px",
+        "downloadAction": "Ameow monochrome icon + 下载 capsule",
+        "closeAction": "backdrop / Escape",
+        "desktopPadding": "8px 10px"
+      },
+      "browser-popup": {
+        "brandType": "13px / 600",
+        "siteType": "15px / 600",
+        "sectionType": "13px / 400",
+        "sectionGap": "4px",
+        "sectionPadding": "0px",
+        "rowHeight": "36px",
+        "actionSize": "88px × 32px",
+        "iconSize": "14px",
+        "statusDot": "6px",
+        "toggleTrack": "36px × 20px",
+        "toggleHit": "36px × 32px",
+        "actionColor": "{colors.popup-action-light}",
+        "actionTextColor": "{colors.popup-action-text-light}"
+      },
+      "full-toolbar": {
+        "buttonSize": "28px",
+        "pitch": "34px",
+        "viewportHeight": "184px",
+        "gap": "12px",
+        "nativeRightExtension": "122px"
+      }
+    }
   },
   "components": [
     {
@@ -408,9 +726,9 @@
       "name": "Full 信息入口",
       "kind": "button",
       "refersTo": "button-full-info",
-      "description": "24px 圆形信息入口；有底色，无光晕。",
-      "html": "<button type=\"button\" class=\"ds-info\" aria-label=\"查看详情\"><svg width=\"16\" height=\"16\" aria-hidden=\"true\"\n  xmlns=\"http://www.w3.org/2000/svg\"\n  viewBox=\"0 0 24 24\"\n  fill=\"none\"\n  stroke=\"currentColor\"\n  stroke-width=\"1.8\"\n  stroke-linecap=\"round\"\n  stroke-linejoin=\"round\"\n>\n  <circle cx=\"12\" cy=\"12\" r=\"10\" />\n  <path d=\"M12 16v-4\" />\n  <path d=\"M12 8h.01\" />\n</svg></button>",
-      "css": ".ds-info { display:inline-flex; align-items:center; justify-content:center; width:24px; height:24px; box-sizing:border-box; padding:0; border:1px solid transparent; border-radius:9999px; background:transparent; color:#62656b; cursor:pointer; transition:background-color 150ms,color 150ms; } .ds-info:hover { background:#f2f2f3; } .ds-info:focus-visible { outline:1px solid #0285ff; outline-offset:1px; } .ds-info:active { background:#ecedef; } @media (prefers-color-scheme:dark) { .ds-info { color:#a5a8ad; } .ds-info:hover { background:#2b2c2f; } .ds-info:active { background:#2e3033; } .ds-info:focus-visible { outline-color:#3d9aff; } }.ds-info { background:#f2f2f3; } @media (prefers-color-scheme:dark) { .ds-info { background:#2b2c2f; } }"
+      "description": "24×24纯图标命中，按真实状态保留原告警/更新图形与语义色、完整名称；此处是告警文档示意。",
+      "html": "<button type=\"button\" class=\"ds-info\" aria-label=\"组件需要处理（文档示意）\"><svg\n  xmlns=\"http://www.w3.org/2000/svg\"\n  width=\"24\"\n  height=\"24\"\n  viewBox=\"0 0 24 24\"\n  fill=\"none\"\n  stroke=\"currentColor\"\n  stroke-width=\"1.8\"\n  stroke-linecap=\"round\"\n  stroke-linejoin=\"round\"\n>\n  <circle cx=\"12\" cy=\"12\" r=\"10\" />\n  <line x1=\"12\" x2=\"12\" y1=\"8\" y2=\"12\" />\n  <line x1=\"12\" x2=\"12.01\" y1=\"16\" y2=\"16\" />\n</svg></button>",
+      "css": ".ds-info { display:inline-flex; align-items:center; justify-content:center; width:24px; height:24px; box-sizing:border-box; padding:0; border:1px solid transparent; border-radius:9999px; background:transparent; color:#62656b; cursor:pointer; transition:background-color 150ms,color 150ms; } .ds-info:hover { background:#f2f2f3; } .ds-info:focus-visible { outline:1px solid #0285ff; outline-offset:1px; } .ds-info:active { background:#ecedef; } @media (prefers-color-scheme:dark) { .ds-info { color:#a5a8ad; } .ds-info:hover { background:#2b2c2f; } .ds-info:active { background:#2e3033; } .ds-info:focus-visible { outline-color:#3d9aff; } } .ds-info { color:#e3474c; } .ds-info svg { width:16px; height:16px; } @media(prefers-color-scheme:dark) { .ds-info { color:#ee5c61; } }"
     },
     {
       "name": "浮窗复制",
@@ -424,9 +742,9 @@
       "name": "设置图标操作",
       "kind": "button",
       "refersTo": "button-settings-icon",
-      "description": "32px透明底圆角矩形，16px中性图标；检查、配置、复制等明确动作复用此密度，悬停、按下与键盘焦点就地反馈，无光晕。",
+      "description": "32px透明底、8px圆角、16px图标；关闭为24px圆形和13px图标，保留中性hover/press和键盘focus。",
       "html": "<button type=\"button\" class=\"ds-settings-copy\" aria-label=\"复制\"><svg width=\"16\" height=\"16\" aria-hidden=\"true\" xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 16 16\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.92\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><rect x=\"6\" y=\"6\" width=\"8\" height=\"8\" rx=\"1.333\"/><path d=\"M3.333 10H2.667A1.333 1.333 0 0 1 1.333 8.667v-6A1.333 1.333 0 0 1 2.667 1.333h6A1.333 1.333 0 0 1 10 2.667v.666\"/></svg></button>",
-      "css": ".ds-settings-copy { display:inline-flex; align-items:center; justify-content:center; width:32px; height:32px; box-sizing:border-box; padding:0; border:1px solid transparent; border-radius:6px; background:transparent; color:#62656b; cursor:pointer; transition:background-color 150ms,color 150ms; } .ds-settings-copy:hover { background:#f2f2f3; } .ds-settings-copy:focus-visible { outline:1px solid #0285ff; outline-offset:1px; } .ds-settings-copy:active { background:#ecedef; } @media (prefers-color-scheme:dark) { .ds-settings-copy { color:#a5a8ad; } .ds-settings-copy:hover { background:#2b2c2f; } .ds-settings-copy:active { background:#2e3033; } .ds-settings-copy:focus-visible { outline-color:#3d9aff; } }"
+      "css": ".ds-settings-copy { display:inline-flex; align-items:center; justify-content:center; width:32px; height:32px; box-sizing:border-box; padding:0; border:1px solid transparent; border-radius:8px; background:transparent; color:#62656b; cursor:pointer; transition:background-color 150ms,color 150ms; } .ds-settings-copy:hover { background:#f2f2f3; } .ds-settings-copy:focus-visible { outline:1px solid #0285ff; outline-offset:1px; } .ds-settings-copy:active { background:#ecedef; } @media (prefers-color-scheme:dark) { .ds-settings-copy { color:#a5a8ad; } .ds-settings-copy:hover { background:#2b2c2f; } .ds-settings-copy:active { background:#2e3033; } .ds-settings-copy:focus-visible { outline-color:#3d9aff; } }"
     },
     {
       "name": "Full 关闭",
@@ -456,17 +774,17 @@
       "name": "路径与内嵌复制",
       "kind": "input",
       "refersTo": "input-path",
-      "description": "最小高 44px 的路径框；复制按钮嵌入右侧，长内容不挤走操作。",
+      "description": "最小44px路径框，10px圆角、12px等宽字和内嵌32px复制；长路径省略但全文可取，真实失败保留恢复。",
       "html": "<div class=\"ds-path\"><input class=\"ds-path-value\" aria-label=\"下载目录\" readonly value=\"D:\\Downloads\"><button type=\"button\" class=\"ds-path-copy\" aria-label=\"复制目录\"><svg width=\"16\" height=\"16\" aria-hidden=\"true\" xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 16 16\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.92\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><rect x=\"6\" y=\"6\" width=\"8\" height=\"8\" rx=\"1.333\"/><path d=\"M3.333 10H2.667A1.333 1.333 0 0 1 1.333 8.667v-6A1.333 1.333 0 0 1 2.667 1.333h6A1.333 1.333 0 0 1 10 2.667v.666\"/></svg></button></div>",
-      "css": ".ds-path-copy { display:inline-flex; align-items:center; justify-content:center; width:32px; height:32px; box-sizing:border-box; padding:0; border:1px solid transparent; border-radius:6px; background:transparent; color:#62656b; cursor:pointer; transition:background-color 150ms,color 150ms; } .ds-path-copy:hover { background:#f2f2f3; } .ds-path-copy:focus-visible { outline:1px solid #0285ff; outline-offset:1px; } .ds-path-copy:active { background:#ecedef; } @media (prefers-color-scheme:dark) { .ds-path-copy { color:#a5a8ad; } .ds-path-copy:hover { background:#2b2c2f; } .ds-path-copy:active { background:#2e3033; } .ds-path-copy:focus-visible { outline-color:#3d9aff; } }.ds-path { display:flex; align-items:center; gap:8px; min-height:44px; padding:6px 6px 6px 12px; box-sizing:border-box; border-radius:6px; background:rgba(242,242,243,.55); } .ds-path-value { flex:1; min-width:0; padding:0; border:0; background:transparent; font:400 12px \"JetBrains Mono\",\"Microsoft YaHei UI\",monospace; color:hsl(220 4.3902439024% 16%); } .ds-path-value:focus-visible { outline:1px solid #0285ff; outline-offset:2px; } .ds-path-copy { flex-shrink:0; } @media (prefers-color-scheme:dark) { .ds-path { background:rgba(43,44,47,.55); } .ds-path-value { color:hsl(217.5 4.6511627907% 90%); } .ds-path-value:focus-visible { outline-color:#3d9aff; } }"
+      "css": ".ds-path-copy { display:inline-flex; align-items:center; justify-content:center; width:32px; height:32px; box-sizing:border-box; padding:0; border:1px solid transparent; border-radius:10px; background:transparent; color:#62656b; cursor:pointer; transition:background-color 150ms,color 150ms; } .ds-path-copy:hover { background:#f2f2f3; } .ds-path-copy:focus-visible { outline:1px solid #0285ff; outline-offset:1px; } .ds-path-copy:active { background:#ecedef; } @media (prefers-color-scheme:dark) { .ds-path-copy { color:#a5a8ad; } .ds-path-copy:hover { background:#2b2c2f; } .ds-path-copy:active { background:#2e3033; } .ds-path-copy:focus-visible { outline-color:#3d9aff; } }.ds-path { display:flex; align-items:center; gap:8px; min-height:44px; padding:6px 6px 6px 12px; box-sizing:border-box; border-radius:10px; background:rgba(242,242,243,.55); } .ds-path-value { flex:1; min-width:0; padding:0; border:0; background:transparent; font:400 12px \"JetBrains Mono\",\"Microsoft YaHei UI\",monospace; color:hsl(220 4.3902439024% 16%); } .ds-path-value:focus-visible { outline:1px solid #0285ff; outline-offset:2px; } .ds-path-copy { flex-shrink:0; } @media (prefers-color-scheme:dark) { .ds-path { background:rgba(43,44,47,.55); } .ds-path-value { color:hsl(217.5 4.6511627907% 90%); } .ds-path-value:focus-visible { outline-color:#3d9aff; } }"
     },
     {
       "name": "设置导航",
       "kind": "nav",
       "refersTo": "nav-settings",
-      "description": "36px 高的选中项，14px 图标与 8px 间隔；使用底色而不加光晕。",
+      "description": "36px导航行，10px圆角、14px图标、8px图文间距；深色与内容共底，选中使用轻中性局部底片。",
       "html": "<nav class=\"ds-nav\" aria-label=\"设置\"><button type=\"button\" class=\"ds-nav-item\" aria-current=\"page\"><svg width=\"14\" height=\"14\" aria-hidden=\"true\"\n  xmlns=\"http://www.w3.org/2000/svg\"\n  viewBox=\"0 0 24 24\"\n  fill=\"none\"\n  stroke=\"currentColor\"\n  stroke-width=\"1.8\"\n  stroke-linecap=\"round\"\n  stroke-linejoin=\"round\"\n>\n  <line x1=\"21\" x2=\"14\" y1=\"4\" y2=\"4\" />\n  <line x1=\"10\" x2=\"3\" y1=\"4\" y2=\"4\" />\n  <line x1=\"21\" x2=\"12\" y1=\"12\" y2=\"12\" />\n  <line x1=\"8\" x2=\"3\" y1=\"12\" y2=\"12\" />\n  <line x1=\"21\" x2=\"16\" y1=\"20\" y2=\"20\" />\n  <line x1=\"12\" x2=\"3\" y1=\"20\" y2=\"20\" />\n  <line x1=\"14\" x2=\"14\" y1=\"2\" y2=\"6\" />\n  <line x1=\"8\" x2=\"8\" y1=\"10\" y2=\"14\" />\n  <line x1=\"16\" x2=\"16\" y1=\"18\" y2=\"22\" />\n</svg><span>常规</span></button></nav>",
-      "css": ".ds-nav-item { display:inline-flex; align-items:center; justify-content:center; width:36px; height:36px; box-sizing:border-box; padding:0; border:1px solid transparent; border-radius:6px; background:transparent; color:#62656b; cursor:pointer; transition:background-color 150ms,color 150ms; } .ds-nav-item:hover { background:#f2f2f3; } .ds-nav-item:focus-visible { outline:1px solid #0285ff; outline-offset:1px; } .ds-nav-item:active { background:#ecedef; } @media (prefers-color-scheme:dark) { .ds-nav-item { color:#a5a8ad; } .ds-nav-item:hover { background:#2b2c2f; } .ds-nav-item:active { background:#2e3033; } .ds-nav-item:focus-visible { outline-color:#3d9aff; } }.ds-nav-item { justify-content:flex-start; width:100%; padding:0 8px; gap:8px; font:400 13px/20px \"Segoe UI\",\"Microsoft YaHei UI\",sans-serif; } .ds-nav-item[aria-current=\"page\"] { background:#f2f2f3; color:hsl(220 4.3902439024% 16%); } @media (prefers-color-scheme:dark) { .ds-nav-item[aria-current=\"page\"] { background:#2b2c2f; color:hsl(217.5 4.6511627907% 90%); } }"
+      "css": ".ds-nav-item { display:inline-flex; align-items:center; justify-content:center; width:36px; height:36px; box-sizing:border-box; padding:0; border:1px solid transparent; border-radius:10px; background:transparent; color:#62656b; cursor:pointer; transition:background-color 150ms,color 150ms; } .ds-nav-item:hover { background:#f2f2f3; } .ds-nav-item:focus-visible { outline:1px solid #0285ff; outline-offset:1px; } .ds-nav-item:active { background:#ecedef; } @media (prefers-color-scheme:dark) { .ds-nav-item { color:#a5a8ad; } .ds-nav-item:hover { background:#2b2c2f; } .ds-nav-item:active { background:#2e3033; } .ds-nav-item:focus-visible { outline-color:#3d9aff; } }.ds-nav-item { justify-content:flex-start; width:100%; padding:0 8px; gap:8px; font:400 13px/20px \"Segoe UI\",\"Microsoft YaHei UI\",sans-serif; } .ds-nav-item[aria-current=\"page\"] { background:#f2f2f3; color:hsl(220 4.3902439024% 16%); } @media (prefers-color-scheme:dark) { .ds-nav-item[aria-current=\"page\"] { background:#2b2c2f; color:hsl(217.5 4.6511627907% 90%); } }"
     },
     {
       "name": "局部错误提示条",
@@ -481,12 +799,29 @@
       "kind": "panel",
       "refersTo": "browser-popup",
       "description": "工具开关为“切片/下载 工具条”／“Clip/download toolbar”，右侧14px info、24px命中复用popover，显示“在支持的视频页面显示下载与切片入口。”／“Show download and clip actions on supported video pages.”；Tab和Enter/Space可达、Esc关闭，不增加常驻说明或设置，标签可自然换行而开关不压缩。Popup采用2026-11-22用户验收的紧凑界面：宽240px、内边距12px，普通场景内容高约217px。按当前站点→页面工具→登录态同步→诊断复制排列。系统sans正文13px、品牌13px/600、站点15px/600，普通行标签13px/400、行高36px。登录态只保留一个88×32px主按钮：未授权点击授权，已授权显示已授权，hover或键盘焦点显示同步，点击直接同步；真实处理中禁用，成功只在原按钮短暂反馈。移除授权放站点菜单，不常驻来源浏览器说明。诊断只保留名称与有可访问名称的复制图标，不展开日志。已知失败通过可点击且键盘可达的小提示提供安全原因和恢复方向，不把失败当作失去授权。右上角读取期间显示连接中，收敛后用就绪/未连接/未知短标签及6px语义色圆点，完整可访问名称继续标识扩展连接，不表示桌面在线。长域默认省略，鼠标title及不改变布局的键盘全文提示可读，不因失焦移动按钮或吞首点；内部页面直接显示请在网站打开。图标14px、复制命中32px，开关轨道36×20px、命中36×32px；普通ON往返不追加说明。2026-11-24起首开先显示中性结构与读取中状态，页面工具和登录态各自收敛，未确认前不显示授权、OFF或就绪；查询5秒内收敛或提供独立重试，迟到响应不覆盖新结果；授权记录变化后重新读取真实状态，持续未完成也提供恢复入口。初始开关赋值不播放过渡，不缓存旧成功冒充本次连接。浅深对比度覆盖hover状态，普通复制/重试使用中性色，局部授权动作和开启旋钮继续复用popup-action及其前景。"
+    },
+    {
+      "name": "桌面文字字段",
+      "kind": "input",
+      "refersTo": "settings-field",
+      "description": "原生语言、画质与编码文字菜单的文档示意，192×32、10px圆角；不执行保存。",
+      "html": "<button type=\"button\" class=\"ds-desktop-field\" aria-label=\"默认画质（文档示意）\"><span>均衡</span><svg\n  xmlns=\"http://www.w3.org/2000/svg\"\n  width=\"24\"\n  height=\"24\"\n  viewBox=\"0 0 24 24\"\n  fill=\"none\"\n  stroke=\"currentColor\"\n  stroke-width=\"1.8\"\n  stroke-linecap=\"round\"\n  stroke-linejoin=\"round\"\n>\n  <path d=\"m6 9 6 6 6-6\" />\n</svg></button>",
+      "css": ".ds-desktop-field { display:flex; align-items:center; justify-content:space-between; width:192px; height:32px; padding:0 10px; border:1px solid rgba(87,101,123,.13); border-radius:10px; background:rgba(255,255,255,.36); color:#27282a; font:400 12px/20px \"Segoe UI\",\"Microsoft YaHei UI\",sans-serif; cursor:pointer; } .ds-desktop-field svg { width:12px; height:12px; color:#62656b; } .ds-desktop-field:hover { background:rgba(255,255,255,.66); } .ds-desktop-field:focus-visible { outline:1px solid #0285ff; outline-offset:1px; } .ds-desktop-field:active { background:rgba(109,123,144,.065); } @media(prefers-color-scheme:dark) { .ds-desktop-field { color:#e4e5e7; background:rgba(231,235,241,.035); border-color:rgba(231,235,241,.10); } .ds-desktop-field:hover { background:rgba(231,235,241,.065); } .ds-desktop-field:active { background:rgba(0,0,0,.10); } .ds-desktop-field svg { color:#a5a8ad; } }"
+    },
+    {
+      "name": "Full工具入口",
+      "kind": "custom",
+      "refersTo": "full-toolbar-button",
+      "description": "已有设置动作的28px中性圆钮文档示意，固定34px命中与右侧名称；不代表新工具业务或原生动效验收。",
+      "html": "<div class=\"ds-tool-hit\"><button type=\"button\" class=\"ds-tool\" aria-label=\"设置\"><svg\n  xmlns=\"http://www.w3.org/2000/svg\"\n  width=\"24\"\n  height=\"24\"\n  viewBox=\"0 0 24 24\"\n  fill=\"none\"\n  stroke=\"currentColor\"\n  stroke-width=\"1.8\"\n  stroke-linecap=\"round\"\n  stroke-linejoin=\"round\"\n>\n  <path d=\"M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z\" />\n  <circle cx=\"12\" cy=\"12\" r=\"3\" />\n</svg></button><span class=\"ds-tool-name\" aria-hidden=\"true\">设置</span></div>",
+      "css": ".ds-tool-hit { position:relative; width:120px; height:34px; display:flex; align-items:center; } .ds-tool { display:flex; align-items:center; justify-content:center; margin:0 3px; width:28px; height:28px; border-radius:50%; border:1px solid rgba(87,101,123,.13); background:#fff; color:#62656b; cursor:pointer; } .ds-tool svg { width:14px; height:14px; } .ds-tool:hover { border-color:rgba(98,101,107,.26); background:#fafbfd; } .ds-tool:focus-visible { outline:1px solid #62656b; outline-offset:2px; } .ds-tool:active { background:#ecedef; } .ds-tool-name { margin-left:9px; font:400 11px/16px \"Segoe UI\",\"Microsoft YaHei UI\",sans-serif; opacity:0; } .ds-tool-hit:hover .ds-tool-name,.ds-tool-hit:focus-within .ds-tool-name { opacity:1; } @media(prefers-color-scheme:dark) { .ds-tool { background:#232427; border-color:rgba(231,235,241,.1); color:#a5a8ad; } .ds-tool:hover { background:#2b2d31; } .ds-tool:active { background:#2e3033; } .ds-tool-name { color:#e4e5e7; } }"
     }
   ],
   "narrative": {
     "northStar": "安静地呈现下载",
-    "overview": "Ameow 的界面用圆环、图标、短标签和稳定的布局呈现下载。操作靠近对象，状态反馈发生在原位；已经由图形、标题或当前值表达的信息，不再堆成副标题、长按钮或说明段落。Compact 只承担收起外观，下载信息集中在 Full；设置与诊断按需提供完整信息。\n\n本文记录截至 2026-11-24 的用户确认边界与现行代码配置。设计边界约束后续修改；具体实现值以 [tokens.rs](src/tokens.rs)、[download_ui.rs](src/download_ui.rs)、[settings_window.rs](src/settings_window.rs)、[settings_components.rs](src/settings_components.rs)、[settings_browser_sessions.rs](src/settings_browser_sessions.rs) 和对应 owner 为准。发现差异时先查用户最新决定与受影响实现，不能把偶发现象或旧证据中的废弃样式重新立为规则。",
+    "overview": "Ameow围绕具体的日常任务提供随叫随到的小工具。每个工具用清楚的默认流程，帮助用户快速开始、专注当前对象、完成后自然回到原工作。功能范围主动取舍，核心流程保持完整可靠；界面优先呈现当前所需的信息与操作，低频能力按需展开，反馈及时而克制。新增能力以是否改善核心使用流程判断，不追求覆盖专业软件的全部功能。\n\nAmeow 的界面小巧、精致，以轻中性雾面、细轮廓和局部柔光形成层次，有选择地使用高光与平底。圆环、图标、短标签和稳定布局呈现下载；操作靠近对象，状态反馈发生在原位。已经由图形、标题或当前值表达的信息，不再堆成副标题、长按钮或说明段落。Compact 只承担收起外观，下载信息集中在 Full；设置与诊断按需提供完整信息。专注当前对象不限制多任务、后台队列或独立工具窗口，小巧也不意味着固定窗口尺寸或牺牲可读性。\n\n本文记录截至 2026-12-02 的用户确认边界与现行代码配置。Artifact 33 的整版桌面 Demo 已获主线落地授权，原生实现与本人最终体验分别验证。设计边界约束后续修改；具体实现值以 [tokens.rs](src/tokens.rs)、[download_ui.rs](src/download_ui.rs)、[settings_window.rs](src/settings_window.rs)、[settings_components.rs](src/settings_components.rs)、[settings_browser_sessions.rs](src/settings_browser_sessions.rs) 和对应 owner 为准。发现差异时先查用户最新决定与受影响实现，不能把偶发现象或旧证据中的废弃样式重新立为规则。",
     "keyCharacteristics": [
+      "围绕具体日常任务主动取舍范围，核心保存、取消、恢复与失败闭环完整可靠。",
       "密度紧凑，标题、状态、操作各司其职。",
       "按容器选择形状，同类同密度操作保持一致。",
       "以中性色承载操作，以语义色区分真实状态。",
@@ -495,18 +830,13 @@
     ],
     "rules": [
       {
-        "name": "Full 文件夹拖入反馈",
-        "body": "Full 目录反馈复用原状态槽的中心构图、50px 图形载体与下方 96×16px、8px 字级信息胶囊。合法目录悬浮为浅灰文件夹与柔和光晕、无环，胶囊“松开设为目录”／“Drop to set folder”；仅该次 SettingsSaved 后呈现绿色文件夹、成功环与光晕，胶囊“目录已更新”／“Folder updated”，不换成下载完成勾形或百分比。图标与环沿既有4px模糊/0.3光晕。目录事件交src/model.rs的表现层时钟、唤醒与自动收起仲裁：悬浮180ms进入/110ms退出，快速反向连续；ACK成功复用src/indicator.rs的220ms补环、110ms转色、标签与图形收尾，按Success retention保留1500ms（替代旧独立2000ms），以180ms纯淡出撤下（无位移/缩放），之后在指针外且无其他owner时经原80ms宽限收起。Reduced直接终态仍遵守生产停留；新业务阶段、主动隐藏/Compact清旧表现，原下载业务/spring/原生几何不改，无独立计时器或全局交互锁。Gallery full.directory-hover/full.directory-saved复用同一绘制与生命周期：Reduced稳定看，动态播放入场/停留/纯淡出/收起，再选重播；主题/语言可切，投影不做候选IO/生产保存。",
-        "section": "components"
-      },
-      {
         "name": "The Neutral Action Rule",
         "body": "复制、重试和普通更新操作使用中性处理；关闭、取消、退出按其破坏性语义强调。页面处于失败状态不意味着整页按钮都要染红。真实错误可以使用语义色文字、图标与浅背景。",
         "section": "colors"
       },
       {
         "name": "The Single Message Rule",
-        "body": "标题表达对象，状态表达事实，按钮表达动作。删除重复解释与“刚刚检查”一类低价值尾注；保留用户做决定所需的真实错误、恢复方式和被截断内容。 辅助指引优先融入按钮、字段占位、录入／加载状态和按需提示，不在控件下散放小字。确有必要的冲突或失败说明，与可恢复操作组成就近、紧凑的提示条或小浮层，鼠标与键盘均可发现；不只留警告图标或仅悬停可见，也不把每句说明包成大卡。成功确认优先在控件内短暂反馈，不重复增加成功小字。原生明确格式不可用时复用失败圆环和操作，仅短文案改为画质不可用／No format，具体原因与更换画质后重新提交的建议放复制诊断；不新增原因悬停、聚焦说明或圆环状态。",
+        "body": "标题表达对象，状态表达事实，按钮表达动作。删除重复解释与“刚刚检查”一类低价值尾注；保留用户做决定所需的真实错误、恢复方式和被截断内容。 辅助指引优先融入按钮、字段占位、录入／加载状态和按需提示，不在控件下散放小字。确有必要的冲突或失败说明，与可恢复操作组成就近、紧凑的提示条或小浮层，鼠标与键盘均可发现；不只留警告图标或仅悬停可见，也不把每句说明包成大卡。成功确认优先在控件内短暂反馈，不重复增加成功小字。",
         "section": "typography"
       },
       {
@@ -521,7 +851,7 @@
       },
       {
         "name": "The Container Shape Rule",
-        "body": "Full 本体上的小图标按钮使用圆形底；Full 内部浮窗、设置页、托盘弹窗中的普通图标按钮使用圆角矩形。不能因为浮窗在 Full 内部就把它的按钮也做成圆形。",
+        "body": "Full 本体上的小图标按所属圆形区域反馈，info 常态纯图标；Full 内部浮窗、设置页、托盘弹窗中的普通图标按钮使用圆角矩形。不能因为浮窗在 Full 内部就把它的按钮也做成圆形。",
         "section": "shapes"
       },
       {
@@ -545,58 +875,23 @@
         "section": "components"
       },
       {
-        "name": "Application Update Controls",
-        "body": "关于页应用更新仅保留自动更新、更新提醒两个默认开启的策略开关；检查更新图标始终可见，处理中禁用。自动更新标题旁info按开关显示用户确认的两句说明；两个开关的info默认透明底，悬停显示中性浅底，按下和键盘焦点反馈保留。Full仅由提醒开关控制应用更新分类，组件故障及扩展提醒独立；现有浮窗整行直接执行下载、重启或重试，悬停不启动业务。下载、验证、已安排等待和切换阶段显示真实状态并禁用重复操作，详情复用锚定提示与必要进度，不增加新框架或常驻底部说明。",
-        "section": "components"
-      },
-      {
-        "name": "The Native Mac Tray Menu Rule",
-        "body": "macOS 只有菜单栏（系统托盘）使用真实 AppKit NSMenu，不显示应用状态摘要，保留打开、设置、退出和条件更新。Full 右键继续 GPUI 自绘画质分段、规格提示、设置、隐藏、退出和原关闭/菜单锁交互；画质按 owner 已确认值呈现，保存待确认时禁用。两个设置入口共用原 owner，主线程激活所属窗口并支持原生关闭后重开。Windows 行为与获批 template 图标不变。",
-        "section": "components"
-      },
-      {
         "name": "The Signature Motion Rule",
         "body": "磁吸、Compact／Full 形变与状态环由各自 owner 管理。展开不重新加入弹性；Full→Compact 保留按实际窗口尺寸调过、已验收的克制弹性；保留单层 6px 磁吸和无边缘 glow。普通 UI 调整不能顺带重调这些手感或照搬网页弹簧参数。",
-        "section": "components"
-      },
-      {
-        "name": "设置页行列与字级",
-        "body": "设置的同类标签／控件行使用 48px 最小高；常规下拉与快捷键字段共用 192px 右侧列、32px 控件高，字段值左对齐。常规、下载、组件与更新开关复用同一行节奏，段落之间以 24px 区分；必要多行内容可增高。正文／控件使用 13px，短标题使用 15px，分组标题使用 13px 中等字重；12px 仅用于版本、路径、许可正文与已包装的辅助信息。不要为页面整齐裁掉必要说明、缩小长标签或移动焦点顺序。",
-        "section": "layout"
-      },
-      {
-        "name": "Browser Session Simplicity",
-        "body": "2026-11-21本人手动Gallery反馈取代connect-v8默认呈现。默认仅实际授权站点品牌徽章和站名，主圆形与标签居中，角标/菜单不参与布局；短名/长省略名/中英文保持同一中心。实心主题角标独立分层，整徽章hover和focus同样短提示，失败不表示未授权；所有交互底色实际圆角绘制与裁剪。移除/安全诊断按需，技术计数/分区/来源ID/时间不常驻，完整长值由提示/诊断取得。配置扩展一击执行真实配置，同页路径/复制与独立通用Demo；没有中间页、步数、浏览器选择或常驻播放控件。进入即动作、约5秒清楚四步循环；可见失焦继续，隐藏/最小化/离屏/Reduced暂停，恢复不补算隐藏时间，不强制聚焦。Gallery仅一个可见配置/演示项，旧alias只内部兼容。Reduced显示完整静态。Popup采用已验收240px单按钮界面，技术值只复制不展开，必要授权范围由控件提示表达；只复制既有安全投影，不含Cookie值/凭据/账号/私密URL。复用Palette、UI字体、control/circle圆角、锚定提示与当前树焦点，实际值以src/settings_browser_sessions.rs为准。2026-11-24：设置的正常内部读取、配置和保存不插入过程提示；原控件禁用与真实确认值继续生效，错误、权限和主动更新进度保留。配置子页标题只保留左侧返回，Escape恢复入口焦点，真正窗口X保留；路径行固定56px，未知为中性占位，本次成功后才可复制，长路径单行省略并提供全文提示。路径复制与站点诊断报告复制统一使用32px透明底图标，成功原位变勾，失败保留详情与重试；站点报告复制紧邻报告右上方。失败在原行显示摘要、可点击且键盘可达的详情及重试，不挤动操作演示。",
-        "section": "components"
-      },
-      {
-        "name": "Page Tools Default",
-        "body": "新安装页面工具在www.youtube.com与www.bilibili.com合格点播播放器默认可见，正常浏览器页面权限和真实注入为前提。Popup保留一个简洁开关；主动关闭及已有false按站点记忆，刷新/重启/正常升级不强开，再开恢复现有页面。权限暂缺/被撤销与主动关闭分开，不写成false偏好、不假开或循环申请。开关/胶囊显示不自动授予Cookie同步或下载，关闭工具不改grants，撤销会话保留仍启用工具所需页面访问。仅这两个固定源增加标准安装期权限，无额外授权向导；预览用真实Popup和外层安全合成状态，不充作真实安装证据。",
-        "section": "components"
-      },
-      {
-        "name": "Popup Layout and Type",
-        "body": "工具开关为“切片/下载 工具条”／“Clip/download toolbar”，右侧14px info、24px命中复用popover，显示“在支持的视频页面显示下载与切片入口。”／“Show download and clip actions on supported video pages.”；Tab和Enter/Space可达、Esc关闭，不增加常驻说明或设置，标签可自然换行而开关不压缩。Popup采用2026-11-22用户验收的紧凑界面：宽240px、内边距12px，普通场景内容高约217px。按当前站点→页面工具→登录态同步→诊断复制排列。系统sans正文13px、品牌13px/600、站点15px/600，普通行标签13px/400、行高36px。登录态只保留一个88×32px主按钮：未授权点击授权，已授权显示已授权，hover或键盘焦点显示同步，点击直接同步；真实处理中禁用，成功只在原按钮短暂反馈。移除授权放站点菜单，不常驻来源浏览器说明。诊断只保留名称与有可访问名称的复制图标，不展开日志。已知失败通过可点击且键盘可达的小提示提供安全原因和恢复方向，不把失败当作失去授权。右上角读取期间显示连接中，收敛后用就绪/未连接/未知短标签及6px语义色圆点，完整可访问名称继续标识扩展连接，不表示桌面在线。长域默认省略，鼠标title及不改变布局的键盘全文提示可读，不因失焦移动按钮或吞首点；内部页面直接显示请在网站打开。图标14px、复制命中32px，开关轨道36×20px、命中36×32px；普通ON往返不追加说明。2026-11-24起首开先显示中性结构与读取中状态，页面工具和登录态各自收敛，未确认前不显示授权、OFF或就绪；查询5秒内收敛或提供独立重试，迟到响应不覆盖新结果；授权记录变化后重新读取真实状态，持续未完成也提供恢复入口。初始开关赋值不播放过渡，不缓存旧成功冒充本次连接。浅深对比度覆盖hover状态，普通复制/重试使用中性色，局部授权动作和开启旋钮继续复用popup-action及其前景。",
-        "section": "components"
-      },
-      {
-        "name": "组件更新提醒",
-        "body": "组件列表首行是浏览器扩展，显示版本、必要待处理橙点、重载行内提示和32px扳手图标的配置入口，悬停提示与可访问名称为“配置扩展”；版本与其他组件共用对齐的版本列和操作列。配置入口复用原配置与快速通用演示，返回/Escape回组件页并恢复入口焦点；减少动态为静态，离开/不可见时暂停。下载页保留站点授权同步，不重复配置演示入口。组件与诊断各用13px中等字重的分组标题；组件标题行右侧复用32px中性刷新图标，悬停说明与可访问名称为“检查更新”，检查yt-dlp/gallery-dl，不另放悬空文字按钮。两者的检查、失败和冷却独立；版本为12px普通文本，组件版本列统一右对齐；可用新版使用32px透明底的圆角矩形图标按钮，内置16px向上箭头，悬停提示与可访问名称包含组件名及“更新至”目标版本。组件各行预留相同操作列宽度，更多只恢复推荐，不提供任意版本或重复升级。固定Deno/FFmpeg与Mac随应用组件只显示真实版本，扩展版本未知时留空；不显示“随 Ameow 提供”等来源或设计意图说明。导航右上6px静态橙点表示未查看的新版本，看到该版本后清除；行点表示仍可更新或待重载，查看不清除，不兼容新版不显示更新点。保留Palette.orange、48px行节奏与32px中性操作。扩展待重载原句“请在浏览器扩展管理页重新加载 Ameow，再刷新正在使用的网页。”保留，不新增连接标签、多浏览器或开关，不另造引导。Full扩展条目独立定位组件首行；下载器可选更新只在设置，应用提醒开关只过滤应用更新。底部集中现有诊断与必要恢复。",
         "section": "components"
       }
     ],
     "dos": [
-      "Do 先辨明按钮所属容器，再复用对应形状、密度与反馈；用现有 SVG 和主题角色。",
-      "Do 把反馈放在操作附近；错误信息交代原因与恢复路径，图标动作保留可访问名称与键盘访问。",
-      "Do 维护受影响的 Gallery 场景，集中到修改完成后验证；尽量不占用用户的鼠标与前台，需要主观点击或手感验收时交给用户。",
-      "Do 区分代码配置、工程／原生检查和用户验收。复用未受影响的既有证据，历史报告保留当时结论；本文件和 sidecar 同步维护。"
+      "**Do** 先辨明按钮所属容器，再复用对应形状、密度与反馈；用现有 SVG 和主题角色。",
+      "**Do** 把反馈放在操作附近；错误信息交代原因与恢复路径，图标动作保留可访问名称与键盘访问。",
+      "**Do** 维护受影响的 Gallery 场景，集中到修改完成后验证；尽量不占用用户的鼠标与前台，需要主观点击或手感验收时交给用户。",
+      "**Do** 区分代码配置、工程／原生检查和用户验收。复用未受影响的既有证据，历史报告保留当时结论；本文件和 sidecar 同步维护。"
     ],
     "donts": [
-      "Don't 把所有选中态加光晕，把普通复制或重试染红，或把 Full 内部浮窗的按钮改成圆形。",
-      "Don't 让点击范围决定可见圆底大小，把辅助数量挤进队列标题，或让悬停说明挤动轨道。",
-      "Don't 恢复底部临时小字、重复说明、含义不明的复制入口、常驻等待更新状态或空队列页面。",
-      "Don't 让 tooltip 被鼠标挡住，把读取失败显示成读取中，或用动画掩盖错误和业务安全门槛。",
-      "Don't 把文档示意、构建成功或其他平台的配置当作原生视觉通过；Windows 与 macOS 的验证分别按实际受测系统和工作流理解，见 [CONTRIBUTING](CONTRIBUTING.md)。"
+      "**Don't** 把所有选中态加光晕，把普通复制或重试染红，或把 Full 内部浮窗的按钮改成圆形。",
+      "**Don't** 让点击范围决定可见圆底大小，把辅助数量挤进队列标题，或让悬停说明挤动轨道。",
+      "**Don't** 恢复底部临时小字、重复说明、含义不明的复制入口、常驻等待更新状态或空队列页面。",
+      "**Don't** 让 tooltip 被鼠标挡住，把读取失败显示成读取中，或用动画掩盖错误和业务安全门槛。",
+      "**Don't** 把文档示意、构建成功或其他平台的配置当作原生视觉通过；Windows 与 macOS 的验证分别按实际受测系统和工作流理解，见 [CONTRIBUTING](CONTRIBUTING.md)。"
     ]
   }
 }
