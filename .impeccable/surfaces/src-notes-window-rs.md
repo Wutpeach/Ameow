@@ -1,0 +1,28 @@
+---
+version: 1
+slug: "src-notes-window-rs"
+primary_target: "src/notes_window.rs"
+related_targets: []
+---
+
+# Notes
+
+Mode: Operate. Windows 与 macOS 桌面原生工具窗口。用户在浏览器、视频或设计工作旁记下文字与截图，再回到原工作。
+
+## Direction contract
+
+THESIS: 一次专注当前一篇，常态让正文占据主要空间。浏览、格式和管理按需展开，不恢复集中管理窗口或常驻知识库侧栏。
+
+OWN-WORLD: 沿用 main374d1441 的轻中性材质、细轮廓、系统字体和局部中性反馈。颜色由现行 Rust tokens 传入；正文可读性优先，图标沿现有 SVG 体系，不引入另一套材质或圆环。
+
+STORY: 普通呼出继续最近篇并可立即写；新建是明确独立动作。标题由正文首个非空行产生，搜索按需帮助回到另一篇，真实保存错误在操作附近提供重试。
+
+FIRST VIEWPORT: 初始约400×440的可调整窗口，顶部为当前标题、浏览/搜索、新建和必要操作，正文为主区。格式与低频导出/删除由就近菜单展开，预览临时覆盖正文并可Esc退出。位置尺寸记忆，不随输入增高；保留所属平台窗口惯例。
+
+FORM: seed: none (pinned)。批准稿指定“常态只呈现标题、浏览/搜索、新建、必要操作与正文”，并要求“沿当前设计体系制作”，不重开风格或工具条探索。窗口数据与Full、下载目录独立，失焦仍浮动且不持续抢焦点。
+
+FINISH: unreviewed and undocumented is unfinished; this build ends with the finish review, the verdict, DESIGN.md, and every shipping raster carrying its provenance
+
+## Verification boundary
+
+实际Rust值与设计正文/sidecar随实现同步。原生中文输入、焦点、剪贴板和图文保存按平台留证；工程检查不能代替本人输入手感。首轮可丢弃编辑器probe不代表本界面已实现或已获本人UX通过。
