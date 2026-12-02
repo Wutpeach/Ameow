@@ -1,5 +1,25 @@
 # Spec Delta
 
+## MODIFIED Requirements
+
+### Requirement: 克制且一致的 UI 反馈
+
+界面 SHALL 以对象标题、真实状态、可访问图标动作和就近反馈表达信息，使用既有 Palette、字体、SVG 和容器形状。Full info 常态为纯图标，其他本体小图标沿所属圆形反馈，内部浮窗/设置/托盘普通图标圆角矩形；可见底色与 hit target 分离。只有状态环下方动作按钮保留按钮光晕，普通 Copy/Retry/更新中性处理；不得恢复重复说明、底部临时状态/toast、空队列页或常驻更新等待状态。
+
+#### Scenario: 复制或普通更新操作
+
+- **WHEN** 界面处于失败或更新提示状态
+- **THEN** 动作仍遵循其真实语义；复制仅在 OS 成功后原位 check，约 2000ms 恢复，失败保留原因与恢复入口。
+
+### Requirement: 动效与现有设计资产分工
+
+普通 UI SHALL 复用原生 ui_motion 的连续反向 easing；通用反馈为 150ms、进入 180ms、退出 110ms，Full 工具和浮层使用其专属短时序。Reduced Motion 消除空间动作并呈现正确终态，工具条和名称保留指定短淡变，休止不持续请求帧。磁吸、Compact/Full 形变和环由各自 owner 管理，普通控件改动不得顺带重调已验收手感。Full/Compact 可见尺寸和 gutter 与 native HWND 边界分别处理，不按网页断点推导未验证的桌面布局。
+
+#### Scenario: 用户快速反向操作或开启减少动态
+
+- **WHEN** 动效尚未完成即反向，或 Reduced Motion 生效
+- **THEN** 从当前可见值连续接续，或按该组件减少动态规则到正确终态，不重播、不越界、不改变业务权限。
+
 ## ADDED Requirements
 
 ### Requirement: 批准桌面界面的原生一致性
