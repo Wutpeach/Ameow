@@ -20,7 +20,7 @@
 
 - [x] 4.1 同步 DESIGN.md、sidecar 和正式桌面行为规范，运行 OpenSpec 严格校验并读回实现对照。
 - [x] 4.2 在整合源码上运行必要编译和受影响功能检查，查看原生证据，报告真实覆盖与未测范围。
-- [ ] 4.3 提交任务分支、推送并合入远端 main，根 main 安全快进且保全 hash 不变，准备匹配日常构建并生成自包含 REPORT.md。
+- [x] 4.3 提交任务分支、推送并合入远端 main，根 main 安全快进且保全 hash 不变，准备匹配日常构建并生成自包含 REPORT.md。
 
 ## Workflow follow-up
 
@@ -32,4 +32,4 @@
 - 设置、画质确认权威、工具呈现与窗口 region 等 66 个不同定向测试分阶段通过，最终保存提示顺序增量已重新 build 及浅深 normal/failure 原生截图核对。
 - 实际设置 ACK/复启、双入口画质同步与真实本机下载保留准确前序候选身份；最终 Windows 窗口 client/region 与提醒图形有独立回读和截图。
 - Windows 物理跨区/拖拽、读屏、多显示器、Mac、连续动态像素/FPS 与 idle repaint 测量未执行；长错误/系统失败等仅按报告列出的实际范围核对。不得将合成场景或旧候选提升为本人 UX 验收。
-- 准确源码、EXE 哈希、审查与限制集中保存在 D:/Ameow-handoffs/ui-main-integration-20261202/REPORT.md。4.3 在实际主线交付与普通构建完成后再结清。
+- 准确源码、EXE 哈希、审查与限制集中保存在 D:/Ameow-handoffs/ui-main-integration-20261202/REPORT.md。4.3 已完成：PR #131 合并为 fe38d888，根 main 已安全快进；普通 GUI/CLI/Host 四 jobs 构建退出 0，保全 hash 不变。回执为同目录 main-sync-receipt.json 与 ordinary-build-receipt.json。
