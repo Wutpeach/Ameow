@@ -200,7 +200,7 @@ impl DownloadUi {
                 Err(error) => {
                     let _ = sender.send(UiReply::StartupError(error));
                     // Construction failed before any queue/native owner was started.
-                    if let Some(session) = &worker_launch { session.quit.store(true, std::sync::atomic::Ordering::Release); }
+                    if let Some(session) = &worker_launch { session.download_startup_failed(); }
                     return;
                 }
             };
@@ -356,7 +356,7 @@ impl DownloadUi {
             }
         });
         if result.is_err() {
-            if let Some(session) = &launch { session.quit.store(true, std::sync::atomic::Ordering::Release); }
+            if let Some(session) = &launch { session.download_startup_failed(); }
             let _ = error_sender.send(UiReply::StartupError(
                 "无法启动下载命令处理，请重新打开 Ameow".into(),
             ));
@@ -1781,17 +1781,21 @@ impl Prototype {
         self.poll_notes_exit(cx);
         #[cfg(all(feature="app-update-fixture",debug_assertions))]
         self.poll_update_ui_fixture(cx);
-        if let Some(session) = self.downloads.as_ref().and_then(|ui| ui.app_update.as_ref()) {
+        if let Some(session) = self.downloads.as_ref().and_then(|ui| ui.app_update.as_ref()).cloned() {
             #[cfg(target_os = "macos")]
             session.attest_native_window(
                 self.native.as_ref().is_some_and(|native| native.ready_for_update())
                     && self.downloads.as_ref().is_some_and(|ui| ui.snapshot.is_some()),
             );
             #[cfg(not(target_os = "macos"))]
-            if self.native.is_some() && self.downloads.as_ref().is_some_and(|ui| ui.snapshot.is_some()) {
+            if self.native.is_some() && self.downloads.as_ref().is_some_and(|ui| ui.snapshot.is_some() || session.download_startup_unavailable() && ui.startup_error.is_some()) {
                 session.native_ready.store(true, std::sync::atomic::Ordering::Release);
             }
-            if session.quit.load(std::sync::atomic::Ordering::Acquire) { cx.quit(); return; }
+            if let Err(error) = session.poll_download_failure() { eprintln!("Stable host readiness: {error}"); }
+            if session.quit.load(std::sync::atomic::Ordering::Acquire) {
+                if session.download_startup_unavailable() { self.quit_after_notes(cx); } else { cx.quit(); }
+                return;
+            }
         }
         self.poll_preview(cx);
         let now = self.now();
@@ -2073,7 +2077,8 @@ impl Prototype {
     }
     pub(super) fn stop_and_exit(&mut self, cx: &mut Context<Self>) {
         if !self.settle_notes_before_stop(cx){return;}
-        self.shortcut.suspend();
+        self.suspend_shortcuts();
+        self.stop_notes_listener();
         if self.preview.is_some() { cx.quit(); return; }
         let now = self.now();
         self.surface_menu.close(now);self.background_clicks.reset();
@@ -2088,6 +2093,7 @@ impl Prototype {
                 return;
             }
             if !ui.request_exit_stop(now) {
+                self.cancel_notes_quit(cx);
                 return;
             }
         }

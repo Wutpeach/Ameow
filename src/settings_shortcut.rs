@@ -294,13 +294,14 @@ impl SettingsWindow {
                         },
                     ))
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.finish_shortcut(cx);
-                        let _ = this
-                            .main
-                            .update(cx, |main, cx| main.set_notes_enabled(!enabled, cx));
+                        this.change_notes_enabled(!enabled, cx);
                     })),
             )
             .into_any_element()
+    }
+    pub(super) fn change_notes_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.finish_shortcut(cx);
+        let _ = self.main.update(cx, |main, cx| main.set_notes_enabled(enabled, cx));
     }
     fn shortcut_row(&self, notes: bool, cx: &mut Context<Self>) -> AnyElement {
         let record_id = if notes {

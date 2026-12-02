@@ -2709,3 +2709,10 @@ pub(super) fn notes_fixture_clear_shortcuts(window: &mut Window, cx: &mut App) -
     serde_json::json!({"bothTools":true,"draftDiscarded":true,"saveMessagesPerTool":1,"savedChord":null,
         "method":"actual SettingsWindow clear handler and isolated command capture; no keyboard input"})
 }
+
+#[cfg(all(feature = "notes-fixture", debug_assertions))]
+pub(super) fn notes_fixture_enabled(main: Entity<Prototype>, enabled: bool, window: &mut Window, cx: &mut App) {
+    let projection = Projection::from_main(main.read(cx));
+    let settings = cx.new(|cx| SettingsWindow::new(main, projection, window, cx));
+    settings.update(cx, |s, cx| s.change_notes_enabled(enabled, cx));
+}

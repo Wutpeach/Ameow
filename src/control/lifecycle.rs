@@ -160,6 +160,13 @@ impl Lifecycle {
     ) {
         self.notes_exit = Some(gate);
     }
+    #[cfg(all(feature = "notes-fixture", debug_assertions))]
+    pub fn notes_fixture(root: &Path, gate: std::sync::Arc<crate::notes::lifecycle::ExitPermit>) -> Self {
+        let mut owner = Self::default();
+        owner.configure(root, &"b".repeat(32), true);
+        owner.attach_notes_exit(gate);
+        owner
+    }
     fn launch_observer(
         &mut self,
         queue: &DownloadCoordinator,

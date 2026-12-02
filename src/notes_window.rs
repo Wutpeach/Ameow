@@ -37,22 +37,11 @@ enum Panel {
     Link,
     Preview,
 }
-enum Message {
-    Error(String),
-    Composition,
-}
-impl Message {
-    fn text(&self, language: Language) -> String {
-        match self {
-            Self::Error(error) => error.clone(),
-            Self::Composition => language
-                .text(
-                    "请先完成输入法组合，再退出或停用",
-                    "Finish composition before quitting or disabling Notes",
-                )
-                .into(),
-        }
-    }
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum QuitState {
+    Open,
+    Saving,
+    Committed,
 }
 #[derive(Clone, Copy)]
 pub(super) enum Settle {
@@ -84,7 +73,8 @@ pub(super) struct NotesWindow {
     panel: Panel,
     preview: Option<String>,
     preview_bookmark: Option<u64>,
-    message: Option<Message>,
+    message: Option<String>,
+    composition_notice: bool,
     exported: Option<PathBuf>,
     language: Language,
     night: bool,
@@ -229,7 +219,8 @@ impl NotesWindow {
             panel: Panel::Editor,
             preview: None,
             preview_bookmark: None,
-            message: (!errors.is_empty()).then(|| Message::Error(errors.join("\n"))),
+            message: (!errors.is_empty()).then(|| errors.join("\n")),
+            composition_notice: false,
             exported: None,
             language,
             night,
@@ -255,6 +246,9 @@ impl NotesWindow {
             _subscriptions: subscriptions,
             visible: false,
         }
+    }
+    fn error_text(&self) -> Option<String> {
+        self.message.clone().or_else(|| self.current.error.clone())
     }
     fn palette(&self) -> Palette {
         Palette::new(self.night)
@@ -291,11 +285,9 @@ impl NotesWindow {
         cx: &mut Context<Self>,
     ) {
         if let Err(e) = result {
-            self.message = Some(Message::Error(e));
-        } else if !self.all_sessions().any(|s| s.editor.composing())
-            && matches!(self.message, Some(Message::Composition))
-        {
-            self.message = None;
+            self.message = Some(e);
+        } else if !self.all_sessions().any(|s| s.editor.composing()) {
+            self.composition_notice = false;
         }
         if !self.pending_imports.is_empty() {
             self.apply_imports(window, cx);
@@ -403,7 +395,7 @@ impl NotesWindow {
             }
         }
         if let Some(error) = snapshot_error {
-            self.message = Some(Message::Error(error));
+            self.message = Some(error);
             self.failed_settle(cx);
             return;
         }
@@ -448,7 +440,7 @@ impl NotesWindow {
                         Ok(()) => {}
                         Err(e) => {
                             v.workspace_dirty = true;
-                            v.message = Some(Message::Error(e));
+                            v.message = Some(e);
                             failed = true;
                         }
                     }
@@ -468,11 +460,10 @@ impl NotesWindow {
         self.workspace_dirty = false;
     }
     fn reveal_error(&mut self, activate: bool, cx: &mut Context<Self>) {
-        self.message = self.message.take().or_else(|| {
-            self.all_sessions()
-                .find_map(|s| s.error.clone())
-                .map(Message::Error)
-        });
+        self.message = self
+            .message
+            .take()
+            .or_else(|| self.all_sessions().find_map(|s| s.error.clone()));
         let h = self.handle;
         if !activate {
             return;
@@ -513,8 +504,7 @@ impl NotesWindow {
                     let _ = main.update(cx, |main, cx| {
                         match action {
                             Settle::Quit => {
-                                main.notes_settled = true;
-                                main.notes_quit_pending = false;
+                                main.notes_quit = QuitState::Committed;
                                 if main.downloads.is_some() {
                                     main.stop_and_exit(cx);
                                 } else {
@@ -553,11 +543,10 @@ impl NotesWindow {
                 cx.defer(move |cx| {
                     if let Some(main) = main {
                         let _ = main.update(cx, |main, cx| {
-                            main.notes_quit_pending = false;
+                            main.cancel_notes_quit(cx);
                             if let Some(ui) = &mut main.downloads {
                                 ui.exit_when_stopped = false;
                             }
-                            main.resume_shortcuts();
                             cx.notify();
                         });
                     }
@@ -573,14 +562,35 @@ impl NotesWindow {
             None => {}
         }
     }
-    pub(super) fn settle(&mut self, action: Settle, cx: &mut Context<Self>) {
+    pub(super) fn settle(&mut self, action: Settle, cx: &mut Context<Self>) -> bool {
+        if let Some(active) = self.settle {
+            if matches!((action, active), (Settle::Disable, Settle::Permit(_))) {
+                if self.external_exit.as_ref().is_some_and(|(_, gate)| {
+                    gate.current()
+                        .is_some_and(|r| r.status == ExitStatus::Granted)
+                }) {
+                    return false;
+                }
+                if let Some((id, gate)) = self.external_exit.take() {
+                    gate.reject(id);
+                }
+                self.settle = None;
+                self.lock_editing(false);
+            } else {
+                return false;
+            }
+        }
+        // A completed local action may still be delivering its deferred owner callback.
+        if self.current.editor.is_locked() {
+            return false;
+        }
         if self.all_sessions().any(|s| s.editor.composing()) {
             self.settle = Some(action);
             self.failed_settle(cx);
-            self.message = Some(Message::Composition);
+            self.composition_notice = true;
             self.reveal_error(action.recovery(), cx);
             cx.notify();
-            return;
+            return false;
         }
         if matches!(action, Settle::Disable) {
             self.workspace.enabled = false;
@@ -589,6 +599,7 @@ impl NotesWindow {
         self.lock_editing(true);
         self.settle = Some(action);
         self.save_now(cx);
+        true
     }
     fn settle_external(
         &mut self,
@@ -596,8 +607,14 @@ impl NotesWindow {
         gate: std::sync::Arc<ExitPermit>,
         cx: &mut Context<Self>,
     ) {
-        self.external_exit = Some((request.id, gate));
-        self.settle(Settle::Permit(request), cx);
+        if self.settle.is_some() || self.current.editor.is_locked() {
+            gate.reject(request.id);
+            return;
+        }
+        self.external_exit = Some((request.id, gate.clone()));
+        if !self.settle(Settle::Permit(request), cx) {
+            gate.reject(request.id);
+        }
     }
     fn cancel_external(&mut self, id: u64, cx: &mut Context<Self>) {
         if self
@@ -729,7 +746,7 @@ impl NotesWindow {
                 .insert_at_bookmark(pending.target.bookmark, &pending.document);
             s.editor.set_locked(locked);
             if let Err(e) = r {
-                self.message = Some(Message::Error(e));
+                self.message = Some(e);
             }
             self.imports -= 1;
         }
@@ -784,7 +801,7 @@ impl NotesWindow {
                                 s.editor.forget_bookmark(target.bookmark);
                             }
                             v.imports -= 1;
-                            v.message = Some(Message::Error(e));
+                            v.message = Some(e);
                         }
                     }
                     v.save_now(cx);
@@ -835,7 +852,7 @@ impl NotesWindow {
         let snapshot = match self.current.snapshot() {
             Ok(e) => e,
             Err(e) => {
-                self.message = Some(Message::Error(e));
+                self.message = Some(e);
                 return;
             }
         };
@@ -866,7 +883,7 @@ impl NotesWindow {
                                     v.exported = Some(path);
                                     v.message = None;
                                 }
-                                Err(e) => v.message = Some(Message::Error(e)),
+                                Err(e) => v.message = Some(e),
                             }
                             cx.notify();
                         });
@@ -876,7 +893,7 @@ impl NotesWindow {
     }
     fn delete_current(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Err(e) = self.current.set_deleted(true) {
-            self.message = Some(Message::Error(e));
+            self.message = Some(e);
             return;
         }
         let next = self
@@ -909,7 +926,7 @@ impl NotesWindow {
         match s.snapshot() {
             Ok(_) => {}
             Err(e) => {
-                self.message = Some(Message::Error(e));
+                self.message = Some(e);
                 return;
             }
         };
@@ -964,7 +981,7 @@ impl NotesWindow {
                         }
                         Err(e) => {
                             v.others.insert(id, session);
-                            v.message = Some(Message::Error(e));
+                            v.message = Some(e);
                         }
                     }
                     cx.notify();
@@ -1743,31 +1760,31 @@ impl Render for NotesWindow {
                     ),
                 )
             })
-            .when_some(
-                self.message
-                    .as_ref()
-                    .map(|m| m.text(l))
-                    .or_else(|| self.current.error.clone()),
-                |s, message| {
-                    s.child(
-                        div()
-                            .p(px(10.))
-                            .border_t_1()
-                            .border_color(material.control_edge())
-                            .text_size(px(12.))
-                            .child(message)
-                            .child(self.menu_item(
-                                "notes-retry",
-                                l.text("重试保存", "Retry save").into(),
-                                cx,
-                                |v, _, cx| {
-                                    v.message = None;
-                                    v.save_now(cx);
-                                },
-                            )),
-                    )
-                },
-            )
+            .when(self.composition_notice, |s| {
+                s.child(div().p(px(10.)).text_size(px(12.)).child(l.text(
+                    "请先完成输入法组合，再退出或停用",
+                    "Finish composition before quitting or disabling Notes",
+                )))
+            })
+            .when_some(self.error_text(), |s, message| {
+                s.child(
+                    div()
+                        .p(px(10.))
+                        .border_t_1()
+                        .border_color(material.control_edge())
+                        .text_size(px(12.))
+                        .child(message)
+                        .child(self.menu_item(
+                            "notes-retry",
+                            l.text("重试保存", "Retry save").into(),
+                            cx,
+                            |v, _, cx| {
+                                v.message = None;
+                                v.save_now(cx);
+                            },
+                        )),
+                )
+            })
     }
 }
 fn window_focus(v: &NotesWindow, w: &mut Window, cx: &mut Context<NotesWindow>) {
@@ -1866,18 +1883,28 @@ fn restored_bounds(saved: Option<[f32; 4]>, cx: &App) -> Bounds<Pixels> {
 }
 impl Prototype {
     pub(super) fn start_notes_listener(&mut self, cx: &mut Context<Self>) {
-        if !self.notes_enabled || self._notes_shortcut_task.is_some() { return; }
+        if !self.notes_enabled || self.notes_entries_closed() || self._notes_shortcut_task.is_some()
+        {
+            return;
+        }
         let signal = self.notes_shortcut.signal.clone();
         self._notes_shortcut_task = Some(cx.spawn(async move |this, cx| {
             loop {
                 let id = signal.next().await;
-                if this.update(cx, |m, cx| {
-                    if m.notes_shortcut.accepts(id) { m.summon_notes(true, cx); }
-                }).is_err() { break; }
+                if this
+                    .update(cx, |m, cx| {
+                        if m.notes_shortcut.accepts(id) {
+                            m.summon_notes(true, cx);
+                        }
+                    })
+                    .is_err()
+                {
+                    break;
+                }
             }
         }));
     }
-    fn stop_notes_listener(&mut self) {
+    pub(super) fn stop_notes_listener(&mut self) {
         self._notes_shortcut_task = None;
         self.notes_shortcut.signal.clear_waiter();
     }
@@ -1895,6 +1922,10 @@ impl Prototype {
             }
         }
         if let Some(request) = request.filter(|r| r.status == ExitStatus::Requested) {
+            if self.notes_quit != QuitState::Open {
+                gate.reject(request.id);
+                return;
+            }
             if self.notes_permit_pending != Some(request.id) {
                 self.notes_permit_pending = Some(request.id);
                 if let Some(view) = &self.notes_view {
@@ -1920,18 +1951,23 @@ impl Prototype {
         self.notes_shortcut.suspend();
     }
     pub(super) fn resume_shortcuts(&mut self) {
+        if self.notes_entries_closed() {
+            return;
+        }
         self.shortcut.resume();
         if self.notes_enabled {
             self.notes_shortcut.resume();
         }
     }
+    fn notes_may_activate(&self) -> bool {
+        #[cfg(all(feature = "notes-fixture", debug_assertions))]
+        if self.notes_hidden_fixture {
+            return false;
+        }
+        true
+    }
     pub(super) fn summon_notes(&mut self, toggle: bool, cx: &mut Context<Self>) {
-        if self
-            .downloads
-            .as_ref()
-            .and_then(|ui| ui.exit_permit.current())
-            .is_some_and(|r| r.status == ExitStatus::Granted)
-        {
+        if self.notes_entries_closed() {
             return;
         }
         if !self.notes_enabled {
@@ -1941,6 +1977,7 @@ impl Prototype {
                 return;
             }
         }
+        let activate = self.notes_may_activate();
         if let (Some(handle), Some(view)) = (self.notes_window, self.notes_view.clone()) {
             if handle
                 .update(cx, |_, window, cx| {
@@ -1951,8 +1988,10 @@ impl Prototype {
                             v.visible = true;
                             v.language = self.language;
                             v.night = self.night;
-                            native::show(window, cx);
-                            window.focus(&v.focus, cx);
+                            if activate {
+                                native::show(window, cx);
+                                window.focus(&v.focus, cx);
+                            }
                             cx.notify();
                         }
                     })
@@ -1975,7 +2014,10 @@ impl Prototype {
                 return;
             }
         };
-        let bounds = restored_bounds(workspace.bounds, cx);
+        let mut bounds = restored_bounds(workspace.bounds, cx);
+        if !activate {
+            bounds.origin = point(px(-20000.), px(-20000.));
+        }
         let main = cx.weak_entity();
         let language = self.language;
         let night = self.night;
@@ -2000,6 +2042,8 @@ impl Prototype {
                 let view = cx.new(|cx| {
                     NotesWindow::new(Some(main), store, workspace, language, night, window, cx)
                 });
+                #[cfg(all(feature = "notes-fixture", debug_assertions))]
+                view.update(cx, |v, _| v.hidden_fixture = !activate);
                 editor = Some(view.clone());
                 cx.new(|cx| gpui_component::Root::new(view, window, cx))
             },
@@ -2016,8 +2060,10 @@ impl Prototype {
                         v.workspace_dirty = true;
                         v.scroll
                             .set_offset(point(px(0.), px(v.current.envelope.scroll)));
-                        native::show(window, cx);
-                        window.focus(&v.focus, cx);
+                        if activate {
+                            native::show(window, cx);
+                            window.focus(&v.focus, cx);
+                        }
                         v.schedule_save(cx);
                         cx.notify();
                     })
@@ -2030,12 +2076,29 @@ impl Prototype {
         }
     }
     pub(super) fn set_notes_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        if self.notes_entries_closed() {
+            self.notes_notice = Some(
+                self.language
+                    .text(
+                        "未更改 Notes：退出尚未完成",
+                        "Notes was not changed: exit is in progress",
+                    )
+                    .into(),
+            );
+            cx.notify();
+            return;
+        }
         if enabled == self.notes_enabled {
             return;
         }
         if !enabled {
             if let Some(view) = &self.notes_view {
-                view.update(cx, |v, cx| v.settle(Settle::Disable, cx));
+                if view.update(cx, |v, cx| v.settle(Settle::Disable, cx)) {
+                    self.notes_notice = None;
+                } else {
+                    self.notes_notice = Some(self.language.text("未停用 Notes：请完成当前输入或退出操作后重试", "Notes was not disabled: finish the current input or exit action and retry").into());
+                }
+                cx.notify();
                 return;
             }
         }
@@ -2079,17 +2142,62 @@ impl Prototype {
         self.stop_notes_listener();
         cx.quit();
     }
-    pub(super) fn settle_notes_before_stop(&mut self, cx: &mut Context<Self>) -> bool {
-        if !self.notes_settled {
-            if let Some(view) = &self.notes_view {
-                if self.notes_quit_pending {
-                    return false;
-                }
-                self.notes_quit_pending = true;
-                view.update(cx, |v, cx| v.settle(Settle::Quit, cx));
-                return false;
-            }
+    fn notes_entries_closed(&self) -> bool {
+        self.notes_quit != QuitState::Open
+            || self
+                .downloads
+                .as_ref()
+                .and_then(|ui| ui.exit_permit.current())
+                .is_some_and(|r| r.status == ExitStatus::Granted)
+    }
+    pub(super) fn cancel_notes_quit(&mut self, cx: &mut Context<Self>) {
+        self.notes_quit = QuitState::Open;
+        if let Some(view) = &self.notes_view {
+            view.update(cx, |v, _| v.lock_editing(false));
         }
+        self.start_notes_listener(cx);
+        self.resume_shortcuts();
+    }
+    pub(super) fn settle_notes_before_stop(&mut self, cx: &mut Context<Self>) -> bool {
+        match self.notes_quit {
+            QuitState::Committed => return true,
+            QuitState::Saving => return false,
+            QuitState::Open => {}
+        }
+        if self
+            .downloads
+            .as_ref()
+            .and_then(|ui| ui.exit_permit.current())
+            .is_some_and(|r| r.status != ExitStatus::Denied)
+        {
+            self.notes_notice = Some(
+                self.language
+                    .text(
+                        "未退出：另一项退出操作尚未结束",
+                        "Quit was not started: another exit action is in progress",
+                    )
+                    .into(),
+            );
+            cx.notify();
+            return false;
+        }
+        if let Some(view) = &self.notes_view {
+            self.notes_quit = QuitState::Saving;
+            if !view.update(cx, |v, cx| v.settle(Settle::Quit, cx)) {
+                self.notes_quit = QuitState::Open;
+                self.notes_notice = Some(
+                    self.language
+                        .text(
+                            "未退出：请先完成当前 Notes 操作",
+                            "Quit was not started: finish the current Notes action first",
+                        )
+                        .into(),
+                );
+                cx.notify();
+            }
+            return false;
+        }
+        self.notes_quit = QuitState::Committed;
         true
     }
 }

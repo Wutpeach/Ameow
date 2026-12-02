@@ -3593,6 +3593,26 @@ impl DownloadCoordinator {
             .map_err(|_| "E_RUNTIME: Cannot create queue owner")?;
         Ok(Self { shared })
     }
+    #[cfg(all(feature = "notes-fixture", debug_assertions))]
+    pub fn notes_fixture_queue(root: &std::path::Path) -> Self {
+        let mut model = Model::new(Settings { output_dir: root.join("output"), quality: Quality::Balanced,
+            encoding: Default::default(), theme: Default::default(), language: Default::default(),
+            tray_icon: Default::default(), shortcut: Default::default(), notes_shortcut: crate::shortcut::ShortcutPreference::notes_default() });
+        model.preparation_requested = false;
+        let snapshot = model.snapshot();
+        Self { shared: Arc::new(Shared {
+            model: Mutex::new(model), published: Mutex::new(Arc::new(snapshot)),
+            manager: Arc::new(super::runtime::RuntimeManager::new(root.into())), available: Mutex::new(Vec::new()),
+            services: super::composition::services(root.into()), settings_path: root.join("fixture-settings.json"),
+            command_gate: Mutex::new(()), preparation_control: Mutex::new(Control::default()),
+            preparation_generation: Mutex::new(0), preparation_owner_live: Mutex::new(false),
+            #[cfg(target_os = "macos")] dispatch_progress: std::sync::atomic::AtomicU64::new(0),
+            #[cfg(test)] probe: Mutex::new(None),
+            #[cfg(test)] preparation_test: Mutex::new(None),
+            #[cfg(test)] dispatch_test_exit: std::sync::atomic::AtomicBool::new(false),
+            #[cfg(test)] preparation_test_joined: std::sync::atomic::AtomicBool::new(false),
+        }) }
+    }
     pub fn snapshot(&self) -> QueueSnapshot {
         let view = lock(&self.shared.published).clone();
         (*view).clone()

@@ -144,7 +144,7 @@ impl NotesWindow {
                                                 s.editor.forget_bookmark(target.bookmark);
                                             }
                                             v.imports -= 1;
-                                            v.message = Some(Message::Error(e));
+                                            v.message = Some(e);
                                         }
                                     }
                                     v.save_now(cx);

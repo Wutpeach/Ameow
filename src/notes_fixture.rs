@@ -1,5 +1,7 @@
 //! Explicit isolated native entry for platform input and raster verification.
 use super::*;
+#[path = "notes_fixture_boundaries.rs"]
+mod boundaries;
 #[path = "notes_fixture_exercise.rs"]
 mod exercise;
 pub(crate) fn run(args: &[String]) {
@@ -61,6 +63,13 @@ pub(crate) fn run(args: &[String]) {
         note.snapshot = e.state;
         note.revision = e.revision;
         store.save(&note).unwrap();
+    }
+    if let Some(case) = value("--notes-boundary-exercise") {
+        let Some(output) = capture else {
+            std::process::exit(2);
+        };
+        boundaries::run(store, output, case);
+        return;
     }
     let ok = std::rc::Rc::new(std::cell::Cell::new(false));
     let result = ok.clone();

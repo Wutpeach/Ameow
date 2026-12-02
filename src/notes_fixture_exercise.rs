@@ -160,14 +160,17 @@ pub(super) async fn host_exit(
 ) {
     use std::os::windows::fs::OpenOptionsExt;
     external_exit(view, main, cx).await;
-    cx.update(|_, cx| main.update(cx, |m, cx| {
-        m.start_notes_listener(cx);
-        assert!(m._notes_shortcut_task.is_some());
-        m.stop_notes_listener();
-        assert!(m._notes_shortcut_task.is_none());
-        m.start_notes_listener(cx);
-        assert!(m._notes_shortcut_task.is_some());
-    })).unwrap();
+    cx.update(|_, cx| {
+        main.update(cx, |m, cx| {
+            m.start_notes_listener(cx);
+            assert!(m._notes_shortcut_task.is_some());
+            m.stop_notes_listener();
+            assert!(m._notes_shortcut_task.is_none());
+            m.start_notes_listener(cx);
+            assert!(m._notes_shortcut_task.is_some());
+        })
+    })
+    .unwrap();
     cx.update(|w, cx| {
         let receipt = crate::settings_window::notes_fixture_clear_shortcuts(w, cx);
         let root = &view.read(cx).store.root;
@@ -222,7 +225,7 @@ pub(super) async fn host_exit(
         let v = view.read(cx);
         assert!(v.current.dirty());
         assert!(!v.current.editor.is_locked());
-        assert!(!main.read(cx).notes_settled);
+        assert!(main.read(cx).notes_quit == QuitState::Open);
     })
     .unwrap();
     drop(lock);
@@ -282,7 +285,7 @@ pub(super) async fn complete(view: &Entity<NotesWindow>, cx: &mut AsyncWindowCon
                 committed.unwrap()
             );
             v.settle(Settle::Disable, cx);
-            assert!(matches!(v.message, Some(Message::Composition)));
+            assert!(v.composition_notice);
             assert!(v.workspace.enabled);
             assert!(v.settle.is_none());
         })
@@ -300,12 +303,10 @@ pub(super) async fn complete(view: &Entity<NotesWindow>, cx: &mut AsyncWindowCon
     cx.update(|w, cx| {
         view.update(cx, |v, cx| {
             assert_eq!(v.current.editor.state.doc.plain(), "另一篇 中文A你");
-            v.message = Some(Message::Error("preserve independent error".into()));
+            v.message = Some("preserve independent error".into());
             v.replace_and_mark_text_in_range(None, "h", Some(1..1), w, cx);
             v.replace_and_mark_text_in_range(None, "", None, w, cx);
-            assert!(
-                matches!(&v.message, Some(Message::Error(e)) if e == "preserve independent error")
-            );
+            assert!(v.message.as_deref() == Some("preserve independent error"));
             v.message = None;
             v.current.editor.undo().unwrap();
             v.current.editor.undo().unwrap();
