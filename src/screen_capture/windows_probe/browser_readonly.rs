@@ -389,7 +389,8 @@ fn run() -> Value {
                 failed += 1;
                 "missing_internal_candidate"
             };
-            elements.push(json!({"role":target.role, "category":["button","input","content"][target.category],
+            let category = ["button", "input", "content"][target.category];
+            elements.push(json!({"role":target.role, "category":category,
                 "document_ancestor":true, "document_depth":target.document_depth,
                 "raw_bounds":target.rect, "expected_clipped_bounds":expected,
                 "status":status, "boundary_matched":matches, "stable":stable, "unobscured":unobscured}));
