@@ -32,8 +32,8 @@ use ::windows::{
         },
         System::{
             Com::{
-                CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
-                CoUninitialize,
+                CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoIncrementMTAUsage,
+                CoInitializeEx, CoUninitialize,
             },
             DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData},
             Memory::{GMEM_MOVEABLE, GMEM_ZEROINIT, GlobalAlloc, GlobalLock, GlobalUnlock},
@@ -70,6 +70,7 @@ use std::{
     mem::size_of,
     ptr,
     sync::{
+        OnceLock,
         atomic::{AtomicBool, Ordering},
         mpsc,
     },
@@ -84,6 +85,20 @@ const UIA_BUDGET: Duration = Duration::from_millis(1400);
 const UIA_WAIT: Duration = Duration::from_millis(2000);
 static UIA_BUSY: AtomicBool = AtomicBool::new(false);
 static WINDOW_CAPTURE_BUSY: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn ensure_capture_mta() -> Result<(), String> {
+    // WGC asynchronous cleanup can outlive its owner apartment; keep one process MTA cookie.
+    static PROCESS_MTA: OnceLock<Result<usize, String>> = OnceLock::new();
+    PROCESS_MTA
+        .get_or_init(|| {
+            unsafe { CoIncrementMTAUsage() }
+                .map(|cookie| cookie.0 as usize)
+                .map_err(|error| format!("E_CAPTURE_MTA: {error}"))
+        })
+        .as_ref()
+        .map(|_| ())
+        .map_err(Clone::clone)
+}
 
 struct DpiAwareness(DPI_AWARENESS_CONTEXT);
 
@@ -429,6 +444,7 @@ impl Drop for MappedTexture<'_> {
 
 fn capture_window_native(window_id: isize, deadline: Instant) -> Result<PixelImage, String> {
     let _dpi = DpiAwareness::enter()?;
+    ensure_capture_mta()?;
     unsafe { RoInitialize(RO_INIT_MULTITHREADED) }
         .map_err(|e| format!("E_CAPTURE_WINDOW_WINRT: {e}"))?;
     let _apartment = WinRtApartment;

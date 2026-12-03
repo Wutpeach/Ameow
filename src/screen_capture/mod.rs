@@ -248,6 +248,9 @@ pub use platform::{
 #[cfg(target_os = "macos")]
 pub use macos::{permissions, request_screen_permission};
 
+#[cfg(windows)]
+pub(crate) use self::windows::ensure_capture_mta;
+
 #[cfg(test)]
 mod tests {
     use super::*;
