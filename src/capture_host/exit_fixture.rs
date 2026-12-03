@@ -201,7 +201,7 @@ fn owned_target(cx: &mut App) -> (WindowHandle<Blank>, u64) {
         )
         .unwrap();
     let id = window
-        .update(cx, |_, w, cx| {
+        .update(cx, |_, w, _| {
             let RawWindowHandle::Win32(raw) = HasWindowHandle::window_handle(w).unwrap().as_raw()
             else {
                 panic!("owned HWND")
@@ -217,6 +217,11 @@ fn owned_target(cx: &mut App) -> (WindowHandle<Blank>, u64) {
             }
             w.refresh();
             hwnd.0 as usize as u64
+        })
+        .unwrap();
+    AnyWindowHandle::from(window)
+        .update(cx, |_, w, cx| {
+            let _ = w.draw(cx);
         })
         .unwrap();
     (window, id)
@@ -253,8 +258,13 @@ async fn control(
                 break;
             }
         }
-        cx.update(|_, cx| assert_eq!(recording::exit_state(&view, cx)["native"], "Recording"))
-            .unwrap();
+        let initial = cx.update(|_, cx| recording::exit_state(&view, cx)).unwrap();
+        std::fs::write(
+            root.join("initial-recording-state.json"),
+            serde_json::to_vec_pretty(&initial).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(initial["native"], "Recording", "{initial}");
         cx.update(|_, cx| {
             d.main.update(cx, |m, cx| {
                 m.hide_downloads(cx);
