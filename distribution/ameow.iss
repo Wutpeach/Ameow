@@ -56,6 +56,9 @@ english.RegistrationFailed=The signed version could not be registered. Existing 
 english.MaintenanceFailed=The installation could not be completed safely. Keep this folder, close Ameow, and retry with the current trusted installer. Details:
 chinesesimplified.MaintenanceFailed=无法安全完成此安装。请保留此文件夹，退出 Ameow 后使用当前可信安装包重试。详情：
 chinesetraditional.MaintenanceFailed=無法安全完成此安裝。請保留此資料夾，結束 Ameow 後使用目前可信安裝套件重試。詳細資訊：
+english.FinalizationFailed=Installation finalization failed.%nKeep this folder, close Ameow and any programs using its files,%nthen retry with the current trusted installer. Details:
+chinesesimplified.FinalizationFailed=安装收尾失败。%n请保留此文件夹，退出 Ameow 并关闭占用其文件的程序后，%n使用当前可信安装包重试。详情：
+chinesetraditional.FinalizationFailed=安裝收尾失敗。%n請保留此資料夾，結束 Ameow 並關閉使用其檔案的程式後，%n使用目前可信安裝套件重試。詳細資訊：
 english.RollbackFailed=The previous installation could not be fully restored. Keep this folder and retry with the current trusted installer. Remaining items:
 chinesesimplified.RollbackFailed=未能完整恢复原安装。请保留此文件夹，并使用当前可信安装包重试。未完成项目：
 chinesetraditional.RollbackFailed=未能完整還原原安裝。請保留此資料夾，並使用目前可信安裝套件重試。未完成項目：
@@ -99,16 +102,21 @@ Name: "{autodesktop}\{#ApplicationName}"; Filename: "{app}\Ameow.exe"; IconFilen
 
 [Run]
 #ifdef ValidationBuild
-Filename: "{app}\Ameow.exe"; Description: "{cm:LaunchProgram,{#ApplicationName}}"; Parameters: "--instance-root ""{app}\validation-instance"" --exit-after-ms 12000"; Flags: nowait postinstall skipifsilent unchecked
+Filename: "{app}\Ameow.exe"; Description: "{cm:LaunchProgram,{#ApplicationName}}"; Parameters: "--instance-root ""{app}\validation-instance"" --exit-after-ms 12000"; Flags: nowait postinstall skipifsilent unchecked; Check: CanLaunchAmeow
 #else
-Filename: "{app}\Ameow.exe"; Description: "{cm:LaunchProgram,{#ApplicationName}}"; Flags: nowait postinstall skipifsilent unchecked
+Filename: "{app}\Ameow.exe"; Description: "{cm:LaunchProgram,{#ApplicationName}}"; Flags: nowait postinstall skipifsilent unchecked; Check: CanLaunchAmeow
 #endif
 
 [Code]
 var
   MaintenanceExe, MaintenanceDetails: String;
-  MigrationPrepared, PostInstallSucceeded, InstallCompleted, DeleteUserData: Boolean;
+  MigrationPrepared, InstallCompleted, DeleteUserData: Boolean;
   UninstallBackupFiles: TArrayOfString;
+
+function CanLaunchAmeow: Boolean;
+begin
+  Result := InstallCompleted;
+end;
 
 function GetFileAttributes(Path: String): LongWord;
   external 'GetFileAttributesW@kernel32.dll stdcall';
@@ -138,6 +146,7 @@ end;
 
 function RunMaintenance(const Action: String; Purge: Boolean): Boolean;
 var ExitCode: Integer; Arguments, ReportPath: String; ReportBytes: AnsiString;
+  Executed: Boolean;
 begin
   ReportPath := ExpandConstant('{tmp}\ameow-maintenance-report.txt');
   Arguments := '--installer-maintenance ' + Action + ' "' + ExpandConstant('{app}') +
@@ -145,11 +154,18 @@ begin
   if Purge then Arguments := Arguments + ' --delete-user-data';
   DeleteFile(ReportPath);
   MaintenanceDetails := '';
-  Result := Exec(MaintenanceExe, Arguments, ExpandConstant('{tmp}'),
-    SW_HIDE, ewWaitUntilTerminated, ExitCode) and (ExitCode = 0);
+  Executed := Exec(MaintenanceExe, Arguments, ExpandConstant('{tmp}'),
+    SW_HIDE, ewWaitUntilTerminated, ExitCode);
+  Result := Executed and (ExitCode = 0);
   if LoadStringFromFile(ReportPath, ReportBytes) then
     MaintenanceDetails := UTF8Decode(ReportBytes);
-  if MaintenanceDetails <> '' then Log(MaintenanceDetails);
+  if MaintenanceDetails = '' then begin
+    if Executed then
+      MaintenanceDetails := Action + ': exit code ' + IntToStr(ExitCode)
+    else
+      MaintenanceDetails := Action + ': ' + SysErrorMessage(ExitCode);
+  end;
+  Log(MaintenanceDetails);
 end;
 
 procedure PrepareMaintenanceExe;
@@ -261,13 +277,9 @@ begin
       RaiseException(CustomMessage('RegistrationFailed'));
     if not RunMaintenance('rebind', False) then
       RaiseException(CustomMessage('MaintenanceFailed') + #13#10 + MaintenanceDetails);
-    PostInstallSucceeded := True;
-  end;
-  { Exceptions in ssPostInstall are reported by Inno but do not stop ssDone. }
-  if (CurStep = ssDone) and PostInstallSucceeded then begin
-    InstallCompleted := True;
     if not RunMaintenance('commit-migration', False) then
-      MsgBox(CustomMessage('CleanupFailed') + #13#10 + MaintenanceDetails, mbError, MB_OK);
+      RaiseException(CustomMessage('FinalizationFailed') + #13#10 + MaintenanceDetails);
+    InstallCompleted := True;
   end;
 end;
 
