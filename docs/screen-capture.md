@@ -128,6 +128,10 @@ pub struct ExportOptions { pub range: TimeRange, pub destination: PathBuf, pub f
 
 录制开始在目的地下建立唯一 `.ameow-recording-*` 会话目录，可信运行时根保存定位 catalog。`recoverable_sources(destination)` 与 `recoverable_sources_from_catalog(cache_root)` 支持输出目录改变后的找回，未结算条目可 `retry_finalize(runtime)`。预览用 `save_selection` 保存范围，并原子保存 `preview-options.json`；失败保留待写范围、阻止窗口关闭和退出，提供重试。宿主强持有录制 Entity，窗口丢失时仍由实体轮询停止和结算，采集器及进程不依附 Full。显式退出按请求 ID 与类型先结算工具，再交 Notes 的 ExitPermit；非交互更新遇到在途内容直接拒绝。
 
+普通关闭和菜单退出先通过 `screen_tools_before_stop` 做可撤销的工具结算，再保存 Notes，最后才发送不可逆下载 Stop。工具或 Notes 拒绝时恢复编辑、快捷键与本地退出意图，下载仍可接单；异步结算完成后续接 `stop_and_exit`。真正退出阶段才停止工具控制器。CLI 与更新保留各自的 ExitPermit 请求 ID，旧请求不能授权新动作。
+
+文件选择器属于忙碌状态，自动更新不得在选择器打开时重启。显式退出等待已有选择完成或取消；已选的另存操作完成导出后才能授权，失败则拒绝并保留来源。选择器的晚完成回调不能重复创建导出。选段写失败通过宿主拒绝当前退出，重试保存后可重新申请，不让失败停留在无限等待状态。
+
 Mac 的屏幕录制权限与 AX 权限分别呈现。激活设置窗口只查询状态，请求屏幕录制权限仅由用户点按触发；打开系统设置不等于授权。缺 AX 仍可手选，缺屏幕权限则保留真实错误及重新尝试入口。
 
 ## 验证方法与证据范围
