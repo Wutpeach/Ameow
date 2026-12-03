@@ -335,7 +335,8 @@ impl Document {
         self.objects.remove(index);
         true
     }
-    pub fn move_object(&mut self, id: u64, dx: f32, dy: f32) -> bool {
+    #[cfg(any(test, all(feature = "screen-tools-fixture", debug_assertions)))]
+    pub(crate) fn move_object(&mut self, id: u64, dx: f32, dy: f32) -> bool {
         if !dx.is_finite() || !dy.is_finite() {
             return false;
         }
