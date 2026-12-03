@@ -69,14 +69,79 @@ async fn draw(cx: &mut AsyncWindowContext) {
     })
     .unwrap();
 }
-fn assert_slash_geometry(v: &NotesWindow, w: &Window) {
+fn assert_slash_geometry(v: &NotesWindow, w: &mut Window, stage: &str) {
+    use std::io::Write;
     let bounds = v.chrome_bounds.borrow();
-    let menu = bounds["slash-menu"];
-    let selected = bounds["slash-selected"];
-    let (caret, line) = v
+    let viewport = v.menu_scroll.bounds();
+    let menu = Bounds::from_corners(
+        viewport.origin - point(px(1.), px(1.)),
+        viewport.bottom_right() + point(px(1.), px(1.)),
+    );
+    let index = v.slash.as_ref().unwrap().selected;
+    let mut selected = v
+        .menu_scroll
+        .bounds_for_item(index)
+        .expect("native scroll child bounds");
+    selected.origin += v.menu_scroll.offset();
+    let caret = v
         .current_layout(w)
-        .and_then(|l| l.caret(v.current.editor.state.selection.head))
-        .expect("current native caret geometry");
+        .and_then(|l| l.caret(v.current.editor.state.selection.head));
+    let rect = |b: Bounds<Pixels>| {
+        [
+            f32::from(b.left()),
+            f32::from(b.top()),
+            f32::from(b.size.width),
+            f32::from(b.size.height),
+        ]
+    };
+    let diagnostic = serde_json::json!({
+        "stage":stage,"menu":rect(menu),"scrollViewport":rect(viewport),"selected":rect(selected),
+        "frameProbe":bounds.get("slash-menu").copied().map(rect),
+        "contentProbe":bounds.get("slash-content-probe").copied().map(rect),
+        "selectedProbe":bounds.get("slash-selected").copied().map(rect),
+        "root":bounds.get("root").copied().map(rect),
+        "overlay":bounds.get("slash-overlay").copied().map(rect),
+        "requestedMenu":bounds.get("slash-requested").copied().map(rect),
+        "renderAnchor":bounds.get("slash-render-anchor").copied().map(rect),
+        "viewport":[f32::from(w.viewport_size().width),f32::from(w.viewport_size().height)],
+        "generation":v.current.editor.generation,
+        "layout":v.layout.as_ref().map(|l|serde_json::json!({"generation":l.generation,"viewport":[f32::from(l.viewport.width),f32::from(l.viewport.height)],"scroll":[f32::from(l.scroll.x),f32::from(l.scroll.y)]})),
+        "caret":caret.map(|(point,line)|[f32::from(point.x),f32::from(point.y),f32::from(line)]),
+        "anchor":v.slash.as_ref().and_then(|s|s.anchor).map(|(point,line)|[f32::from(point.x),f32::from(point.y),f32::from(line)]),
+        "filter":v.slash.as_ref().map(|s|s.filter.as_str()),
+        "selection":v.current.editor.state.selection,
+        "scroll":[f32::from(v.scroll.offset().x),f32::from(v.scroll.offset().y)],
+        "menuScroll":[f32::from(v.menu_scroll.offset().x),f32::from(v.menu_scroll.offset().y)],
+        "moving":v.motion.moving(),"reduced":v.reduced,
+    });
+    drop(bounds);
+    let path = v.store.root.join("slash-geometry.jsonl");
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+        .unwrap();
+    writeln!(file, "{diagnostic}").unwrap();
+    let failure = menu.left() < px(0.)
+        || menu.right() > w.viewport_size().width
+        || menu.top() < px(44.)
+        || menu.bottom() > w.viewport_size().height - px(38.)
+        || menu.size.height > px(188.)
+        || caret.is_none_or(|(point, line)| {
+            !(menu.bottom() <= point.y - px(4.) || menu.top() >= point.y + line + px(4.))
+        })
+        || selected.top() < viewport.top()
+        || selected.bottom() > viewport.bottom()
+        || selected.left() < viewport.left()
+        || selected.right() > viewport.right();
+    if failure {
+        eprintln!("slash geometry failure {diagnostic}");
+        w.render_to_image()
+            .unwrap()
+            .save(v.store.root.join(format!("slash-geometry-{stage}.png")))
+            .unwrap();
+    }
+    let (caret, line) = caret.expect("current native caret geometry; see slash-geometry.jsonl");
     assert!(menu.left() >= px(0.) && menu.right() <= w.viewport_size().width);
     assert!(menu.top() >= px(44.) && menu.bottom() <= w.viewport_size().height - px(38.));
     assert!(menu.size.height <= px(188.));
@@ -85,7 +150,10 @@ fn assert_slash_geometry(v: &NotesWindow, w: &Window) {
         "slash menu overlaps the current caret line"
     );
     assert!(
-        selected.top() >= menu.top() && selected.bottom() <= menu.bottom(),
+        selected.top() >= viewport.top()
+            && selected.bottom() <= viewport.bottom()
+            && selected.left() >= viewport.left()
+            && selected.right() <= viewport.right(),
         "selected slash command is clipped"
     );
 }
@@ -196,7 +264,7 @@ pub(super) async fn scene(view: &Entity<NotesWindow>, cx: &mut AsyncWindowContex
             if scene.starts_with("slash") {
                 cx.update(|w, cx| {
                     let v = view.read(cx);
-                    assert_slash_geometry(v, w);
+                    assert_slash_geometry(v, w, scene);
                 })
                 .unwrap();
             }
@@ -328,7 +396,7 @@ pub(super) async fn run(
     draw(cx).await;
     cx.update(|w, cx| {
         let v = view.read(cx);
-        assert_slash_geometry(v, w);
+        assert_slash_geometry(v, w, "interaction-heading");
         w.render_to_image()
             .unwrap()
             .save(output.join("slash-heading.png"))
@@ -497,7 +565,7 @@ pub(super) async fn run(
     draw(cx).await;
     cx.update(|w, cx| {
         let v = view.read(cx);
-        assert_slash_geometry(v, w);
+        assert_slash_geometry(v, w, "interaction-small-keyboard");
         assert_eq!(v.slash.as_ref().unwrap().selected, 8);
         assert!(v.menu_scroll.offset().y < px(0.));
         assert_eq!(v.scroll.offset(), scroll);
@@ -532,7 +600,7 @@ pub(super) async fn run(
     draw(cx).await;
     cx.update(|w, cx| {
         let v = view.read(cx);
-        assert_slash_geometry(v, w);
+        assert_slash_geometry(v, w, "interaction-bottom-filtered");
         assert_eq!(v.slash.as_ref().unwrap().filter, "heading");
         assert_eq!(v.slash.as_ref().unwrap().selected, 2);
         w.render_to_image()

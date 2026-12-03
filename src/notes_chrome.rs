@@ -303,7 +303,7 @@ impl NotesWindow {
             below_space >= desired || (above_space < desired && below_space >= above_space);
         let height = desired.min(if use_below { below_space } else { above_space });
         let y = if use_below { below } else { above - height };
-        let mut menu = div()
+        let frame = div()
             .id("notes-slash-menu")
             .opacity(alpha.max(0.001))
             .absolute()
@@ -311,12 +311,17 @@ impl NotesWindow {
             .top(px(y))
             .w(px(width))
             .h(px(height))
-            .p(px(4.))
             .rounded(px(tokens::MENU_RADIUS))
             .border_1()
             .border_color(material.control_edge())
             .bg(material.menu_fill())
             .shadow(material.menu_shadow())
+            .overflow_hidden()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+        let mut menu = div()
+            .id("notes-slash-options")
+            .size_full()
+            .p(px(4.))
             .overflow_y_scroll()
             .track_scroll(&self.menu_scroll)
             .role(Role::ListBox)
@@ -395,13 +400,26 @@ impl NotesWindow {
             menu = menu.child(button);
         }
         #[cfg(all(feature = "notes-fixture", debug_assertions))]
-        let menu = {
+        {
+            let mut bounds = self.chrome_bounds.borrow_mut();
+            bounds.insert(
+                "slash-requested",
+                Bounds::new(point(px(x), px(y)), size(px(width), px(height))),
+            );
+            bounds.insert(
+                "slash-render-anchor",
+                Bounds::new(anchor, size(px(0.), line)),
+            );
+        }
+        let frame = frame.child(menu);
+        #[cfg(all(feature = "notes-fixture", debug_assertions))]
+        let frame = {
             let bounds = self.chrome_bounds.clone();
-            menu.on_prepaint(move |rect, _, _| {
+            frame.on_prepaint(move |rect, _, _| {
                 bounds.borrow_mut().insert("slash-menu", rect);
             })
         };
-        menu.into_any_element()
+        frame.into_any_element()
     }
     pub(super) fn query_key(
         &mut self,
@@ -1796,21 +1814,30 @@ impl Render for NotesWindow {
             );
         }
         if slash_open {
-            root = root.child(
-                div()
-                    .absolute()
-                    .inset_0()
-                    .occlude()
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|v, _, _, cx| {
-                            v.cancel_slash();
-                            cx.notify();
-                            cx.stop_propagation();
-                        }),
-                    )
-                    .child(self.slash_menu(slash_presence.alpha, w, cx)),
-            );
+            let overlay = div()
+                .absolute()
+                .left(px(-1.))
+                .right(px(-1.))
+                .top(px(-1.))
+                .bottom(px(-1.))
+                .occlude()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|v, _, _, cx| {
+                        v.cancel_slash();
+                        cx.notify();
+                        cx.stop_propagation();
+                    }),
+                )
+                .child(self.slash_menu(slash_presence.alpha, w, cx));
+            #[cfg(all(feature = "notes-fixture", debug_assertions))]
+            let overlay = {
+                let bounds = self.chrome_bounds.clone();
+                overlay.on_prepaint(move |rect, _, _| {
+                    bounds.borrow_mut().insert("slash-overlay", rect);
+                })
+            };
+            root = root.child(overlay);
         }
         if locked {
             root = root.child(
