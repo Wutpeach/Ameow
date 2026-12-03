@@ -44,7 +44,7 @@ use windows::{
             WAVEFORMATEXTENSIBLE, eConsole, eRender,
         },
         System::{
-            Com::{CLSCTX_ALL, CoCreateInstance, CoIncrementMTAUsage, CoTaskMemFree},
+            Com::{CLSCTX_ALL, CoCreateInstance, CoTaskMemFree},
             WinRT::{
                 Direct3D11::{CreateDirect3D11DeviceFromDXGIDevice, IDirect3DDxgiInterfaceAccess},
                 Graphics::Capture::IGraphicsCaptureItemInterop,
@@ -62,16 +62,7 @@ use windows::{
 struct Apartment;
 impl Apartment {
     fn new() -> Result<Self, String> {
-        // WGC's asynchronous teardown and WinRT factories can outlive a recording thread.
-        static PROCESS_MTA: std::sync::OnceLock<Result<usize, String>> = std::sync::OnceLock::new();
-        PROCESS_MTA
-            .get_or_init(|| {
-                unsafe { CoIncrementMTAUsage() }
-                    .map(|cookie| cookie.0 as usize)
-                    .map_err(|error| format!("Maintain process WinRT apartment: {error}"))
-            })
-            .as_ref()
-            .map_err(Clone::clone)?;
+        crate::screen_capture::ensure_capture_mta()?;
         unsafe { RoInitialize(RO_INIT_MULTITHREADED) }
             .map_err(|e| format!("Initialize native capture: {e}"))?;
         Ok(Self)

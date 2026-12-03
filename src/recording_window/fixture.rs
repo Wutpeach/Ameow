@@ -241,8 +241,9 @@ pub(crate) fn run(args: &[String]) {
         }, |w, cx| cx.new(|cx| RecordingWindow::new(root.clone(), root.clone(), language, night, "Ctrl+Alt+Shift+R".into(), false, w, cx))).unwrap();
         let view = handle.entity(cx).unwrap();
         handle.update(cx, |v, w, cx| {
-            v.targets = Some(RecordingTargets { displays: vec![CaptureTarget { id: 101, label: "Display 1 · 2560 × 1440".into(), bounds: CaptureRect {x:0,y:0,width:2560,height:1440} }], windows: vec![CaptureTarget { id:202,label:"Owned teaching fixture".into(),bounds:CaptureRect{x:40,y:60,width:640,height:360} }] });
+            v.targets = Some(RecordingTargets { displays: vec![CaptureTarget { id: 101, label: "Display 1".into(), bounds: CaptureRect {x:0,y:0,width:2560,height:1440} }], windows: vec![CaptureTarget { id:202,label:"Owned teaching fixture".into(),bounds:CaptureRect{x:40,y:60,width:640,height:360} }] });
             v.target = Some(RecordingTarget::Display(101));
+            w.resize(size(px(540.),px(480.)));
             w.refresh();cx.notify();
         }).unwrap();
         handle.update(cx, |_, w, cx| {w.spawn(cx, async move |cx| {
