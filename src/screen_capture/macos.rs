@@ -72,8 +72,8 @@ unsafe extern "C" {
     fn CFArrayGetValueAtIndex(array: Ref, index: isize) -> Ref;
     fn CFDictionaryGetValue(dict: Ref, key: Ref) -> Ref;
     fn CFStringCreateWithCString(allocator: Ref, text: *const c_char, encoding: u32) -> Ref;
-    fn CFStringGetCString(text: Ref, buffer: *mut c_char, size: isize, encoding: u32) -> bool;
-    fn CFNumberGetValue(number: Ref, ty: i32, value: *mut c_void) -> bool;
+    fn CFStringGetCString(text: Ref, buffer: *mut c_char, size: isize, encoding: u32) -> u8;
+    fn CFNumberGetValue(number: Ref, ty: i32, value: *mut c_void) -> u8;
 }
 #[link(name = "ApplicationServices", kind = "framework")]
 unsafe extern "C" {
@@ -116,7 +116,8 @@ fn text(value: Ref) -> String {
             buf.len() as isize,
             0x08000100,
         )
-    } {
+    } != 0
+    {
         String::from_utf8_lossy(&buf[..buf.iter().position(|b| *b == 0).unwrap_or(buf.len())])
             .into_owned()
     } else {
@@ -129,7 +130,8 @@ fn dict(dict: Ref, key: &std::ffi::CStr) -> Ref {
 }
 fn number(value: Ref) -> Option<i64> {
     let mut result = 0i64;
-    (!value.is_null() && unsafe { CFNumberGetValue(value, 4, (&mut result as *mut i64).cast()) })
+    (!value.is_null()
+        && unsafe { CFNumberGetValue(value, 4, (&mut result as *mut i64).cast()) } != 0)
         .then_some(result)
 }
 
