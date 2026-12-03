@@ -1414,7 +1414,7 @@ impl Render for Prototype {
 }
 fn main() {
     let args: Vec<_> = std::env::args().collect();
-    if args.iter().any(|a| a == "--screen-exit-fixture") {
+    if args.iter().any(|a| matches!(a.as_str(), "--screen-exit-fixture" | "--screen-exit-source")) {
         #[cfg(all(feature="screen-tools-fixture",feature="notes-fixture",debug_assertions))]
         { capture_host::exit_fixture::run(&args); return; }
         #[cfg(not(all(feature="screen-tools-fixture",feature="notes-fixture",debug_assertions)))]

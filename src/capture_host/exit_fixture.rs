@@ -227,6 +227,81 @@ fn owned_target(cx: &mut App) -> (WindowHandle<Blank>, u64) {
     (window, id)
 }
 
+#[cfg(windows)]
+struct OwnedSource {
+    child: std::process::Child,
+    stop: PathBuf,
+    window: u64,
+}
+#[cfg(windows)]
+impl Drop for OwnedSource {
+    fn drop(&mut self) {
+        let _ = std::fs::write(&self.stop, b"stop");
+        let _ = self.child.wait();
+    }
+}
+#[cfg(windows)]
+fn launch_source(root: PathBuf) -> OwnedSource {
+    use std::os::windows::process::CommandExt;
+    std::fs::create_dir_all(&root).unwrap();
+    let child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--screen-exit-source", root.to_str().unwrap()])
+        .creation_flags(0x08000000)
+        .stdout(std::fs::File::create(root.join("stdout.log")).unwrap())
+        .stderr(std::fs::File::create(root.join("stderr.log")).unwrap())
+        .spawn()
+        .unwrap();
+    let mut source = OwnedSource {
+        child,
+        stop: root.join("stop"),
+        window: 0,
+    };
+    for _ in 0..100 {
+        if let Ok(bytes) = std::fs::read(root.join("source.json")) {
+            let value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(value["pid"].as_u64(), Some(u64::from(source.child.id())));
+            source.window = value["hwnd"].as_u64().unwrap();
+            return source;
+        }
+        assert!(
+            source.child.try_wait().unwrap().is_none(),
+            "owned source exited before creating its window"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    panic!("owned source did not become ready");
+}
+#[cfg(windows)]
+fn source_process(root: PathBuf) {
+    gpui_platform::application().run(move |cx| {
+        let (window, id) = owned_target(cx);
+        std::fs::write(
+            root.join("source.json"),
+            serde_json::to_vec(
+                &serde_json::json!({"pid":std::process::id(),"hwnd":id,"noActivate":true}),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        window
+            .update(cx, |_, w, cx| {
+                w.spawn(cx, async move |cx| {
+                    for _ in 0..1200 {
+                        cx.background_executor()
+                            .timer(Duration::from_millis(50))
+                            .await;
+                        if root.join("stop").exists() {
+                            break;
+                        }
+                    }
+                    cx.update(|_, cx| cx.quit()).unwrap();
+                })
+                .detach();
+            })
+            .unwrap();
+    });
+}
+
 async fn control(
     d: &mut Drive,
     root: &std::path::Path,
@@ -234,7 +309,13 @@ async fn control(
     cx: &mut AsyncWindowContext,
 ) {
     #[cfg(windows)]
-    let (target, id) = cx.update(|_, cx| owned_target(cx)).unwrap();
+    let target = cx
+        .background_executor()
+        .spawn({
+            let root = root.join("owned-source");
+            async move { launch_source(root) }
+        })
+        .await;
     #[cfg(not(windows))]
     {
         let _ = (d, root, runtime, cx);
@@ -245,7 +326,7 @@ async fn control(
         let view = cx
             .update(|_, cx| {
                 let view = attach(d, runtime, root.join("recorded"), cx);
-                recording::exit_start(&view, id, cx);
+                recording::exit_start(&view, target.window, cx);
                 view
             })
             .unwrap();
@@ -279,7 +360,7 @@ async fn control(
             .unwrap();
         d.event(
             "fullHiddenNotesOpenedStillRecording",
-            serde_json::json!({"ownedTarget":id}),
+            serde_json::json!({"ownedTarget":target.window,"ownedSourcePid":target.child.id()}),
         );
         cx.update(|_, cx| screenshot(d, root, cx)).unwrap();
         let permit = cx.update(|_, cx| gate(d, cx)).unwrap();
@@ -366,7 +447,7 @@ async fn control(
             "finalExitIntercepted",
             serde_json::json!({"permitConsumed":permit.current().is_none()}),
         );
-        let _ = target.update(cx, |_, w, _| w.remove_window());
+        drop(target);
     }
 }
 
@@ -496,6 +577,11 @@ async fn update(
 }
 
 pub(crate) fn run(args: &[String]) {
+    #[cfg(windows)]
+    if let Some(index) = args.iter().position(|a| a == "--screen-exit-source") {
+        source_process(PathBuf::from(args.get(index + 1).unwrap()));
+        return;
+    }
     let value = |flag: &str| {
         args.iter()
             .position(|a| a == flag)
