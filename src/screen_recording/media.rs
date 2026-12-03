@@ -10,7 +10,7 @@ use std::{
     io::Write,
     path::Path,
     process::{Child, Command, Stdio},
-    sync::atomic::{AtomicBool, Ordering},
+    sync::atomic::{AtomicBool, AtomicU8, Ordering},
 };
 
 #[derive(Clone)]
@@ -248,7 +248,10 @@ fn encode_capture_inner(runtime: &MediaRuntime, sink: &Arc<NativeSink>) -> Resul
         let mut input = stdin;
         let mut frames = 0u64;
         let mut canvas = Vec::new();
-        let mut encoded_frame = first.clone();
+        let mut schedule = FrameSchedule {
+            current: first.clone(),
+            pending: None,
+        };
         loop {
             let elapsed = if sink.is_stopping() {
                 sink.snapshot().elapsed
@@ -264,19 +267,13 @@ fn encode_capture_inner(runtime: &MediaRuntime, sink: &Arc<NativeSink>) -> Resul
                 continue;
             }
             let frame_time = Duration::from_secs_f64(frames as f64 / f64::from(sink.fps));
-            if let Some(latest) = lock(&sink.latest)
-                .clone()
-                .filter(|frame| frame.at <= frame_time)
-            {
-                encoded_frame = latest;
-            }
-            let frame = &encoded_frame;
+            let frame = schedule.at(frame_time, lock(&sink.latest).clone());
             if frame.width == width && frame.height == height {
                 input
                     .write_all(&frame.bgra)
                     .map_err(|e| format!("Write recording video: {e}"))?;
             } else {
-                fit_frame(frame, width, height, &mut canvas);
+                fit_frame(&frame, width, height, &mut canvas);
                 input.write_all(&canvas).map_err(|e| e.to_string())?;
             }
             frames += 1;
@@ -360,6 +357,76 @@ fn fit_frame(frame: &VideoFrame, width: u32, height: u32, canvas: &mut Vec<u8>) 
             canvas[to..to + 4].copy_from_slice(&frame.bgra[from..from + 4]);
         }
     }
+}
+
+struct FrameSchedule {
+    current: Arc<VideoFrame>,
+    pending: Option<Arc<VideoFrame>>,
+}
+impl FrameSchedule {
+    fn at(&mut self, time: Duration, latest: Option<Arc<VideoFrame>>) -> Arc<VideoFrame> {
+        if self.pending.as_ref().is_some_and(|frame| frame.at <= time) {
+            self.current = self.pending.take().unwrap();
+        }
+        if self.pending.is_none() {
+            if let Some(latest) = latest {
+                if latest.at <= time {
+                    self.current = latest;
+                } else {
+                    self.pending = Some(latest);
+                }
+            }
+        }
+        self.current.clone()
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn slow_video_writer_preserves_a_pending_frame_until_its_slot() {
+    let frame = |ms: u64, value: u8| {
+        Arc::new(VideoFrame {
+            at: Duration::from_millis(ms),
+            width: 2,
+            height: 2,
+            bgra: vec![value; 16],
+        })
+    };
+    let mut schedule = FrameSchedule {
+        current: frame(0, 0),
+        pending: None,
+    };
+    assert_eq!(schedule.at(Duration::ZERO, Some(frame(100, 1))).bgra[0], 0);
+    assert_eq!(
+        schedule
+            .at(Duration::from_millis(33), Some(frame(133, 2)))
+            .bgra[0],
+        0
+    );
+    assert_eq!(
+        schedule
+            .at(Duration::from_millis(66), Some(frame(166, 3)))
+            .bgra[0],
+        0
+    );
+    assert_eq!(
+        schedule
+            .at(Duration::from_millis(100), Some(frame(200, 4)))
+            .bgra[0],
+        1
+    );
+    assert_eq!(
+        schedule
+            .at(Duration::from_millis(133), Some(frame(233, 5)))
+            .bgra[0],
+        1
+    );
+    assert_eq!(
+        schedule
+            .at(Duration::from_millis(200), Some(frame(300, 6)))
+            .bgra[0],
+        4
+    );
 }
 
 pub(super) struct StreamingProcess {
@@ -789,6 +856,79 @@ pub struct ExportJob {
     control: Control,
     owner: Mutex<Option<JoinHandle<()>>>,
     started: Instant,
+    authority: Arc<ExportAuthority>,
+}
+#[repr(u8)]
+enum PublishState {
+    Open,
+    Cancelled,
+    Publishing,
+    Failed,
+}
+struct ExportAuthority(AtomicU8);
+impl ExportAuthority {
+    fn new() -> Self {
+        Self(AtomicU8::new(PublishState::Open as u8))
+    }
+    fn cancel(&self, control: &Control) {
+        if self
+            .0
+            .compare_exchange(
+                PublishState::Open as u8,
+                PublishState::Cancelled as u8,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            )
+            .is_ok()
+        {
+            control.cancel();
+        }
+    }
+    fn failure_phase(&self) -> ExportPhase {
+        let previous = self
+            .0
+            .compare_exchange(
+                PublishState::Open as u8,
+                PublishState::Failed as u8,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            )
+            .unwrap_or_else(|state| state);
+        if previous == PublishState::Cancelled as u8 {
+            ExportPhase::Cancelled
+        } else {
+            self.0.store(PublishState::Failed as u8, Ordering::Release);
+            ExportPhase::Failed
+        }
+    }
+}
+#[derive(Clone, Copy)]
+enum PublishBoundary {
+    BeforeClaim,
+    AfterClaim,
+}
+fn publish_stage(
+    stage: tempfile::NamedTempFile,
+    destination: &Path,
+    authority: &ExportAuthority,
+    mut hook: impl FnMut(PublishBoundary),
+) -> Result<PathBuf, String> {
+    stage.as_file().sync_all().map_err(|e| e.to_string())?;
+    hook(PublishBoundary::BeforeClaim);
+    authority
+        .0
+        .compare_exchange(
+            PublishState::Open as u8,
+            PublishState::Publishing as u8,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        )
+        .map_err(|_| "Export cancelled before publication".to_string())?;
+    hook(PublishBoundary::AfterClaim);
+    stage
+        .persist_noclobber(destination)
+        .map_err(|e| format!("Publish export without replacement: {e}"))?;
+    Ok(destination.to_path_buf())
 }
 impl ExportJob {
     pub fn start(
@@ -818,6 +958,8 @@ impl ExportJob {
         }
         source.save_selection(options.range)?;
         let control = Control::default();
+        let authority = Arc::new(ExportAuthority::new());
+        let shared_authority = authority.clone();
         let shared_control = control.clone();
         let state = Arc::new(Mutex::new(ExportSnapshot {
             phase: ExportPhase::Encoding,
@@ -831,7 +973,13 @@ impl ExportJob {
             .name("screen-recording-export".into())
             .spawn(move || {
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    export(&source, &options, &runtime, &shared_control)
+                    export(
+                        &source,
+                        &options,
+                        &runtime,
+                        &shared_control,
+                        &shared_authority,
+                    )
                 }));
                 let result = result.unwrap_or_else(|_| {
                     Err("Export owner panicked; recording source retained".into())
@@ -843,10 +991,11 @@ impl ExportJob {
                         state.phase = ExportPhase::Complete;
                         state.output = Some(output);
                     }
-                    Err(_) if shared_control.is_cancelled() => state.phase = ExportPhase::Cancelled,
                     Err(error) => {
-                        state.phase = ExportPhase::Failed;
-                        state.error = Some(error);
+                        state.phase = shared_authority.failure_phase();
+                        if state.phase == ExportPhase::Failed {
+                            state.error = Some(error);
+                        }
                     }
                 }
             })
@@ -856,6 +1005,7 @@ impl ExportJob {
             control,
             owner: Mutex::new(Some(owner)),
             started,
+            authority,
         })
     }
     pub fn snapshot(&self) -> ExportSnapshot {
@@ -866,7 +1016,7 @@ impl ExportJob {
         snapshot
     }
     pub fn cancel(&self) {
-        self.control.cancel();
+        self.authority.cancel(&self.control);
     }
     pub fn wait(&self) -> ExportSnapshot {
         let mut owner = lock(&self.owner);
@@ -887,6 +1037,7 @@ fn export(
     options: &ExportOptions,
     runtime: &MediaRuntime,
     control: &Control,
+    authority: &ExportAuthority,
 ) -> Result<PathBuf, String> {
     let parent = options
         .destination
@@ -1023,14 +1174,59 @@ fn export(
     if matches!(options.format, ExportFormat::Mp4) && source.has_system_audio && !audio {
         return Err("MP4 export lost its system-audio stream".into());
     }
-    if control.is_cancelled() {
-        return Err("Export cancelled before publication".into());
-    }
-    stage.as_file().sync_all().map_err(|e| e.to_string())?;
-    stage
-        .persist_noclobber(&options.destination)
-        .map_err(|e| format!("Publish export without replacement: {e}"))?;
-    Ok(options.destination.clone())
+    publish_stage(stage, &options.destination, authority, |_| {})
+}
+
+#[cfg(test)]
+#[test]
+fn export_cancel_and_publish_claim_arbitrate_real_files() {
+    let root = tempfile::tempdir().unwrap();
+    let staged = || {
+        let mut file = tempfile::NamedTempFile::new_in(root.path()).unwrap();
+        file.write_all(b"encoded fixture").unwrap();
+        file
+    };
+    let control = Control::default();
+    let authority = ExportAuthority::new();
+    let cancelled = root.path().join("cancelled.mp4");
+    let result = publish_stage(staged(), &cancelled, &authority, |boundary| {
+        if matches!(boundary, PublishBoundary::BeforeClaim) {
+            authority.cancel(&control)
+        }
+    });
+    assert!(result.is_err());
+    assert_eq!(authority.failure_phase(), ExportPhase::Cancelled);
+    assert!(control.is_cancelled());
+    assert!(!cancelled.exists());
+    let control = Control::default();
+    let authority = ExportAuthority::new();
+    let delivered = root.path().join("delivered.mp4");
+    publish_stage(staged(), &delivered, &authority, |boundary| {
+        if matches!(boundary, PublishBoundary::AfterClaim) {
+            authority.cancel(&control)
+        }
+    })
+    .unwrap();
+    assert_eq!(fs::read(delivered).unwrap(), b"encoded fixture");
+    assert!(!control.is_cancelled());
+    let control = Control::default();
+    let authority = ExportAuthority::new();
+    let occupied = root.path().join("occupied.mp4");
+    fs::write(&occupied, b"existing user file").unwrap();
+    let result = publish_stage(staged(), &occupied, &authority, |boundary| {
+        if matches!(boundary, PublishBoundary::AfterClaim) {
+            authority.cancel(&control)
+        }
+    });
+    assert!(result.is_err());
+    assert_eq!(authority.failure_phase(), ExportPhase::Failed);
+    assert!(!control.is_cancelled());
+    assert_eq!(fs::read(occupied).unwrap(), b"existing user file");
+    let control = Control::default();
+    let authority = ExportAuthority::new();
+    assert_eq!(authority.failure_phase(), ExportPhase::Failed);
+    authority.cancel(&control);
+    assert!(!control.is_cancelled());
 }
 
 #[cfg(all(test, windows))]

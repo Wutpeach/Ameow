@@ -32,6 +32,13 @@ unsafe impl RefEncode for OpaqueSampleBuffer {
         Encoding::Pointer(&Encoding::Struct("opaqueCMSampleBuffer", &[]));
 }
 type SampleBuffer = *mut OpaqueSampleBuffer;
+#[repr(C)]
+struct OpaqueClock {
+    _private: [u8; 0],
+}
+unsafe impl RefEncode for OpaqueClock {
+    const ENCODING_REF: Encoding = Encoding::Pointer(&Encoding::Struct("OpaqueCMClock", &[]));
+}
 type Queue = *mut c_void;
 const BGRA: u32 = u32::from_be_bytes(*b"BGRA");
 const LINEAR_PCM: u32 = u32::from_be_bytes(*b"lpcm");
@@ -98,6 +105,10 @@ unsafe extern "C" {
     fn CMSampleBufferGetImageBuffer(sample: SampleBuffer) -> *mut c_void;
     fn CMSampleBufferGetFormatDescription(sample: SampleBuffer) -> *const c_void;
     fn CMSampleBufferGetNumSamples(sample: SampleBuffer) -> isize;
+    fn CMSampleBufferGetPresentationTimeStamp(sample: SampleBuffer) -> CMTime;
+    fn CMClockGetHostTimeClock() -> *const c_void;
+    fn CMClockGetTime(clock: *const c_void) -> CMTime;
+    fn CMSyncConvertTime(time: CMTime, from: *const c_void, to: *const c_void) -> CMTime;
     fn CMSampleBufferGetSampleAttachmentsArray(sample: SampleBuffer, create: bool)
     -> *const c_void;
     fn CMAudioFormatDescriptionGetStreamBasicDescription(
@@ -160,13 +171,13 @@ define_class!(
 
     impl StreamReceiver {
         #[unsafe(method(stream:didOutputSampleBuffer:ofType:))]
-        fn output_sample(&self, _stream: &Object, sample: SampleBuffer, kind: isize) {
+        fn output_sample(&self, stream: &Object, sample: SampleBuffer, kind: isize) {
             let state = self.ivars();
             if state.expected_stop.load(Ordering::Acquire) || state.sample_failed.load(Ordering::Acquire) || state.sink.is_stopping() { return; }
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 autoreleasepool(|_| match kind {
                     0 => video_sample(sample, &state.sink),
-                    1 => audio_sample(sample, &state.sink),
+                    1 => audio_sample(stream, sample, &state.sink),
                     _ => Ok(()),
                 })
             })).unwrap_or_else(|_| Err("ScreenCaptureKit sample callback panicked".into()));
@@ -801,10 +812,44 @@ impl Drop for RetainedCF {
         }
     }
 }
-fn audio_sample(sample: SampleBuffer, sink: &NativeSink) -> Result<(), String> {
+fn numeric_host_time(time: CMTime) -> Option<Duration> {
+    if time.flags & 1 == 0
+        || time.flags & (4 | 8 | 16) != 0
+        || time.epoch != 0
+        || time.value < 0
+        || time.timescale <= 0
+    {
+        return None;
+    }
+    let value = time.value as u64;
+    let scale = time.timescale as u64;
+    Some(Duration::new(
+        value / scale,
+        ((value % scale) * 1_000_000_000 / scale) as u32,
+    ))
+}
+fn audio_sample(stream: &Object, sample: SampleBuffer, sink: &NativeSink) -> Result<(), String> {
+    let received_at = sink.elapsed();
     if sample.is_null() || !unsafe { CMSampleBufferIsValid(sample) } {
         return Ok(());
     }
+    let frames = usize::try_from(unsafe { CMSampleBufferGetNumSamples(sample) })
+        .map_err(|_| "Invalid system-audio frame count")?;
+    if frames == 0 {
+        return Ok(());
+    }
+    let presentation = unsafe { CMSampleBufferGetPresentationTimeStamp(sample) };
+    let stream_clock: *mut OpaqueClock = unsafe { msg_send![stream, synchronizationClock] };
+    let host_clock = unsafe { CMClockGetHostTimeClock() };
+    let native_start = if host_clock.is_null() || stream_clock.is_null() {
+        None
+    } else {
+        numeric_host_time(unsafe {
+            CMSyncConvertTime(presentation, stream_clock.cast(), host_clock)
+        })
+        .zip(numeric_host_time(unsafe { CMClockGetTime(host_clock) }))
+        .map(|(first, now)| sink.timestamp_from_host(first, now))
+    };
     let description = unsafe { CMSampleBufferGetFormatDescription(sample) };
     if description.is_null() {
         return Err("System-audio sample has no format description".into());
@@ -821,6 +866,9 @@ fn audio_sample(sample: SampleBuffer, sink: &NativeSink) -> Result<(), String> {
     {
         return Err("Unsupported ScreenCaptureKit system-audio format".into());
     }
+    let first_sample_at = native_start.unwrap_or_else(|| {
+        received_at.saturating_sub(Duration::from_secs_f64(frames as f64 / basic.sample_rate))
+    });
     let sample_format = match (
         basic.flags & 1 != 0,
         basic.flags & 4 != 0,
@@ -887,11 +935,6 @@ fn audio_sample(sample: SampleBuffer, sink: &NativeSink) -> Result<(), String> {
             count,
         )
     };
-    let frames = usize::try_from(unsafe { CMSampleBufferGetNumSamples(sample) })
-        .map_err(|_| "Invalid system-audio frame count")?;
-    if frames == 0 {
-        return Ok(());
-    }
     let sample_bytes = (basic.bits_per_channel / 8) as usize;
     let expected_frame_bytes = sample_bytes
         * if basic.flags & 32 == 0 {
@@ -937,7 +980,8 @@ fn audio_sample(sample: SampleBuffer, sink: &NativeSink) -> Result<(), String> {
             }
         }
     }
-    sink.submit_audio(&packed)
+    drop(block);
+    sink.submit_audio(first_sample_at, &packed)
         .inspect_err(|error| sink.fail(error.clone()))
 }
 
@@ -945,6 +989,26 @@ fn audio_sample(sample: SampleBuffer, sink: &NativeSink) -> Result<(), String> {
 mod coordinate_tests {
     use super::*;
     use crate::screen_capture::{DisplayMapping, LogicalRect, PixelRect};
+
+    #[test]
+    fn native_audio_pts_keeps_host_epoch_and_rejects_nonnumeric_times() {
+        let time = CMTime {
+            value: 40,
+            timescale: 1000,
+            flags: 1,
+            epoch: 0,
+        };
+        assert_eq!(numeric_host_time(time), Some(Duration::from_millis(40)));
+        assert_eq!(numeric_host_time(CMTime { flags: 0, ..time }), None);
+        assert_eq!(
+            numeric_host_time(CMTime {
+                flags: 1 | 16,
+                ..time
+            }),
+            None
+        );
+        assert_eq!(numeric_host_time(CMTime { epoch: 1, ..time }), None);
+    }
 
     #[test]
     fn mixed_retina_region_uses_screenshot_atlas_origin_and_native_local_scale() {

@@ -2,7 +2,10 @@ use super::*;
 use std::{
     fs::{File, OpenOptions},
     io::Write,
-    sync::atomic::{AtomicBool, Ordering},
+    sync::{
+        atomic::{AtomicBool, AtomicU64, Ordering},
+        mpsc::{self, SyncSender, TrySendError},
+    },
 };
 
 pub(super) struct SessionLease {
@@ -68,18 +71,190 @@ pub(super) struct VideoFrame {
     pub bgra: Vec<u8>,
 }
 struct AudioState {
-    file: File,
     format: AudioFormat,
-    bytes: u64,
+    sender: Option<SyncSender<AudioPacket>>,
+    owner: Option<JoinHandle<Result<(), String>>>,
+    cursor: Arc<AtomicU64>,
+    dropped: AtomicU64,
+}
+struct AudioPacket {
+    at: Duration,
+    bytes: Vec<u8>,
+}
+impl AudioState {
+    fn close(&mut self) -> Result<(), String> {
+        self.sender.take();
+        if let Some(owner) = self.owner.take() {
+            owner
+                .join()
+                .map_err(|_| "System-audio writer panicked".to_string())??;
+        }
+        Ok(())
+    }
+}
+impl Drop for AudioState {
+    fn drop(&mut self) {
+        let _ = self.close();
+    }
+}
+
+fn write_audio_packet(
+    writer: &mut impl Write,
+    format: AudioFormat,
+    cursor: &mut u64,
+    at: Duration,
+    bytes: &[u8],
+) -> Result<(), String> {
+    let alignment = usize::from(format.channels) * format.sample_format.bytes();
+    let start = at
+        .as_nanos()
+        .checked_mul(u128::from(format.sample_rate))
+        .and_then(|value| value.checked_add(500_000_000))
+        .and_then(|value| u64::try_from(value / 1_000_000_000).ok())
+        .ok_or("Audio sample timestamp overflow")?;
+    if start > *cursor {
+        let mut remaining = (start - *cursor)
+            .checked_mul(alignment as u64)
+            .ok_or("Audio gap length overflow")?;
+        let silence = [if format.sample_format == AudioSampleFormat::U8 {
+            128
+        } else {
+            0
+        }; 8192];
+        while remaining > 0 {
+            let count = remaining.min(silence.len() as u64) as usize;
+            writer
+                .write_all(&silence[..count])
+                .map_err(|e| format!("Write audio silence: {e}"))?;
+            remaining -= count as u64;
+        }
+        *cursor = start;
+    }
+    let frames = (bytes.len() / alignment) as u64;
+    let overlap = cursor.saturating_sub(start).min(frames);
+    writer
+        .write_all(&bytes[overlap as usize * alignment..])
+        .map_err(|e| format!("Write system audio: {e}"))?;
+    *cursor = cursor
+        .checked_add(frames - overlap)
+        .ok_or("Audio sample cursor overflow")?;
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn audio_timeline_pads_middle_gaps_and_trims_overlaps_independent_of_arrival() {
+    let format = AudioFormat {
+        sample_rate: 8000,
+        channels: 1,
+        sample_format: AudioSampleFormat::I16,
+    };
+    let mut result = Vec::new();
+    let mut cursor = 0;
+    let packet = |value: i16, frames: usize| value.to_le_bytes().repeat(frames);
+    write_audio_packet(
+        &mut result,
+        format,
+        &mut cursor,
+        Duration::ZERO,
+        &packet(1, 80),
+    )
+    .unwrap();
+    write_audio_packet(
+        &mut result,
+        format,
+        &mut cursor,
+        Duration::from_millis(10),
+        &packet(2, 80),
+    )
+    .unwrap();
+    write_audio_packet(
+        &mut result,
+        format,
+        &mut cursor,
+        Duration::from_millis(40),
+        &packet(3, 80),
+    )
+    .unwrap();
+    write_audio_packet(
+        &mut result,
+        format,
+        &mut cursor,
+        Duration::from_millis(45),
+        &packet(4, 80),
+    )
+    .unwrap();
+    write_audio_packet(
+        &mut result,
+        format,
+        &mut cursor,
+        Duration::from_millis(10),
+        &packet(9, 80),
+    )
+    .unwrap();
+    let samples: Vec<i16> = result
+        .chunks_exact(2)
+        .map(|sample| i16::from_le_bytes(sample.try_into().unwrap()))
+        .collect();
+    assert_eq!(samples.len(), 440);
+    assert_eq!(cursor, 440);
+    assert!(samples[..80].iter().all(|&v| v == 1));
+    assert!(samples[80..160].iter().all(|&v| v == 2));
+    assert!(samples[160..320].iter().all(|&v| v == 0));
+    assert!(samples[320..400].iter().all(|&v| v == 3));
+    assert!(samples[400..].iter().all(|&v| v == 4));
+    let mut unsigned = Vec::new();
+    let mut cursor = 0;
+    write_audio_packet(
+        &mut unsigned,
+        AudioFormat {
+            sample_format: AudioSampleFormat::U8,
+            ..format
+        },
+        &mut cursor,
+        Duration::from_millis(10),
+        &[200; 80],
+    )
+    .unwrap();
+    assert_eq!(&unsigned[..80], &[128; 80]);
+    assert_eq!(&unsigned[80..], &[200; 80]);
+}
+
+#[cfg(test)]
+#[test]
+fn bounded_audio_writer_uses_packet_time_and_flush_joins_it() {
+    let root = tempfile::tempdir().unwrap();
+    let options = RecordingOptions {
+        target: RecordingTarget::Display(1),
+        destination: root.path().into(),
+        system_audio: true,
+        fps: 30,
+    };
+    let sink = NativeSink::new(&options, root.path().into()).unwrap();
+    let format = AudioFormat {
+        sample_rate: 8000,
+        channels: 1,
+        sample_format: AudioSampleFormat::I16,
+    };
+    sink.configure_audio(format).unwrap();
+    thread::sleep(Duration::from_millis(20));
+    sink.submit_audio(Duration::from_millis(100), &7i16.to_le_bytes().repeat(80))
+        .unwrap();
+    sink.flush_audio().unwrap();
+    let bytes = fs::read(root.path().join("system-audio.pcm")).unwrap();
+    assert_eq!(bytes.len(), 1760);
+    assert!(bytes[..1600].iter().all(|&v| v == 0));
+    assert_eq!(&bytes[1600..], &7i16.to_le_bytes().repeat(80));
+    assert_eq!(sink.audio_format(), Some(format));
 }
 pub(super) struct NativeSink {
     _lease: SessionLease,
     pub directory: PathBuf,
     pub fps: u32,
     started: Instant,
-    stop: AtomicBool,
+    stop: Arc<AtomicBool>,
     pub latest: Mutex<Option<Arc<VideoFrame>>>,
-    state: Mutex<RecordingSnapshot>,
+    state: Arc<Mutex<RecordingSnapshot>>,
     audio: Mutex<Option<AudioState>>,
 }
 impl NativeSink {
@@ -97,10 +272,10 @@ impl NativeSink {
             directory: directory.clone(),
             fps: options.fps,
             started: Instant::now(),
-            stop: AtomicBool::new(false),
+            stop: Arc::new(AtomicBool::new(false)),
             latest: Mutex::new(None),
             audio: Mutex::new(None),
-            state: Mutex::new(RecordingSnapshot {
+            state: Arc::new(Mutex::new(RecordingSnapshot {
                 phase: RecordingPhase::Starting,
                 elapsed: Duration::ZERO,
                 system_audio: if options.system_audio {
@@ -111,11 +286,19 @@ impl NativeSink {
                 source: None,
                 recovery_directory: directory,
                 error: None,
-            }),
+            })),
         })
     }
     pub fn elapsed(&self) -> Duration {
         self.started.elapsed()
+    }
+    pub fn timestamp_from_host(&self, sample_host: Duration, now_host: Duration) -> Duration {
+        let elapsed = self.elapsed();
+        if sample_host <= now_host {
+            elapsed.saturating_sub(now_host - sample_host)
+        } else {
+            elapsed.saturating_add(sample_host - now_host)
+        }
     }
     pub fn is_stopping(&self) -> bool {
         self.stop.load(Ordering::Acquire)
@@ -173,59 +356,87 @@ impl NativeSink {
                 Err("System-audio format changed during recording".into())
             };
         }
-        let file = OpenOptions::new()
+        let mut file = OpenOptions::new()
             .create_new(true)
             .write(true)
             .open(self.directory.join("system-audio.pcm"))
             .map_err(|e| e.to_string())?;
         write_json(&self.directory.join("audio.json"), &format)?;
+        let (sender, receiver) = mpsc::sync_channel::<AudioPacket>(4);
+        let cursor = Arc::new(AtomicU64::new(0));
+        let position = cursor.clone();
+        let stop = self.stop.clone();
+        let shared = self.state.clone();
+        let started = self.started;
+        let owner = thread::Builder::new()
+            .name("recording-pcm-writer".into())
+            .spawn(move || {
+                let result = (|| {
+                    let mut frames = 0;
+                    for packet in receiver {
+                        write_audio_packet(
+                            &mut file,
+                            format,
+                            &mut frames,
+                            packet.at,
+                            &packet.bytes,
+                        )?;
+                        position.store(frames, Ordering::Release);
+                    }
+                    file.flush()
+                        .and_then(|_| file.sync_all())
+                        .map_err(|e| format!("Flush system audio: {e}"))
+                })();
+                if let Err(error) = &result {
+                    stop.store(true, Ordering::Release);
+                    let mut state = lock(&shared);
+                    state.error.get_or_insert(error.clone());
+                    if matches!(
+                        state.phase,
+                        RecordingPhase::Starting | RecordingPhase::Recording
+                    ) {
+                        state.phase = RecordingPhase::Stopping;
+                        state.elapsed = started.elapsed();
+                    }
+                }
+                result
+            })
+            .map_err(|e| e.to_string())?;
         *audio = Some(AudioState {
-            file,
             format,
-            bytes: 0,
+            sender: Some(sender),
+            owner: Some(owner),
+            cursor,
+            dropped: AtomicU64::new(0),
         });
         lock(&self.state).system_audio = SystemAudioStatus::Capturing;
         Ok(())
     }
-    pub fn submit_audio(&self, bytes: &[u8]) -> Result<(), String> {
-        let mut audio = lock(&self.audio);
-        let audio = audio.as_mut().ok_or("Audio format not configured")?;
+    pub fn submit_audio(&self, first_sample_at: Duration, bytes: &[u8]) -> Result<(), String> {
+        let audio = lock(&self.audio);
+        let audio = audio.as_ref().ok_or("Audio format not configured")?;
         let alignment = usize::from(audio.format.channels) * audio.format.sample_format.bytes();
-        if bytes.len() % alignment != 0 {
+        if bytes.len() % alignment != 0 || bytes.len() > 16 * 1024 * 1024 {
             return Err("Misaligned system-audio samples".into());
         }
         if bytes.is_empty() {
             return Ok(());
         }
-        if audio.bytes == 0 {
-            let initial_frames = ((self.elapsed().as_secs_f64()
-                * f64::from(audio.format.sample_rate)) as u64)
-                .saturating_sub((bytes.len() / alignment) as u64);
-            let mut remaining = initial_frames.saturating_mul(alignment as u64);
-            let silence = vec![
-                if audio.format.sample_format == AudioSampleFormat::U8 {
-                    128
-                } else {
-                    0
-                };
-                8192
-            ];
-            while remaining > 0 {
-                let count = remaining.min(silence.len() as u64) as usize;
-                audio
-                    .file
-                    .write_all(&silence[..count])
-                    .map_err(|e| e.to_string())?;
-                remaining -= count as u64;
-                audio.bytes += count as u64;
+        match audio
+            .sender
+            .as_ref()
+            .ok_or("System-audio writer already settled")?
+            .try_send(AudioPacket {
+                at: first_sample_at,
+                bytes: bytes.to_vec(),
+            }) {
+            Ok(()) => Ok(()),
+            Err(TrySendError::Full(_)) => {
+                audio.dropped.fetch_add(1, Ordering::Relaxed);
+                Ok(())
             }
+            Err(TrySendError::Disconnected(_)) => Err("System-audio writer stopped".into()),
         }
-        audio
-            .file
-            .write_all(bytes)
-            .map_err(|e| format!("Write system audio: {e}"))?;
-        audio.bytes += bytes.len() as u64;
-        Ok(())
     }
     pub fn audio_unavailable(&self, reason: String) {
         lock(&self.state).system_audio = SystemAudioStatus::Unavailable(reason);
@@ -233,16 +444,22 @@ impl NativeSink {
     pub fn audio_format(&self) -> Option<AudioFormat> {
         lock(&self.audio)
             .as_ref()
-            .filter(|a| a.bytes > 0)
+            .filter(|a| a.cursor.load(Ordering::Acquire) > 0)
             .map(|a| a.format)
     }
     pub fn flush_audio(&self) -> Result<(), String> {
         if let Some(audio) = lock(&self.audio).as_mut() {
-            audio
-                .file
-                .flush()
-                .and_then(|_| audio.file.sync_all())
-                .map_err(|e| e.to_string())?;
+            audio.close()?;
+            let dropped = audio.dropped.load(Ordering::Relaxed);
+            if dropped > 0 {
+                write_json(
+                    &self.directory.join("audio-dropped.json"),
+                    &serde_json::json!({"packets":dropped,"policy":"bounded queue, missing samples padded at next timestamp"}),
+                )?;
+                self.audio_unavailable(format!(
+                    "{dropped} system-audio packets were dropped while storage was busy"
+                ));
+            }
         }
         Ok(())
     }
