@@ -6,7 +6,7 @@ Windows defaults to Ctrl+Alt+Shift+N. macOS defaults to Control+Shift+N. Setting
 
 The Notes shortcut shows and focuses a hidden window, focuses an existing unfocused window, and hides an already focused window. Closing hides; losing focus keeps it visible. The window stays above ordinary windows and remembers its geometry. Escape closes composition or an inner search/menu/image preview before hiding the editor. Full collapse leaves Notes alone.
 
-The more menu exposes heading, bold, italic, unordered/ordered lists, tasks, links, image selection, export and recent deletion. Ctrl/Cmd+B, I and K format; Z and Shift+Z undo/redo; F searches; N creates another note; S requests save. Image paste, external file drop and the file picker copy into Notes-owned storage before committing a reference. Clicking an image opens its preview. Ctrl/Cmd-click opens a link.
+The more button opens a compact menu beside the header while the document stays visible. Arrow keys and Tab or Shift+Tab move between commands; Enter or Space executes, and Escape or an outside click returns to editing without moving the selection. Small windows scroll the menu to keep the selected command visible. The menu exposes heading, bold, italic, unordered/ordered lists, tasks, links, image selection, export and recent deletion. Ctrl/Cmd+B, I and K format; Z and Shift+Z undo/redo; F searches; N creates another note; S requests save. Image paste, external file drop and the file picker copy into Notes-owned storage before committing a reference. Clicking an image opens its preview. Ctrl/Cmd-click opens a link.
 
 Search and recent deletion use the same window. Titles derive from the first nonempty text line. Search includes body fragments, and notes sort by content modification. Switching keeps each note's independent selection, scroll and undo history. Undo history lasts for the live session; saved text, supported marks, lists, tasks, images and editing position survive restart. Recent deletion has no expiry. Permanent deletion asks explicitly and removes only that note and its owned files.
 
@@ -31,9 +31,12 @@ ameow --notes-fixture <absolute fresh isolated root> --show
 ameow --notes-fixture <absolute isolated root> --notes-capture <absolute output directory>
 ameow --notes-fixture <absolute fresh isolated root> --notes-capture <output> --notes-exercise
 ameow --notes-fixture <absolute fresh isolated root> --notes-capture <output> --notes-host-exercise
+ameow --notes-fixture <absolute fresh isolated root> --notes-capture <output> --notes-layout-exercise
 ~~~
 
 The explicit debug fixture uses the production model/view/store, has its own root, and creates no download owner or global hotkey. A window is shown only with --show. Capture uses an owned hidden native GPUI raster; exercise calls are scripted input callbacks. The exercise checks cross-note import ownership, saved snapshots, long-document caret following, actual Windows file-sharing write failure/retry and save-before-disable. The Windows host exercise additionally uses an unmounted host with an isolated command transport, proves that a real Notes write failure emits no Stop, retries the latest revision, rejects late edits, and emits exactly one Stop before simulating the original queue acknowledgement. It runs no download owner or installer. Those scripts do not establish real IME, candidate popup location, native clipboard, drag or focus behavior. Verify these separately on each platform. The test-support feature is rejected for release GUI builds and is absent from normal product builds.
+
+The layout exercise dispatches synthetic pointer and key events inside the owned GPUI window. It checks menu dismissal, formatting and undo at a reversed selection, editor focus restoration, composition/exit-lock guards, save/reload and keyboard scrolling at the minimum window size. It sends no OS input. Capture accepts --notes-width and --notes-height within the window's supported size range.
 
 ## Stable launch with an unavailable download tool
 
