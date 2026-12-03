@@ -32,6 +32,12 @@ enum DragPoint {
     End,
     Playhead,
 }
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ExportStart {
+    Idle,
+    Starting,
+    Cancelled,
+}
 #[derive(Clone)]
 struct SelectionUpdate {
     source: RecordedSource,
@@ -78,6 +84,7 @@ pub struct RecordingWindow {
     gif_width: u32,
     gif_fps: u32,
     export: Option<Arc<ExportJob>>,
+    export_start: ExportStart,
     export_notice: Option<String>,
     notice: Option<String>,
     picker_pending: bool,
@@ -156,7 +163,7 @@ impl RecordingWindow {
                     if v.active() || v.page == Page::Preparing {
                         v.stop(cx);
                         false
-                    } else if v.export.is_some() {
+                    } else if v.exporting() {
                         v.cancel_export(cx);
                         false
                     } else if v.selection_save.is_some()
@@ -226,6 +233,7 @@ impl RecordingWindow {
             gif_width: 960,
             gif_fps: 12,
             export: None,
+            export_start: ExportStart::Idle,
             export_notice: None,
             notice: None,
             picker_pending: false,
@@ -246,11 +254,14 @@ impl RecordingWindow {
     pub fn busy(&self) -> bool {
         self.active()
             || self.page == Page::Preparing
-            || self.export.is_some()
+            || self.exporting()
             || self.selection_next.is_some()
             || self.selection_save.is_some()
             || self.audio_preview.is_some()
             || self.audio_wait.is_some()
+    }
+    fn exporting(&self) -> bool {
+        self.export.is_some() || self.export_start != ExportStart::Idle
     }
     pub fn cancel_exit(&mut self, cx: &mut Context<Self>) {
         self.exiting = false;
@@ -800,7 +811,7 @@ impl RecordingWindow {
         }));
     }
     fn seek(&mut self, x: Pixels, cx: &mut Context<Self>) {
-        if self.export.is_some() || self.picker_pending || self.exiting {
+        if self.exporting() || self.picker_pending || self.exiting {
             return;
         }
         self.pause_playback(cx);
@@ -879,7 +890,7 @@ impl RecordingWindow {
         )
     }
     fn save_as(&mut self, cx: &mut Context<Self>) {
-        if self.picker_pending || self.export.is_some() {
+        if self.picker_pending || self.exporting() {
             return;
         }
         self.picker_pending = true;
@@ -909,7 +920,7 @@ impl RecordingWindow {
         .detach();
     }
     fn export_to(&mut self, destination: PathBuf, cx: &mut Context<Self>) {
-        if self.export.is_some() || self.picker_pending || self.exiting {
+        if self.exporting() || self.picker_pending || self.exiting {
             return;
         }
         let (Some(source), Some(range), Some(runtime)) =
@@ -929,21 +940,55 @@ impl RecordingWindow {
         } else {
             ExportFormat::Mp4
         };
-        match ExportJob::start(
-            source,
-            ExportOptions {
-                range,
-                destination,
-                format,
-            },
-            runtime,
-        ) {
-            Ok(job) => self.export = Some(Arc::new(job)),
-            Err(error) => self.notice = Some(error),
-        }
+        self.export_start = ExportStart::Starting;
+        self._work = Some(cx.spawn(async move |this, cx| {
+            let mut result = Some(
+                cx.background_executor()
+                    .spawn(async move {
+                        ExportJob::start(
+                            source,
+                            ExportOptions {
+                                range,
+                                destination,
+                                format,
+                            },
+                            runtime,
+                        )
+                        .map(Arc::new)
+                    })
+                    .await,
+            );
+            let updated = this.update(cx, |v, cx| {
+                let cancelled = v.export_start == ExportStart::Cancelled || v.exiting;
+                v.export_start = ExportStart::Idle;
+                match result.take().unwrap() {
+                    Ok(job) => {
+                        if cancelled {
+                            job.cancel();
+                        }
+                        v.export = Some(job);
+                    }
+                    Err(error) => v.notice = Some(error),
+                }
+                cx.notify();
+            });
+            if updated.is_err()
+                && let Some(Ok(job)) = result
+            {
+                cx.background_executor()
+                    .spawn(async move {
+                        job.cancel();
+                        job.wait();
+                    })
+                    .await;
+            }
+        }));
         cx.notify();
     }
     fn cancel_export(&mut self, cx: &mut Context<Self>) {
+        if self.export_start == ExportStart::Starting {
+            self.export_start = ExportStart::Cancelled;
+        }
         if let Some(job) = &self.export {
             job.cancel();
         }
@@ -1454,7 +1499,7 @@ impl RecordingWindow {
     fn preview(&self, cx: &mut Context<Self>) -> AnyElement {
         let l = self.language;
         let p = Palette::new(self.night);
-        let idle = self.export.is_none() && !self.picker_pending && !self.exiting;
+        let idle = !self.exporting() && !self.picker_pending && !self.exiting;
         let mut toolbar = div()
             .flex()
             .flex_wrap()
@@ -1618,7 +1663,7 @@ impl RecordingWindow {
                         cx,
                         |v, _, cx| v.save_as(cx),
                     ))
-                    .when(self.export.is_none(), |s| {
+                    .when(!self.exporting(), |s| {
                         s.child(self.button(
                             "record-export",
                             l.text("保存选段", "Save selection"),
@@ -1627,7 +1672,7 @@ impl RecordingWindow {
                             |v, _, cx| v.export_to(v.output.join(v.suggested_name()), cx),
                         ))
                     })
-                    .when(self.export.is_some(), |s| {
+                    .when(self.exporting(), |s| {
                         s.child(self.button(
                             "record-cancel-export",
                             l.text("取消导出", "Cancel export"),
@@ -1639,6 +1684,15 @@ impl RecordingWindow {
             )
             .when_some(self.export_notice.clone(), |s, text| {
                 s.child(div().text_size(px(12.)).text_color(p.neutral).child(text))
+            })
+            .when(self.export_start != ExportStart::Idle, |s| {
+                s.child(div().text_size(px(12.)).text_color(p.neutral).child(
+                    if self.export_start == ExportStart::Cancelled {
+                        l.text("正在取消导出…", "Cancelling export…")
+                    } else {
+                        l.text("正在准备导出…", "Preparing export…")
+                    },
+                ))
             })
             .when(self.selection_failed, |s| {
                 s.child(self.button(
@@ -1746,7 +1800,7 @@ impl Render for RecordingWindow {
                     }
                 } else if event.keystroke.key == "space"
                     && v.page == Page::Preview
-                    && v.export.is_none()
+                    && !v.exporting()
                     && !v.picker_pending
                     && !v.exiting
                 {

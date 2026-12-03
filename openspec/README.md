@@ -12,6 +12,8 @@ OpenSpec 是本仓库正式行为要求的记录与更新体系。当前工程�
 | [progress-presentation](specs/progress-presentation/spec.md) | primary 进度、观察限额、前台/队列时钟、固定布局、隔离 preview |
 | [desktop-interaction](specs/desktop-interaction/spec.md) | 图标/反馈、键盘/tooltip、静默启动、设置/窗口/退出、动效 |
 | [floating-notes](specs/floating-notes/spec.md) | 原生浮动图文笔记、独立启停、输入保存、多篇搜索恢复与携图导出 |
+| [screen-capture](specs/screen-capture/spec.md) | 原生截图、窗口及内部元素候选、五组标注、圆盘与可编辑 PIN 恢复 |
+| [screen-recording](specs/screen-recording/spec.md) | 区域/整屏/窗口、系统声音、手动预览选段、MP4/GIF 与失败恢复 |
 | [desktop-control](specs/desktop-control/spec.md) | CLI 共用队列、本机访问、实例身份、机器结果与等待边界 |
 | [page-video-tools](specs/page-video-tools/spec.md) | 作品绑定、片段草稿、Peek/Marker 与真实受理反馈 |
 | [developer-execution](specs/developer-execution/spec.md) | 开发构建的隔离有限执行、场景性质、证据和退出边界 |
@@ -20,7 +22,7 @@ OpenSpec 是本仓库正式行为要求的记录与更新体系。当前工程�
 
 按改动读取相关能力。GitHub Issue/PR 记录目标、决定与交付，OpenSpec changes 记录正式行为变更；已归档 change 保留需求与设计沿革。
 
-截图与录屏的已授权四阶段行为在 active change [native-screen-capture-recording](changes/native-screen-capture-recording/proposal.md) 中维护：[screen-capture](changes/native-screen-capture-recording/specs/screen-capture/spec.md) 定义选区、标注与可编辑 PIN，[screen-recording](changes/native-screen-capture-recording/specs/screen-recording/spec.md) 定义三种范围、系统声音、预览及 MP4/GIF。实施任务初始未勾选，规范齐备不代表产品实现或本人验收通过；完成后按维护流程同步主规范。接口与验证方法见 [截图与录屏工程指南](../docs/screen-capture.md)。
+截图与录屏的四阶段实施及实际验证继续由 active change [native-screen-capture-recording](changes/native-screen-capture-recording/proposal.md) 跟踪。已确认要求同步至上表两项主规范；规范齐备不代表平台覆盖或本人验收通过。接口与验证方法见 [截图与录屏工程指南](../docs/screen-capture.md)。
 
 维护方法见 [规范维护](../docs/spec-maintenance.md)。[DESIGN.md](../DESIGN.md) 与 sidecar 是设计 token/组件参考，实际值以关联 Rust 实现为准；正式行为边界在上述能力维护。
 
