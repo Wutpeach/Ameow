@@ -6,7 +6,8 @@ use ::windows::{
     Graphics::{
         Capture::{
             Direct3D11CaptureFrame, Direct3D11CaptureFramePool, GraphicsCaptureItem,
-            GraphicsCaptureSession,
+            GraphicsCaptureSession, IDirect3D11CaptureFramePoolStatics2,
+            IGraphicsCaptureSessionStatics,
         },
         DirectX::{Direct3D11::IDirect3DDevice, DirectXPixelFormat},
     },
@@ -61,7 +62,7 @@ use ::windows::{
             },
         },
     },
-    core::{BOOL, Interface, factory, w},
+    core::{BOOL, Interface, Type, factory, w},
 };
 use std::{
     collections::{HashSet, VecDeque},
@@ -433,9 +434,14 @@ fn capture_window_native(window_id: isize, deadline: Instant) -> Result<PixelIma
     let _apartment = WinRtApartment;
     let hwnd = HWND(window_id as *mut c_void);
     native_window_bounds(hwnd)?;
-    if !GraphicsCaptureSession::IsSupported()
-        .map_err(|e| format!("E_CAPTURE_WINDOW_SUPPORT: {e}"))?
-    {
+    let session_factory = factory::<GraphicsCaptureSession, IGraphicsCaptureSessionStatics>()
+        .map_err(|e| format!("E_CAPTURE_WINDOW_SUPPORT: {e}"))?;
+    let mut supported = false;
+    unsafe {
+        (session_factory.vtable().IsSupported)(session_factory.as_raw(), &mut supported).ok()
+    }
+    .map_err(|e| format!("E_CAPTURE_WINDOW_SUPPORT: {e}"))?;
+    if !supported {
         return Err("E_CAPTURE_WINDOW_UNSUPPORTED: Windows Graphics Capture is unavailable".into());
     }
     let interop: IGraphicsCaptureItemInterop =
@@ -491,14 +497,24 @@ fn capture_window_native(window_id: isize, deadline: Instant) -> Result<PixelIma
     let direct3d: IDirect3DDevice = unsafe { CreateDirect3D11DeviceFromDXGIDevice(&dxgi) }
         .and_then(|device| device.cast())
         .map_err(|e| format!("E_CAPTURE_WINDOW_DEVICE: {e}"))?;
-    let pool = FramePool(
-        Direct3D11CaptureFramePool::CreateFreeThreaded(
-            &direct3d,
+    let pool_factory = factory::<Direct3D11CaptureFramePool, IDirect3D11CaptureFramePoolStatics2>()
+        .map_err(|e| format!("E_CAPTURE_WINDOW_POOL: {e}"))?;
+    let mut pool_raw = ptr::null_mut();
+    unsafe {
+        (pool_factory.vtable().CreateFreeThreaded)(
+            pool_factory.as_raw(),
+            direct3d.as_raw(),
             DirectXPixelFormat::B8G8R8A8UIntNormalized,
             2,
             size,
+            &mut pool_raw,
         )
-        .map_err(|e| format!("E_CAPTURE_WINDOW_POOL: {e}"))?,
+        .ok()
+    }
+    .map_err(|e| format!("E_CAPTURE_WINDOW_POOL: {e}"))?;
+    let pool = FramePool(
+        unsafe { Direct3D11CaptureFramePool::from_abi(pool_raw) }
+            .map_err(|e| format!("E_CAPTURE_WINDOW_POOL: {e}"))?,
     );
     let session = CaptureSession(
         pool.0

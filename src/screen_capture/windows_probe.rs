@@ -317,34 +317,45 @@ fn capture_native_fixture() {
     let wgc = if std::env::var_os("AMEOW_CAPTURE_PROBE_WGC").as_deref()
         == Some(std::ffi::OsStr::new("1"))
     {
-        match capture_window(hwnd) {
-            Ok(frame) => {
-                let path = out.join("owned-fixture-wgc.png");
-                image::save_buffer_with_format(
-                    &path,
-                    &frame.rgba,
-                    frame.width,
-                    frame.height,
-                    image::ColorType::Rgba8,
-                    image::ImageFormat::Png,
-                )
-                .unwrap();
-                wgc_ok = frame.width == window.width && frame.height == window.height;
-                let samples = if wgc_ok {
-                    let r = sample(&frame, window, rect("red"));
-                    let b = sample(&frame, window, rect("blue"));
-                    wgc_ok = r == [240, 32, 16, 255] && b == [16, 96, 240, 255];
-                    serde_json::json!({"red_rgba":r, "blue_rgba":b})
-                } else {
-                    serde_json::Value::Null
-                };
-                serde_json::json!({"status":"captured", "width":frame.width, "height":frame.height, "samples":samples, "matched":wgc_ok, "image":path})
-            }
-            Err(error) => {
-                wgc_ok = false;
-                serde_json::json!({"status":"error", "error":error})
-            }
+        let mut attempts = Vec::new();
+        for attempt in 1..=3 {
+            let result = match capture_window(hwnd) {
+                Ok(frame) => {
+                    let name = if attempt == 1 {
+                        "owned-fixture-wgc.png".into()
+                    } else {
+                        format!("owned-fixture-wgc-{attempt}.png")
+                    };
+                    let path = out.join(name);
+                    image::save_buffer_with_format(
+                        &path,
+                        &frame.rgba,
+                        frame.width,
+                        frame.height,
+                        image::ColorType::Rgba8,
+                        image::ImageFormat::Png,
+                    )
+                    .unwrap();
+                    let mut matched = frame.width == window.width && frame.height == window.height;
+                    let samples = if matched {
+                        let r = sample(&frame, window, rect("red"));
+                        let b = sample(&frame, window, rect("blue"));
+                        matched = r == [240, 32, 16, 255] && b == [16, 96, 240, 255];
+                        serde_json::json!({"red_rgba":r, "blue_rgba":b})
+                    } else {
+                        serde_json::Value::Null
+                    };
+                    wgc_ok &= matched;
+                    serde_json::json!({"attempt":attempt, "status":"captured", "width":frame.width, "height":frame.height, "samples":samples, "matched":matched, "image":path})
+                }
+                Err(error) => {
+                    wgc_ok = false;
+                    serde_json::json!({"attempt":attempt, "status":"error", "error":error})
+                }
+            };
+            attempts.push(result);
         }
+        serde_json::json!({"status":if wgc_ok {"captured"} else {"failed"}, "matched":wgc_ok, "required_captures":3, "attempts":attempts})
     } else {
         serde_json::json!({"status":"not_requested"})
     };
