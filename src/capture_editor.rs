@@ -22,11 +22,11 @@ use std::{
 mod native;
 mod radial;
 use radial::{Group, Menu};
-#[cfg(all(feature = "capture-fixture", debug_assertions))]
+#[cfg(all(feature = "screen-tools-fixture", debug_assertions))]
 mod fixture;
-#[cfg(all(feature = "capture-fixture", debug_assertions))]
+#[cfg(all(feature = "screen-tools-fixture", debug_assertions))]
 pub(crate) use fixture::run as run_fixture;
-#[cfg(all(feature = "capture-fixture", not(debug_assertions)))]
+#[cfg(all(feature = "screen-tools-fixture", not(debug_assertions)))]
 compile_error!("Capture fixtures must not ship in release builds");
 type SelectionComplete = Box<dyn FnOnce(Option<PixelRect>, &mut App)>;
 type SharedSelection = Rc<RefCell<Option<SelectionComplete>>>;
