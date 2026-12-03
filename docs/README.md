@@ -9,6 +9,7 @@
 | [CLI 开发入口](developer-cli.md) | 隔离有限执行、离线场景、证据与旧工具替代 |
 | [预览指南](preview.md) | Windows Gallery、原生场景与截图工具 |
 | [原生 Notes](notes.md) | 图文数据、工具生命周期、保存与隔离原生验收入口 |
+| [原生截图与录屏](screen-capture.md) | 采集、可编辑标注与 PIN、系统声、手动预览及 MP4/GIF 接口 |
 | [组件按需准备](component-readiness.md) | 必要工具、可选增强、后台有限重试与隔离验证 |
 | [规范维护](spec-maintenance.md) | OpenSpec 更新与验证范围 |
 | [浏览器会话](browser-sessions.md) | 扩展加载、站点授权、自动同步及隔离验证 |

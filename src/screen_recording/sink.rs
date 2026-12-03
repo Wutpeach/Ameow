@@ -1,0 +1,508 @@
+use super::*;
+use std::{
+    fs::{File, OpenOptions},
+    io::Write,
+    sync::{
+        atomic::{AtomicBool, AtomicU64, Ordering},
+        mpsc::{self, SyncSender, TrySendError},
+    },
+};
+
+pub(super) struct SessionLease {
+    _file: File,
+}
+impl SessionLease {
+    pub fn acquire(directory: &std::path::Path) -> Result<Self, String> {
+        let mut options = OpenOptions::new();
+        options.create(true).truncate(false).read(true).write(true);
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            options.share_mode(0);
+        }
+        let file = options
+            .open(directory.join("session.lock"))
+            .map_err(|e| format!("Recording is active or locked: {e}"))?;
+        #[cfg(target_os = "macos")]
+        {
+            use std::os::fd::AsRawFd;
+            if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+                return Err("Recording is active or locked".into());
+            }
+        }
+        Ok(Self { _file: file })
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) enum AudioSampleFormat {
+    F32,
+    I16,
+    I32,
+    U8,
+}
+impl AudioSampleFormat {
+    pub fn ffmpeg(self) -> &'static str {
+        match self {
+            Self::F32 => "f32le",
+            Self::I16 => "s16le",
+            Self::I32 => "s32le",
+            Self::U8 => "u8",
+        }
+    }
+    pub fn bytes(self) -> usize {
+        match self {
+            Self::F32 | Self::I32 => 4,
+            Self::I16 => 2,
+            Self::U8 => 1,
+        }
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct AudioFormat {
+    pub sample_rate: u32,
+    pub channels: u16,
+    pub sample_format: AudioSampleFormat,
+}
+pub(super) struct VideoFrame {
+    pub at: Duration,
+    pub width: u32,
+    pub height: u32,
+    pub bgra: Vec<u8>,
+}
+struct AudioState {
+    format: AudioFormat,
+    sender: Option<SyncSender<AudioPacket>>,
+    owner: Option<JoinHandle<Result<(), String>>>,
+    cursor: Arc<AtomicU64>,
+    dropped: AtomicU64,
+}
+struct AudioPacket {
+    at: Duration,
+    bytes: Vec<u8>,
+}
+impl AudioState {
+    fn close(&mut self) -> Result<(), String> {
+        self.sender.take();
+        if let Some(owner) = self.owner.take() {
+            owner
+                .join()
+                .map_err(|_| "System-audio writer panicked".to_string())??;
+        }
+        Ok(())
+    }
+}
+impl Drop for AudioState {
+    fn drop(&mut self) {
+        let _ = self.close();
+    }
+}
+
+fn write_audio_packet(
+    writer: &mut impl Write,
+    format: AudioFormat,
+    cursor: &mut u64,
+    at: Duration,
+    bytes: &[u8],
+) -> Result<(), String> {
+    let alignment = usize::from(format.channels) * format.sample_format.bytes();
+    let start = at
+        .as_nanos()
+        .checked_mul(u128::from(format.sample_rate))
+        .and_then(|value| value.checked_add(500_000_000))
+        .and_then(|value| u64::try_from(value / 1_000_000_000).ok())
+        .ok_or("Audio sample timestamp overflow")?;
+    if start > *cursor {
+        let mut remaining = (start - *cursor)
+            .checked_mul(alignment as u64)
+            .ok_or("Audio gap length overflow")?;
+        let silence = [if format.sample_format == AudioSampleFormat::U8 {
+            128
+        } else {
+            0
+        }; 8192];
+        while remaining > 0 {
+            let count = remaining.min(silence.len() as u64) as usize;
+            writer
+                .write_all(&silence[..count])
+                .map_err(|e| format!("Write audio silence: {e}"))?;
+            remaining -= count as u64;
+        }
+        *cursor = start;
+    }
+    let frames = (bytes.len() / alignment) as u64;
+    let overlap = cursor.saturating_sub(start).min(frames);
+    writer
+        .write_all(&bytes[overlap as usize * alignment..])
+        .map_err(|e| format!("Write system audio: {e}"))?;
+    *cursor = cursor
+        .checked_add(frames - overlap)
+        .ok_or("Audio sample cursor overflow")?;
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn audio_timeline_pads_middle_gaps_and_trims_overlaps_independent_of_arrival() {
+    let format = AudioFormat {
+        sample_rate: 8000,
+        channels: 1,
+        sample_format: AudioSampleFormat::I16,
+    };
+    let mut result = Vec::new();
+    let mut cursor = 0;
+    let packet = |value: i16, frames: usize| value.to_le_bytes().repeat(frames);
+    write_audio_packet(
+        &mut result,
+        format,
+        &mut cursor,
+        Duration::ZERO,
+        &packet(1, 80),
+    )
+    .unwrap();
+    write_audio_packet(
+        &mut result,
+        format,
+        &mut cursor,
+        Duration::from_millis(10),
+        &packet(2, 80),
+    )
+    .unwrap();
+    write_audio_packet(
+        &mut result,
+        format,
+        &mut cursor,
+        Duration::from_millis(40),
+        &packet(3, 80),
+    )
+    .unwrap();
+    write_audio_packet(
+        &mut result,
+        format,
+        &mut cursor,
+        Duration::from_millis(45),
+        &packet(4, 80),
+    )
+    .unwrap();
+    write_audio_packet(
+        &mut result,
+        format,
+        &mut cursor,
+        Duration::from_millis(10),
+        &packet(9, 80),
+    )
+    .unwrap();
+    let samples: Vec<i16> = result
+        .chunks_exact(2)
+        .map(|sample| i16::from_le_bytes(sample.try_into().unwrap()))
+        .collect();
+    assert_eq!(samples.len(), 440);
+    assert_eq!(cursor, 440);
+    assert!(samples[..80].iter().all(|&v| v == 1));
+    assert!(samples[80..160].iter().all(|&v| v == 2));
+    assert!(samples[160..320].iter().all(|&v| v == 0));
+    assert!(samples[320..400].iter().all(|&v| v == 3));
+    assert!(samples[400..].iter().all(|&v| v == 4));
+    let mut unsigned = Vec::new();
+    let mut cursor = 0;
+    write_audio_packet(
+        &mut unsigned,
+        AudioFormat {
+            sample_format: AudioSampleFormat::U8,
+            ..format
+        },
+        &mut cursor,
+        Duration::from_millis(10),
+        &[200; 80],
+    )
+    .unwrap();
+    assert_eq!(&unsigned[..80], &[128; 80]);
+    assert_eq!(&unsigned[80..], &[200; 80]);
+}
+
+#[cfg(test)]
+#[test]
+fn bounded_audio_writer_uses_packet_time_and_flush_joins_it() {
+    let root = tempfile::tempdir().unwrap();
+    let options = RecordingOptions {
+        target: RecordingTarget::Display(1),
+        destination: root.path().into(),
+        system_audio: true,
+        fps: 30,
+    };
+    let sink = NativeSink::new(&options, root.path().into()).unwrap();
+    let format = AudioFormat {
+        sample_rate: 8000,
+        channels: 1,
+        sample_format: AudioSampleFormat::I16,
+    };
+    sink.configure_audio(format).unwrap();
+    thread::sleep(Duration::from_millis(20));
+    sink.submit_audio(Duration::from_millis(100), &7i16.to_le_bytes().repeat(80))
+        .unwrap();
+    sink.flush_audio().unwrap();
+    let bytes = fs::read(root.path().join("system-audio.pcm")).unwrap();
+    assert_eq!(bytes.len(), 1760);
+    assert!(bytes[..1600].iter().all(|&v| v == 0));
+    assert_eq!(&bytes[1600..], &7i16.to_le_bytes().repeat(80));
+    assert_eq!(sink.audio_format(), Some(format));
+}
+pub(super) struct NativeSink {
+    _lease: SessionLease,
+    pub directory: PathBuf,
+    pub fps: u32,
+    started: Instant,
+    stop: Arc<AtomicBool>,
+    pub latest: Mutex<Option<Arc<VideoFrame>>>,
+    state: Arc<Mutex<RecordingSnapshot>>,
+    audio: Mutex<Option<AudioState>>,
+}
+impl NativeSink {
+    pub fn new(options: &RecordingOptions, directory: PathBuf) -> Result<Self, String> {
+        let lease = SessionLease::acquire(&directory)?;
+        write_json(
+            &directory.join("session.json"),
+            &serde_json::json!({
+                "schema":1, "target":options.target, "fps":options.fps, "system_audio":options.system_audio,
+                "destination":options.destination, "source_retained_until_explicit_discard":true
+            }),
+        )?;
+        Ok(Self {
+            _lease: lease,
+            directory: directory.clone(),
+            fps: options.fps,
+            started: Instant::now(),
+            stop: Arc::new(AtomicBool::new(false)),
+            latest: Mutex::new(None),
+            audio: Mutex::new(None),
+            state: Arc::new(Mutex::new(RecordingSnapshot {
+                phase: RecordingPhase::Starting,
+                elapsed: Duration::ZERO,
+                system_audio: if options.system_audio {
+                    SystemAudioStatus::Starting
+                } else {
+                    SystemAudioStatus::Disabled
+                },
+                source: None,
+                recovery_directory: directory,
+                error: None,
+            })),
+        })
+    }
+    pub fn elapsed(&self) -> Duration {
+        self.started.elapsed()
+    }
+    pub fn timestamp_from_host(&self, sample_host: Duration, now_host: Duration) -> Duration {
+        let elapsed = self.elapsed();
+        if sample_host <= now_host {
+            elapsed.saturating_sub(now_host - sample_host)
+        } else {
+            elapsed.saturating_add(sample_host - now_host)
+        }
+    }
+    pub fn is_stopping(&self) -> bool {
+        self.stop.load(Ordering::Acquire)
+    }
+    pub fn request_stop(&self) {
+        self.stop.store(true, Ordering::Release);
+        let mut state = lock(&self.state);
+        if matches!(
+            state.phase,
+            RecordingPhase::Starting | RecordingPhase::Recording
+        ) {
+            state.elapsed = self.elapsed();
+            state.phase = RecordingPhase::Stopping;
+        }
+    }
+    pub fn snapshot(&self) -> RecordingSnapshot {
+        let mut snapshot = lock(&self.state).clone();
+        if matches!(
+            snapshot.phase,
+            RecordingPhase::Starting | RecordingPhase::Recording
+        ) {
+            snapshot.elapsed = self.elapsed();
+        }
+        snapshot
+    }
+    pub fn submit_video(&self, width: u32, height: u32, bgra: Vec<u8>) -> Result<(), String> {
+        let length = (width as usize)
+            .checked_mul(height as usize)
+            .and_then(|n| n.checked_mul(4))
+            .ok_or("Native frame size overflow")?;
+        if width < 2 || height < 2 || width > 16384 || height > 16384 || length != bgra.len() {
+            return Err("Invalid native BGRA frame".into());
+        }
+        *lock(&self.latest) = Some(Arc::new(VideoFrame {
+            at: self.elapsed(),
+            width,
+            height,
+            bgra,
+        }));
+        let mut state = lock(&self.state);
+        if state.phase == RecordingPhase::Starting {
+            state.phase = RecordingPhase::Recording;
+        }
+        Ok(())
+    }
+    pub fn configure_audio(&self, format: AudioFormat) -> Result<(), String> {
+        if !(8000..=384000).contains(&format.sample_rate) || !(1..=32).contains(&format.channels) {
+            return Err("Unsupported system-audio format".into());
+        }
+        let mut audio = lock(&self.audio);
+        if let Some(existing) = &*audio {
+            return if existing.format == format {
+                Ok(())
+            } else {
+                Err("System-audio format changed during recording".into())
+            };
+        }
+        let mut file = OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .open(self.directory.join("system-audio.pcm"))
+            .map_err(|e| e.to_string())?;
+        write_json(&self.directory.join("audio.json"), &format)?;
+        let (sender, receiver) = mpsc::sync_channel::<AudioPacket>(4);
+        let cursor = Arc::new(AtomicU64::new(0));
+        let position = cursor.clone();
+        let stop = self.stop.clone();
+        let shared = self.state.clone();
+        let started = self.started;
+        let owner = thread::Builder::new()
+            .name("recording-pcm-writer".into())
+            .spawn(move || {
+                let result = (|| {
+                    let mut frames = 0;
+                    for packet in receiver {
+                        write_audio_packet(
+                            &mut file,
+                            format,
+                            &mut frames,
+                            packet.at,
+                            &packet.bytes,
+                        )?;
+                        position.store(frames, Ordering::Release);
+                    }
+                    file.flush()
+                        .and_then(|_| file.sync_all())
+                        .map_err(|e| format!("Flush system audio: {e}"))
+                })();
+                if let Err(error) = &result {
+                    stop.store(true, Ordering::Release);
+                    let mut state = lock(&shared);
+                    state.error.get_or_insert(error.clone());
+                    if matches!(
+                        state.phase,
+                        RecordingPhase::Starting | RecordingPhase::Recording
+                    ) {
+                        state.phase = RecordingPhase::Stopping;
+                        state.elapsed = started.elapsed();
+                    }
+                }
+                result
+            })
+            .map_err(|e| e.to_string())?;
+        *audio = Some(AudioState {
+            format,
+            sender: Some(sender),
+            owner: Some(owner),
+            cursor,
+            dropped: AtomicU64::new(0),
+        });
+        lock(&self.state).system_audio = SystemAudioStatus::Capturing;
+        Ok(())
+    }
+    pub fn submit_audio(&self, first_sample_at: Duration, bytes: &[u8]) -> Result<(), String> {
+        let audio = lock(&self.audio);
+        let audio = audio.as_ref().ok_or("Audio format not configured")?;
+        let alignment = usize::from(audio.format.channels) * audio.format.sample_format.bytes();
+        if bytes.len() % alignment != 0 || bytes.len() > 16 * 1024 * 1024 {
+            return Err("Misaligned system-audio samples".into());
+        }
+        if bytes.is_empty() {
+            return Ok(());
+        }
+        match audio
+            .sender
+            .as_ref()
+            .ok_or("System-audio writer already settled")?
+            .try_send(AudioPacket {
+                at: first_sample_at,
+                bytes: bytes.to_vec(),
+            }) {
+            Ok(()) => Ok(()),
+            Err(TrySendError::Full(_)) => {
+                audio.dropped.fetch_add(1, Ordering::Relaxed);
+                Ok(())
+            }
+            Err(TrySendError::Disconnected(_)) => Err("System-audio writer stopped".into()),
+        }
+    }
+    pub fn audio_unavailable(&self, reason: String) {
+        lock(&self.state).system_audio = SystemAudioStatus::Unavailable(reason);
+    }
+    pub fn audio_format(&self) -> Option<AudioFormat> {
+        lock(&self.audio)
+            .as_ref()
+            .filter(|a| a.cursor.load(Ordering::Acquire) > 0)
+            .map(|a| a.format)
+    }
+    pub fn flush_audio(&self) -> Result<(), String> {
+        if let Some(audio) = lock(&self.audio).as_mut() {
+            audio.close()?;
+            let dropped = audio.dropped.load(Ordering::Relaxed);
+            if dropped > 0 {
+                write_json(
+                    &self.directory.join("audio-dropped.json"),
+                    &serde_json::json!({"packets":dropped,"policy":"bounded queue, missing samples padded at next timestamp"}),
+                )?;
+                self.audio_unavailable(format!(
+                    "{dropped} system-audio packets were dropped while storage was busy"
+                ));
+            }
+        }
+        Ok(())
+    }
+    pub fn fail(&self, error: String) {
+        {
+            let mut state = lock(&self.state);
+            if state.error.is_none() {
+                state.error = Some(error);
+            }
+        }
+        self.request_stop();
+    }
+    pub fn finish(&self, source: Option<RecordedSource>) {
+        lock(&self.audio).take();
+        let metadata_error = source
+            .as_ref()
+            .and_then(|source| write_json(&self.directory.join("source.json"), source).err());
+        let mut state = lock(&self.state);
+        if let Some(error) = metadata_error {
+            state
+                .error
+                .get_or_insert(format!("Recovery metadata: {error}"));
+        }
+        state.elapsed = source.as_ref().map_or(state.elapsed, |s| s.duration);
+        if let Some(source) = &source {
+            if source.has_system_audio
+                && !matches!(state.system_audio, SystemAudioStatus::Unavailable(_))
+            {
+                state.system_audio = SystemAudioStatus::Captured;
+            } else if matches!(
+                state.system_audio,
+                SystemAudioStatus::Starting | SystemAudioStatus::Capturing
+            ) {
+                state.system_audio =
+                    SystemAudioStatus::Unavailable("No system-audio packets were received".into());
+            }
+        }
+        state.source = source;
+        state.phase = if state.error.is_some() || state.source.is_none() {
+            RecordingPhase::Failed
+        } else {
+            RecordingPhase::Ready
+        };
+        *lock(&self.latest) = None;
+    }
+}

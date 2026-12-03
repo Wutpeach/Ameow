@@ -119,10 +119,13 @@ impl Prototype {
             ToolAction::Queue => self.open_queue(cx),
             ToolAction::Settings => self.open_or_focus_settings(cx),
             ToolAction::Notes => self.summon_notes(false,cx),
+            ToolAction::Screenshot => self.start_screenshot(cx),
+            ToolAction::Recording => self.open_screen_recording(cx),
         }
     }
     fn toolbar_enabled(&self, action: ToolAction) -> bool {
         if action == ToolAction::Notes { return self.notes_store.is_some(); }
+        if matches!(action, ToolAction::Screenshot | ToolAction::Recording) { return self.screens.is_some(); }
         let Some(ui) = &self.downloads else {
             return false;
         };
@@ -132,6 +135,7 @@ impl Prototype {
             ToolAction::Queue => ui.queue_available(self.now()),
             ToolAction::Settings => true,
             ToolAction::Notes => true,
+            ToolAction::Screenshot | ToolAction::Recording => true,
         }
     }
     pub(super) fn owned_pointer_inside(&self) -> bool {

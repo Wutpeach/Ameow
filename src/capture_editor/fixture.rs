@@ -1,0 +1,252 @@
+use super::*;
+
+#[cfg(feature = "notes-fixture")]
+impl EditorOwner {
+    pub(crate) fn exit_fixture_unhandled(root: PathBuf, output: PathBuf, cx: &mut App) -> Self {
+        let mut owner = Self::new(root).unwrap();
+        owner.fixture_hidden = true;
+        let display = screen_capture::displays().unwrap().remove(0).physical;
+        owner
+            .open_prepared(
+                DesktopSnapshot {
+                    bounds: PixelRect {
+                        width: 240,
+                        height: 160,
+                        ..display
+                    },
+                    image: PixelImage::new(240, 160, vec![180; 240 * 160 * 4]).unwrap(),
+                },
+                CandidateSnapshot::default(),
+                output,
+                Language::Chinese,
+                false,
+                true,
+                false,
+                cx,
+            )
+            .unwrap();
+        owner
+    }
+    pub(crate) fn exit_fixture_discard(&mut self, cx: &mut App) {
+        for view in self
+            .windows
+            .iter()
+            .filter_map(|v| v.upgrade())
+            .collect::<Vec<_>>()
+        {
+            let handle = view.read(cx).handle;
+            handle
+                .update(cx, |_, w, cx| {
+                    view.update(cx, |v, cx| {
+                        v.close(w, cx);
+                    })
+                })
+                .unwrap();
+        }
+    }
+}
+
+fn mouse(position: [f32; 2]) -> Point<Pixels> {
+    point(px(position[0]), px(position[1]))
+}
+fn stroke(
+    v: &mut CaptureEditor,
+    g: Group,
+    from: [f32; 2],
+    to: [f32; 2],
+    w: &mut Window,
+    cx: &mut Context<CaptureEditor>,
+) {
+    v.choose(g, w, cx);
+    v.pointer_down(
+        &MouseDownEvent {
+            button: MouseButton::Left,
+            position: mouse(from),
+            click_count: 1,
+            ..Default::default()
+        },
+        w,
+        cx,
+    );
+    v.pointer_move(
+        &MouseMoveEvent {
+            position: mouse(to),
+            pressed_button: Some(MouseButton::Left),
+            ..Default::default()
+        },
+        w,
+        cx,
+    );
+    v.pointer_up(
+        &MouseUpEvent {
+            button: MouseButton::Left,
+            position: mouse(to),
+            click_count: 1,
+            ..Default::default()
+        },
+        w,
+        cx,
+    );
+}
+async fn frame(cx: &mut AsyncWindowContext) {
+    cx.background_executor()
+        .timer(Duration::from_millis(80))
+        .await;
+    cx.update(|w, cx| {
+        w.refresh();
+        let _ = w.draw(cx);
+    })
+    .unwrap();
+}
+fn screenshot(w: &mut Window, path: &Path) {
+    w.render_to_image()
+        .expect("native screenshot editor raster")
+        .save(path)
+        .unwrap();
+}
+pub(crate) fn run(output: PathBuf) {
+    let night = std::env::args().any(|a| a == "--capture-dark");
+    let args = std::env::args().collect::<Vec<_>>();
+    if let Some(index) = args.iter().position(|a| a == "--capture-restore-from") {
+        run_restore(
+            output,
+            PathBuf::from(args.get(index + 1).expect("restore source")),
+            night,
+        );
+        return;
+    }
+    assert!(output.is_absolute());
+    std::fs::create_dir_all(&output).unwrap();
+    let snapshot =
+        screen_capture::capture_desktop().expect("real native desktop capture before editor");
+    let mut desktop = screen_capture::displays()
+        .unwrap()
+        .into_iter()
+        .next()
+        .expect("source display")
+        .physical;
+    desktop.width = desktop.width.min(1000);
+    desktop.height = desktop.height.min(700);
+    let image = snapshot.crop(desktop).expect("frozen display pixels");
+    let doc = Document::new(ImageData {
+        width: image.width,
+        height: image.height,
+        rgba: image.rgba,
+    })
+    .unwrap();
+    let source_identity = serde_json::json!({"bounds":[desktop.x,desktop.y,desktop.width,desktop.height],"source":"native capture_desktop and frozen display crop before window creation"});
+    gpui_platform::application().with_assets(crate::Assets).run(move|cx:&mut App|{
+        gpui_component::init(cx);tokens::sync_kit_theme(night,cx);
+        cx.on_window_closed(|cx,_|{if cx.windows().is_empty(){cx.quit();}}).detach();
+        let store=EditorOwner::new(output.clone()).unwrap().store;let final_store=store.clone();
+        let mut view=None;
+        let window=cx.open_window(WindowOptions{
+            window_bounds:Some(WindowBounds::Windowed(Bounds::new(point(px(-20000.),px(-20000.)),size(px(1000.),px(700.))))),
+            show:false,focus:false,titlebar:None,app_owns_titlebar_drag:true,is_movable:true,is_resizable:true,
+            ..Default::default()
+        },|w,cx|{
+            let editor=cx.new(|cx|CaptureEditor::new(doc,desktop,output.clone(),store,Language::Chinese,night,true,true,None,None,
+                Rect{x:0.,y:0.,width:desktop.width as f32,height:desktop.height as f32},Rc::default(),Arc::new(CandidateSnapshot::default()),w,cx));
+            view=Some(editor.clone());cx.new(|cx|gpui_component::Root::new(editor,w,cx))
+        }).unwrap();
+        let view=view.unwrap();view.update(cx,|v,_|v.peers.borrow_mut().push(view.downgrade()));
+        window.update(cx,|_,w,cx|{native::place(w,Bounds::new(point(px(-20000.),px(-20000.)),size(px(1000.),px(700.))),cx).unwrap();w.spawn(cx,async move|cx|{
+            frame(cx).await;
+            cx.update(|w,cx|view.update(cx,|v,cx|{
+                v.pointer_down(&MouseDownEvent{button:MouseButton::Left,position:mouse([80.,70.]),click_count:1,..Default::default()},w,cx);
+                v.pointer_move(&MouseMoveEvent{position:mouse([880.,560.]),pressed_button:Some(MouseButton::Left),..Default::default()},w,cx);
+                v.pointer_up(&MouseUpEvent{button:MouseButton::Left,position:mouse([880.,560.]),click_count:1,..Default::default()},w,cx);
+                assert!(v.selected_area);assert!(v.doc.selection.width>0.);
+            })).unwrap();frame(cx).await;
+            cx.update(|w,_|screenshot(w,&output.join("01-selection.png"))).unwrap();
+            cx.update(|w,cx|view.update(cx,|v,cx|{
+                stroke(v,Group::Arrow,[180.,160.],[380.,250.],w,cx);
+                stroke(v,Group::Region,[470.,145.],[700.,290.],w,cx);
+                v.region=Tool::Mosaic;stroke(v,Group::Region,[480.,335.],[680.,430.],w,cx);
+                v.region=Tool::RegionFill;stroke(v,Group::Region,[480.,475.],[620.,520.],w,cx);
+                v.pen=Tool::Pen;stroke(v,Group::Pen,[160.,490.],[385.,505.],w,cx);
+                v.pen=Tool::Highlight;v.styles[Tool::Highlight as usize].width=18.;v.styles[Tool::Highlight as usize].color=[255,220,0,255];
+                stroke(v,Group::Pen,[160.,450.],[385.,455.],w,cx);
+                let at=v.image_point(mouse([160.,330.]),w);v.begin_text(None,at,w,cx);
+                v.input.update(cx,|i,cx|i.replace_and_mark_text_in_range(None,"zhong",Some(5..5),w,cx));
+                assert!(v.input.update(cx,|i,cx|i.marked_text_range(w,cx).is_some()));
+                v.key_down(&KeyDownEvent{keystroke:Keystroke{key:"p".into(),..Default::default()},is_held:false,prefer_character_input:false},w,cx);
+                assert!(v.parameters.is_none());
+                v.input.update(cx,|i,cx|i.replace_text_in_range(None,"中文标注 · 可编辑",w,cx));v.commit_text(w,cx);
+                stroke(v,Group::Number,[770.,180.],[770.,180.],w,cx);
+                assert_eq!(v.doc.objects.len(),8);
+                let before=v.doc.render().unwrap();v.doc.undo();v.doc.redo();assert_eq!(v.doc.render().unwrap(),before);
+                let source=v.doc.source.clone();let arrow=v.doc.objects[0].id;v.doc.move_object(arrow,20.,10.);assert_eq!(v.doc.source,source);
+                v.changed(w,cx);v.tool=None;v.selected=None;v.menu=Some(Menu::new([430.,310.],v.viewport(w)));
+                let menu=v.menu.as_mut().unwrap();menu.held=false;menu.active=Some(Group::Region);menu.opened=Instant::now()-Duration::from_secs(1);
+            })).unwrap();frame(cx).await;
+            cx.update(|w,_|screenshot(w,&output.join("02-radial.png"))).unwrap();
+            cx.update(|_,cx|view.update(cx,|v,cx|{v.parameters=Some(Group::Region);v.parameter_anchor=[660.,320.];cx.notify();})).unwrap();frame(cx).await;
+            cx.update(|w,_|screenshot(w,&output.join("03-properties.png"))).unwrap();
+            cx.update(|w,cx|view.update(cx,|v,cx|{v.parameters=None;v.menu=None;v.radial=false;
+                let image=v.doc.render().unwrap();write_png(&image,&output.join("export.png")).unwrap();
+                assert!(write_png(&image,&output.join("export.png")).is_err());
+                v.changed(w,cx);
+            })).unwrap();frame(cx).await;
+            cx.update(|w,_|screenshot(w,&output.join("04-toolbar.png"))).unwrap();
+            cx.update(|w,cx|view.update(cx,|v,cx|{v.action(Action::Pin,w,cx);assert!(v.pin.is_some());})).unwrap();
+            for _ in 0..60{
+                frame(cx).await;
+                if cx.update(|_,cx|view.read(cx).pin_task.is_none()).unwrap(){break;}
+            }
+            cx.update(|w,cx|{
+                screenshot(w,&output.join("05-pin.png"));
+                view.update(cx,|v,cx|{assert!(v.pin_task.is_none());v.save_pin(w,cx).unwrap();
+                    let restored=final_store.restore::<Document>();assert!(restored.errors.is_empty());assert_eq!(restored.pins.len(),1);
+                    assert_eq!(restored.pins[0].document.objects,v.doc.objects);
+                    let closed=final_store.create(&v.doc,v.placement(w,cx)).unwrap();final_store.close(&closed).unwrap();
+                    assert_eq!(final_store.restore::<Document>().pins.len(),1);
+                    std::fs::write(output.join("receipt.json"),serde_json::to_vec_pretty(&serde_json::json!({
+                        "source":source_identity,"nativeRender":true,"scriptedProductionCallbacks":true,
+                        "actualSystemPointer":false,"actualPhysicalKeyboardIME":false,"platform":std::env::consts::OS,"night":night,"perDisplayOverlay":"NOT VERIFIED",
+                        "objects":v.doc.objects.len(),"nativeChineseText":true,"compositionShortcutPriority":true,
+                        "sourcePixelsPreserved":true,"pngNoClobber":true,"openPinObjectsRestored":true,
+                        "closedPinExcluded":true,"pinId":v.pin,"userUX":"NOT VERIFIED"
+                    })).unwrap()).unwrap();
+                });cx.quit();
+            }).unwrap();
+        }).detach();}).unwrap();
+    });
+}
+
+fn run_restore(output: PathBuf, source: PathBuf, night: bool) {
+    assert!(output.is_absolute() && source.is_absolute());
+    std::fs::create_dir_all(&output).unwrap();
+    gpui_platform::application().with_assets(crate::Assets).run(move|cx:&mut App|{
+        gpui_component::init(cx);tokens::sync_kit_theme(night,cx);
+        cx.on_window_closed(|cx,_|{if cx.windows().is_empty(){cx.quit();}}).detach();
+        let mut owner=EditorOwner::new(source).unwrap();owner.fixture_hidden=true;
+        owner.restore(output.clone(),Language::Chinese,night,true,true,cx).unwrap();
+        let restored=owner.windows.iter().filter_map(|v|v.upgrade()).collect::<Vec<_>>();
+        if restored.is_empty(){
+            std::fs::write(output.join("receipt.json"),serde_json::to_vec_pretty(&serde_json::json!({"restoreAPI":"EditorOwner::restore","restoredWindows":0,"closedPinExcluded":true,"physicalInput":false})).unwrap()).unwrap();
+            cx.quit();return;
+        }
+        assert_eq!(restored.len(),1);let view=restored[0].clone();let handle=view.read(cx).handle;let store=owner.store.clone();
+        handle.update(cx,|_,w,cx|{w.spawn(cx,async move|cx|{
+            frame(cx).await;
+            cx.update(|w,cx|view.update(cx,|v,cx|{
+                assert_eq!(v.doc.objects.len(),8);let original=v.doc.source.clone();
+                let text=v.doc.objects.iter().find(|a|a.tool==Tool::Text).unwrap();let id=text.id;let at=text.points[0];
+                v.begin_text(Some(id),at,w,cx);v.input.update(cx,|i,cx|i.set_value("重启后仍可修改",w,cx));v.commit_text(w,cx);
+                let arrow=v.doc.objects.iter().find(|a|a.tool==Tool::Arrow).unwrap().id;v.doc.move_object(arrow,8.,4.);v.doc.undo();v.doc.redo();
+                assert_eq!(v.doc.source,original);v.changed(w,cx);
+            })).unwrap();
+            let guarded=cx.update(|_,cx|owner.has_open_work(cx)).unwrap();assert!(guarded);
+            for _ in 0..60{frame(cx).await;if cx.update(|_,cx|view.read(cx).pin_task.is_none()).unwrap(){break;}}
+            cx.update(|w,cx|{
+                assert!(view.read(cx).pin_task.is_none());assert!(!owner.has_open_work(cx));
+                screenshot(w,&output.join("06-restored-edit.png"));
+                let receipt=view.update(cx,|v,cx|{let text=v.doc.objects.iter().find(|a|a.tool==Tool::Text).unwrap().text.clone();assert_eq!(text,"重启后仍可修改");
+                    let objects=v.doc.objects.len();assert!(v.close(w,cx));serde_json::json!({"restoreAPI":"EditorOwner::restore","restoredWindows":1,"editedOriginalObjects":true,"objects":objects,"text":text,"sourcePixelsPreserved":true,"pendingSaveGuard":guarded,"savedGuardCleared":true,"explicitWindowClose":true,"physicalInput":false})});
+                assert!(store.restore::<Document>().pins.is_empty());
+                std::fs::write(output.join("receipt.json"),serde_json::to_vec_pretty(&receipt).unwrap()).unwrap();cx.quit();
+            }).unwrap();
+        }).detach();}).unwrap();
+    });
+}

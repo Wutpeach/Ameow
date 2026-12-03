@@ -1,0 +1,154 @@
+# 截图与录屏工程接口
+
+本指南维护 Rust/GPUI 截图、标注、PIN 和录屏工具的接入边界与验证方法。正式行为见 [screen-capture](../openspec/specs/screen-capture/spec.md) 和 [screen-recording](../openspec/specs/screen-recording/spec.md)，交付范围由 Issue [#110](https://github.com/Wutpeach/Ameow/issues/110) 及 [#137](https://github.com/Wutpeach/Ameow/issues/137)、[#138](https://github.com/Wutpeach/Ameow/issues/138)、[#139](https://github.com/Wutpeach/Ameow/issues/139)、[#140](https://github.com/Wutpeach/Ameow/issues/140) 跟踪。
+
+以下接口对应当前任务分支的原生实现，具体编译、平台权限和功能覆盖仍以准确源码及运行回执为准。构建、负载与普通开发入口沿 [CONTRIBUTING](../CONTRIBUTING.md)，本指南不新增发行流程。
+
+## 模块与所有权
+
+| 边界 | 所属内容 | 宿主责任 |
+| --- | --- | --- |
+| `ameow_next::screen_capture` | 桌面与区域像素、窗口和元素候选、图像剪贴板 | 覆盖层前冻结桌面、按实际 display scale 转换坐标 |
+| `crate::capture_editor`、`capture_annotation`、`capture_pin` | GPUI 编辑窗口、原图与对象历史、PIN 持久状态 | 提供输出目录、工具状态目录、语言及主题，协调启停与退出 |
+| `ameow_next::screen_recording` | 原生录制、系统声音、来源结算、预览帧、导出 | 持有会话，后台调用阻塞方法，呈现控制条与预览 |
+| `src/main.rs`、设置及快捷键 | Full 真实入口、偏好确认、专属注册、退出协调 | 不把 Full 收起当成工具停用，不由窗口可见性决定采集生命期 |
+
+截图不准备下载引擎。录制只取得所需媒体租约，不调用完整下载准备。新增图像 feature、原生依赖、许可和实际包体增量随实施记录，不再捆绑一套媒体工具链。
+
+## 截图库合同
+
+Windows 坐标为虚拟桌面原生物理像素，`x`、`y` 可为负。macOS 混合 Retina 显示器使用 `DisplayMapping` 像素图集：原点使用活动显示器的最大 backing scale，各屏内部保留原生像素。截图、候选及录制按同一 display ID 和映射转换，不能按一个全局 DPI 转换全部屏幕。图像为 RGBA，字节长度与宽高匹配，矩形运算检查边界和裁切。
+
+```rust
+pub struct PixelRect { pub x: i32, pub y: i32, pub width: u32, pub height: u32 }
+pub struct PixelImage { pub width: u32, pub height: u32, pub rgba: Vec<u8> }
+pub struct DesktopSnapshot { pub bounds: PixelRect, pub image: PixelImage }
+pub struct CaptureCandidate {
+	pub bounds: PixelRect,
+	pub label: String,
+	pub window_id: Option<isize>,
+	pub is_element: bool,
+}
+pub fn capture_desktop() -> Result<DesktopSnapshot, String>;
+pub fn capture_region(rect: PixelRect) -> Result<PixelImage, String>;
+pub fn candidates_at(x: i32, y: i32) -> Result<Vec<CaptureCandidate>, String>;
+pub fn copy_image(image: &PixelImage) -> Result<(), String>;
+```
+
+`capture_desktop` 在本次覆盖层创建前调用，另有真实 `capture_window(window_id)`。宿主在后台调用 `freeze_candidates()`，得到包含候选和警告的 `CandidateSnapshot`，再打开覆盖层；鼠标移动只查询冻结结果。Windows 用 UIA，Mac 用 AX；查询失败保留手选和原始警告。`is_element` 表示真实内部元素来源。剪贴板返回成功才呈现复制成功。
+
+`EditorOwner::new(root)` 建立 PIN store。`open_prepared(snapshot, candidates, output, language, night, reduced, radial, cx)` 打开编辑器，`select_region_prepared(snapshot, candidates, language, night, callback, cx)` 只选录制区域；回调以 `Option<PixelRect>` 表示完成或取消。`restore` 恢复仍打开的 PIN，`set_radial` 切换工具入口，`has_open_work` 供非交互更新判定，`settle` 保存 PIN 并拒绝丢弃未处理截图。普通 `open`/`select_region` 是自行取得候选的入口，宿主使用 prepared 路径避免主线程结构查询。图像编码启用锁定 `image` 的 PNG feature，无新增图像运行时。
+
+## 编辑与 PIN 状态
+
+截图文档持有原图、选区、对象、当前参数和撤销历史。圆盘与完整工具条发出相同命令；显示缩放只改变视图，复制、保存时从原像素和当前对象合成。马赛克需要进入成品像素。局部键和删除动作先让位给文字、属性表单及 IME 组合。
+
+PIN 恢复材料包含原图、可编辑对象及仍打开状态，独立于下载输出目录。主动关闭移出恢复集合，宿主退出只保存仍打开状态。保存确认绑定实际版本，失败保留唯一内容与重试。缺屏恢复的位置应可找回。这里的恢复材料不是永久截图历史图库。
+
+宿主将偏好原子保存至工具数据根的 `screen-tools.json`，PIN 位于 `screenshots/pins/`。默认开启截图、录制和圆盘；截图全局键为 Ctrl+Alt+Shift+S，录制期间停止键为 Ctrl+Alt+Shift+R。两者可在截图与录屏设置中失焦或 Tab 保存、Esc 取消，X 清空；圆盘的 Ctrl+Tab 只在截图编辑局部生效。现有工具组合与专属组合双向核冲突。复制或保存只把完成的文档版本标为已处理，随后编辑重新触发退出保护。
+
+## 录制库合同
+
+`CaptureRect` 与截图矩形语义一致。Windows display/window ID 分别为原生 HMONITOR/HWND，macOS 为 CGDirectDisplayID/CGWindowID；Mac 录制区域复用截图库的 `DisplayMapping`。宿主通过 `available_targets` 取得目标，不把屏幕名称当作稳定原生身份。Mac 当前区域须位于单块显示器内，跨屏区域返回可重选错误。混合缩放与负原点的几何用例不代替真实桌面验证。
+
+```rust
+pub struct CaptureRect { pub x: i32, pub y: i32, pub width: u32, pub height: u32 }
+pub enum RecordingTarget { Region(CaptureRect), Display(u64), Window(u64) }
+pub struct CaptureTarget { pub id: u64, pub label: String, pub bounds: CaptureRect }
+pub struct RecordingTargets { pub displays: Vec<CaptureTarget>, pub windows: Vec<CaptureTarget> }
+pub fn available_targets() -> Result<RecordingTargets, String>;
+pub struct RecordingOptions {
+	pub target: RecordingTarget,
+	pub destination: PathBuf,
+	pub system_audio: bool,
+	pub fps: u32,
+}
+```
+
+`destination` 在启动前冻结，恢复会话目录位于该位置，录制期间不跟随下载目录变更。`fps` 合同范围为 1 至 60，建议值 30，不代表已测帧率保证。实际原生输入使用有限缓冲流式写入，不能把全部长录帧留在内存。
+
+| 类型或方法 | 合同与调用约束 |
+| --- | --- |
+| `MediaRuntime::prepare(cache_root: PathBuf) -> Result<Self, String>` | 可克隆的可信 FFmpeg/FFprobe 租约。后台准备，仅媒体子集。 |
+| `MediaRuntime::prepare_with_control(cache_root, &Control)` | 同一媒体子集准备，支持取消；不准备下载器或 JavaScript 运行时。 |
+| `RecordingSession::start(options: RecordingOptions, runtime: MediaRuntime) -> Result<Self, String>` | 启动原生采集 owner，宿主持有会话，准备与启动不阻塞 GPUI。 |
+| `RecordingSession::snapshot(&self) -> RecordingSnapshot` | 非阻塞读取实际阶段、用时、声音状态、来源、恢复目录和错误。 |
+| `RecordingSession::stop(&self)` | 非阻塞、可重复的停止请求，可来自控制条、快捷键或退出。 |
+| `RecordingSession::wait(&self) -> RecordingSnapshot` | 请求停止并等待结算，只能在后台调用。 |
+
+`RecordingPhase` 为 Starting、Recording、Stopping、Ready、Failed。`SystemAudioStatus` 为 Disabled、Starting、Capturing、Captured、Unavailable(String)。声音状态描述实际采集，不由开关或文件扩展名推导。`RecordingSnapshot` 包含 `phase`、`elapsed: Duration`、`system_audio`、`source: Option<RecordedSource>`、`recovery_directory: PathBuf` 与 `error: Option<String>`。
+
+工程合同选择 Windows Graphics Capture 加 WASAPI render-endpoint loopback，macOS 选择 ScreenCaptureKit 屏幕与系统声。固定桌面裁切不能满足独占窗口目标，只有 AVFoundation 的路径不能证明系统声音。实现不采麦克风，不依赖 macOS 15 专属录制输出 API。各平台权限、最小化窗口和源变化仍需实测，不能由 API 选择推出支持结论。
+
+## 来源、预览与导出
+
+```rust
+pub struct RecordedSource {
+	pub path: PathBuf,
+	pub recovery_directory: PathBuf,
+	pub duration: Duration,
+	pub width: u32,
+	pub height: u32,
+	pub has_system_audio: bool,
+}
+pub struct TimeRange { pub start: Duration, pub end: Duration }
+pub struct PreviewFrame {
+	pub width: u32,
+	pub height: u32,
+	pub rgba: Vec<u8>,
+	pub at: Duration,
+}
+impl RecordedSource {
+	pub fn full_range(&self) -> TimeRange;
+	pub fn preview_frame(&self, runtime: &MediaRuntime, at: Duration, max_width: u32)
+		-> Result<PreviewFrame, String>;
+}
+pub enum ExportFormat { Mp4, Gif { max_width: u32, fps: u32 } }
+pub struct ExportOptions { pub range: TimeRange, pub destination: PathBuf, pub format: ExportFormat }
+```
+
+以上代码块是签名摘录，不是独立可编译示例。`PathBuf`、`Duration` 分别为 `std::path::PathBuf` 和 `std::time::Duration`。
+
+宿主持有同一来源和用户手动选段，默认 `full_range()`。后台 `preview_frame` 返回有限大小的一帧，不读取全部录制进内存。有系统声的 MP4 预览使用 `AudioPreview::start(source, runtime, start, end)` 的原生音频输出及位置快照；`stop` 非阻塞，`wait` 在后台结算。GIF 预览无声。切换格式、定位、导出及关闭先停止播放。当前 GIF 默认 960px/12fps，界面可选宽 640/960/1280 和 8/12/20fps；这些是当前可审设计值，不代表小字清晰度或性能已获本人认可。
+
+| 类型或方法 | 合同与调用约束 |
+| --- | --- |
+| `ExportJob::start(source: RecordedSource, options: ExportOptions, runtime: MediaRuntime) -> Result<Self, String>` | 从结算后的来源启动单次编码 owner，准备在后台执行。 |
+| `ExportJob::snapshot(&self) -> ExportSnapshot` | 非阻塞读取实际导出阶段和结果。 |
+| `ExportJob::cancel(&self)` | 请求取消，不删除来源或清空宿主选段。 |
+| `ExportJob::wait(&self) -> ExportSnapshot` | 后台等待实际任务结算。 |
+
+`ExportPhase` 为 Encoding、Complete、Cancelled、Failed。`ExportSnapshot` 包含 `phase`、`elapsed: Duration`、`output: Option<PathBuf>`、`error: Option<String>`。失败重试以相同来源及选段新建 job，不重录。切换格式也沿用来源和选段。最终输出原子无覆盖发布，完成状态只对应实际可用文件。
+
+## 退出与恢复
+
+`RecordingSession` 的 Drop 请求停止并等待结算，`ExportJob` 的 Drop 取消并等待。宿主在后台显式停止或取消并等待后，再释放最后句柄，避免 GPUI 线程承担阻塞析构。会话在控制条、Full 或预览窗口收起时仍由宿主工具状态持有。
+
+来源结算失败不等于 Ready。`recovery_directory` 保留可恢复材料，`source` 只有在存在实际可用来源时才可用于预览或导出。取消、失败、关闭预览或正常宿主退出均不隐含删除唯一素材授权。恢复入口要能找回保留的来源，而非仅给出没有后续操作的错误文字。PIN 保存、录制停止、导出取消与现有下载退出各自回执确认，超时或强杀本身不能证明资源已释放。
+
+录制开始在目的地下建立唯一 `.ameow-recording-*` 会话目录，可信运行时根保存定位 catalog。`recoverable_sources(destination)` 与 `recoverable_sources_from_catalog(cache_root)` 支持输出目录改变后的找回，未结算条目可 `retry_finalize(runtime)`。预览用 `save_selection` 保存范围，并原子保存 `preview-options.json`；失败保留待写范围、阻止窗口关闭和退出，提供重试。宿主强持有录制 Entity，窗口丢失时仍由实体轮询停止和结算，采集器及进程不依附 Full。显式退出按请求 ID 与类型先结算工具，再交 Notes 的 ExitPermit；非交互更新遇到在途内容直接拒绝。
+
+普通关闭和菜单退出先通过 `screen_tools_before_stop` 做可撤销的工具结算，再保存 Notes，最后才发送不可逆下载 Stop。工具或 Notes 拒绝时恢复编辑、快捷键与本地退出意图，下载仍可接单；异步结算完成后续接 `stop_and_exit`。真正退出阶段才停止工具控制器。CLI 与更新保留各自的 ExitPermit 请求 ID，旧请求不能授权新动作。
+
+文件选择器属于忙碌状态，自动更新不得在选择器打开时重启。显式退出等待已有选择完成或取消；已选的另存操作完成导出后才能授权，失败则拒绝并保留来源。选择器的晚完成回调不能重复创建导出。选段写失败通过宿主拒绝当前退出，重试保存后可重新申请，不让失败停留在无限等待状态。
+
+Mac 的屏幕录制权限与 AX 权限分别呈现。激活设置窗口只查询状态，请求屏幕录制权限仅由用户点按触发；打开系统设置不等于授权。缺 AX 仍可手选，缺屏幕权限则保留真实错误及重新尝试入口。
+
+## 验证方法与证据范围
+
+验证使用自有窗口、独立设置与输出，保留用户原始素材和现有文件。日常先做受影响的定向检查，不因规范编辑启动 Cargo 重任务。实际需要构建时按 CONTRIBUTING 串行使用共享 target、4 jobs 和低构建优先级。普通开发入口仍为根主线 `cargo run --locked`，Mac 沿既有开发 App；先备齐匹配输入，不另造验收包。
+
+| 能力 | 需要观察的结果 | 不能替代的证据 |
+| --- | --- | --- |
+| 截图与选区 | 真实桌面边界、复制图像和落盘像素，实际多屏及缩放组合 | 合成图、单屏成功或窗口消息模拟 |
+| 内部元素 | 实际网页或应用的元素边界，结构不可用时仍可手选 | 仅整窗枚举或手工构造候选 |
+| 标注与圆盘 | 五组连续标注、旧对象编辑、撤销、IME、屏边与快划退层 | 网页 v10 原型或静态命中单测 |
+| PIN | 两张中关闭一张，重启只恢复仍打开一张且可编辑，缩放后原像素导出 | 只保存扁平 PNG 或同进程重开窗口 |
+| 三种录制范围 | 区域、整屏、窗口的真实内容，窗口移动与源关闭的实际结果 | 固定桌面裁切冒充窗口采集 |
+| 系统声音 | 实际播放声音进入成品，可听且声画同步，关闭及不可用状态准确 | 设置开关、空音轨或 FFprobe 只报告音轨存在 |
+| 轻量预览与输出 | 停止后直接预览，整段及手动选段 MP4，真实 GIF 独立查看循环播放 | 仅文件存在、扩展名或编码进程退出码 |
+| 失败与退出 | 取消、同名冲突、不可写、空间不足、源丢失、重复停止、退出结算和唯一源重试 | 定时等待结束、强杀或只有 fixture 的成功 |
+
+短录与有界长录记录实际时长、输入、目的地、程序身份及资源观察方法，不给未经测量的性能承诺。Windows 与 Apple Silicon macOS 分别记录系统版本、权限、目标应用、屏幕组合和未测项。macOS 最低 13 的声明不等于所有旧系统经过验证。
+
+任务证据保留源码完整 SHA、工作树差异、程序路径及哈希、实际运行命令和失败前驱。画面证据裁到可审查范围。编译、fixture、原生采集与本人体验分别表达；只有用户明确确认的手感记为本人通过。具体运行结果不长期堆积在本页。

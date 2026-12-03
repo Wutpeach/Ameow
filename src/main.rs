@@ -36,6 +36,12 @@ mod full_surface;
 mod settings_window;
 mod global_shortcut;
 mod notes_window;
+mod capture_host;
+mod capture_preferences_window;
+mod capture_editor;
+mod capture_annotation;
+mod capture_pin;
+mod recording_window;
 use ameow_next::login_startup;
 mod app_update_ui;
 mod ui_text;
@@ -56,7 +62,7 @@ use tokens::Palette;
 use ui_tooltip::TooltipExt as _;
 
 const DIAGNOSTIC: &str = "Ameow · Phase 1 mock diagnostic\nE_MOCK_DOWNLOAD: simulated download failure\nNo backend request was made.";
-gpui_kit_assets::icon_assets!(WrenchAsset, [Wrench, ClipboardPaste, List, Pencil, Link, Image, Terminal, Files, Type]);
+gpui_kit_assets::icon_assets!(WrenchAsset, [Wrench, ClipboardPaste, List, Pencil, Link, Image, Terminal, Files, Type, Camera, Video]);
 struct Assets;
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> anyhow::Result<Option<Cow<'static, [u8]>>> {
@@ -74,7 +80,7 @@ impl AssetSource for Assets {
             "icons/check.svg" => Some(Cow::Borrowed(include_bytes!("../assets/check.svg"))),
             "icons/eye-off.svg" => Some(Cow::Borrowed(include_bytes!("../assets/eye-off.svg"))),
             "icons/settings.svg" => Some(Cow::Borrowed(include_bytes!("../assets/settings.svg"))),
-            "icons/wrench.svg" | "icons/clipboard-paste.svg" | "icons/list.svg" | "icons/pencil.svg" | "icons/link.svg" | "icons/image.svg" | "icons/terminal.svg" | "icons/files.svg" | "icons/type.svg" => WrenchAsset.load(path)?,
+            "icons/wrench.svg" | "icons/clipboard-paste.svg" | "icons/list.svg" | "icons/pencil.svg" | "icons/link.svg" | "icons/image.svg" | "icons/terminal.svg" | "icons/files.svg" | "icons/type.svg" | "icons/camera.svg" | "icons/video.svg" => WrenchAsset.load(path)?,
             "icons/sliders-horizontal.svg" => Some(Cow::Borrowed(include_bytes!("../assets/sliders-horizontal.svg"))),
             "icons/download.svg" => Some(Cow::Borrowed(include_bytes!("../assets/download.svg"))),
             "icons/blocks.svg" => Some(Cow::Borrowed(include_bytes!("../assets/blocks.svg"))),
@@ -260,6 +266,9 @@ struct Prototype {
     shortcut: global_shortcut::Controller,
     shortcut_allowed: bool,
     notes_shortcut: global_shortcut::Controller,
+    screens: Option<capture_host::ScreenTools>,
+    #[cfg(all(feature="notes-fixture",feature="screen-tools-fixture",debug_assertions))]
+    exit_fixture_final: Option<std::rc::Rc<std::cell::Cell<bool>>>,
     #[cfg(all(feature = "notes-fixture", debug_assertions))]
     notes_hidden_fixture: bool,
     _notes_shortcut_task: Option<Task<()>>,
@@ -312,7 +321,7 @@ struct Prototype {
     full_material: full_surface::Material,
     full_bounds: full_surface::BoundsRegistry,
     toolbar: full_toolbar::ToolbarPresentation,
-    toolbar_focus: [FocusHandle; 5],
+    toolbar_focus: [FocusHandle; full_toolbar::ToolAction::ALL.len()],
     toolbar_last_action: Option<full_toolbar::ToolAction>,
     toolbar_action_count: u64,
     info_focus: FocusHandle,
@@ -429,6 +438,9 @@ impl Prototype {
             settings_window: None,
             shortcut,
             notes_shortcut,
+            screens: None,
+            #[cfg(all(feature="notes-fixture",feature="screen-tools-fixture",debug_assertions))]
+            exit_fixture_final: None,
             #[cfg(all(feature = "notes-fixture", debug_assertions))]
             notes_hidden_fixture: false,
             _notes_shortcut_task: None,
@@ -477,6 +489,7 @@ impl Prototype {
             queue_motion_rows: Vec::new(),
         };
         this.start_notes_listener(cx);
+        if let Err(error) = this.start_screen_tools(cx) { eprintln!("Screen tools: {error}"); }
         this
     }
     fn now(&self) -> u64 {
@@ -1401,6 +1414,32 @@ impl Render for Prototype {
 }
 fn main() {
     let args: Vec<_> = std::env::args().collect();
+    if args.iter().any(|a| matches!(a.as_str(), "--screen-exit-fixture" | "--screen-exit-source")) {
+        #[cfg(all(feature="screen-tools-fixture",feature="notes-fixture",debug_assertions))]
+        { capture_host::exit_fixture::run(&args); return; }
+        #[cfg(not(all(feature="screen-tools-fixture",feature="notes-fixture",debug_assertions)))]
+        { eprintln!("Exit fixture requires screen-tools-fixture and notes-fixture debug features"); std::process::exit(2); }
+    }
+    if let Some(index) = args.iter().position(|a| a == "--screen-tools-fixture") {
+        #[cfg(all(feature = "screen-tools-fixture", debug_assertions))]
+        {
+            let output = args.get(index + 1).expect("absolute fixture output directory");
+            capture_editor::run_fixture(std::path::PathBuf::from(output));
+            return;
+        }
+        #[cfg(not(all(feature = "screen-tools-fixture", debug_assertions)))]
+        {
+            let _ = index;
+            eprintln!("Screen tools fixtures require a debug screen-tools-fixture build");
+            std::process::exit(2);
+        }
+    }
+    if args.iter().any(|a| a == "--recording-fixture") {
+        #[cfg(all(feature = "screen-tools-fixture", debug_assertions))]
+        { recording_window::fixture::run(&args); return; }
+        #[cfg(not(all(feature = "screen-tools-fixture", debug_assertions)))]
+        { eprintln!("Recording fixture requires an explicit debug fixture build"); std::process::exit(2); }
+    }
     if args.iter().any(|a|a=="--notes-fixture") {
         #[cfg(all(feature="notes-fixture",debug_assertions))]
         { notes_window::fixture::run(&args);return; }

@@ -327,8 +327,8 @@ pub fn error_text(error: &str, language: crate::ui_text::Language) -> String {
         ),
         "taken" => language.text("组合已被占用", "Shortcut is in use"),
         "duplicate" => language.text(
-            "Ameow 与 Notes 请使用不同组合",
-            "Use different shortcuts for Ameow and Notes",
+            "与已有工具快捷键重复，请换一个组合",
+            "This shortcut is used by another tool. Choose a different combination",
         ),
         "save" => language.text(
             "保存失败，已保留原设置",

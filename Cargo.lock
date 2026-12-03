@@ -122,6 +122,7 @@ name = "ameow"
 version = "0.5.4"
 dependencies = [
  "anyhow",
+ "block2 0.6.2",
  "chrono",
  "embed-resource",
  "flate2",

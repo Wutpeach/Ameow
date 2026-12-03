@@ -1,0 +1,649 @@
+use super::*;
+use crate::recording_window::fixture as recording;
+use ameow_next::{
+    control::lifecycle::Lifecycle,
+    download::queue::{DownloadCoordinator, QueueCommand},
+    notes::store::Store,
+};
+use std::{
+    cell::Cell,
+    rc::Rc,
+    sync::{
+        Arc,
+        mpsc::{Receiver, Sender},
+    },
+};
+
+struct Blank;
+impl Render for Blank {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().size_full().bg(rgb(0x708090))
+    }
+}
+
+struct Drive {
+    main: Entity<Prototype>,
+    queue: Arc<DownloadCoordinator>,
+    commands: Receiver<QueueCommand>,
+    replies: Sender<crate::download_ui::UiReply>,
+    events: Vec<serde_json::Value>,
+}
+impl Drive {
+    fn event(&mut self, name: &str, data: serde_json::Value) {
+        self.events
+            .push(serde_json::json!({"sequence":self.events.len(),"event":name,"data":data}));
+    }
+    fn poll(&mut self, w: &mut Window, cx: &mut App) {
+        self.queue.exit_fixture_assert_no_preparation();
+        for command in self.commands.try_iter() {
+            let stop = matches!(command, QueueCommand::Stop);
+            self.queue.apply(command);
+            if stop {
+                self.events
+                    .push(serde_json::json!({"sequence":self.events.len(),"event":"downloadStop"}));
+            }
+        }
+        self.main.update(cx, |m, cx| {
+            m.downloads
+                .as_mut()
+                .unwrap()
+                .exit_fixture_snapshot(self.queue.snapshot());
+            m.poll_downloads(w, cx);
+        });
+        self.queue.exit_fixture_assert_no_preparation();
+    }
+    fn admission(&mut self) {
+        self.queue.exit_fixture_assert_no_preparation();
+        assert!(!self.queue.snapshot().stopping);
+        let id = self
+            .queue
+            .submit("https://youtu.be/jNQXAC9IVRw".into())
+            .expect("real queue still admits requests");
+        self.queue.cancel(id);
+        self.queue.exit_fixture_assert_no_preparation();
+        self.event("admissionRestored", serde_json::json!({"job":id,"downloadPreparationAttempts":0,"downloadPreparationGeneration":0,"runtimeRootIsBlockedFile":true}));
+    }
+}
+async fn tick(d: &mut Drive, cx: &mut AsyncWindowContext) {
+    cx.background_executor()
+        .timer(Duration::from_millis(50))
+        .await;
+    cx.update(|w, cx| d.poll(w, cx)).unwrap();
+}
+fn gate(d: &Drive, cx: &App) -> Arc<ameow_next::notes::lifecycle::ExitPermit> {
+    d.main
+        .read(cx)
+        .downloads
+        .as_ref()
+        .unwrap()
+        .exit_permit
+        .clone()
+}
+fn screenshot(d: &Drive, root: &std::path::Path, cx: &mut App) {
+    let editor = EditorOwner::exit_fixture_unhandled(root.join("capture"), root.join("output"), cx);
+    d.main
+        .update(cx, |m, _| m.screens.as_mut().unwrap().editor = Some(editor));
+}
+fn discard(d: &Drive, cx: &mut App) {
+    d.main.update(cx, |m, cx| {
+        if let Some(e) = &mut m.screens.as_mut().unwrap().editor {
+            e.exit_fixture_discard(cx);
+        }
+    });
+}
+fn editable(d: &Drive, cx: &mut App) -> bool {
+    d.main.update(cx, |m, cx| {
+        m.exit_fixture_edit_note("退出拒绝后仍能编辑", cx)
+    })
+}
+fn attach(d: &Drive, root: PathBuf, output: PathBuf, cx: &mut App) -> Entity<RecordingWindow> {
+    let (window, view) = recording::exit_open(root, output, cx);
+    d.main.update(cx, |m, cx| {
+        m.attach_screen_recorder(window, view.clone(), cx)
+    });
+    view
+}
+
+async fn local(d: &mut Drive, root: &std::path::Path, cx: &mut AsyncWindowContext) {
+    cx.update(|_, cx| {
+        screenshot(d, root, cx);
+        assert!(editable(d, cx));
+        d.main
+            .read(cx)
+            .close_requested
+            .store(true, std::sync::atomic::Ordering::Release);
+    })
+    .unwrap();
+    for _ in 0..12 {
+        tick(d, cx).await;
+    }
+    assert!(
+        !d.queue.snapshot().stopping,
+        "ordinary close stopped the queue before capture refusal"
+    );
+    cx.update(|_, cx| {
+        assert!(editable(d, cx));
+        let m = d.main.read(cx);
+        assert!(m.notes_quit == crate::notes_window::QuitState::Open);
+        assert!(!m.downloads.as_ref().unwrap().exit_when_stopped);
+        assert!(m.screens.as_ref().unwrap().exit == Exit::Open);
+    })
+    .unwrap();
+    d.admission();
+    d.event(
+        "ordinaryCloseRejectedBeforeStop",
+        serde_json::json!({"notesEditable":true,"queueStopping":false}),
+    );
+    cx.update(|_, cx| discard(d, cx)).unwrap();
+    cx.update(|w, cx| {
+        d.main.update(cx, |m, cx| {
+            m.exit_fixture_lock_note(cx);
+            m.downloads.as_mut().unwrap().request_menu_exit();
+        });
+        d.poll(w, cx);
+        assert!(
+            editable(d, cx),
+            "Notes immediate refusal left its editor locked"
+        );
+        let main = d.main.read(cx);
+        assert!(
+            main.screens.as_ref().unwrap().exit == Exit::Open,
+            "Notes immediate refusal stranded screen tools Ready(Local)"
+        );
+        assert!(main.notes_quit == crate::notes_window::QuitState::Open);
+        assert!(!main.downloads.as_ref().unwrap().exit_when_stopped);
+        assert!(main.notes_notice.is_some());
+    })
+    .unwrap();
+    d.admission();
+    d.event("notesImmediateRefusalRestoredTools",serde_json::json!({"actualEditorLockedBeforeRequest":true,"notesEditableAfter":true,"toolsOpen":true}));
+    cx.update(|_, cx| {
+        d.main
+            .update(cx, |m, _| m.downloads.as_mut().unwrap().request_menu_exit())
+    })
+    .unwrap();
+    for _ in 0..120 {
+        tick(d, cx).await;
+        if cx
+            .update(|_, cx| d.main.read(cx).exit_fixture_final.as_ref().unwrap().get())
+            .unwrap()
+        {
+            break;
+        }
+    }
+    assert!(
+        cx.update(|_, cx| d.main.read(cx).exit_fixture_final.as_ref().unwrap().get())
+            .unwrap()
+    );
+    assert!(d.queue.snapshot().stopped);
+    d.event(
+        "ordinaryExitRetryReachedFinalGuard",
+        serde_json::json!({"sameProductionMenuEntry":true}),
+    );
+}
+
+#[cfg(windows)]
+fn owned_target(cx: &mut App) -> (WindowHandle<Blank>, u64) {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use windows::Win32::{Foundation::HWND, UI::WindowsAndMessaging::*};
+    let window = cx
+        .open_window(
+            WindowOptions {
+                show: false,
+                focus: false,
+                window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                    point(px(30.), px(30.)),
+                    size(px(256.), px(176.)),
+                ))),
+                ..Default::default()
+            },
+            |_, cx| cx.new(|_| Blank),
+        )
+        .unwrap();
+    let id = window
+        .update(cx, |_, w, _| {
+            let RawWindowHandle::Win32(raw) = HasWindowHandle::window_handle(w).unwrap().as_raw()
+            else {
+                panic!("owned HWND")
+            };
+            let hwnd = HWND(raw.hwnd.get() as *mut _);
+            unsafe {
+                SetWindowLongPtrW(
+                    hwnd,
+                    GWL_EXSTYLE,
+                    GetWindowLongPtrW(hwnd, GWL_EXSTYLE) | WS_EX_NOACTIVATE.0 as isize,
+                );
+                let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+            }
+            w.refresh();
+            hwnd.0 as usize as u64
+        })
+        .unwrap();
+    AnyWindowHandle::from(window)
+        .update(cx, |_, w, cx| {
+            let _ = w.draw(cx);
+        })
+        .unwrap();
+    (window, id)
+}
+
+#[cfg(windows)]
+struct OwnedSource {
+    child: std::process::Child,
+    stop: PathBuf,
+    window: u64,
+}
+#[cfg(windows)]
+impl Drop for OwnedSource {
+    fn drop(&mut self) {
+        let _ = std::fs::write(&self.stop, b"stop");
+        let _ = self.child.wait();
+    }
+}
+#[cfg(windows)]
+fn launch_source(root: PathBuf) -> OwnedSource {
+    use std::os::windows::process::CommandExt;
+    std::fs::create_dir_all(&root).unwrap();
+    let child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--screen-exit-source", root.to_str().unwrap()])
+        .creation_flags(0x08000000)
+        .stdout(std::fs::File::create(root.join("stdout.log")).unwrap())
+        .stderr(std::fs::File::create(root.join("stderr.log")).unwrap())
+        .spawn()
+        .unwrap();
+    let mut source = OwnedSource {
+        child,
+        stop: root.join("stop"),
+        window: 0,
+    };
+    for _ in 0..100 {
+        if let Ok(bytes) = std::fs::read(root.join("source.json")) {
+            let value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(value["pid"].as_u64(), Some(u64::from(source.child.id())));
+            source.window = value["hwnd"].as_u64().unwrap();
+            return source;
+        }
+        assert!(
+            source.child.try_wait().unwrap().is_none(),
+            "owned source exited before creating its window"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    panic!("owned source did not become ready");
+}
+#[cfg(windows)]
+fn source_process(root: PathBuf) {
+    gpui_platform::application().run(move |cx| {
+        let (window, id) = owned_target(cx);
+        std::fs::write(
+            root.join("source.json"),
+            serde_json::to_vec(
+                &serde_json::json!({"pid":std::process::id(),"hwnd":id,"noActivate":true}),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        window
+            .update(cx, |_, w, cx| {
+                w.spawn(cx, async move |cx| {
+                    for _ in 0..1200 {
+                        cx.background_executor()
+                            .timer(Duration::from_millis(50))
+                            .await;
+                        if root.join("stop").exists() {
+                            break;
+                        }
+                    }
+                    cx.update(|_, cx| cx.quit()).unwrap();
+                })
+                .detach();
+            })
+            .unwrap();
+    });
+}
+
+async fn control(
+    d: &mut Drive,
+    root: &std::path::Path,
+    runtime: PathBuf,
+    cx: &mut AsyncWindowContext,
+) {
+    #[cfg(windows)]
+    let target = cx
+        .background_executor()
+        .spawn({
+            let root = root.join("owned-source");
+            async move { launch_source(root) }
+        })
+        .await;
+    #[cfg(not(windows))]
+    {
+        let _ = (d, root, runtime, cx);
+        panic!("bounded Windows exit fixture");
+    }
+    #[cfg(windows)]
+    {
+        let view = cx
+            .update(|_, cx| {
+                let view = attach(d, runtime, root.join("recorded"), cx);
+                recording::exit_start(&view, target.window, cx);
+                view
+            })
+            .unwrap();
+        for _ in 0..200 {
+            tick(d, cx).await;
+            if cx
+                .update(|_, cx| recording::exit_state(&view, cx)["native"] == "Recording")
+                .unwrap()
+            {
+                break;
+            }
+        }
+        let initial = cx.update(|_, cx| recording::exit_state(&view, cx)).unwrap();
+        std::fs::write(
+            root.join("initial-recording-state.json"),
+            serde_json::to_vec_pretty(&initial).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(initial["native"], "Recording", "{initial}");
+        cx.update(|_, cx| {
+            d.main.update(cx, |m, cx| {
+                m.hide_downloads(cx);
+                m.summon_notes(false, cx);
+            })
+        })
+        .unwrap();
+        for _ in 0..12 {
+            tick(d, cx).await;
+        }
+        cx.update(|_, cx| assert_eq!(recording::exit_state(&view, cx)["native"], "Recording"))
+            .unwrap();
+        d.event(
+            "fullHiddenNotesOpenedStillRecording",
+            serde_json::json!({"ownedTarget":target.window,"ownedSourcePid":target.child.id()}),
+        );
+        cx.update(|_, cx| screenshot(d, root, cx)).unwrap();
+        let permit = cx.update(|_, cx| gate(d, cx)).unwrap();
+        let mut denied = Lifecycle::notes_fixture(root, permit.clone());
+        denied.request("quit", true, &d.queue).unwrap();
+        denied.poll(&d.queue);
+        let first = permit.current().unwrap();
+        cx.update(|w, cx| d.poll(w, cx)).unwrap();
+        let stopped = cx.update(|_, cx| recording::exit_state(&view, cx)).unwrap();
+        assert!(matches!(
+            stopped["native"].as_str(),
+            Some("Stopping" | "Ready" | "Failed")
+        ));
+        assert!(!d.queue.snapshot().stopping);
+        d.event("nativeStopRequested", stopped);
+        for _ in 0..200 {
+            tick(d, cx).await;
+            if permit
+                .current()
+                .is_some_and(|r| r.status == ExitStatus::Denied)
+            {
+                break;
+            }
+        }
+        assert_eq!(permit.current().unwrap().status, ExitStatus::Denied);
+        let state = cx.update(|_, cx| recording::exit_state(&view, cx)).unwrap();
+        assert!(
+            matches!(state["native"].as_str(), Some("Ready" | "Failed"))
+                && state["source"].is_string()
+        );
+        d.event("sourceSettledBeforeDeniedGrant", state);
+        denied.poll(&d.queue);
+        tick(d, cx).await;
+        assert!(!permit.grant(first.id));
+        assert!(cx.update(|_, cx| editable(d, cx)).unwrap());
+        d.admission();
+        let cancelled = permit.request(ExitKind::Control);
+        permit.cancel(cancelled.id);
+        tick(d, cx).await;
+        assert!(!permit.grant(cancelled.id));
+        cx.update(|_, cx| discard(d, cx)).unwrap();
+        let mut retry = Lifecycle::notes_fixture(root, permit.clone());
+        retry.request("quit", true, &d.queue).unwrap();
+        retry.poll(&d.queue);
+        let current = permit.current().unwrap();
+        assert_ne!(current.id, first.id);
+        assert_ne!(current.id, cancelled.id);
+        for _ in 0..120 {
+            tick(d, cx).await;
+            if permit
+                .current()
+                .is_some_and(|r| r.status == ExitStatus::Granted)
+            {
+                break;
+            }
+        }
+        assert_eq!(permit.current().unwrap().status, ExitStatus::Granted);
+        assert!(!d.queue.snapshot().stopping);
+        d.event(
+            "grant",
+            serde_json::json!({"id":current.id,"oldId":first.id,"cancelledId":cancelled.id}),
+        );
+        for _ in 0..120 {
+            if retry.poll(&d.queue) {
+                break;
+            }
+            tick(d, cx).await;
+        }
+        assert!(d.queue.snapshot().stopped);
+        d.event(
+            "downloadStop",
+            serde_json::json!({"owner":"real CLI Lifecycle and dispatcher"}),
+        );
+        let ready = retry.exit_ready().unwrap();
+        d.replies
+            .send(crate::download_ui::UiReply::ControlExitReady(ready))
+            .unwrap();
+        tick(d, cx).await;
+        assert!(
+            cx.update(|_, cx| d.main.read(cx).exit_fixture_final.as_ref().unwrap().get())
+                .unwrap()
+        );
+        d.event(
+            "finalExitIntercepted",
+            serde_json::json!({"permitConsumed":permit.current().is_none()}),
+        );
+        drop(target);
+    }
+}
+
+async fn update(
+    d: &mut Drive,
+    root: &std::path::Path,
+    runtime_root: PathBuf,
+    recovery: PathBuf,
+    cx: &mut AsyncWindowContext,
+) {
+    let state_root = root.join("source-state");
+    std::fs::create_dir_all(&state_root).unwrap();
+    let (runtime, mut source) = cx
+        .background_executor()
+        .spawn(async move {
+            let runtime =
+                ameow_next::screen_recording::MediaRuntime::prepare(runtime_root).unwrap();
+            let source: ameow_next::screen_recording::RecordedSource =
+                serde_json::from_slice(&std::fs::read(recovery.join("source.json")).unwrap())
+                    .unwrap();
+            assert!(source.path.is_file());
+            (runtime, source)
+        })
+        .await;
+    let original =
+        ameow_next::download::runtime::hash(std::fs::File::open(&source.path).unwrap()).unwrap();
+    source.recovery_directory = state_root;
+    let source_path = source.path.clone();
+    let view = cx
+        .update(|_, cx| {
+            let view = attach(d, root.join("runtime-unused"), root.join("exports"), cx);
+            recording::exit_source(&view, source, runtime, cx);
+            view
+        })
+        .unwrap();
+    let permit = cx.update(|_, cx| gate(d, cx)).unwrap();
+    cx.update(|_, cx| recording::exit_picker_begin(&view, cx))
+        .unwrap();
+    let automatic = permit.request(ExitKind::Update { interactive: false });
+    tick(d, cx).await;
+    assert_eq!(permit.current().unwrap().status, ExitStatus::Denied);
+    cx.update(|_, cx| assert_eq!(recording::exit_state(&view, cx)["exiting"], false))
+        .unwrap();
+    permit.cancel(automatic.id);
+    tick(d, cx).await;
+    let explicit = permit.request(ExitKind::Update { interactive: true });
+    tick(d, cx).await;
+    assert_eq!(permit.current().unwrap().status, ExitStatus::Requested);
+    let selected = root.join("exports/picker-selection.mp4");
+    std::fs::create_dir_all(selected.parent().unwrap()).unwrap();
+    cx.update(|_, cx| recording::exit_picker_complete(&view, Some(selected.clone()), cx))
+        .unwrap();
+    for _ in 0..240 {
+        tick(d, cx).await;
+        if permit
+            .current()
+            .is_some_and(|r| r.status != ExitStatus::Requested)
+        {
+            break;
+        }
+    }
+    assert_eq!(permit.current().unwrap().status, ExitStatus::Granted);
+    assert!(
+        selected.is_file(),
+        "explicit exit silently discarded the picker-selected save"
+    );
+    d.event("pickerSaveCompletedBeforeGrant",serde_json::json!({"request":explicit.id,"output":selected,"automaticRejected":automatic.id}));
+    let stale = root.join("exports/stale-picker.mp4");
+    cx.update(|_, cx| recording::exit_picker_complete(&view, Some(stale.clone()), cx))
+        .unwrap();
+    assert!(!stale.exists(), "late completed picker restarted an export");
+    permit.cancel(explicit.id);
+    tick(d, cx).await;
+    let missing = root.join("missing-selection");
+    cx.update(|_, cx| recording::exit_fail_selection(&view, missing.clone(), cx))
+        .unwrap();
+    for _ in 0..100 {
+        tick(d, cx).await;
+        if cx
+            .update(|_, cx| recording::exit_state(&view, cx)["selectionFailed"] == true)
+            .unwrap()
+        {
+            break;
+        }
+    }
+    let failed = permit.request(ExitKind::Update { interactive: true });
+    tick(d, cx).await;
+    assert_eq!(permit.current().unwrap().status, ExitStatus::Denied);
+    permit.cancel(failed.id);
+    tick(d, cx).await;
+    assert!(cx.update(|_, cx| editable(d, cx)).unwrap());
+    d.admission();
+    std::fs::create_dir_all(&missing).unwrap();
+    cx.update(|_, cx| recording::exit_retry_selection(&view, cx))
+        .unwrap();
+    for _ in 0..100 {
+        tick(d, cx).await;
+        if cx
+            .update(|_, cx| recording::exit_state(&view, cx)["busy"] == false)
+            .unwrap()
+        {
+            break;
+        }
+    }
+    let output = root.join("exports/cancel-starting.gif");
+    cx.update(|_, cx| recording::exit_export(&view, output, cx))
+        .unwrap();
+    let next = permit.request(ExitKind::Update { interactive: true });
+    for _ in 0..240 {
+        tick(d, cx).await;
+        if permit
+            .current()
+            .is_some_and(|r| r.status != ExitStatus::Requested)
+        {
+            break;
+        }
+    }
+    assert_eq!(permit.current().unwrap().status, ExitStatus::Granted);
+    let state = cx.update(|_, cx| recording::exit_state(&view, cx)).unwrap();
+    assert_eq!(state["exporting"], false);
+    let after =
+        ameow_next::download::runtime::hash(std::fs::File::open(source_path).unwrap()).unwrap();
+    assert_eq!(original, after);
+    d.event("selectionFailureRecoveredExportStartSettled",serde_json::json!({"failedId":failed.id,"finalId":next.id,"state":state,"sourceHash":after}));
+    permit.cancel(next.id);
+    tick(d, cx).await;
+}
+
+pub(crate) fn run(args: &[String]) {
+    #[cfg(windows)]
+    if let Some(index) = args.iter().position(|a| a == "--screen-exit-source") {
+        source_process(PathBuf::from(args.get(index + 1).unwrap()));
+        return;
+    }
+    let value = |flag: &str| {
+        args.iter()
+            .position(|a| a == flag)
+            .and_then(|i| args.get(i + 1))
+            .cloned()
+    };
+    let output = PathBuf::from(value("--screen-exit-fixture").expect("absolute output"));
+    assert!(output.is_absolute());
+    assert!(
+        !output.exists(),
+        "use a fresh fixture output so failed evidence remains intact"
+    );
+    let root = ameow_next::control::isolated_root(&[
+        "--instance-root".into(),
+        output.to_string_lossy().into_owned(),
+    ])
+    .unwrap()
+    .unwrap();
+    std::fs::create_dir_all(root.join("output")).unwrap();
+    let case = value("--case").unwrap_or_else(|| "local".into());
+    assert!(matches!(case.as_str(), "local" | "control" | "update"));
+    let runtime = value("--recording-runtime-root").map(PathBuf::from);
+    let recovery = value("--recording-recovery").map(PathBuf::from);
+    #[cfg(windows)]
+    let foreground =
+        unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() }.0 as usize;
+    gpui_platform::application().with_assets(crate::Assets).run(move |cx| {
+        gpui_component::init(cx);crate::tokens::sync_kit_theme(false,cx);
+        let queue=Arc::new(DownloadCoordinator::exit_fixture_queue(&root));
+        let store=Store::new(&root);
+        let mut drive=None;
+        let window=cx.open_window(WindowOptions{show:false,focus:false,window_bounds:Some(WindowBounds::Windowed(Bounds::new(point(px(-20000.),px(-20000.)),size(px(400.),px(440.))))),..Default::default()},|w,cx| {
+            let mut options=crate::Options::from_args();options.fixture=true;options.preview=false;options.preview_session=None;options.unknown_downloading=false;
+            let main=cx.new(|cx|Prototype::new(options,w,cx));
+            let (mut ui,commands,replies)=crate::download_ui::DownloadUi::notes_control_transport();
+            ui.exit_fixture_snapshot(queue.snapshot());
+            main.update(cx,|m,cx| {
+                m.downloads=Some(ui);m.notes_store=Some(store);m.notes_enabled=true;m.notes_hidden_fixture=true;
+                m.exit_fixture_final=Some(Rc::new(Cell::new(false)));
+                let mut tools=ScreenTools::load(root.clone());tools.fixture_quiet=true;tools.registrations_valid=false;
+                m.screens=Some(tools);m.summon_notes(false,cx);
+            });
+            drive=Some(Drive{main,queue,commands,replies,events:Vec::new()});cx.new(|_|Blank)
+        }).unwrap();
+        let mut d=drive.unwrap();
+        window.update(cx,|_,w,cx| {w.spawn(cx,async move |cx| {
+            match case.as_str() {
+                "local"=>local(&mut d,&root,cx).await,
+                "control"=>control(&mut d,&root,runtime.expect("warm isolated recording runtime"),cx).await,
+                "update"=>update(&mut d,&root,runtime.expect("warm isolated runtime"),recovery.expect("existing real source"),cx).await,
+                _=>unreachable!(),
+            }
+            d.queue.stop();
+            for _ in 0..100 {if d.queue.snapshot().stopped{break;}cx.background_executor().timer(Duration::from_millis(30)).await;}
+            assert!(d.queue.snapshot().stopped);
+            #[cfg(windows)]
+            assert_eq!(foreground,unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() }.0 as usize,"fixture changed system foreground");
+            std::fs::write(root.join("receipt.json"),serde_json::to_vec_pretty(&serde_json::json!({"case":case,"passed":true,
+                "productionPrototype":true,"realCoordinatorDispatcher":true,"realExitPermit":true,"controlledProductionCallbacks":true,
+                "humanOSInput":false,"clipboard":false,"actualInstallerRestart":false,"events":d.events,
+                "buildCommit":option_env!("AMEOW_DEV_BUILD_COMMIT"),"buildSourceSha256":option_env!("AMEOW_DEV_BUILD_SOURCE_SHA256")})).unwrap()).unwrap();
+            cx.update(|_,cx|cx.quit()).unwrap();
+        }).detach();}).unwrap();
+    });
+}

@@ -94,6 +94,7 @@ impl SettingsWindow {
                 .main
                 .update(cx, |main, _| {
                     main.notes_quit != crate::notes_window::QuitState::Open || main.shortcut.is_pending() || main.notes_shortcut.is_pending()
+                        || main.screens.as_ref().is_some_and(|s| s.shortcut_editing())
                 })
                 .unwrap_or(true)
         {
@@ -205,6 +206,11 @@ impl SettingsWindow {
                 if !main.shortcut_allowed {
                     return Err("busy".to_owned());
                 }
+                if main.screens.as_ref().is_some_and(|s| s.shortcut_editing()) { return Err("busy".into()); }
+                if main.screens.as_ref().is_some_and(|s| s.conflicts_with(&preference)) {
+                    main.resume_shortcuts();
+                    return Err("duplicate".into());
+                }
                 if main
                     .downloads
                     .as_ref()
@@ -268,6 +274,14 @@ impl SettingsWindow {
             .child(self.shortcut_row(false, cx))
             .child(self.shortcut_row(true, cx))
             .child(self.menu_notes_enable(cx))
+            .child(gpui_base::Button::new("screen-tools-settings")
+                .accessibility_label(self.projection.language.text("截图与录屏设置", "Screen tool settings"))
+                .w_full().h(px(36.)).text_size(px(13.)).rounded(px(tokens::CONTROL_RADIUS))
+                .child(self.projection.language.text("截图与录屏设置", "Screen tool settings"))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.finish_shortcut(cx);
+                    let _ = this.main.update(cx, |main, cx| main.open_screen_preferences(cx));
+                })))
             .into_any_element()
     }
     fn menu_notes_enable(&self, cx: &mut Context<Self>) -> AnyElement {
