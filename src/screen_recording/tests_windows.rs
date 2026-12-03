@@ -193,6 +193,25 @@ $f.Dispose()
         })
         .unwrap();
     let mut report = Vec::new();
+    let alternate = std::env::var_os("AMEOW_RECORDING_TEST_CAPTURE_ALTERNATION").is_some();
+    let capture_fixture = |stage: &str| {
+        let frame = crate::screen_capture::capture_window(window.id as isize).unwrap();
+        frame.validate().unwrap();
+        assert!(frame.width > 1 && frame.height > 1);
+        image::save_buffer_with_format(
+            root.join(format!("{stage}.png")),
+            &frame.rgba,
+            frame.width,
+            frame.height,
+            image::ColorType::Rgba8,
+            image::ImageFormat::Png,
+        )
+        .unwrap();
+        format!(
+            "{stage}: real WGC screenshot {}x{}",
+            frame.width, frame.height
+        )
+    };
     let capture_seconds = std::env::var("AMEOW_RECORDING_NATIVE_SECONDS")
         .ok()
         .and_then(|s| s.parse::<u64>().ok())
@@ -215,6 +234,9 @@ $f.Dispose()
     ] {
         if !capture_scope.split(',').any(|scope| scope == name) {
             continue;
+        }
+        if alternate {
+            report.push(capture_fixture(&format!("{name}-before-recording")));
         }
         let display_marker = matches!(&target, RecordingTarget::Display(_)).then_some((
             (i64::from(window.bounds.x) + i64::from(window.bounds.width / 2)
@@ -275,6 +297,9 @@ $f.Dispose()
         let source = settled.source.clone().unwrap();
         assert!(source.has_system_audio, "{settled:?}");
         assert_eq!(settled.system_audio, SystemAudioStatus::Captured);
+        if alternate {
+            report.push(capture_fixture(&format!("{name}-after-recording")));
+        }
         measure_marker_timing(&runtime, &source, display_marker, &root, name);
         let preview = source
             .preview_frame(&runtime, source.duration / 2, 640)
