@@ -418,7 +418,6 @@ impl Document {
         }
         Ok(image)
     }
-    /// A PIN retains its selected source pixels and the same editable object/history graph.
     pub fn cropped_for_pin(&self) -> Result<Self, String> {
         self.validate()?;
         let r = self

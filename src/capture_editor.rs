@@ -1,4 +1,3 @@
-//! Lazy native screenshot editor, independent of the downloader.
 use crate::capture_annotation::{
     Annotation, Document, ImageData, Point as ImagePoint, Rect, Style, Tool,
 };

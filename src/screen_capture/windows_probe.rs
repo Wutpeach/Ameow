@@ -1,4 +1,3 @@
-//! Finite owned-window proof. Opt in with AMEOW_CAPTURE_PROBE_OUTPUT and --ignored.
 mod browser_readonly;
 use super::*;
 use ::windows::{
@@ -246,8 +245,6 @@ fn sample(image: &PixelImage, bounds: PixelRect, rect: PixelRect) -> [u8; 4] {
     image.rgba[offset..offset + 4].try_into().unwrap()
 }
 
-/// Run only this ignored test after building the library test runner. The helper is
-/// a separate process so the product's exclusion of its own overlays stays enabled.
 #[test]
 #[ignore = "real desktop/UIA proof; requires AMEOW_CAPTURE_PROBE_OUTPUT, changes no clipboard"]
 fn capture_native_fixture() {

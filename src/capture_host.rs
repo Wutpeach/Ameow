@@ -212,7 +212,6 @@ impl ScreenTools {
 }
 
 impl Prototype {
-    /// Called once after the production host is constructed, independent of engine readiness.
     pub(super) fn start_screen_tools(&mut self, cx: &mut Context<Self>) -> Result<(), String> {
         if !self.shortcut_allowed || self.screens.is_some() {
             return Ok(());
@@ -837,7 +836,6 @@ impl Prototype {
             .or(s.stop.error.as_deref())
     }
 
-    /// Run on every permit poll, including when its request disappeared or was denied.
     pub(super) fn sync_screen_exit_request(
         &mut self,
         request: Option<ExitRequest>,
@@ -894,7 +892,6 @@ impl Prototype {
         cx.notify();
     }
 
-    /// A true result permits this exact request to proceed to Notes, never grants it itself.
     pub(super) fn screen_tools_for_permit(
         &mut self,
         request: ExitRequest,
@@ -958,7 +955,6 @@ impl Prototype {
         Ok(true)
     }
 
-    /// Call after Notes settlement, and before every final cx.quit path.
     pub(super) fn screen_tools_before_exit(&mut self, cx: &mut Context<Self>) -> bool {
         match self.prepare_screen_tools_exit(ExitOwner::Local, cx) {
             Ok(false) => {

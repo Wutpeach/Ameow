@@ -1,4 +1,3 @@
-//! Finite hidden native rendering and production callbacks. Never drives the system pointer.
 use super::*;
 
 fn mouse(position: [f32; 2]) -> Point<Pixels> {

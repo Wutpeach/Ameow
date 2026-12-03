@@ -1,6 +1,5 @@
 use gpui::{App, Bounds, Pixels, Window};
 
-/// Place the client area in GPUI logical coordinates, preserving each display's DPI.
 pub(super) fn place(
     window: &mut Window,
     bounds: Bounds<Pixels>,

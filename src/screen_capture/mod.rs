@@ -215,7 +215,6 @@ pub struct CandidateSnapshot {
 
 impl CandidateSnapshot {
     pub fn candidates_at(&self, x: i32, y: i32) -> Vec<CaptureCandidate> {
-        // Keep the frontmost window's hierarchy. Never select a hidden window behind it.
         let front_window = self
             .candidates
             .iter()

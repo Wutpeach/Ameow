@@ -1,4 +1,3 @@
-//! Independent native screen recording, recoverable sources and bounded media operations.
 mod audio_preview;
 mod media;
 #[cfg(windows)]

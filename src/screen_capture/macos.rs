@@ -184,8 +184,6 @@ pub fn displays() -> Result<Vec<DisplayMapping>, String> {
             scale_y: f64::from(height) / bounds.size.height,
         });
     }
-    // A maximum-scale atlas preserves layout and negative origins without overlapping
-    // native pixels on mixed Retina displays. Gaps are transparent, never resampled.
     let scale_x = mappings.iter().map(|m| m.scale_x).fold(1f64, f64::max);
     let scale_y = mappings.iter().map(|m| m.scale_y).fold(1f64, f64::max);
     for m in &mut mappings {

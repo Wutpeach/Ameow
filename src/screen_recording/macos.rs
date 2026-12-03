@@ -1,4 +1,3 @@
-//! macOS 13+ native ScreenCaptureKit acquisition. No microphone or helper runtime.
 use super::sink::{AudioFormat, AudioSampleFormat, NativeSink};
 use super::{CaptureRect, CaptureTarget, RecordingOptions, RecordingTarget, RecordingTargets};
 use block2::RcBlock;
@@ -671,8 +670,6 @@ pub(super) fn capture(options: &RecordingOptions, sink: Arc<NativeSink>) -> Resu
         }
         let configuration = video_configuration(width, height, options.fps, source_rect)?;
         let mut video = StreamOwner::new(&filter, &configuration, sink.clone(), false)?;
-        // A separate display-filtered audio stream records system output for every video target,
-        // including a single-window video. It never requests SCStreamOutputTypeMicrophone.
         let mut audio = if options.system_audio {
             let result = (|| {
                 let display = displays

@@ -1,4 +1,3 @@
-//! Only currently open PINs are persisted. Closing one removes its recovery record.
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{
     fs::{self, File},
@@ -14,7 +13,6 @@ static NEXT_ID: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) struct PinPlacement {
-    /// Logical desktop x, y, width and height. Negative monitor origins are valid.
     pub bounds: [f32; 4],
     pub zoom: f32,
     #[serde(default)]
@@ -45,7 +43,6 @@ pub(crate) struct PersistedPin<T> {
 
 pub(crate) struct RestorePins<T> {
     pub pins: Vec<PersistedPin<T>>,
-    /// Unreadable records remain on disk for retry or recovery.
     pub errors: Vec<(PathBuf, String)>,
 }
 
@@ -135,7 +132,6 @@ impl PinStore {
         result
     }
 
-    /// Called only for an explicit close. App exit and tool disable retain records.
     pub fn close(&self, id: &str) -> Result<(), String> {
         let path = self.path(id)?;
         match fs::symlink_metadata(&path) {
