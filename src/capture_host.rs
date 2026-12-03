@@ -407,7 +407,14 @@ impl Prototype {
                         windows::Win32::Graphics::Dwm::DwmFlush()
                             .map_err(|error| format!("E_SCREEN_CAPTURE_COMPOSITOR: {error}"))?;
                     }
-                    screen_capture::capture_desktop()
+                    let snapshot = screen_capture::capture_desktop()?;
+                    let candidates = screen_capture::freeze_candidates().unwrap_or_else(|error| {
+                        screen_capture::CandidateSnapshot {
+                            candidates: vec![],
+                            warnings: vec![error],
+                        }
+                    });
+                    Ok((snapshot, candidates))
                 })
                 .await;
             let _ = this.update(cx, |m, cx| {
@@ -431,7 +438,7 @@ impl Prototype {
                     }
                     return;
                 }
-                let result = snapshot.and_then(|snapshot| {
+                let result = snapshot.and_then(|(snapshot, candidates)| {
                     let radial = s.preferences.as_ref().is_some_and(|p| p.radial_menu);
                     let editor = s.ensure_editor(
                         output.clone(),
@@ -442,8 +449,9 @@ impl Prototype {
                         cx,
                     )?;
                     if region_only {
-                        editor.select_region(
+                        editor.select_region_prepared(
                             snapshot,
+                            candidates,
                             m.language,
                             m.night,
                             Box::new(move |region, cx| {
@@ -456,8 +464,9 @@ impl Prototype {
                             cx,
                         )
                     } else {
-                        editor.open(
+                        editor.open_prepared(
                             snapshot,
+                            candidates,
                             output,
                             m.language,
                             m.night,

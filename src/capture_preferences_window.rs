@@ -24,6 +24,10 @@ pub struct CapturePreferencesWindow {
     shortcut_focus: [FocusHandle; 2],
     draft: Option<ShortcutDraft>,
     error: Option<String>,
+    #[cfg(target_os = "macos")]
+    capture_permissions: (bool, bool),
+    #[cfg(target_os = "macos")]
+    capture_permission_notice: Option<String>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -84,6 +88,14 @@ impl CapturePreferencesWindow {
             if !window.is_window_active() {
                 v.finish_shortcut(cx);
             }
+            #[cfg(target_os = "macos")]
+            if window.is_window_active() {
+                v.capture_permissions = ameow_next::screen_capture::permissions();
+                if v.capture_permissions.0 {
+                    v.capture_permission_notice = None;
+                }
+                cx.notify();
+            }
         }));
         if let Some(owner) = main.upgrade() {
             subscriptions.push(cx.observe(&owner, |_, _, cx| cx.notify()));
@@ -107,6 +119,10 @@ impl CapturePreferencesWindow {
             shortcut_focus,
             draft: None,
             error: None,
+            #[cfg(target_os = "macos")]
+            capture_permissions: ameow_next::screen_capture::permissions(),
+            #[cfg(target_os = "macos")]
+            capture_permission_notice: None,
             _subscriptions: subscriptions,
         }
     }
@@ -332,6 +348,83 @@ impl CapturePreferencesWindow {
             )
             .into_any_element()
     }
+
+    #[cfg(target_os = "macos")]
+    fn permission_controls(&self, cx: &mut Context<Self>) -> AnyElement {
+        let l = self.language;
+        let p = Palette::new(self.night);
+        let material = NeutralMaterial::new(self.night);
+        let button = |id: &'static str, label: &'static str| {
+            gpui_base::Button::new(id)
+                .accessibility_label(label)
+                .min_h(px(tokens::CONTROL_HEIGHT))
+                .px(px(10.))
+                .py(px(4.))
+                .rounded(px(tokens::CONTROL_RADIUS))
+                .border_1()
+                .border_color(material.control_edge())
+                .bg(material.control_fill())
+                .focus(move |s| s.border_color(p.blue))
+                .hover(move |s| s.bg(material.control_hover()))
+                .child(label)
+        };
+        let (screen, accessibility) = self.capture_permissions;
+        let mut content = div().flex().flex_col().gap(px(8.)).pt(px(12.)).child(
+            div()
+                .text_size(px(12.))
+                .text_color(p.neutral)
+                .child(if screen {
+                    l.text("屏幕录制：已允许", "Screen recording: allowed")
+                } else {
+                    l.text("屏幕录制：未允许", "Screen recording: not allowed")
+                }),
+        );
+        if !screen {
+            content = content.child(button("capture-request-permission", l.text("请求屏幕录制权限", "Request screen recording access"))
+                .on_click(cx.listener(|v, _, _, cx| {
+                    v.finish_shortcut(cx);
+                    let granted = ameow_next::screen_capture::request_screen_permission();
+                    v.capture_permissions = ameow_next::screen_capture::permissions();
+                    if !granted && !v.capture_permissions.0 {
+                        v.capture_permission_notice = Some(v.language.text("尚未获得屏幕录制权限，请在系统设置中允许后重试", "Screen recording access is not granted. Allow it in System Settings and retry.").into());
+                    } else {
+                        v.capture_permission_notice = None;
+                    }
+                    cx.notify();
+                })))
+                .child(button("capture-open-screen-permission", l.text("打开屏幕录制设置", "Open screen recording settings"))
+                    .on_click(cx.listener(|v, _, _, cx| {
+                        v.finish_shortcut(cx);
+                        cx.open_url("x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture");
+                    })));
+        }
+        if !screen && let Some(notice) = &self.capture_permission_notice {
+            content = content.child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(p.neutral)
+                    .child(notice.clone()),
+            );
+        }
+        content = content.child(div().text_size(px(12.)).text_color(p.neutral).child(
+            if accessibility {
+                l.text("辅助功能：已允许", "Accessibility: allowed")
+            } else {
+                l.text(
+                    "辅助功能：未允许，仍可手动框选",
+                    "Accessibility: not allowed; manual selection is available",
+                )
+            },
+        ));
+        if !accessibility {
+            content = content.child(button("capture-open-accessibility", l.text("打开辅助功能设置", "Open Accessibility settings"))
+                .on_click(cx.listener(|v, _, _, cx| {
+                    v.finish_shortcut(cx);
+                    cx.open_url("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility");
+                })));
+        }
+        content.into_any_element()
+    }
 }
 
 impl Render for CapturePreferencesWindow {
@@ -381,6 +474,10 @@ impl Render for CapturePreferencesWindow {
                 "停止快捷键仅在录制期间生效",
                 "The stop shortcut is active during recording",
             )));
+        #[cfg(target_os = "macos")]
+        {
+            content = content.child(self.permission_controls(cx));
+        }
         if self.draft.is_some() {
             content = content.child(div().text_size(px(12.)).text_color(p.neutral).child(l.text(
                 "Tab 或失焦保存 · Esc 取消",
