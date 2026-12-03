@@ -714,7 +714,7 @@ fn loopback(sink: &NativeSink, stop: &AtomicBool) -> Result<(), String> {
     Ok(())
 }
 fn write_silence(sink: &NativeSink, silence: &[u8], mut bytes: u64) -> Result<(), String> {
-    while bytes > 0 {
+    while bytes > 0 && !sink.is_stopping() {
         let count = bytes.min(silence.len() as u64) as usize;
         sink.submit_audio(&silence[..count])
             .inspect_err(|e| sink.fail(e.clone()))?;
