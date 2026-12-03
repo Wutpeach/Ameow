@@ -61,22 +61,39 @@ fn screenshot(w: &mut Window, path: &Path) {
 }
 pub(crate) fn run(output: PathBuf) {
     let night = std::env::args().any(|a| a == "--capture-dark");
+    let args = std::env::args().collect::<Vec<_>>();
+    if let Some(index) = args.iter().position(|a| a == "--capture-restore-from") {
+        run_restore(
+            output,
+            PathBuf::from(args.get(index + 1).expect("restore source")),
+            night,
+        );
+        return;
+    }
     assert!(output.is_absolute());
     std::fs::create_dir_all(&output).unwrap();
     let snapshot =
         screen_capture::capture_desktop().expect("real native desktop capture before editor");
-    let desktop = snapshot.bounds;
+    let mut desktop = screen_capture::displays()
+        .unwrap()
+        .into_iter()
+        .next()
+        .expect("source display")
+        .physical;
+    desktop.width = desktop.width.min(1000);
+    desktop.height = desktop.height.min(700);
+    let image = snapshot.crop(desktop).expect("frozen display pixels");
     let doc = Document::new(ImageData {
-        width: snapshot.image.width,
-        height: snapshot.image.height,
-        rgba: snapshot.image.rgba,
+        width: image.width,
+        height: image.height,
+        rgba: image.rgba,
     })
     .unwrap();
-    let source_identity = serde_json::json!({"bounds":[desktop.x,desktop.y,desktop.width,desktop.height],"source":"native capture_desktop before window creation"});
+    let source_identity = serde_json::json!({"bounds":[desktop.x,desktop.y,desktop.width,desktop.height],"source":"native capture_desktop and frozen display crop before window creation"});
     gpui_platform::application().with_assets(crate::Assets).run(move|cx:&mut App|{
         gpui_component::init(cx);tokens::sync_kit_theme(night,cx);
         cx.on_window_closed(|cx,_|{if cx.windows().is_empty(){cx.quit();}}).detach();
-        let store=PinStore::open(output.join("isolated-pins")).unwrap();let final_store=store.clone();
+        let store=EditorOwner::new(output.clone()).unwrap().store;let final_store=store.clone();
         let mut view=None;
         let window=cx.open_window(WindowOptions{
             window_bounds:Some(WindowBounds::Windowed(Bounds::new(point(px(-20000.),px(-20000.)),size(px(1000.),px(700.))))),
@@ -87,8 +104,8 @@ pub(crate) fn run(output: PathBuf) {
                 Rect{x:0.,y:0.,width:desktop.width as f32,height:desktop.height as f32},Rc::default(),Arc::new(CandidateSnapshot::default()),w,cx));
             view=Some(editor.clone());cx.new(|cx|gpui_component::Root::new(editor,w,cx))
         }).unwrap();
-        let view=view.unwrap();
-        window.update(cx,|_,w,cx|{w.spawn(cx,async move|cx|{
+        let view=view.unwrap();view.update(cx,|v,_|v.peers.borrow_mut().push(view.downgrade()));
+        window.update(cx,|_,w,cx|{native::place(w,Bounds::new(point(px(-20000.),px(-20000.)),size(px(1000.),px(700.))),cx).unwrap();w.spawn(cx,async move|cx|{
             frame(cx).await;
             cx.update(|w,cx|view.update(cx,|v,cx|{
                 v.pointer_down(&MouseDownEvent{button:MouseButton::Left,position:mouse([80.,70.]),click_count:1,..Default::default()},w,cx);
@@ -128,7 +145,10 @@ pub(crate) fn run(output: PathBuf) {
             })).unwrap();frame(cx).await;
             cx.update(|w,_|screenshot(w,&output.join("04-toolbar.png"))).unwrap();
             cx.update(|w,cx|view.update(cx,|v,cx|{v.action(Action::Pin,w,cx);assert!(v.pin.is_some());})).unwrap();
-            for _ in 0..6{frame(cx).await;}
+            for _ in 0..60{
+                frame(cx).await;
+                if cx.update(|_,cx|view.read(cx).pin_task.is_none()).unwrap(){break;}
+            }
             cx.update(|w,cx|{
                 screenshot(w,&output.join("05-pin.png"));
                 view.update(cx,|v,cx|{assert!(v.pin_task.is_none());v.save_pin(w,cx).unwrap();
@@ -144,6 +164,43 @@ pub(crate) fn run(output: PathBuf) {
                         "closedPinExcluded":true,"pinId":v.pin,"userUX":"NOT VERIFIED"
                     })).unwrap()).unwrap();
                 });cx.quit();
+            }).unwrap();
+        }).detach();}).unwrap();
+    });
+}
+
+fn run_restore(output: PathBuf, source: PathBuf, night: bool) {
+    assert!(output.is_absolute() && source.is_absolute());
+    std::fs::create_dir_all(&output).unwrap();
+    gpui_platform::application().with_assets(crate::Assets).run(move|cx:&mut App|{
+        gpui_component::init(cx);tokens::sync_kit_theme(night,cx);
+        cx.on_window_closed(|cx,_|{if cx.windows().is_empty(){cx.quit();}}).detach();
+        let mut owner=EditorOwner::new(source).unwrap();owner.fixture_hidden=true;
+        owner.restore(output.clone(),Language::Chinese,night,true,true,cx).unwrap();
+        let restored=owner.windows.iter().filter_map(|v|v.upgrade()).collect::<Vec<_>>();
+        if restored.is_empty(){
+            std::fs::write(output.join("receipt.json"),serde_json::to_vec_pretty(&serde_json::json!({"restoreAPI":"EditorOwner::restore","restoredWindows":0,"closedPinExcluded":true,"physicalInput":false})).unwrap()).unwrap();
+            cx.quit();return;
+        }
+        assert_eq!(restored.len(),1);let view=restored[0].clone();let handle=view.read(cx).handle;let store=owner.store.clone();
+        handle.update(cx,|_,w,cx|{w.spawn(cx,async move|cx|{
+            frame(cx).await;
+            cx.update(|w,cx|view.update(cx,|v,cx|{
+                assert_eq!(v.doc.objects.len(),8);let original=v.doc.source.clone();
+                let text=v.doc.objects.iter().find(|a|a.tool==Tool::Text).unwrap();let id=text.id;let at=text.points[0];
+                v.begin_text(Some(id),at,w,cx);v.input.update(cx,|i,cx|i.set_value("重启后仍可修改",w,cx));v.commit_text(w,cx);
+                let arrow=v.doc.objects.iter().find(|a|a.tool==Tool::Arrow).unwrap().id;v.doc.move_object(arrow,8.,4.);v.doc.undo();v.doc.redo();
+                assert_eq!(v.doc.source,original);v.changed(w,cx);
+            })).unwrap();
+            let guarded=cx.update(|_,cx|owner.has_open_work(cx)).unwrap();assert!(guarded);
+            for _ in 0..60{frame(cx).await;if cx.update(|_,cx|view.read(cx).pin_task.is_none()).unwrap(){break;}}
+            cx.update(|w,cx|{
+                assert!(view.read(cx).pin_task.is_none());assert!(!owner.has_open_work(cx));
+                screenshot(w,&output.join("06-restored-edit.png"));
+                let receipt=view.update(cx,|v,cx|{let text=v.doc.objects.iter().find(|a|a.tool==Tool::Text).unwrap().text.clone();assert_eq!(text,"重启后仍可修改");
+                    let objects=v.doc.objects.len();assert!(v.close(w,cx));serde_json::json!({"restoreAPI":"EditorOwner::restore","restoredWindows":1,"editedOriginalObjects":true,"objects":objects,"text":text,"sourcePixelsPreserved":true,"pendingSaveGuard":guarded,"savedGuardCleared":true,"explicitWindowClose":true,"physicalInput":false})});
+                assert!(store.restore::<Document>().pins.is_empty());
+                std::fs::write(output.join("receipt.json"),serde_json::to_vec_pretty(&receipt).unwrap()).unwrap();cx.quit();
             }).unwrap();
         }).detach();}).unwrap();
     });

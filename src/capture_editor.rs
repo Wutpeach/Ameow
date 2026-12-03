@@ -37,6 +37,8 @@ pub(crate) struct EditorOwner {
     windows: Vec<WeakEntity<CaptureEditor>>,
     restored: bool,
     prepared_candidates: Option<CandidateSnapshot>,
+    #[cfg(all(feature = "screen-tools-fixture", debug_assertions))]
+    fixture_hidden: bool,
 }
 impl EditorOwner {
     pub fn new(root: PathBuf) -> Result<Self, String> {
@@ -45,6 +47,8 @@ impl EditorOwner {
             windows: Vec::new(),
             restored: false,
             prepared_candidates: None,
+            #[cfg(all(feature = "screen-tools-fixture", debug_assertions))]
+            fixture_hidden: false,
         })
     }
     pub fn open(
@@ -235,6 +239,15 @@ impl EditorOwner {
                 .as_ref()
                 .map(|(_, p)| recover_bounds(p.bounds, p.display, cx))
                 .unwrap_or_else(|| display.bounds());
+            #[cfg(all(feature = "screen-tools-fixture", debug_assertions))]
+            let hidden = self.fixture_hidden;
+            #[cfg(not(all(feature = "screen-tools-fixture", debug_assertions)))]
+            let hidden = false;
+            let bounds = if hidden {
+                Bounds::new(point(px(-20000.), px(-20000.)), bounds.size)
+            } else {
+                bounds
+            };
             let view_rect = if pin.is_some() {
                 doc.selection
             } else {
@@ -255,6 +268,8 @@ impl EditorOwner {
                 .open_window(
                     WindowOptions {
                         window_bounds: Some(WindowBounds::Windowed(bounds)),
+                        show: !hidden,
+                        focus: !hidden,
                         display_id: Some(display.id()),
                         titlebar: None,
                         app_owns_titlebar_drag: true,
@@ -482,7 +497,7 @@ struct CaptureEditor {
     pin_pending: bool,
     close_when_saved: bool,
     edit_revision: u64,
-    subscriptions: Vec<Subscription>,
+    _subscriptions: Vec<Subscription>,
 }
 impl CaptureEditor {
     #[allow(clippy::too_many_arguments)]
@@ -584,7 +599,7 @@ impl CaptureEditor {
             pin_pending: false,
             close_when_saved: false,
             edit_revision: 0,
-            subscriptions,
+            _subscriptions: subscriptions,
         }
     }
     fn viewport(&self, w: &Window) -> [f32; 2] {
@@ -634,7 +649,7 @@ impl CaptureEditor {
             .take()
             .and_then(|f| f.borrow_mut().take())
         {
-            done(result, cx);
+            cx.defer(move |cx| done(result, cx));
         }
     }
     fn physical_selection(&self) -> PixelRect {
@@ -732,8 +747,15 @@ impl CaptureEditor {
             });
         }));
     }
-    fn close_peers(&self, cx: &mut App) {
-        for peer in self.peers.borrow().iter().filter_map(|v| v.upgrade()) {
+    fn close_peers(&self, cx: &mut Context<Self>) {
+        let current = cx.entity_id();
+        for peer in self
+            .peers
+            .borrow()
+            .iter()
+            .filter(|v| v.entity_id() != current)
+            .filter_map(|v| v.upgrade())
+        {
             let handle = peer.read(cx).handle;
             if handle == self.handle {
                 continue;
@@ -1436,9 +1458,18 @@ impl CaptureEditor {
                         self.parameters = None;
                         self.tool = None;
                         let bounds = recover_bounds(placement.bounds, placement.display, cx);
-                        if let Err(error) = native::place(w, bounds, cx) {
-                            self.message = Some(error);
-                        }
+                        let handle = self.handle;
+                        let weak = cx.weak_entity();
+                        cx.defer(move |cx| {
+                            let _ = handle.update(cx, |_, w, cx| {
+                                if let Err(error) = native::place(w, bounds, cx) {
+                                    let _ = weak.update(cx, |v, cx| {
+                                        v.message = Some(error);
+                                        cx.notify();
+                                    });
+                                }
+                            });
+                        });
                         self.changed(w, cx);
                     }
                     Err(e) => {
@@ -1594,7 +1625,7 @@ fn write_png(image: &ImageData, path: &Path) -> Result<(), String> {
 
 #[cfg(test)]
 mod output_tests {
-    use super::*;
+    use super::{ImageData, write_png};
     #[test]
     fn png_output_preserves_existing_files_and_missing_directory_can_retry() {
         let root = tempfile::tempdir().unwrap();
@@ -1640,7 +1671,7 @@ impl CaptureEditor {
             .cursor_pointer()
             .hover(move |s| s.bg(m.well()))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+            .on_scroll(|_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(move |v, _, w, cx| v.action(action, w, cx)))
             .child(label.into())
     }
@@ -1691,7 +1722,13 @@ impl CaptureEditor {
         } else {
             !self.radial
         };
-        let bar_width = if full { 700. } else { 330. };
+        let bar_width = if full {
+            700.
+        } else if self.pin.is_some() {
+            180.
+        } else {
+            220.
+        };
         let left = (r[0] + r[2] - bar_width).clamp(8., (width - bar_width - 8.).max(8.));
         let top = if self.pin.is_some() {
             if full { 38. } else { (height - 46.).max(38.) }
@@ -1707,7 +1744,10 @@ impl CaptureEditor {
             .top(px(top))
             .flex()
             .flex_wrap()
-            .w(px(bar_width.min((width - left - 8.).max(160.))))
+            .when(full, |s| {
+                s.w(px(bar_width.min((width - left - 8.).max(160.))))
+            })
+            .max_w(px((width - left - 8.).max(160.)))
             .items_center()
             .gap(px(2.))
             .p(px(4.))
@@ -1872,6 +1912,7 @@ impl CaptureEditor {
                 .rounded(px(12.))
                 .bg(m.settings_film())
                 .border_1()
+                .when(active, |s| s.border_2())
                 .border_color(if active { p.blue } else { m.control_edge() })
                 .opacity(if self.reduced { progress } else { t })
                 .child(img(self.icons[g.index()][usize::from(active)].clone()).size(px(24.)));
@@ -1897,7 +1938,24 @@ impl CaptureEditor {
                 .text_size(px(14.))
                 .opacity(if self.reduced { progress } else { t })
                 .child(name)
-                .child(div().text_size(px(11.)).child((i + 1).to_string()));
+                .child(
+                    div()
+                        .h(px(18.))
+                        .min_w(px(18.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(4.))
+                        .bg(if active {
+                            white().opacity(0.12)
+                        } else {
+                            m.well()
+                        })
+                        .border_1()
+                        .border_color(m.control_edge())
+                        .text_size(px(11.))
+                        .child((i + 1).to_string()),
+                );
             layer = layer.child(icon).child(name);
         }
         if menu.animating(self.reduced) {
@@ -1929,7 +1987,7 @@ impl CaptureEditor {
             .border_color(m.control_edge())
             .shadow(m.menu_shadow())
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+            .on_scroll(|_, _, cx| cx.stop_propagation())
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(|v, _, w, cx| {
@@ -2437,7 +2495,7 @@ impl Render for CaptureEditor {
                     cx.stop_propagation();
                 }),
             )
-            .on_scroll_wheel(cx.listener(|v, e: &ScrollWheelEvent, w, cx| {
+            .on_scroll(cx.listener(|v, e: &ScrollEvent, w, cx| {
                 if v.pin.is_some() && v.parameters.is_none() && v.text_target.is_none() {
                     let delta = e.delta.pixel_delta(px(24.)).y.as_f32();
                     v.zoom = (v.zoom * (if delta > 0. { 1.1 } else { 0.9 })).clamp(0.1, 8.);
@@ -2463,7 +2521,7 @@ impl Render for CaptureEditor {
             };
             if let Some(r) = r {
                 let [x, y, rw, rh] = self.screen_rect(r, w);
-                for [index, (lx, ly, lw, lh)] in [
+                for (index, (lx, ly, lw, lh)) in [
                     (0., 0., width, y),
                     (0., y + rh, width, height - y - rh),
                     (0., y, x, rh),
