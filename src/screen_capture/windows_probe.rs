@@ -1,4 +1,5 @@
 //! Finite owned-window proof. Opt in with AMEOW_CAPTURE_PROBE_OUTPUT and --ignored.
+mod browser_readonly;
 use super::*;
 use ::windows::{
     Win32::{
