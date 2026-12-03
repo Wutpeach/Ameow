@@ -89,6 +89,7 @@ pub fn headline(view: &View, l: Language) -> String {
     }
 }
 pub fn detail(view: &View, l: Language) -> String {
+    if view.update.error.as_deref()==Some("E_NOTES_SAVE"){return l.text("笔记尚未保存。请在 Notes 中重试保存，再重启更新。","Notes could not be saved. Retry saving in Notes before restarting to update.").into();}
     match view.update.phase {
         Phase::Downloading=>{
             let bytes=view.update.downloaded as f64/1_000_000.;

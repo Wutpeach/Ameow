@@ -1496,7 +1496,7 @@ mod tests {
     fn defaults(root: &std::path::Path) -> Settings {
         Settings { encoding: Default::default(),
             quality: Quality::Balanced,
-            output_dir: root.into(), theme: Default::default(), language: Default::default(), tray_icon: Default::default(), shortcut: Default::default(),
+            output_dir: root.into(), theme: Default::default(), language: Default::default(), tray_icon: Default::default(), notes_shortcut: crate::shortcut::ShortcutPreference::notes_default(), shortcut: Default::default(),
         }
     }
     #[test]
@@ -1994,12 +1994,12 @@ mod tests {
         let backend = fake_backend(root.path());
         let a = backend.save_settings(Settings { encoding: Default::default(),
             quality: Quality::Saver,
-            output_dir: out_a, theme: Default::default(), language: Default::default(), tray_icon: Default::default(), shortcut: Default::default(),
+            output_dir: out_a, theme: Default::default(), language: Default::default(), tray_icon: Default::default(), notes_shortcut: crate::shortcut::ShortcutPreference::notes_default(), shortcut: Default::default(),
         })?;
         let job = backend.submit("https://youtu.be/jNQXAC9IVRw".into())?;
         let b = backend.save_settings(Settings { encoding: Default::default(),
             quality: Quality::Highest,
-            output_dir: out_b, theme: Default::default(), language: Default::default(), tray_icon: Default::default(), shortcut: Default::default(),
+            output_dir: out_b, theme: Default::default(), language: Default::default(), tray_icon: Default::default(), notes_shortcut: crate::shortcut::ShortcutPreference::notes_default(), shortcut: Default::default(),
         })?;
         let view = backend.snapshot();
         let accepted = &view
@@ -2054,7 +2054,7 @@ mod tests {
         let backend = fake_backend(root.path());
         let defaults = backend.save_settings(Settings { encoding: Default::default(),
             quality: Quality::Balanced, output_dir: default_dir,
-            theme: Default::default(), language: Default::default(), tray_icon: Default::default(), shortcut: Default::default(),
+            theme: Default::default(), language: Default::default(), tray_icon: Default::default(), notes_shortcut: crate::shortcut::ShortcutPreference::notes_default(), shortcut: Default::default(),
         })?;
         let settings_bytes = fs::read(&backend.shared.settings_path).map_err(|e| e.to_string())?;
         let job = match backend.apply(QueueCommand::SubmitWithOptions {
@@ -2124,7 +2124,7 @@ mod tests {
         }
         backend.save_settings(Settings { encoding: Default::default(),
             quality: Quality::Saver,
-            output_dir: root.path().into(), theme: Default::default(), language: Default::default(), tray_icon: Default::default(), shortcut: Default::default(),
+            output_dir: root.path().into(), theme: Default::default(), language: Default::default(), tray_icon: Default::default(), notes_shortcut: crate::shortcut::ShortcutPreference::notes_default(), shortcut: Default::default(),
         })?;
         let new = backend.retry(job)?;
         assert!(new > job);
@@ -2821,7 +2821,7 @@ mod tests {
         fs::create_dir(&destination).map_err(|e| e.to_string())?;
         let frozen = backend.save_settings(Settings { encoding: Default::default(),
             quality: Quality::Saver,
-            output_dir: destination.clone(), theme: Default::default(), language: Default::default(), tray_icon: Default::default(), shortcut: Default::default(),
+            output_dir: destination.clone(), theme: Default::default(), language: Default::default(), tray_icon: Default::default(), notes_shortcut: crate::shortcut::ShortcutPreference::notes_default(), shortcut: Default::default(),
         })?;
         let queued = backend.submit("https://youtu.be/jNQXAC9IVRw".into())?;
         fs::remove_dir(&destination).map_err(|e| e.to_string())?;
@@ -3593,6 +3593,33 @@ impl DownloadCoordinator {
             .map_err(|_| "E_RUNTIME: Cannot create queue owner")?;
         Ok(Self { shared })
     }
+    #[cfg(all(feature = "notes-fixture", debug_assertions))]
+    pub fn notes_fixture_queue(root: &std::path::Path) -> Self {
+        let mut model = Model::new(Settings { output_dir: root.join("output"), quality: Quality::Balanced,
+            encoding: Default::default(), theme: Default::default(), language: Default::default(),
+            tray_icon: Default::default(), shortcut: Default::default(), notes_shortcut: crate::shortcut::ShortcutPreference::notes_default() });
+        model.preparation_requested = false;
+        let snapshot = model.snapshot();
+        Self { shared: Arc::new(Shared {
+            model: Mutex::new(model), published: Mutex::new(Arc::new(snapshot)),
+            manager: Arc::new(super::runtime::RuntimeManager::new(root.into())), available: Mutex::new(Vec::new()),
+            services: super::composition::services(root.into()), settings_path: root.join("fixture-settings.json"),
+            command_gate: Mutex::new(()), preparation_control: Mutex::new(Control::default()),
+            preparation_generation: Mutex::new(0), preparation_owner_live: Mutex::new(false),
+            #[cfg(target_os = "macos")] dispatch_progress: std::sync::atomic::AtomicU64::new(0),
+            #[cfg(test)] probe: Mutex::new(None),
+            #[cfg(test)] preparation_test: Mutex::new(None),
+            #[cfg(test)] dispatch_test_exit: std::sync::atomic::AtomicBool::new(false),
+            #[cfg(test)] preparation_test_joined: std::sync::atomic::AtomicBool::new(false),
+        }) }
+    }
+    #[cfg(all(feature = "notes-fixture", debug_assertions))]
+    pub fn notes_fixture_stop_ack(&self) {
+        let mut model = lock(&self.shared.model);
+        assert!(model.stopping);
+        model.stopped = true;
+        self.shared.publish(&model);
+    }
     pub fn snapshot(&self) -> QueueSnapshot {
         let view = lock(&self.shared.published).clone();
         (*view).clone()
@@ -3655,7 +3682,8 @@ impl DownloadCoordinator {
                     || settings.language != model.settings.language
                     || settings.tray_icon != model.settings.tray_icon
                     || settings.encoding != model.settings.encoding
-                    || settings.shortcut != model.settings.shortcut)
+                    || settings.shortcut != model.settings.shortcut
+                    || settings.notes_shortcut != model.settings.notes_shortcut)
         };
         let saved = if preferences_only {
             settings.persist_preferences(&self.shared.settings_path)?
@@ -3794,15 +3822,17 @@ impl DownloadCoordinator {
         if safe_to_stop { stop_shared(&self.shared); }
         lock(&self.shared.model).stopped
     }
+    /// Reversible waiting phase. Notes permission is required before the later stop.
+    pub fn reserve_app_update(&self){let _ordered=lock(&self.shared.command_gate);lock(&self.shared.model).app_update_draining=true;}
     #[cfg(test)]
     pub(crate) fn update_test_queue(root:&std::path::Path)->Self { let queue=tests::fake_backend(root);lock(&queue.shared.model).preparation_requested=false;queue }
-    #[cfg(all(test, target_os = "macos"))]
+    #[cfg(test)]
     pub(crate) fn update_test_start_owner(&self) -> JoinHandle<()> {
         self.shared.dispatch_test_exit.store(false, std::sync::atomic::Ordering::Release);
         let shared = self.shared.clone();
         thread::spawn(move || dispatch(shared))
     }
-    #[cfg(all(test, target_os = "macos"))]
+    #[cfg(test)]
     pub(crate) fn update_test_stop_owner(&self) {
         self.shared.dispatch_test_exit.store(true, std::sync::atomic::Ordering::Release);
     }

@@ -44,7 +44,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let settings = Settings { encoding,
         quality,
         output_dir: PathBuf::from(value("--output").ok_or("--output required")?),
-        theme: Default::default(), language: Default::default(), tray_icon: Default::default(), shortcut: Default::default(),
+        theme: Default::default(), language: Default::default(), tray_icon: Default::default(), notes_shortcut: ameow_next::shortcut::ShortcutPreference::notes_default(), shortcut: Default::default(),
     };
     let cancel = value("--cancel-after-ms")
         .map(|s| s.parse::<u64>())

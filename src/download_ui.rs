@@ -24,7 +24,7 @@ use std::{
 };
 
 pub enum UiReply {
-    ControlExitReady,
+    ControlExitReady(ameow_next::control::lifecycle::ExitReady),
     NativePreference(ameow_next::control::native_preferences::Request),
     SettingsRevision { reply: CommandReply, revision: u64 },
     AppUpdate(ameow_next::app_update::service::Handle),
@@ -84,6 +84,7 @@ impl ExitIntent {
     }
 }
 pub struct DownloadUi {
+    pub exit_permit:Arc<ameow_next::notes::lifecycle::ExitPermit>,
     #[cfg(all(feature="app-update-fixture",debug_assertions))]
     update_ui_step:Option<u64>,
     pub updates: ameow_next::app_update::service::Handle,
@@ -106,6 +107,7 @@ pub struct DownloadUi {
     pub queue_open: bool,
     pub exit_open: bool,
     pub exit_when_stopped: bool,
+    control_exit: Option<ameow_next::control::lifecycle::ExitReady>,
     exit_issue: Option<ExitIssue>,
     exit_intent: ExitIntent,
     pub hidden: bool,
@@ -153,9 +155,22 @@ pub enum SettingsStatus {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum CancelFeedback { Sending, Accepted }
 impl DownloadUi {
+    #[cfg(all(feature="notes-fixture",debug_assertions))]
+    pub(crate) fn notes_test_transport()->(Self,Receiver<QueueCommand>){let(commands,receiver)=mpsc::sync_channel(8);let(evidence,_)=mpsc::sync_channel(1);let(_,replies)=mpsc::channel();let mut ui=Self::with_transport(commands,evidence,replies,Arc::new(Mutex::new(None)));ui.snapshot=Some(Arc::new(crate::queue_fixture::snapshot(Vec::new())));(ui,receiver)}
+    #[cfg(all(feature="notes-fixture",debug_assertions))]
+    pub(crate) fn notes_fixture_stopped(&mut self){if let Some(snapshot)=&mut self.snapshot{Arc::make_mut(snapshot).stopping=true;Arc::make_mut(snapshot).stopped=true;}}
+    #[cfg(all(feature="notes-fixture",debug_assertions))]
+    pub(crate) fn notes_control_transport()->(Self,Receiver<QueueCommand>,mpsc::Sender<UiReply>){
+        let(commands,receiver)=mpsc::sync_channel(8);let(evidence,_)=mpsc::sync_channel(1);let(sender,replies)=mpsc::channel();
+        let mut ui=Self::with_transport(commands,evidence,replies,Arc::new(Mutex::new(None)));
+        ui.snapshot=Some(Arc::new(crate::queue_fixture::snapshot(Vec::new())));(ui,receiver,sender)
+    }
     pub fn start() -> Self {
         let launch = ameow_next::control::launch_session(&std::env::args().collect::<Vec<_>>()).expect("validated launcher session").map(Arc::new);
+        let exit_permit=Arc::new(ameow_next::notes::lifecycle::ExitPermit::default());
+        if let Some(session)=&launch{session.attach_host_exit(exit_permit.clone());}
         let worker_launch = launch.clone();
+        let worker_exit=exit_permit.clone();
         let (commands, receiver) = mpsc::sync_channel(64);
         let (evidence, evidence_receiver) = mpsc::sync_channel(64);
         let (sender, replies) = mpsc::channel();
@@ -177,7 +192,7 @@ impl DownloadUi {
                     else { RuntimeRootSource::DefaultApplicationSupport };
                 let settings_path = match &isolated { Some(root) => root.join("settings.json"), None => value("--settings-path").map(PathBuf::from).unwrap_or_else(|| root.join("ui-settings.json")) };
                 let output_dir = match &isolated { Some(root) => root.join("output"), None => value("--output").map(PathBuf::from).map_or_else(crate::tray::downloads_directory, Ok)? };
-                let defaults = Settings { encoding: Default::default(), quality: Quality::Balanced, output_dir, theme: Default::default(), language: Default::default(), tray_icon: Default::default(), shortcut: Default::default() };
+                let defaults = Settings { encoding: Default::default(), quality: Quality::Balanced, output_dir, theme: Default::default(), language: Default::default(), tray_icon: Default::default(), notes_shortcut: ameow_next::shortcut::ShortcutPreference::notes_default(), shortcut: Default::default() };
                 #[cfg(all(windows, debug_assertions, feature = "cancel-fixture"))]
                 if let Some(origin) = value("--cancel-fixture") {
                     if isolated.is_none() { return Err("Cancel fixture requires --instance-root".into()); }
@@ -192,7 +207,7 @@ impl DownloadUi {
                 Err(error) => {
                     let _ = sender.send(UiReply::StartupError(error));
                     // Construction failed before any queue/native owner was started.
-                    if let Some(session) = &worker_launch { session.quit.store(true, std::sync::atomic::Ordering::Release); }
+                    if let Some(session) = &worker_launch { session.download_startup_failed(); }
                     return;
                 }
             };
@@ -218,6 +233,7 @@ impl DownloadUi {
             let control_root = ameow_next::control::root(value("--instance-root").map(PathBuf::from));
             let mut control = match control_root.and_then(|root| ameow_next::control::Server::start(&root)) {
                 Ok(mut server) => {
+                    server.attach_notes_exit(worker_exit.clone());
                     server.attach_maintenance(updates.clone(), upstream.clone(), value("--instance-root").is_some());
                     let native_sender = sender.clone();
                     server.attach_native_preferences(ameow_next::control::native_preferences::Handle::new(move |request| {
@@ -309,7 +325,7 @@ impl DownloadUi {
                         let event = match source { Some(source) => UiReply::Retry { source, reply }, None => UiReply::Reply(reply) };
                         let _ = sender.send(event);
                     }
-                    if control.take_lifecycle_exit() { let _ = sender.send(UiReply::ControlExitReady); }
+                    if let Some(ready) = control.take_lifecycle_exit() { let _ = sender.send(UiReply::ControlExitReady(ready)); }
                 }
                 #[cfg(target_os = "macos")]
                 if let Some(session) = &worker_launch { session.attest_download_owner(!disconnected); }
@@ -347,12 +363,13 @@ impl DownloadUi {
             }
         });
         if result.is_err() {
-            if let Some(session) = &launch { session.quit.store(true, std::sync::atomic::Ordering::Release); }
+            if let Some(session) = &launch { session.download_startup_failed(); }
             let _ = error_sender.send(UiReply::StartupError(
                 "无法启动下载命令处理，请重新打开 Ameow".into(),
             ));
         }
         let mut ui = Self::with_transport(commands, evidence, replies, latest);
+        ui.exit_permit=exit_permit;
         ui.app_update = launch;
         ui
     }
@@ -450,6 +467,7 @@ impl DownloadUi {
         replies: Receiver<UiReply>, latest: Arc<Mutex<Option<Arc<QueueSnapshot>>>>,
     ) -> Self {
         Self {
+            exit_permit:Arc::new(ameow_next::notes::lifecycle::ExitPermit::default()),
             language: Default::default(),
             commands,
             evidence,
@@ -468,6 +486,7 @@ impl DownloadUi {
             queue_open: false,
             exit_open: false,
             exit_when_stopped: false,
+            control_exit: None,
             exit_issue: None,
             exit_intent: ExitIntent::default(),
             hidden: false,
@@ -721,6 +740,9 @@ impl DownloadUi {
     pub fn shortcut_save_failed(&self) -> bool {
         self.settings_from_shortcut && matches!(self.settings_status, SettingsStatus::Failed(_))
     }
+    pub fn request_notes_shortcut(&mut self, shortcut:ameow_next::shortcut::ShortcutPreference,now:u64)->bool {
+        if self.settings_pending{return false;}let Some(mut settings)=self.settings() else{return false;};settings.notes_shortcut=shortcut;self.request_settings(settings,now)
+    }
     fn request_settings(&mut self, settings:Settings, now:u64) -> bool {
         self.settings_from_shortcut = false;
         self.settings_pending=self.send(QueueCommand::SaveSettings(settings),now);
@@ -742,7 +764,7 @@ impl DownloadUi {
             self.directory_drop_pending = self.request_output_directory(path, now);
         }
     }
-    fn request_menu_exit(&mut self) {
+    pub(super) fn request_menu_exit(&mut self) {
         self.evidence(serde_json::json!({"type":"exit-request","source":"main-menu"}));
         self.exit_intent.request();
     }
@@ -1764,19 +1786,24 @@ impl Prototype {
         if let Some(ui)=&self.downloads{ui.evidence(serde_json::json!({"type":"fixture-open-surface","surface":request.surface,"step":request.step}));}
     }
     pub(super) fn poll_downloads(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.poll_notes_exit(cx);
         #[cfg(all(feature="app-update-fixture",debug_assertions))]
         self.poll_update_ui_fixture(cx);
-        if let Some(session) = self.downloads.as_ref().and_then(|ui| ui.app_update.as_ref()) {
+        if let Some(session) = self.downloads.as_ref().and_then(|ui| ui.app_update.as_ref()).cloned() {
             #[cfg(target_os = "macos")]
             session.attest_native_window(
                 self.native.as_ref().is_some_and(|native| native.ready_for_update())
                     && self.downloads.as_ref().is_some_and(|ui| ui.snapshot.is_some()),
             );
             #[cfg(not(target_os = "macos"))]
-            if self.native.is_some() && self.downloads.as_ref().is_some_and(|ui| ui.snapshot.is_some()) {
+            if self.native.is_some() && self.downloads.as_ref().is_some_and(|ui| ui.snapshot.is_some() || session.download_startup_unavailable() && ui.startup_error.is_some()) {
                 session.native_ready.store(true, std::sync::atomic::Ordering::Release);
             }
-            if session.quit.load(std::sync::atomic::Ordering::Acquire) { cx.quit(); return; }
+            if let Err(error) = session.poll_download_failure() { eprintln!("Stable host readiness: {error}"); }
+            if session.quit.load(std::sync::atomic::Ordering::Acquire) {
+                if session.download_startup_unavailable() { self.quit_after_notes(cx); } else { cx.quit(); }
+                return;
+            }
         }
         self.poll_preview(cx);
         let now = self.now();
@@ -1834,7 +1861,7 @@ impl Prototype {
         };
         for reply in ui.poll() {
             match reply {
-                UiReply::ControlExitReady => { ui.exit_when_stopped = true; },
+                UiReply::ControlExitReady(ready) => { ui.control_exit = Some(ready); ui.exit_when_stopped = true; },
                 UiReply::NativePreference(request) => {
                     request.process(|action| match action {
                         ameow_next::control::native_preferences::Action::Prepare(preference) => {
@@ -1858,6 +1885,7 @@ impl Prototype {
                 }
                 UiReply::SettingsRevision { reply, revision } => {
                     self.shortcut.complete(matches!(&reply, CommandReply::SettingsSaved(_)));
+                    self.notes_shortcut.complete(matches!(&reply, CommandReply::SettingsSaved(_)));
                     if let Some(generation) = self.menu_save_generation.take() {
                         self.surface_menu.saved(generation, matches!(reply, CommandReply::SettingsSaved(_)));
                     }
@@ -1900,6 +1928,7 @@ impl Prototype {
                 #[cfg(any(test, all(feature = "app-update-fixture", debug_assertions)))]
                 UiReply::Settings(reply) => {
                     self.shortcut.complete(matches!(&reply, CommandReply::SettingsSaved(_)));
+                    self.notes_shortcut.complete(matches!(&reply, CommandReply::SettingsSaved(_)));
                     if let Some(generation) = self.menu_save_generation.take() {
                         self.surface_menu.saved(generation, matches!(reply, CommandReply::SettingsSaved(_)));
                     }
@@ -1934,7 +1963,8 @@ impl Prototype {
         let snapshot = ui.snapshot.clone();
         if let Some(snapshot) = snapshot {
             if ui.exit_when_stopped && snapshot.stopped {
-                cx.quit();
+                if let Some(ready) = ui.control_exit { self.quit_after_control(ready, cx); }
+                else { self.quit_after_notes(cx); }
                 return;
             }
             ui.present(&mut self.model, &mut self.indicator, now);
@@ -1966,7 +1996,7 @@ impl Prototype {
                 "preparation_hovered":ui.preparation_hovered}));
         }
         // Hidden main windows do not render, but settings and tray projections still observe us.
-        self.refresh_preferences();
+        self.refresh_preferences(cx);
         self.process_exit_request(cx);
         self.model.tick(now);
         cx.notify();
@@ -2045,7 +2075,7 @@ impl Prototype {
         });
         match action {
             Some(ExitAction::Quit) => {
-                cx.quit();
+                self.quit_after_notes(cx);
             }
             Some(ExitAction::Stop) => {
                 self.stop_and_exit(cx);
@@ -2055,7 +2085,9 @@ impl Prototype {
         cx.notify();
     }
     pub(super) fn stop_and_exit(&mut self, cx: &mut Context<Self>) {
-        self.shortcut.stop();
+        if !self.settle_notes_before_stop(cx){return;}
+        self.suspend_shortcuts();
+        self.stop_notes_listener();
         if self.preview.is_some() { cx.quit(); return; }
         let now = self.now();
         self.surface_menu.close(now);self.background_clicks.reset();
@@ -2066,10 +2098,11 @@ impl Prototype {
                     .as_ref()
                     .is_some_and(|snapshot| snapshot.stopped)
             {
-                cx.quit();
+                self.quit_after_notes(cx);
                 return;
             }
             if !ui.request_exit_stop(now) {
+                self.cancel_notes_quit(cx);
                 return;
             }
         }
@@ -3610,7 +3643,7 @@ mod tests {
         use super::*;
         let (mut ui,receiver)=row_ui(JobPhase::Failure,false);
         let old=ui.snapshot.as_ref().unwrap().settings.clone();
-        let newer=Settings{ encoding: Default::default(),quality:Quality::Balanced,output_dir:PathBuf::from("new-acknowledged-folder"),theme:Default::default(),language:Default::default(), tray_icon:Default::default(), shortcut: Default::default()};
+        let newer=Settings{ encoding: Default::default(),quality:Quality::Balanced,output_dir:PathBuf::from("new-acknowledged-folder"),theme:Default::default(),language:Default::default(), tray_icon:Default::default(), notes_shortcut: ameow_next::shortcut::ShortcutPreference::notes_default(), shortcut: Default::default()};
         ui.settings_pending=true;ui.complete_settings(CommandReply::SettingsSaved(newer.clone()), 0);
         assert_eq!(ui.snapshot.as_ref().unwrap().settings,old);
         ui.request_quality(Quality::Saver,101);
@@ -4134,7 +4167,7 @@ mod tests {
         let mut ui = DownloadUi::with_transport(commands, evidence, replies, Arc::new(Mutex::new(None)));
         ui.fixture = true;
         for command in [QueueCommand::Submit { url: "https://youtu.be/jNQXAC9IVRw".into() },
-            QueueCommand::SaveSettings(Settings { encoding: Default::default(), quality: Quality::Balanced, output_dir: PathBuf::new(), theme: Default::default(), language: Default::default(), tray_icon: Default::default(), shortcut: Default::default() }),
+            QueueCommand::SaveSettings(Settings { encoding: Default::default(), quality: Quality::Balanced, output_dir: PathBuf::new(), theme: Default::default(), language: Default::default(), tray_icon: Default::default(), notes_shortcut: ameow_next::shortcut::ShortcutPreference::notes_default(), shortcut: Default::default() }),
             QueueCommand::RetryPreparation] {
             assert!(!ui.send(command, 100));
             assert!(receiver.try_recv().is_err());
@@ -4308,7 +4341,7 @@ mod tests {
             settings: Settings { encoding: Default::default(),
                 quality: Quality::Balanced,
                 output_dir: std::env::temp_dir(),
-                theme: Default::default(), language: Default::default(), tray_icon: Default::default(), shortcut: Default::default(),
+                theme: Default::default(), language: Default::default(), tray_icon: Default::default(), notes_shortcut: ameow_next::shortcut::ShortcutPreference::notes_default(), shortcut: Default::default(),
             },
             unfinished: 0,
             failures: 0,
@@ -4729,7 +4762,7 @@ mod tests {
         let settings = Settings { encoding: Default::default(),
             quality: Quality::Balanced,
             output_dir: root.path().into(),
-            theme: Default::default(), language: Default::default(), tray_icon: Default::default(), shortcut: Default::default(),
+            theme: Default::default(), language: Default::default(), tray_icon: Default::default(), notes_shortcut: ameow_next::shortcut::ShortcutPreference::notes_default(), shortcut: Default::default(),
         };
         let mut snapshot = QueueSnapshot {
             browser_sessions: Default::default(),
@@ -4828,7 +4861,7 @@ mod shortcut_settings_tests {
         let mut ui = DownloadUi::with_transport(commands, evidence, replies, Arc::new(Mutex::new(None)));
         let old = Settings { encoding: Default::default(), quality: Quality::Saver, output_dir: PathBuf::from("owned-output"),
             theme: ThemePreference::Dark, language: LanguagePreference::English,
-            tray_icon: TrayIconPreference::Apricot, shortcut: Default::default() };
+            tray_icon: TrayIconPreference::Apricot, notes_shortcut: ameow_next::shortcut::ShortcutPreference::notes_default(), shortcut: Default::default() };
         ui.acknowledged_settings = Some(old.clone());
         let preference = ameow_next::shortcut::ShortcutPreference { chord: Some(ameow_next::shortcut::ShortcutChord {
             platform: ameow_next::shortcut::ShortcutPlatform::Windows, key: "f9".into(), key_code: 0x78,
@@ -4865,7 +4898,7 @@ mod shortcut_settings_tests {
         let (_, replies) = mpsc::channel();
         let mut ui = DownloadUi::with_transport(commands, evidence, replies, Arc::new(Mutex::new(None)));
         ui.acknowledged_settings = Some(Settings { encoding: Default::default(), quality: Quality::Saver, output_dir: PathBuf::from("owned-output"),
-            theme: Default::default(), language: Default::default(), tray_icon: Default::default(), shortcut: Default::default() });
+            theme: Default::default(), language: Default::default(), tray_icon: Default::default(), notes_shortcut: ameow_next::shortcut::ShortcutPreference::notes_default(), shortcut: Default::default() });
         assert!(ui.request_shortcut(ameow_next::shortcut::ShortcutPreference { chord: None }, 1));
         let _ = receiver.try_recv().unwrap();
         ui.complete_settings(CommandReply::Error("owned shortcut failure".into()), 2);

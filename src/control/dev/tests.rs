@@ -175,7 +175,7 @@ fn held_is_never_cancelled_or_settled_and_log_is_bounded() {
         fixture::services(root.join("runtime"), "cancel"),
         root.join("settings.json"),
         Settings { encoding: Default::default(),
-            shortcut: Default::default(),
+            notes_shortcut: crate::shortcut::ShortcutPreference::notes_default(), shortcut: Default::default(),
             quality: Quality::Balanced,
             output_dir: root.join("output"),
             theme: Default::default(),

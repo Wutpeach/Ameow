@@ -155,6 +155,11 @@ struct Projection {
     encoding: Option<EncodingPreference>,
     quality: Option<Quality>,
     shortcut: Option<ameow_next::shortcut::ShortcutPreference>,
+    notes_shortcut: Option<ameow_next::shortcut::ShortcutPreference>,
+    notes_shortcut_error: Option<String>,
+    notes_shortcut_pending: bool,
+    notes_enabled: bool,
+    notes_notice:Option<String>,
     shortcut_error: Option<String>,
     shortcut_pending: bool,
     shortcut_failed_save: bool,
@@ -187,6 +192,11 @@ impl Projection {
             reduced: main.model.reduced,
             language: main.language,
             shortcut: ui.and_then(|ui| ui.settings()).map(|settings| settings.shortcut),
+            notes_shortcut: ui.and_then(|ui| ui.settings()).map(|settings| settings.notes_shortcut),
+            notes_shortcut_error: main.notes_shortcut.error.clone(),
+            notes_shortcut_pending: main.notes_shortcut.is_pending(),
+            notes_enabled: main.notes_enabled,
+            notes_notice:main.notes_notice.clone(),
             encoding: ui.and_then(|ui| ui.settings()).map(|settings| settings.encoding),
             quality: ui.and_then(|ui| ui.settings()).map(|settings| settings.quality),
             shortcut_error: main.shortcut.error.clone(),
@@ -270,6 +280,7 @@ enum ButtonStyle {
     Menu,
 }
 pub struct SettingsWindow {
+    shortcut_notes: bool,
     shortcut_recording: bool,
     shortcut_draft: Option<ameow_next::shortcut::ShortcutChord>,
     shortcut_notice: Option<String>,
@@ -385,10 +396,12 @@ impl SettingsWindow {
             }
             let shortcut_saved = !next.shortcut_pending && next.shortcut_error.is_none()
                 && (this.projection.shortcut_pending || (next.shortcut != this.projection.shortcut && matches!(next.status, SettingsStatus::Saved)));
+            let notes_shortcut_saved = !next.notes_shortcut_pending && next.notes_shortcut_error.is_none() && this.projection.notes_shortcut_pending;
             this.browser_setup_observe(&next);
             this.projection = next;
             this.mark_components_seen(cx);
             if shortcut_saved { this.reset_copy_feedback_later("shortcut", cx); }
+            if notes_shortcut_saved { this.reset_copy_feedback_later("notes-shortcut", cx); }
             if update_scheduled { this.show_update_notice(cx); }
             this.refresh_health(false, cx);
             cx.notify();
@@ -414,7 +427,10 @@ impl SettingsWindow {
         let mut control_focus = HashMap::new();
         let shortcut_focus = cx.focus_handle().tab_index(0).tab_stop(true);
         control_focus.insert("shortcut-record".to_owned(), shortcut_focus.clone());
+        let notes_shortcut_focus = cx.focus_handle().tab_index(0).tab_stop(true);
+        control_focus.insert("notes-shortcut-record".to_owned(), notes_shortcut_focus.clone());
         let shortcut_subscriptions = vec![
+            cx.on_focus_out(&notes_shortcut_focus, window, |this, _, _, cx| { this.finish_shortcut(cx); }),
             cx.on_focus_out(&shortcut_focus, window, |this, _, _, cx| {
                 this.finish_shortcut(cx);
             }),
@@ -422,7 +438,7 @@ impl SettingsWindow {
                 if !window.is_window_active() { this.finish_shortcut(cx); }
             }),
             cx.on_release(|this, cx| {
-                let _ = this.main.update(cx, |main, cx| { main.shortcut.resume(); cx.notify(); });
+                let _ = this.main.update(cx, |main, cx| { main.resume_shortcuts(); cx.notify(); });
             }),
         ];
         let mut help_focus_subscriptions = Vec::new();
@@ -437,6 +453,7 @@ impl SettingsWindow {
             control_focus.insert(id.to_owned(), focus);
         }
         let mut this = Self {
+            shortcut_notes: false,
             shortcut_recording: false, shortcut_draft: None, shortcut_notice: None,
             _shortcut_subscriptions: shortcut_subscriptions,
             title_language: projection.language,
@@ -2660,4 +2677,93 @@ mod tests {
         std::fs::write(&folder, b"file").unwrap();
         assert!(directory_health(&folder).is_err());
     }
+}
+#[cfg(all(feature = "notes-fixture", debug_assertions, windows))]
+pub(super) fn notes_fixture_clear_shortcuts(window: &mut Window, cx: &mut App) -> serde_json::Value {
+    for notes in [false, true] {
+        let mut options = crate::Options::from_args();
+        options.fixture = true;
+        options.preview = false;
+        options.preview_session = None;
+        let main = cx.new(|cx| Prototype::new(options, window, cx));
+        let (ui, commands) = crate::download_ui::DownloadUi::notes_test_transport();
+        main.update(cx, |m, _| { m.downloads = Some(ui); m.shortcut_allowed = true; });
+        let projection = Projection::from_main(main.read(cx));
+        let settings = cx.new(|cx| SettingsWindow::new(main.clone(), projection, window, cx));
+        settings.update(cx, |s, cx| {
+            s.shortcut_recording = true;
+            s.shortcut_notes = notes;
+            let mut chord = ameow_next::shortcut::ShortcutPreference::notes_default().chord.unwrap();
+            chord.key = "j".into();
+            chord.key_code = 0x4a;
+            s.shortcut_draft = Some(chord);
+            s.clear_shortcut(notes, cx);
+            assert!(!s.shortcut_recording);
+            assert!(s.shortcut_draft.is_none());
+        });
+        let ameow_next::download::queue::QueueCommand::SaveSettings(saved) = commands.try_recv().unwrap()
+            else { panic!("expected one preference save") };
+        assert!(if notes { saved.notes_shortcut.chord.is_none() } else { saved.shortcut.chord.is_none() });
+        assert!(commands.try_recv().is_err(), "X must not first save its draft");
+    }
+    serde_json::json!({"bothTools":true,"draftDiscarded":true,"saveMessagesPerTool":1,"savedChord":null,
+        "method":"actual SettingsWindow clear handler and isolated command capture; no keyboard input"})
+}
+
+#[cfg(all(feature = "notes-fixture", debug_assertions))]
+pub(super) fn notes_fixture_enabled(main: Entity<Prototype>, enabled: bool, window: &mut Window, cx: &mut App) {
+    let projection = Projection::from_main(main.read(cx));
+    let settings = cx.new(|cx| SettingsWindow::new(main, projection, window, cx));
+    settings.update(cx, |s, cx| s.change_notes_enabled(enabled, cx));
+}
+
+#[cfg(all(feature = "notes-fixture", debug_assertions))]
+pub(super) fn notes_fixture_finish_recording(main: Entity<Prototype>, window: &mut Window, cx: &mut App) {
+    let projection = Projection::from_main(main.read(cx));
+    let settings = cx.new(|cx| SettingsWindow::new(main, projection, window, cx));
+    settings.update(cx, |s, cx| {
+        s.shortcut_recording = true;
+        s.shortcut_draft = None;
+        s.change_notes_enabled(false, cx);
+    });
+}
+
+#[cfg(all(feature = "notes-fixture", debug_assertions, windows))]
+pub(super) fn notes_fixture_draft_during_quit(main:Entity<Prototype>,case:&str,window:&mut Window,cx:&mut App)->serde_json::Value{
+    use ameow_next::shortcut::ShortcutPreference;
+    let (ameow,ameow_owner)=crate::global_shortcut::notes_fixture_reserve();
+    let (notes,notes_owner)=crate::global_shortcut::notes_fixture_reserve();
+    let (candidate,mut candidate_owner)=crate::global_shortcut::notes_fixture_reserve();
+    let conflict=case.contains("conflict");let external=case.contains("external");let target_notes=case.contains("notes");
+    if !conflict{candidate_owner.suspend();}
+    main.update(cx,|m,_|{m.shortcut=ameow_owner;m.notes_shortcut=notes_owner;m.shortcut_allowed=true;});
+    if case.contains("saving") {
+        main.update(cx,|m,cx|m.summon_notes(false,cx));
+        let v=main.read(cx).notes_view.clone().unwrap();
+        v.update(cx,|v,_|v.notes_fixture_hold_import());
+    }
+
+    let projection=Projection::from_main(main.read(cx));
+    let settings=cx.new(|cx|SettingsWindow::new(main.clone(),projection,window,cx));
+    settings.update(cx,|s,cx|{s.begin_shortcut(target_notes,window,cx);s.shortcut_draft=candidate.chord.clone();});
+    let gate=main.read(cx).downloads.as_ref().unwrap().exit_permit.clone();
+    let external_id=if external{
+        let r=gate.request(ameow_next::notes::lifecycle::ExitKind::Update{interactive:true});
+        main.update(cx,|m,cx|m.poll_notes_exit(cx));Some(r.id)
+    }else{main.update(cx,|m,cx|m.stop_and_exit(cx));None};
+    settings.update(cx,|s,cx|{
+        let event=KeyDownEvent{keystroke:Keystroke::parse("tab").unwrap(),is_held:false,prefer_character_input:false};
+        assert!(s.shortcut_key(&event,window,cx));assert!(!s.shortcut_recording);
+    });
+    if let Some(id)=external_id{gate.cancel(id);main.update(cx,|m,cx|m.poll_notes_exit(cx));}
+    let (ameow_active,notes_active,ameow_suspended,notes_suspended)= {
+        let m=main.read(cx);(m.shortcut.is_active(),m.notes_shortcut.is_active(),m.shortcut.is_suspended(),m.notes_shortcut.is_suspended())
+    };
+    let availability=|preference:&ShortcutPreference|{let mut proof=crate::global_shortcut::Controller::default();proof.observe(preference);proof.is_active()};
+    let old_ameow_free=availability(&ameow);let old_notes_free=availability(&notes);
+    serde_json::json!({"case":case,"nonemptyTabSubmission":true,"candidateConflict":conflict,"external":external,
+        "ameowActive":ameow_active,"notesActive":notes_active,"ameowSuspended":ameow_suspended,"notesSuspended":notes_suspended,
+        "oldAmeowFree":old_ameow_free,"oldNotesFree":old_notes_free,
+        "expectedRegistrations":if external{ameow_active&&notes_active&&!old_ameow_free&&!old_notes_free}else{!ameow_active&&!notes_active&&old_ameow_free&&old_notes_free},
+        "settingsNotice":settings.read(cx).shortcut_notice,"method":"actual SettingsWindow nonempty draft Tab handler and owned native registrations; no OS keys"})
 }

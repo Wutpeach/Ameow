@@ -536,7 +536,8 @@ impl Server {
         self.maintenance.attach(updates, upstream, isolated);
         self.maintenance.configure_identity(&self.instance_id);
     }
-    pub fn take_lifecycle_exit(&mut self) -> bool { std::mem::take(&mut self.maintenance.exit_ready) }
+    pub fn take_lifecycle_exit(&mut self) -> Option<lifecycle::ExitReady> { self.maintenance.exit_ready.take() }
+    pub fn attach_notes_exit(&mut self,permit:std::sync::Arc<crate::notes::lifecycle::ExitPermit>){self.maintenance.lifecycle.attach_notes_exit(permit);}
     pub fn lifecycle_pending(&self) -> bool { self.maintenance.lifecycle_pending() }
     pub fn start(root: &Path) -> Result<Self, ControlError> {
         let listener = transport::Listener::bind(root).map_err(io_error)?;

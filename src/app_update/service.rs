@@ -233,6 +233,7 @@ impl Handle {
                 sent
             }
             Action::Restart => {
+                if self.shared.closing.load(Ordering::Acquire) { return false; }
                 if !matches!(self.snapshot().update.phase, Phase::Ready | Phase::WaitingForTasks) {
                     return false;
                 }
@@ -240,6 +241,7 @@ impl Handle {
                 true
             }
             Action::Later => {
+                if self.shared.closing.load(Ordering::Acquire) { return false; }
                 self.shared.manual_restart.store(false, Ordering::Release);
                 self.shared.waiting.store(false, Ordering::Release);
                 let id = self.shared.tracked.lock().unwrap().as_ref()
@@ -541,6 +543,10 @@ impl Handle {
         if !session.accepted.load(Ordering::Acquire) {
             return;
         }
+        // Once final exit starts, queue shutdown must not revoke its saved revision.
+        if self.shared.closing.load(Ordering::Acquire) {
+            return;
+        }
         let view = self.snapshot();
         if view.saving {
             self.shared.idle.lock().unwrap().ready(Instant::now(), false, 0);
@@ -556,8 +562,12 @@ impl Handle {
             if control.saving {
                 return;
             }
+            drop(control);
+            if !queue.app_update_idle(){queue.reserve_app_update();session.cancel_host_exit();if view.update.phase!=Phase::WaitingForTasks{session.coordinator.set_state(Phase::WaitingForTasks,view.update.version,None);}return;}
+            match session.prepare_host_exit(true){Ok(true)=>{},Ok(false)=>return,Err(error)=>{self.restart_failed(queue,session,error);return;}}
             self.shared.closing.store(true, Ordering::Release);
             session.request_restart();
+            return;
         } else if view.update.phase == Phase::WaitingForTasks {
             if session.cancel_restart(queue) {
                 self.shared.closing.store(false, Ordering::Release);
@@ -573,21 +583,23 @@ impl Handle {
             && queue.app_update_idle();
         let revision = if eligible { queue.snapshot().revision } else { 0 };
         if !self.shared.idle.lock().unwrap().ready(Instant::now(), eligible, revision) {
+            session.cancel_host_exit();
             return;
         }
         if session.coordinator.prepare_restart().is_err(){return;}
+        match session.prepare_host_exit(false){Ok(true)=>{},Ok(false)=>return,Err(error)=>{self.restart_failed(queue,session,error);return;}}
         // Recheck settings and atomically arbitrate newly accepted work after candidate hashing.
         let control = self.shared.view.lock().unwrap();
         let mut idle = self.shared.idle.lock().unwrap();
         if !idle.ready(Instant::now(), true, queue.snapshot().revision)
-            || self.shared.check_pending.load(Ordering::Acquire) { return; }
+            || self.shared.check_pending.load(Ordering::Acquire) { session.cancel_host_exit();return; }
         #[cfg(target_os = "macos")]
         if session.is_macos_bundle() {
             if !control.saving && control.save_error.is_none()
                 && control.preferences.auto_update && queue.app_update_idle() {
                 self.shared.closing.store(true, Ordering::Release);
                 session.request_restart();
-            }
+            }else{session.cancel_host_exit();}
             return;
         }
         if !control.saving
@@ -597,15 +609,21 @@ impl Handle {
         {
             self.shared.closing.store(true, Ordering::Release);
             session.request_restart();
-        }
+        }else{session.cancel_host_exit();}
     }
     pub fn restart_failed(&self, queue: &DownloadCoordinator, session: &Session, error: String) {
+        session.cancel_host_exit();
         let id = self.shared.tracked.lock().unwrap().as_ref()
             .filter(|op| !op.done && op.action == "install").map(|op| op.id.clone());
         finish_tracked(&self.shared, id.as_deref(), Err(error.clone()));
         self.shared.waiting.store(false, Ordering::Release);
         if session.cancel_restart(queue) {
             self.shared.closing.store(false, Ordering::Release);
+        }
+        if error == "E_NOTES_SAVE" {
+            let version = session.coordinator.snapshot().version;
+            session.coordinator.set_state(Phase::Ready, version, Some(error));
+            return;
         }
         #[cfg(target_os = "macos")]
         let error = if error == "E_APP_UPDATE_AUTHORIZATION_CANCELLED" {

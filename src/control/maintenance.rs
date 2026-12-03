@@ -18,7 +18,7 @@ use std::{
 
 pub(super) struct Maintenance {
     pub lifecycle: Lifecycle,
-    pub exit_ready: bool,
+    pub exit_ready: Option<super::lifecycle::ExitReady>,
     updates: Option<Handle>,
     upstream: Option<UpstreamChecker>,
     isolated: bool,
@@ -111,7 +111,7 @@ impl Maintenance {
     pub fn new(root: &Path) -> Self {
         Self {
             lifecycle: Lifecycle::default(),
-            exit_ready: false,
+            exit_ready: None,
             updates: None,
             upstream: None,
             isolated: true,
@@ -155,7 +155,7 @@ impl Maintenance {
     }
     pub fn poll(&mut self, queue: &DownloadCoordinator) {
         self.component_status(queue);
-        self.exit_ready |= self.lifecycle.poll(queue);
+        if self.lifecycle.poll(queue) { self.exit_ready = self.lifecycle.exit_ready(); }
     }
     pub fn settings(&self, queue: &DownloadCoordinator) -> Value {
         let mut result = json!(queue.snapshot().settings);

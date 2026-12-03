@@ -21,6 +21,8 @@ use std::{
 #[cfg(all(test, target_os = "macos"))]
 use std::time::Duration;
 pub struct Session {
+    host_exit:std::sync::Mutex<Option<std::sync::Arc<crate::notes::lifecycle::ExitPermit>>>,
+    download_unavailable: AtomicBool,
     root: PathBuf,
     ticket: Ticket,
     pub coordinator: std::sync::Arc<Coordinator>,
@@ -208,7 +210,7 @@ impl Session {
     #[cfg(test)]
     pub(super) fn for_test(install:Install)->Self {
         Self {root:install.root.join("test-session"),ticket:Ticket{nonce:"test".into(),version:BUILD_VERSION.into(),install:install.root.clone(),bundle:None,supervisor:None,privileged:None},
-            coordinator:std::sync::Arc::new(Coordinator::new(install)),native_ready:AtomicBool::new(false),accepted:AtomicBool::new(true),quit:AtomicBool::new(false),sent_ready:AtomicBool::new(false),restart:AtomicBool::new(false),
+            coordinator:std::sync::Arc::new(Coordinator::new(install)),native_ready:AtomicBool::new(false),accepted:AtomicBool::new(true),quit:AtomicBool::new(false),host_exit:std::sync::Mutex::new(None),download_unavailable:AtomicBool::new(false),sent_ready:AtomicBool::new(false),restart:AtomicBool::new(false),
             #[cfg(target_os="macos")] helper:Mutex::new(None),
             #[cfg(target_os="macos")] owner_sequence:AtomicU64::new(0),
             #[cfg(target_os="macos")] owner_attested:AtomicBool::new(false),
@@ -254,6 +256,7 @@ impl Session {
             root: install.root.join(format!("direct-{nonce}")), ticket,
             coordinator,
             native_ready: AtomicBool::new(false), accepted: AtomicBool::new(true), quit: AtomicBool::new(false),
+            host_exit:std::sync::Mutex::new(None),download_unavailable:AtomicBool::new(false),
             sent_ready: AtomicBool::new(true), restart: AtomicBool::new(false), helper: Mutex::new(None),
             owner_sequence: AtomicU64::new(0),
             owner_attested: AtomicBool::new(false),
@@ -306,6 +309,7 @@ impl Session {
             native_ready: AtomicBool::new(false),
             accepted: AtomicBool::new(false),
             quit: AtomicBool::new(false),
+            host_exit:std::sync::Mutex::new(None),download_unavailable:AtomicBool::new(false),
             sent_ready: AtomicBool::new(false),
             restart: AtomicBool::new(false),
             #[cfg(target_os = "macos")]
@@ -334,9 +338,50 @@ impl Session {
         if self.recovery_required { return false; }
         self.accepted.load(Ordering::Acquire) && !self.restart.load(Ordering::Acquire)
     }
+    pub fn download_startup_failed(&self) {
+        let stable = self.coordinator.install().state().is_ok_and(|state|
+            state.trial.is_none() && state.current.as_ref().is_some_and(|r| r.version == self.ticket.version));
+        #[cfg(target_os = "macos")]
+        let stable = stable && self.ticket.supervisor.is_none() && !self.recovery_required;
+        if stable {
+            self.download_unavailable.store(true, Ordering::Release);
+        } else {
+            self.quit.store(true, Ordering::Release);
+        }
+    }
+    pub fn download_startup_unavailable(&self) -> bool {
+        self.download_unavailable.load(Ordering::Acquire)
+    }
+    /// The native stable host may become ready with a diagnosed unavailable download tool.
+    pub fn poll_download_failure(&self) -> Result<(), String> {
+        if !self.download_startup_unavailable() || self.accepted.load(Ordering::Acquire) { return Ok(()); }
+        if read_json::<String>(&self.root.join("abort.json")).is_ok_and(|v| v == self.ticket.nonce) {
+            self.quit.store(true, Ordering::Release);
+            return Ok(());
+        }
+        if !self.native_ready.load(Ordering::Acquire) { return Ok(()); }
+        let args: Vec<_> = std::env::args().collect();
+        let suppress = cfg!(all(feature = "app-update-fixture", debug_assertions)) && args.windows(2)
+            .any(|p| p[0] == "--app-update-suppress-ready" && p[1] == BUILD_VERSION);
+        if suppress { return Ok(()); }
+        if !self.sent_ready.load(Ordering::Acquire) {
+            atomic_json(&self.root.join("ready.json"), &Ready {
+                nonce: self.ticket.nonce.clone(), version: BUILD_VERSION.into(), pid: std::process::id(),
+            })?;
+            self.sent_ready.store(true, Ordering::Release);
+        }
+        if read_json::<String>(&self.root.join("accepted.json")).is_ok_and(|v| v == self.ticket.nonce) {
+            self.accepted.store(true, Ordering::Release);
+        }
+        Ok(())
+    }
     pub fn request_restart(&self) {
         self.restart.store(true, Ordering::Release);
     }
+    pub fn attach_host_exit(&self,permit:std::sync::Arc<crate::notes::lifecycle::ExitPermit>){*self.host_exit.lock().unwrap()=Some(permit);}
+    pub(crate) fn prepare_host_exit(&self,interactive:bool)->Result<bool,String>{use crate::notes::lifecycle::{ExitKind,ExitStatus};let guard=self.host_exit.lock().unwrap();let Some(gate)=guard.as_ref()else{return Ok(true);};match gate.request(ExitKind::Update{interactive}).status{ExitStatus::Granted=>Ok(true),ExitStatus::Requested=>Ok(false),ExitStatus::Denied=>Err("E_NOTES_SAVE".into())}}
+    pub(crate) fn host_exit_allowed(&self)->bool{use crate::notes::lifecycle::{ExitKind,ExitStatus};self.host_exit.lock().unwrap().as_ref().is_none_or(|gate|gate.current().is_some_and(|r|matches!(r.kind,ExitKind::Update{..})&&r.status==ExitStatus::Granted))}
+    pub(crate) fn cancel_host_exit(&self){use crate::notes::lifecycle::ExitKind;if let Some(gate)=self.host_exit.lock().unwrap().as_ref(){if let Some(r)=gate.current().filter(|r|matches!(r.kind,ExitKind::Update{..})){gate.cancel(r.id);}}}
     #[cfg(target_os = "macos")]
     pub fn attest_download_owner(&self, ready: bool) {
         self.owner_attested.store(ready, Ordering::Release);
@@ -348,6 +393,7 @@ impl Session {
     }
     pub fn cancel_restart(&self, queue: &DownloadCoordinator) -> bool {
         if queue.cancel_app_update_drain() {
+            self.cancel_host_exit();
             #[cfg(target_os = "macos")]
             { self.helper.lock().unwrap().take(); }
             self.restart.store(false, Ordering::Release);
@@ -499,6 +545,7 @@ impl Session {
                 super::launcher::audit(&self.ticket.install, &format!("fixture-observation-write-failed: {error}"), BUILD_VERSION, Some(std::process::id()));
             }
         }
+        if self.restart.load(Ordering::Acquire)&&!self.host_exit_allowed(){if queue.app_update_idle(){let _=self.prepare_host_exit(true)?;}return Ok(());}
         #[cfg(target_os = "macos")]
         if self.restart.load(Ordering::Acquire) && let Some(bundle) = &self.ticket.bundle {
             let mut helper = self.helper.lock().map_err(|_| "E_APP_UPDATE_OWNER")?;
@@ -542,6 +589,57 @@ impl Session {
 #[cfg(all(test, not(target_os = "macos")))]
 mod audit_tests {
     use super::*;
+    #[test]
+    fn stable_download_settings_failure_keeps_host_but_trial_stays_fail_closed() {
+        use crate::download::settings::Settings;
+        for stable in [true, false] {
+            let root=tempfile::tempdir().unwrap();let install=Install::fixture(root.path().join("install")).unwrap();
+            super::super::tests::prepare(&install,BUILD_VERSION,1);
+            let mut state=install.state().unwrap();let release=state.pending.take().unwrap();
+            if stable {state.current=Some(release);}else{state.trial=Some(release);}
+            install.save(&state).unwrap();let state_before=serde_json::to_value(install.state().unwrap()).unwrap();
+            let session=Session::for_test(install.clone());session.accepted.store(false,Ordering::Release);
+            std::fs::create_dir(&session.root).unwrap();
+            let path=root.path().join("ui-settings.json");std::fs::write(&path,b"{broken defaults").unwrap();
+            let defaults=Settings{output_dir:root.path().join("output"),quality:crate::download::request::Quality::Balanced,
+                encoding:Default::default(),theme:Default::default(),language:Default::default(),tray_icon:Default::default(),shortcut:Default::default(),notes_shortcut:crate::shortcut::ShortcutPreference::notes_default()};
+            assert!(Settings::load(&path,defaults).unwrap_err().starts_with("E_SETTINGS_READ"));
+            session.download_startup_failed();
+            eprintln!("STARTUP_FAILURE stable={stable} quit={}",session.quit.load(Ordering::Acquire));
+            assert_eq!(session.quit.load(Ordering::Acquire),!stable);
+            if stable {
+                session.native_ready.store(true,Ordering::Release);session.poll_download_failure().unwrap();
+                let ready:Ready=read_json(&session.root.join("ready.json")).unwrap();assert_eq!(ready.nonce,session.ticket.nonce);
+                assert!(!session.accepted.load(Ordering::Acquire));
+                atomic_json(&session.root.join("accepted.json"),&"wrong nonce").unwrap();session.poll_download_failure().unwrap();assert!(!session.accepted.load(Ordering::Acquire));
+                atomic_json(&session.root.join("accepted.json"),&session.ticket.nonce).unwrap();session.poll_download_failure().unwrap();assert!(session.accepted.load(Ordering::Acquire));
+            } else {assert!(!session.root.join("ready.json").exists());}
+            assert_eq!(serde_json::to_value(install.state().unwrap()).unwrap(),state_before);
+        }
+    }
+    #[test]
+    fn degraded_boot_still_obeys_abort_and_unknown_release_fails_closed() {
+        let root=tempfile::tempdir().unwrap();let install=Install::fixture(root.path().join("install")).unwrap();
+        let unknown=Session::for_test(install.clone());unknown.download_startup_failed();
+        assert!(unknown.quit.load(Ordering::Acquire));assert!(!unknown.download_startup_unavailable());
+        super::super::tests::prepare(&install,BUILD_VERSION,1);
+        let mut state=install.state().unwrap();state.current=state.pending.take();install.save(&state).unwrap();
+        let session=Session::for_test(install);session.accepted.store(false,Ordering::Release);
+        std::fs::create_dir(&session.root).unwrap();session.download_startup_failed();
+        atomic_json(&session.root.join("abort.json"),&"unrelated nonce").unwrap();session.poll_download_failure().unwrap();
+        assert!(!session.quit.load(Ordering::Acquire));
+        atomic_json(&session.root.join("abort.json"),&session.ticket.nonce).unwrap();session.poll_download_failure().unwrap();
+        assert!(session.quit.load(Ordering::Acquire));assert!(!session.root.join("ready.json").exists());
+    }
+    #[test]fn notes_permission_precedes_restart_commit_and_stale_permission_cannot_go(){
+        use crate::notes::lifecycle::{ExitPermit,ExitStatus};let root=tempfile::tempdir().unwrap();let install=Install::fixture(root.path().join("install")).unwrap();super::super::tests::prepare(&install,"9.0.1",1);let session=Session::for_test(install);std::fs::create_dir_all(&session.root).unwrap();let gate=std::sync::Arc::new(ExitPermit::default());session.attach_host_exit(gate.clone());let queue=DownloadCoordinator::update_test_queue(root.path());session.request_restart();session.poll(&queue).unwrap();
+        let request=gate.current().unwrap();assert_eq!(request.status,ExitStatus::Requested);assert!(!queue.snapshot().stopping);assert!(!session.root.join("restart.json").exists());assert!(!session.quit.load(Ordering::Acquire));
+        gate.reject(request.id);assert_eq!(session.poll(&queue).unwrap_err(),"E_NOTES_SAVE");assert!(!queue.snapshot().stopping);assert!(session.cancel_restart(&queue));assert!(!gate.grant(request.id));
+        session.request_restart();session.poll(&queue).unwrap();let retry=gate.current().unwrap();assert_ne!(retry.id,request.id);assert!(gate.grant(retry.id));
+        struct Owner<'a>(&'a DownloadCoordinator,Option<std::thread::JoinHandle<()>>);impl Drop for Owner<'_>{fn drop(&mut self){self.0.update_test_stop_owner();if let Some(owner)=self.1.take(){owner.join().unwrap();}}}let _owner=Owner(&queue,Some(queue.update_test_start_owner()));
+        for _ in 0..100{session.poll(&queue).unwrap();if session.quit.load(Ordering::Acquire){break;}std::thread::sleep(std::time::Duration::from_millis(10));}
+        assert!(queue.snapshot().stopping);assert!(session.quit.load(Ordering::Acquire));assert!(session.root.join("restart.json").is_file());
+    }
 
     #[test]
     fn unwritable_audit_preserves_ready_and_acceptance() {

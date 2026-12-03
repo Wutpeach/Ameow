@@ -1,0 +1,122 @@
+//! Explicit isolated native entry for platform input and raster verification.
+use super::*;
+#[path = "notes_fixture_boundaries.rs"]
+mod boundaries;
+#[cfg(windows)]
+#[path = "notes_fixture_cli_exit.rs"]
+mod cli_exit;
+#[path = "notes_fixture_exercise.rs"]
+mod exercise;
+pub(crate) fn run(args: &[String]) {
+    let value = |flag: &str| {
+        args.iter()
+            .position(|a| a == flag)
+            .and_then(|i| args.get(i + 1))
+            .cloned()
+    };
+    let Some(root) = value("--notes-fixture").map(PathBuf::from) else {
+        std::process::exit(2);
+    };
+    let show = args.iter().any(|a| a == "--show");
+    let host_exercise = args.iter().any(|a| a == "--notes-host-exercise");
+    #[cfg(not(windows))]
+    if host_exercise {
+        eprintln!("Host command capture is a Windows diagnostic");
+        std::process::exit(2);
+    }
+    let exercise = args.iter().any(|a| a == "--notes-exercise") || host_exercise;
+    let capture = value("--notes-capture").map(PathBuf::from);
+    if !root.is_absolute() || (!show && capture.is_none()) {
+        eprintln!("Use an absolute isolated root and --show or --notes-capture <output-directory>");
+        std::process::exit(2);
+    }
+    let root = ameow_next::control::isolated_root(&[
+        "--instance-root".into(),
+        root.to_string_lossy().into_owned(),
+    ])
+    .expect("isolated notes data")
+    .unwrap();
+    let store = Store::new(root);
+    let final_store = store.clone();
+    let task_style = value("--notes-task-style").and_then(|s| s.parse::<u8>().ok());
+    let scene = value("--notes-scene").unwrap_or_else(|| "editor".into());
+    let night = args.iter().any(|a| a == "--dark");
+    if store.list().0.is_empty() {
+        let mut note = Envelope::blank();
+        let mut e = model::Editor::new(&note).unwrap();
+        e.replace("随手记下一个想法\n中文、emoji 🙂 与 é 都在同一篇笔记里。")
+            .unwrap();
+        e.select(0, "随手记下一个想法".len()).unwrap();
+        let _ = e.toggle(Mark::Bold);
+        e.select(e.state.doc.byte_len(), e.state.doc.byte_len())
+            .unwrap();
+        e.replace("\n").unwrap();
+        let asset = store
+            .import_bytes(
+                &note.note_id,
+                include_bytes!("../tests/fixtures/notes/image.png"),
+            )
+            .unwrap();
+        e.insert_image(asset, "本地图片副本".into()).unwrap();
+        e.replace("\n下一步").unwrap();
+        e.block_kind(BlockKind::ListItem {
+            style: ListStyle::Task { checked: false },
+        })
+        .unwrap();
+        note.snapshot = e.state;
+        note.revision = e.revision;
+        store.save(&note).unwrap();
+    }
+    if let Some(case) = value("--notes-cli-exit-exercise") {
+        #[cfg(windows)]
+        {
+            let Some(output) = capture else { std::process::exit(2); };
+            cli_exit::run(store, output, case);
+            return;
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = case;
+            eprintln!("The CLI terminal fixture is a Windows diagnostic");
+            std::process::exit(2);
+        }
+    }
+    if let Some(case) = value("--notes-boundary-exercise") {
+        let Some(output) = capture else {
+            std::process::exit(2);
+        };
+        boundaries::run(store, output, case);
+        return;
+    }
+    let ok = std::rc::Rc::new(std::cell::Cell::new(false));
+    let result = ok.clone();
+    gpui_platform::application().with_assets(crate::Assets).run(move|cx:&mut App|{
+        #[cfg(target_os="macos")]cx.set_activation_policy(ActivationPolicy::Accessory);
+        gpui_component::init(cx);tokens::sync_kit_theme(night,cx);cx.on_window_closed(|cx,_|{if cx.windows().is_empty(){cx.quit();}}).detach();let workspace=store.workspace().unwrap();let mut editor=None;let mut host_owner=None;
+        let window=cx.open_window(WindowOptions{window_bounds:Some(WindowBounds::Windowed(Bounds::new(if show{point(px(160.),px(160.))}else{point(px(-20000.),px(-20000.))},size(px(400.),px(440.))))),show:false,focus:false,is_resizable:true,titlebar:Some(TitlebarOptions{title:Some("Ameow · Notes · isolated".into()),..Default::default()}),..Default::default()},|w,cx|{let parent=if host_exercise{let mut options=crate::Options::from_args();options.fixture=true;options.preview=false;options.preview_session=None;let main=cx.new(|cx|Prototype::new(options,w,cx));let(ui,commands)=crate::download_ui::DownloadUi::notes_test_transport();main.update(cx,|m,_|{m.downloads=Some(ui);m.notes_store=Some(store.clone());m.notes_enabled=true;});host_owner=Some((main.clone(),commands));Some(main.downgrade())}else{None};let v=cx.new(|cx|NotesWindow::new(parent,store.clone(),workspace,Language::Chinese,night,w,cx));editor=Some(v.clone());cx.new(|cx|gpui_component::Root::new(v,w,cx))}).unwrap();
+        let view=editor.unwrap();window.update(cx,|_,w,cx|{view.update(cx,|v,cx|{v.hidden_fixture=!show;v.task_probe_style=task_style;v.trace=Some(store.root.join("native-events.jsonl"));if matches!(scene.as_str(),"task-checked"|"task-unchecked"){let task=v.current.editor.state.doc.blocks.iter().find_map(|b|if let BlockKind::ListItem{style:ListStyle::Task{checked}}=b.kind{Some((b.id,checked))}else{None});if let Some((id,checked))=task{if checked!=(scene=="task-checked"){v.current.editor.toggle_task(id).unwrap();v.save_now(cx);}}}v.panel=match scene.as_str(){"format"=>Panel::Format,"browse"|"search"|"search-empty"=>Panel::Browse,"deleted"=>Panel::Deleted,_=>Panel::Editor};
+            if scene == "search" || scene == "search-empty" {
+                v.field.update(cx, |f, cx| f.set_value(if scene == "search" { "emoji" } else { "不存在的关键字" }, w, cx));
+            }
+            if scene == "deleted" {
+                v.delete_current(w, cx);
+                v.panel = Panel::Deleted;
+            }
+if show{v.visible=true;native::show(w,cx);w.focus(&v.focus,cx);} });}).unwrap();
+        if let Some((main,_))=&host_owner{main.update(cx,|m,_|{m.notes_window=Some(window);m.notes_view=Some(view.clone());});}
+        let first=window.update(cx,|_,w,cx|view.update(cx,|v,cx|if exercise{exercise::begin(v,w,cx)}else{v.current.envelope.note_id.clone()})).unwrap();
+        if let Some(output)=capture{std::fs::create_dir_all(&output).unwrap();window.update(cx,|_,w,cx|{w.resize(size(px(400.),px(440.)));w.refresh();w.spawn(cx,async move|cx|{
+            if exercise{exercise::complete(&view,cx,&first).await;}
+            for _ in 0..5{cx.background_executor().timer(Duration::from_millis(160)).await;let _=cx.update(|w,cx|{w.refresh();let _=w.draw(cx);});}
+            let _=cx.update(|w,cx|{let image=w.render_to_image().expect("native Notes raster");assert!(image.width()>=320&&image.height()>=280);image.save(output.join("notes-native.png")).unwrap();let diagnostics=view.read(cx);
+                std::fs::write(output.join("receipt.json"),serde_json::to_vec_pretty(&serde_json::json!({"width":image.width(),"height":image.height(),"quads":w.painted_quads().len(),"geometryLeaves":diagnostics.layout.as_ref().map(|l|l.geometry.len()),"text":diagnostics.current.editor.state.doc.plain(),"mode":"hidden native raster","actualInput":"NOT VERIFIED","scriptExercise":exercise,"query":diagnostics.field.read(cx).value().to_string(),"deletedNotes":diagnostics.all_sessions().filter(|s|s.envelope.deleted_at.is_some()).count(),"tasks":diagnostics.current.editor.state.doc.blocks.iter().filter_map(|b|if let BlockKind::ListItem{style:ListStyle::Task{checked}}=b.kind{Some(checked)}else{None}).collect::<Vec<_>>(),"savedRevision":diagnostics.current.saved_revision,"revision":diagnostics.current.editor.revision,"notes":diagnostics.all_sessions().count()})).unwrap()).unwrap();result.set(true);if !host_exercise{if exercise{view.update(cx,|v,cx|v.settle(Settle::Disable,cx));}else{cx.quit();}}});
+            #[cfg(windows)] if let Some((main,commands))=host_owner{exercise::host_exit(&view,&main,&commands,cx).await;}
+        }).detach();}).unwrap();}
+    });
+    if exercise && !host_exercise {
+        assert!(!final_store.workspace().unwrap().enabled);
+    }
+    if !show && !ok.get() {
+        std::process::exit(1);
+    }
+}

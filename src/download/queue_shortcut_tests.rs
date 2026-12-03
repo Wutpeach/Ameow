@@ -8,6 +8,30 @@ fn changed_shortcut() -> ShortcutPreference {
 }
 
 #[test]
+fn notes_shortcut_change_and_clear_do_not_revalidate_the_old_output_directory() -> Result<(), String> {
+    let root = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let output = root.path().join("output");
+    fs::create_dir(&output).map_err(|e| e.to_string())?;
+    let backend = super::tests::fake_backend(root.path());
+    let saved = backend.save_settings(Settings {
+        output_dir: output.clone(),
+        ..backend.snapshot().settings
+    })?;
+    fs::rename(&output, root.path().join("moved-output")).map_err(|e| e.to_string())?;
+    let mut custom = ShortcutPreference::notes_default();
+    let chord = custom.chord.as_mut().unwrap();
+    chord.alt = !chord.alt;
+    for notes_shortcut in [custom, ShortcutPreference { chord: None }] {
+        let changed = Settings { notes_shortcut, ..saved.clone() };
+        assert_eq!(backend.save_settings(changed.clone())?, changed);
+        assert_eq!(backend.snapshot().settings, changed);
+        assert_eq!(Settings::load(&backend.shared.settings_path, saved.clone())?, changed);
+        assert_eq!(changed.shortcut, saved.shortcut);
+    }
+    Ok(())
+}
+
+#[test]
 fn shortcut_change_and_clear_persist_after_the_old_output_directory_is_moved() -> Result<(), String>
 {
     let root = tempfile::tempdir().map_err(|e| e.to_string())?;

@@ -705,6 +705,38 @@
         "gap": "12px",
         "nativeRightExtension": "122px"
       }
+    },
+    "nativeNotes": {
+      "sourceFiles": [
+        "src/notes_window.rs",
+        "src/notes_editor.rs",
+        "src/notes_native.rs",
+        "src/notes/model.rs",
+        "src/tokens.rs"
+      ],
+      "initialClient": [
+        400,
+        440
+      ],
+      "minimumClient": [
+        320,
+        280
+      ],
+      "headerHeight": 42,
+      "bodyTypography": {
+        "font": "tokens::DESKTOP_FONT",
+        "size": 15,
+        "lineHeight": 22
+      },
+      "bodyPadding": 16,
+      "iconTarget": 28,
+      "iconGlyph": 15,
+      "material": "tokens::NeutralMaterial",
+      "colors": "tokens::Palette",
+      "controlRadius": "tokens::CONTROL_RADIUS",
+      "layout": "当前篇为主；浏览、格式、图预览同窗按需展开",
+      "lifecycle": "隐藏保留续写；停用成功flush后释放Notes资源；不依赖下载引擎",
+      "evidence": "Windows隐藏原生图文已绘制；产品真实输入和本人UX按平台分别验收"
     }
   },
   "components": [
@@ -819,9 +851,10 @@
   ],
   "narrative": {
     "northStar": "安静地呈现下载",
-    "overview": "Ameow围绕具体的日常任务提供随叫随到的小工具。每个工具用清楚的默认流程，帮助用户快速开始、专注当前对象、完成后自然回到原工作。功能范围主动取舍，核心流程保持完整可靠；界面优先呈现当前所需的信息与操作，低频能力按需展开，反馈及时而克制。新增能力以是否改善核心使用流程判断，不追求覆盖专业软件的全部功能。\n\nAmeow 的界面小巧、精致，以轻中性雾面、细轮廓和局部柔光形成层次，有选择地使用高光与平底。圆环、图标、短标签和稳定布局呈现下载；操作靠近对象，状态反馈发生在原位。已经由图形、标题或当前值表达的信息，不再堆成副标题、长按钮或说明段落。Compact 只承担收起外观，下载信息集中在 Full；设置与诊断按需提供完整信息。专注当前对象不限制多任务、后台队列或独立工具窗口，小巧也不意味着固定窗口尺寸或牺牲可读性。\n\n本文记录截至 2026-12-02 的用户确认边界与现行代码配置。Artifact 33 的整版桌面 Demo 已获主线落地授权，原生实现与本人最终体验分别验证。设计边界约束后续修改；具体实现值以 [tokens.rs](src/tokens.rs)、[download_ui.rs](src/download_ui.rs)、[settings_window.rs](src/settings_window.rs)、[settings_components.rs](src/settings_components.rs)、[settings_browser_sessions.rs](src/settings_browser_sessions.rs) 和对应 owner 为准。发现差异时先查用户最新决定与受影响实现，不能把偶发现象或旧证据中的废弃样式重新立为规则。",
+    "overview": "Ameow围绕具体的日常任务提供随叫随到的小工具。每个工具用清楚的默认流程，帮助用户快速开始、专注当前对象、完成后自然回到原工作。功能范围主动取舍，核心流程保持完整可靠；界面优先呈现当前所需的信息与操作，低频能力按需展开，反馈及时而克制。新增能力以是否改善核心使用流程判断，不追求覆盖专业软件的全部功能。\n\n桌面宿主与新增工具界面采用 Rust/GPUI。Ameow 可以常驻，下载、Notes 等工具共用轻量宿主，各自按需启停和持有窗口、输入、后台任务及快捷键资源；工具界面不引入 WebView。新增包体增长须克制，冷呼出与后台开销保持轻巧。隐藏保留续写，停用先保存再释放本工具资源，不删数据、不停止其他工具；Notes 启用与打开不依赖下载引擎准备成功。\n\nAmeow 的界面小巧、精致，以轻中性雾面、细轮廓和局部柔光形成层次，有选择地使用高光与平底。圆环、图标、短标签和稳定布局呈现下载；操作靠近对象，状态反馈发生在原位。已经由图形、标题或当前值表达的信息，不再堆成副标题、长按钮或说明段落。Compact 只承担收起外观，下载信息集中在 Full；设置与诊断按需提供完整信息。专注当前对象不限制多任务、后台队列或独立工具窗口，小巧也不意味着固定窗口尺寸或牺牲可读性。\n\n本文记录截至 2026-12-02 的用户确认边界与现行代码配置。Artifact 33 的整版桌面 Demo 已获主线落地授权，原生实现与本人最终体验分别验证。设计边界约束后续修改；具体实现值以 [tokens.rs](src/tokens.rs)、[download_ui.rs](src/download_ui.rs)、[settings_window.rs](src/settings_window.rs)、[settings_components.rs](src/settings_components.rs)、[settings_browser_sessions.rs](src/settings_browser_sessions.rs) 和对应 owner 为准。发现差异时先查用户最新决定与受影响实现，不能把偶发现象或旧证据中的废弃样式重新立为规则。",
     "keyCharacteristics": [
       "围绕具体日常任务主动取舍范围，核心保存、取消、恢复与失败闭环完整可靠。",
+      "Rust/GPUI 共用轻量宿主，各工具按需启停，隐藏与保存后停用分别表达。",
       "密度紧凑，标题、状态、操作各司其职。",
       "按容器选择形状，同类同密度操作保持一致。",
       "以中性色承载操作，以语义色区分真实状态。",
