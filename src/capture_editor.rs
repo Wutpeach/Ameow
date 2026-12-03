@@ -548,7 +548,18 @@ impl CaptureEditor {
             selection_complete: complete,
             view_rect,
             peers,
-            message: candidates.warnings.first().cloned(),
+            message: candidates.warnings.first().map(|warning| {
+                if warning.starts_with("E_CAPTURE_ACCESSIBILITY_PARTIAL:") {
+                    language
+                        .text(
+                            "部分界面元素未完整读取，可手动框选或调整",
+                            "Some elements could not be read. Select or adjust a region manually",
+                        )
+                        .to_owned()
+                } else {
+                    warning.clone()
+                }
+            }),
             candidates,
             language,
             night,
