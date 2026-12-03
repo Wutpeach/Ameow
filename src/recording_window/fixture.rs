@@ -130,7 +130,8 @@ async fn media(
             );
             v.pause_playback(cx);
             v.range = Some(range);
-            v.position = range.start;
+            v.position = (range.start + Duration::from_millis(500))
+                .min(range.end.saturating_sub(Duration::from_millis(1)));
             v.frame_requested = None;
             v.save_selection(cx);
         })
@@ -142,7 +143,10 @@ async fn media(
         if cx
             .update(|_, cx| {
                 let v = view.read(cx);
-                v.audio_wait.is_none() && !v.frame_busy && v.frame.is_some()
+                v.audio_wait.is_none()
+                    && !v.frame_busy
+                    && v.frame.is_some()
+                    && v.frame_requested == Some(v.position)
             })
             .unwrap()
         {
@@ -150,7 +154,12 @@ async fn media(
         }
     }
     cx.update(|w, cx| {
-        assert!(view.read(cx).frame.is_some());
+        let state = view.read(cx);
+        assert!(
+            state.frame.is_some()
+                && !state.frame_busy
+                && state.frame_requested == Some(state.position)
+        );
         raster(w, cx, output, "preview-recorded-source");
     })
     .unwrap();
