@@ -62,7 +62,7 @@ use tokens::Palette;
 use ui_tooltip::TooltipExt as _;
 
 const DIAGNOSTIC: &str = "Ameow · Phase 1 mock diagnostic\nE_MOCK_DOWNLOAD: simulated download failure\nNo backend request was made.";
-gpui_kit_assets::icon_assets!(WrenchAsset, [Wrench, ClipboardPaste, List, Pencil, Link, Image, Terminal, Files, Type]);
+gpui_kit_assets::icon_assets!(WrenchAsset, [Wrench, ClipboardPaste, List, Pencil, Link, Image, Terminal, Files, Type, Camera, Video]);
 struct Assets;
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> anyhow::Result<Option<Cow<'static, [u8]>>> {
@@ -80,7 +80,7 @@ impl AssetSource for Assets {
             "icons/check.svg" => Some(Cow::Borrowed(include_bytes!("../assets/check.svg"))),
             "icons/eye-off.svg" => Some(Cow::Borrowed(include_bytes!("../assets/eye-off.svg"))),
             "icons/settings.svg" => Some(Cow::Borrowed(include_bytes!("../assets/settings.svg"))),
-            "icons/wrench.svg" | "icons/clipboard-paste.svg" | "icons/list.svg" | "icons/pencil.svg" | "icons/link.svg" | "icons/image.svg" | "icons/terminal.svg" | "icons/files.svg" | "icons/type.svg" => WrenchAsset.load(path)?,
+            "icons/wrench.svg" | "icons/clipboard-paste.svg" | "icons/list.svg" | "icons/pencil.svg" | "icons/link.svg" | "icons/image.svg" | "icons/terminal.svg" | "icons/files.svg" | "icons/type.svg" | "icons/camera.svg" | "icons/video.svg" => WrenchAsset.load(path)?,
             "icons/sliders-horizontal.svg" => Some(Cow::Borrowed(include_bytes!("../assets/sliders-horizontal.svg"))),
             "icons/download.svg" => Some(Cow::Borrowed(include_bytes!("../assets/download.svg"))),
             "icons/blocks.svg" => Some(Cow::Borrowed(include_bytes!("../assets/blocks.svg"))),
