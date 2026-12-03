@@ -94,7 +94,7 @@ unsafe extern "C" {
     fn CFArrayGetCount(array: *const c_void) -> isize;
     fn CFArrayGetValueAtIndex(array: *const c_void, index: isize) -> *const c_void;
     fn CFDictionaryGetValue(dictionary: *const c_void, key: *const c_void) -> *const c_void;
-    fn CFNumberGetValue(number: *const c_void, kind: isize, value: *mut c_void) -> bool;
+    fn CFNumberGetValue(number: *const c_void, kind: isize, value: *mut c_void) -> u8;
 }
 #[link(name = "CoreMedia", kind = "framework")]
 unsafe extern "C" {
@@ -755,10 +755,9 @@ fn video_sample(sample: SampleBuffer, sink: &NativeSink) -> Result<(), String> {
     }
     let status = unsafe { CFDictionaryGetValue(metadata, SCStreamFrameInfoStatus) };
     let mut value = -1i64;
-    if status.is_null()
-        || !unsafe { CFNumberGetValue(status, 4, (&mut value as *mut i64).cast()) }
-        || value != 0
-    {
+    let has_status = !status.is_null()
+        && unsafe { CFNumberGetValue(status, 4, (&mut value as *mut i64).cast()) } != 0;
+    if !has_status || value != 0 {
         return Ok(());
     }
     let buffer = unsafe { CMSampleBufferGetImageBuffer(sample) };
