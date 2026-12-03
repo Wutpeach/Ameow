@@ -12,6 +12,8 @@ pub mod third_party_notices;
 #[cfg(any(target_os = "windows", target_os = "macos"))]
 pub mod screen_tools;
 #[cfg(any(target_os = "windows", target_os = "macos"))]
+pub mod screen_capture;
+#[cfg(any(target_os = "windows", target_os = "macos"))]
 pub mod screen_recording;
 #[cfg(any(target_os = "windows", target_os = "macos"))]
 pub mod file_manager;
