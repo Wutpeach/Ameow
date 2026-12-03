@@ -1,0 +1,568 @@
+use super::*;
+
+fn key(w: &mut Window, cx: &mut App, key: &str, primary: bool) {
+    w.dispatch_event(
+        KeyDownEvent {
+            keystroke: Keystroke {
+                key: key.into(),
+                modifiers: Modifiers {
+                    control: primary && !cfg!(target_os = "macos"),
+                    platform: primary && cfg!(target_os = "macos"),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            is_held: false,
+            prefer_character_input: false,
+        }
+        .to_platform_input(),
+        cx,
+    );
+}
+fn click(w: &mut Window, cx: &mut App, position: Point<Pixels>) {
+    w.dispatch_event(
+        MouseDownEvent {
+            button: MouseButton::Left,
+            position,
+            click_count: 1,
+            ..Default::default()
+        }
+        .to_platform_input(),
+        cx,
+    );
+    w.dispatch_event(
+        MouseUpEvent {
+            button: MouseButton::Left,
+            position,
+            click_count: 1,
+            ..Default::default()
+        }
+        .to_platform_input(),
+        cx,
+    );
+}
+fn type_text(v: &mut NotesWindow, text: &str, w: &mut Window, cx: &mut Context<NotesWindow>) {
+    for ch in text.chars() {
+        v.replace_text_in_range(None, &ch.to_string(), w, cx);
+    }
+}
+fn reset(v: &mut NotesWindow, text: &str, w: &mut Window, cx: &mut Context<NotesWindow>) {
+    v.panel(Panel::Editor, w, cx);
+    v.current
+        .editor
+        .select(0, v.current.editor.state.doc.byte_len())
+        .unwrap();
+    v.current.editor.replace(text).unwrap();
+    v.current.editor.block_kind(BlockKind::Paragraph).unwrap();
+    v.current.editor.state.typing_marks = model::Marks::default();
+    v.last_composition_cancel = None;
+    window_focus(v, w, cx);
+    v.changed("fixture_reset", Ok(()), w, cx);
+}
+async fn draw(cx: &mut AsyncWindowContext) {
+    cx.background_executor()
+        .timer(Duration::from_millis(35))
+        .await;
+    cx.update(|w, cx| {
+        w.refresh();
+        let _ = w.draw(cx);
+    })
+    .unwrap();
+}
+fn assert_slash_geometry(v: &NotesWindow, w: &Window) {
+    let bounds = v.chrome_bounds.borrow();
+    let menu = bounds["slash-menu"];
+    let selected = bounds["slash-selected"];
+    let (caret, line) = v
+        .current_layout(w)
+        .and_then(|l| l.caret(v.current.editor.state.selection.head))
+        .expect("current native caret geometry");
+    assert!(menu.left() >= px(0.) && menu.right() <= w.viewport_size().width);
+    assert!(menu.top() >= px(44.) && menu.bottom() <= w.viewport_size().height - px(38.));
+    assert!(menu.size.height <= px(188.));
+    assert!(
+        menu.bottom() <= caret.y - px(4.) || menu.top() >= caret.y + line + px(4.),
+        "slash menu overlaps the current caret line"
+    );
+    assert!(
+        selected.top() >= menu.top() && selected.bottom() <= menu.bottom(),
+        "selected slash command is clipped"
+    );
+}
+pub(super) async fn scene(view: &Entity<NotesWindow>, cx: &mut AsyncWindowContext, scene: &str) {
+    if !matches!(
+        scene,
+        "slash" | "slash-filtered" | "slash-bottom" | "image-actions" | "empty-actions"
+    ) {
+        return;
+    }
+    cx.update(|w, cx| {
+        view.update(cx, |v, cx| match scene {
+            "slash" | "slash-filtered" | "slash-bottom" => {
+                let text = v.language.text(
+                    "随手记下一个想法\n让下一步更清楚。\n",
+                    "Keep an idea close\nMake the next step clear.\n",
+                );
+                if scene == "slash-bottom" {
+                    let text = (1..=18)
+                        .map(|i| {
+                            format!(
+                                "{} {i}\n",
+                                v.language.text("随手记下一个想法", "Keep an idea close")
+                            )
+                        })
+                        .collect::<String>();
+                    reset(v, &text, w, cx);
+                } else {
+                    reset(v, text, w, cx);
+                }
+                type_text(
+                    v,
+                    if scene == "slash-filtered" {
+                        "/heading"
+                    } else {
+                        "/"
+                    },
+                    w,
+                    cx,
+                );
+                assert!(v.slash.is_some() && v.focus.is_focused(w));
+            }
+            "image-actions" => {
+                let position = v
+                    .current
+                    .editor
+                    .state
+                    .doc
+                    .leaves()
+                    .iter()
+                    .find_map(|(block, base)| {
+                        let mut offset = *base;
+                        for inline in &block.content {
+                            if matches!(inline, Inline::Image { .. }) {
+                                return Some(offset);
+                            }
+                            offset += inline.len();
+                        }
+                        None
+                    })
+                    .expect(
+                        "image-actions requires the seeded real image in an isolated fixture root",
+                    );
+                v.select(position, position + model::OBJECT.len_utf8(), w, cx);
+                assert!(v.selected_image().is_some());
+                v.panel(Panel::Format, w, cx);
+                let query = v.language.text("所选图片", "selected image");
+                v.field.update(cx, |f, cx| f.set_value(query, w, cx));
+            }
+            "empty-actions" => {
+                reset(v, "", w, cx);
+                v.panel(Panel::Format, w, cx);
+                let query = v.language.text("导出", "export");
+                v.field.update(cx, |f, cx| f.set_value(query, w, cx));
+                assert!(
+                    !v.format_enabled(FormatAction::ExportText)
+                        && !v.format_enabled(FormatAction::ExportMarkdown)
+                );
+            }
+            _ => unreachable!(),
+        })
+    })
+    .unwrap();
+    let mut settled = 0;
+    for _ in 0..30 {
+        draw(cx).await;
+        let ready = cx
+            .update(|_, cx| {
+                let v = view.read(cx);
+                !v.motion.moving()
+                    && (!scene.starts_with("slash")
+                        || v.slash.as_ref().is_some_and(|s| s.anchor.is_some()))
+            })
+            .unwrap();
+        settled = if ready { settled + 1 } else { 0 };
+        if settled >= 2 {
+            if matches!(scene, "image-actions" | "empty-actions") {
+                cx.update(|_, cx| {
+                    let v = view.read(cx);
+                    let bounds = v.chrome_bounds.borrow();
+                    let results = bounds["query-results"];
+                    let first = bounds["query-first-action"];
+                    let last = bounds["query-last-action"];
+                    assert!(first.top() >= results.top() && last.bottom() <= results.bottom());
+                })
+                .unwrap();
+            }
+            if scene.starts_with("slash") {
+                cx.update(|w, cx| {
+                    let v = view.read(cx);
+                    assert_slash_geometry(v, w);
+                })
+                .unwrap();
+            }
+            return;
+        }
+    }
+    panic!("Notes scene did not settle: {scene}");
+}
+pub(super) async fn run(
+    view: &Entity<NotesWindow>,
+    cx: &mut AsyncWindowContext,
+    output: &std::path::Path,
+) {
+    let mut checks = Vec::new();
+    let history = cx
+        .update(|w, cx| {
+            view.update(cx, |v, cx| {
+                reset(v, "", w, cx);
+                type_text(v, "/image", w, cx);
+                let target = v.image_target();
+                v.start_import(
+                    target,
+                    Import::Bytes(include_bytes!("../tests/fixtures/notes/image.png").to_vec()),
+                    w,
+                    cx,
+                );
+                type_text(v, "next", w, cx);
+                assert!(v.imports > 0 && !v.current.editor.is_locked());
+                assert_eq!(v.current.editor.state.doc.plain(), "/imagenext");
+                v.current.editor.history_len().0
+            })
+        })
+        .unwrap();
+    for _ in 0..60 {
+        draw(cx).await;
+        if cx.update(|_, cx| view.read(cx).imports == 0).unwrap() {
+            break;
+        }
+    }
+    cx.update(|_, cx| {
+        view.update(cx, |v, _| {
+            assert_eq!(v.imports, 0);
+            assert_eq!(
+                v.current.editor.state.doc.plain(),
+                format!("{}next", model::OBJECT)
+            );
+            assert_eq!(
+                v.current.editor.state.selection.head,
+                model::OBJECT.len_utf8() + 4
+            );
+            assert_eq!(v.current.editor.history_len().0, history + 1);
+            let asset = v
+                .current
+                .editor
+                .state
+                .doc
+                .assets()
+                .into_iter()
+                .next()
+                .unwrap();
+            assert!(
+                v.store
+                    .asset_path(&v.current.envelope.note_id, &asset)
+                    .unwrap()
+                    .is_file()
+            );
+            v.current.editor.undo().unwrap();
+            assert_eq!(v.current.editor.state.doc.plain(), "/imagenext");
+            v.current.editor.redo().unwrap();
+            assert_eq!(
+                v.current.editor.state.doc.plain(),
+                format!("{}next", model::OBJECT)
+            );
+        })
+    })
+    .unwrap();
+    checks.push("real-async-slash-image-import-keeps-later-typing-and-single-undo");
+    draw(cx).await;
+    cx.update(|w, cx| {
+        view.update(cx, |v, cx| {
+            reset(v, "first line\nsecond line", w, cx);
+            v.select(20, 2, w, cx);
+            let before = v.current.editor.state.clone();
+            v.panel(Panel::Format, w, cx);
+            assert!(v.field.read(cx).focus_handle(cx).is_focused(w));
+            v.format_action(FormatAction::Bold, w, cx);
+            assert_eq!(v.current.editor.state.selection, before.selection);
+            assert!(v.focus.is_focused(w));
+            v.current.editor.undo().unwrap();
+            assert_eq!(v.current.editor.state, before);
+            v.panel(Panel::Browse, w, cx);
+        })
+    })
+    .unwrap();
+    draw(cx).await;
+    cx.update(|w, cx| {
+        let before = view.read(cx).current.editor.state.clone();
+        let note = view.read(cx).current.envelope.note_id.clone();
+        key(w, cx, "escape", false);
+        let v = view.read(cx);
+        assert!(v.panel == Panel::Editor && v.focus.is_focused(w));
+        assert_eq!(v.current.envelope.note_id, note);
+        assert_eq!(v.current.editor.state, before);
+    })
+    .unwrap();
+    checks.push("reverse-cross-block-format-undo-and-search-cancel");
+    cx.update(|w, cx| {
+        view.update(cx, |v, cx| {
+            reset(v, "", w, cx);
+            type_text(v, "## ", w, cx);
+            assert!(matches!(
+                v.current.editor.state.doc.blocks[0].kind,
+                BlockKind::Heading { level: 2 }
+            ));
+            assert_eq!(v.current.editor.state.doc.plain(), "");
+            v.current.editor.delete(true).unwrap();
+            assert_eq!(v.current.editor.state.doc.plain(), "## ");
+            v.current.editor.undo().unwrap();
+            type_text(v, "继续", w, cx);
+            assert_eq!(v.current.editor.state.doc.plain(), "继续");
+            reset(v, "before ", w, cx);
+            type_text(v, "/heading", w, cx);
+            assert!(v.slash.is_some());
+            assert_eq!(v.slash.as_ref().unwrap().filter, "heading");
+        })
+    })
+    .unwrap();
+    draw(cx).await;
+    draw(cx).await;
+    cx.update(|w, cx| {
+        let v = view.read(cx);
+        assert_slash_geometry(v, w);
+        w.render_to_image()
+            .unwrap()
+            .save(output.join("slash-heading.png"))
+            .unwrap();
+        key(w, cx, "down", false);
+        key(w, cx, "enter", false);
+        view.update(cx, |v, _| {
+            assert!(v.slash.is_none() && v.focus.is_focused(w));
+            assert_eq!(v.current.editor.state.doc.plain(), "before ");
+            assert!(matches!(
+                v.current.editor.state.doc.blocks[0].kind,
+                BlockKind::Heading { level: 2 }
+            ));
+            v.current.editor.undo().unwrap();
+            assert_eq!(v.current.editor.state.doc.plain(), "before /heading");
+        });
+    })
+    .unwrap();
+    checks.push("markdown-backspace-and-slash-filter-keyboard-single-undo");
+    cx.update(|w, cx| {
+        view.update(cx, |v, cx| {
+            reset(v, "", w, cx);
+            type_text(v, "/bold", w, cx);
+        })
+    })
+    .unwrap();
+    draw(cx).await;
+    cx.update(|w, cx| {
+        let history = view.read(cx).current.editor.history_len();
+        key(w, cx, "escape", false);
+        let v = view.read(cx);
+        assert!(v.slash.is_none() && v.visible);
+        assert_eq!(v.current.editor.state.doc.plain(), "/bold");
+        assert_eq!(v.current.editor.history_len(), history);
+    })
+    .unwrap();
+    checks.push("slash-cancel-preserves-literal-and-window");
+    cx.update(|w, cx| {
+        view.update(cx, |v, cx| {
+            reset(v, "", w, cx);
+            type_text(v, "/italic", w, cx);
+        })
+    })
+    .unwrap();
+    draw(cx).await;
+    draw(cx).await;
+    cx.update(|w, cx| {
+        let bounds = view.read(cx).chrome_bounds.borrow()["slash-menu"];
+        click(w, cx, bounds.origin + point(px(30.), px(18.)));
+        let v = view.read(cx);
+        assert!(v.slash.is_none() && v.focus.is_focused(w));
+        assert_eq!(v.current.editor.state.doc.plain(), "");
+        assert!(v.current.editor.state.typing_marks.italic);
+    })
+    .unwrap();
+    checks.push("slash-mouse-runs-same-native-command");
+    cx.update(|w, cx| {
+        view.update(cx, |v, cx| {
+            for text in [
+                "https://example.com/a/b",
+                "C:/work/file",
+                "word/path",
+                "/tmp/file",
+            ] {
+                reset(v, "", w, cx);
+                type_text(v, text, w, cx);
+                assert!(v.slash.is_none());
+                assert_eq!(v.current.editor.state.doc.plain(), text);
+            }
+            reset(v, "", w, cx);
+            type_text(v, "/", w, cx);
+            v.replace_and_mark_text_in_range(None, "标题", None, w, cx);
+        })
+    })
+    .unwrap();
+    draw(cx).await;
+    cx.update(|w, cx| {
+        key(w, cx, "enter", false);
+        key(w, cx, "escape", false);
+        view.update(cx, |v, cx| {
+            assert!(v.current.editor.composing() && v.slash.is_some() && v.visible);
+            v.replace_text_in_range(None, "", w, cx);
+        });
+        key(w, cx, "escape", false);
+        assert!(view.read(cx).slash.is_some());
+        key(w, cx, "escape", false);
+        let v = view.read(cx);
+        assert!(v.slash.is_none() && v.visible && v.error_text().is_none());
+        assert_eq!(v.current.editor.state.doc.plain(), "/");
+    })
+    .unwrap();
+    checks.push("literal-path-url-and-composition-candidate-priority");
+    cx.update(|w, cx| {
+        view.update(cx, |v, cx| {
+            reset(v, "text", w, cx);
+            assert!(!v.format_enabled(FormatAction::PreviewImage));
+            assert!(!v.format_enabled(FormatAction::RemoveImage));
+            let asset = v
+                .store
+                .import_bytes(
+                    &v.current.envelope.note_id,
+                    include_bytes!("../tests/fixtures/notes/image.png"),
+                )
+                .unwrap();
+            v.current
+                .editor
+                .insert_image(asset.clone(), String::new())
+                .unwrap();
+            let end = v.current.editor.state.doc.byte_len();
+            v.select(end - 3, end, w, cx);
+            assert!(
+                v.format_enabled(FormatAction::PreviewImage)
+                    && v.format_enabled(FormatAction::RemoveImage)
+            );
+            assert!(!v.format_enabled(FormatAction::Bold));
+            let before = v.current.editor.state.clone();
+            v.panel(Panel::Format, w, cx);
+            v.format_action(FormatAction::RemoveImage, w, cx);
+            assert_eq!(v.current.editor.state.doc.plain(), "text");
+            v.current.editor.undo().unwrap();
+            assert_eq!(v.current.editor.state, before);
+            let note = v.current.envelope.note_id.clone();
+            let history = v.current.editor.history_len();
+            v.hide(w, cx);
+            assert!(!v.visible);
+            v.visible = true;
+            window_focus(v, w, cx);
+            assert_eq!(v.current.envelope.note_id, note);
+            assert_eq!(v.current.editor.state, before);
+            assert_eq!(v.current.editor.history_len(), history);
+            v.panel(Panel::Format, w, cx);
+            v.panel(Panel::Headings, w, cx);
+            v.panel(Panel::Link, w, cx);
+            v.panel(Panel::Editor, w, cx);
+            assert!(v.focus.is_focused(w));
+            assert_eq!(v.current.editor.state, before);
+        })
+    })
+    .unwrap();
+    draw(cx).await;
+    checks.push("image-target-availability-remove-undo-hide-session-and-layer-reversal");
+    let original_size = cx
+        .update(|w, cx| {
+            let original = w.viewport_size();
+            native::resize_quiet(w, size(px(320.), px(280.)), cx);
+            original
+        })
+        .unwrap();
+    scene(view, cx, "slash").await;
+    let (scroll, toggle) = cx
+        .update(|_, cx| {
+            let v = view.read(cx);
+            (
+                v.scroll.offset(),
+                v.chrome_bounds.borrow()["notes-format-toggle"],
+            )
+        })
+        .unwrap();
+    cx.update(|w, cx| {
+        for _ in 0..8 {
+            key(w, cx, "down", false);
+        }
+    })
+    .unwrap();
+    draw(cx).await;
+    draw(cx).await;
+    cx.update(|w, cx| {
+        let v = view.read(cx);
+        assert_slash_geometry(v, w);
+        assert_eq!(v.slash.as_ref().unwrap().selected, 8);
+        assert!(v.menu_scroll.offset().y < px(0.));
+        assert_eq!(v.scroll.offset(), scroll);
+        assert_eq!(v.chrome_bounds.borrow()["notes-format-toggle"], toggle);
+        w.render_to_image()
+            .unwrap()
+            .save(output.join("slash-small-keyboard.png"))
+            .unwrap();
+    })
+    .unwrap();
+    scene(view, cx, "slash-bottom").await;
+    cx.update(|w, cx| {
+        view.update(cx, |v, cx| {
+            let (caret, line) = v
+                .current_layout(w)
+                .unwrap()
+                .caret(v.current.editor.state.selection.head)
+                .unwrap();
+            assert!(caret.y + line >= w.viewport_size().height - px(52.));
+            type_text(v, "heading", w, cx);
+        })
+    })
+    .unwrap();
+    draw(cx).await;
+    draw(cx).await;
+    cx.update(|w, cx| {
+        key(w, cx, "down", false);
+        key(w, cx, "down", false);
+    })
+    .unwrap();
+    draw(cx).await;
+    draw(cx).await;
+    cx.update(|w, cx| {
+        let v = view.read(cx);
+        assert_slash_geometry(v, w);
+        assert_eq!(v.slash.as_ref().unwrap().filter, "heading");
+        assert_eq!(v.slash.as_ref().unwrap().selected, 2);
+        w.render_to_image()
+            .unwrap()
+            .save(output.join("slash-bottom-filtered.png"))
+            .unwrap();
+        native::resize_quiet(w, original_size, cx);
+    })
+    .unwrap();
+    checks.push("minimum-window-slash-avoids-caret-line-and-keeps-keyboard-selection-visible-before-and-after-filtering-near-bottom");
+    cx.update(|w, cx| {
+        view.update(cx, |v, cx| {
+            reset(v, "", w, cx);
+            assert!(!v.format_enabled(FormatAction::ExportMarkdown));
+            type_text(v, "/link", w, cx);
+            v.confirm_slash(w, cx);
+            assert!(v.panel == Panel::Link);
+            v.panel(Panel::Editor, w, cx);
+            assert_eq!(v.current.editor.state.doc.plain(), "/link");
+            reset(v, "", w, cx);
+            type_text(v, "**finished** and [link](https://example.com)", w, cx);
+            assert_eq!(v.current.editor.state.doc.plain(), "finished and link");
+        })
+    })
+    .unwrap();
+    checks.push("empty-note-disabled-export-and-link-cancel-retains-trigger");
+    draw(cx).await;
+    cx.update(|w,cx|{
+        w.render_to_image().unwrap().save(output.join("interaction-final.png")).unwrap();
+        let v=view.read(cx);
+        std::fs::write(output.join("interaction-checks.json"),serde_json::to_vec_pretty(&serde_json::json!({"checks":checks,"scope":"owned offscreen GPUI events and native input callbacks; no physical OS input","night":v.night,"reduced":v.reduced,"width":f32::from(w.viewport_size().width),"height":f32::from(w.viewport_size().height)})).unwrap()).unwrap();
+    }).unwrap();
+}

@@ -55,26 +55,34 @@ enum FormatAction {
     Italic,
     Paragraph,
     Heading,
+    Heading2,
+    Heading3,
     Bullets,
     Numbers,
     Task,
     Link,
     Image,
+    PreviewImage,
+    RemoveImage,
     ExportText,
     ExportMarkdown,
     Delete,
 }
 impl FormatAction {
-    const ALL: [Self; 12] = [
+    const ALL: [Self; 16] = [
         Self::Bold,
         Self::Italic,
         Self::Paragraph,
         Self::Heading,
+        Self::Heading2,
+        Self::Heading3,
         Self::Bullets,
         Self::Numbers,
         Self::Task,
         Self::Link,
         Self::Image,
+        Self::PreviewImage,
+        Self::RemoveImage,
         Self::ExportText,
         Self::ExportMarkdown,
         Self::Delete,
@@ -84,12 +92,16 @@ impl FormatAction {
             Self::Bold => l.text("粗体", "Bold"),
             Self::Italic => l.text("斜体", "Italic"),
             Self::Paragraph => l.text("正文", "Paragraph"),
-            Self::Heading => l.text("标题", "Heading"),
+            Self::Heading => l.text("一级标题", "Heading 1"),
+            Self::Heading2 => l.text("二级标题", "Heading 2"),
+            Self::Heading3 => l.text("三级标题", "Heading 3"),
             Self::Bullets => l.text("无序列表", "Bulleted list"),
             Self::Numbers => l.text("有序列表", "Numbered list"),
             Self::Task => l.text("待办", "Task list"),
             Self::Link => l.text("链接…", "Link…"),
             Self::Image => l.text("插入图片…", "Insert image…"),
+            Self::PreviewImage => l.text("预览所选图片", "Preview selected image"),
+            Self::RemoveImage => l.text("移除所选图片", "Remove selected image"),
             Self::ExportText => l.text("导出纯文本…", "Export text…"),
             Self::ExportMarkdown => l.text("导出 Markdown 与图片…", "Export Markdown with images…"),
             Self::Delete => l.text("移到最近删除", "Move to Recently deleted"),
@@ -106,6 +118,44 @@ impl FormatAction {
             _ => "",
         }
     }
+    fn native(self) -> Option<model::FormatCommand> {
+        Some(match self {
+            Self::Bold => model::FormatCommand::Toggle(Mark::Bold),
+            Self::Italic => model::FormatCommand::Toggle(Mark::Italic),
+            Self::Paragraph => model::FormatCommand::Block(BlockKind::Paragraph),
+            Self::Heading | Self::Heading2 | Self::Heading3 => {
+                model::FormatCommand::Block(BlockKind::Heading {
+                    level: match self {
+                        Self::Heading2 => 2,
+                        Self::Heading3 => 3,
+                        _ => 1,
+                    },
+                })
+            }
+            Self::Bullets => model::FormatCommand::Block(BlockKind::ListItem {
+                style: ListStyle::Unordered,
+            }),
+            Self::Numbers => model::FormatCommand::Block(BlockKind::ListItem {
+                style: ListStyle::Ordered,
+            }),
+            Self::Task => model::FormatCommand::Block(BlockKind::ListItem {
+                style: ListStyle::Task { checked: false },
+            }),
+            _ => return None,
+        })
+    }
+}
+struct SlashContext {
+    bookmark: u64,
+    filter: String,
+    selected: usize,
+    anchor: Option<(Point<Pixels>, Pixels)>,
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum SwitchRequest {
+    Note(String),
+    New,
+    Restore(String),
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum QuitState {
@@ -148,11 +198,14 @@ pub(super) struct NotesWindow {
     tooltips: crate::ui_tooltip::Host,
     panel: Panel,
     last_panel: Panel,
+    slash: Option<SlashContext>,
+    panel_bookmark: Option<u64>,
+    panel_scroll: Point<Pixels>,
     format_bar: bool,
     motion: crate::ui_motion::Motion,
     reduced: bool,
     query: String,
-    pending_switch: Option<String>,
+    pending_switch: Option<SwitchRequest>,
     preview: Option<String>,
     preview_bookmark: Option<u64>,
     message: Option<String>,
@@ -229,7 +282,12 @@ impl NotesWindow {
     pub(super) fn notes_fixture_hold_import(&mut self) {
         self.imports += 1;
     }
-    pub(super) fn matches_preferences(&self, night: bool, language: Language, reduced: bool) -> bool {
+    pub(super) fn matches_preferences(
+        &self,
+        night: bool,
+        language: Language,
+        reduced: bool,
+    ) -> bool {
         self.night == night && self.language == language && self.reduced == reduced
     }
     pub(super) fn preferences(
@@ -343,6 +401,9 @@ impl NotesWindow {
             tooltips: crate::ui_tooltip::Host::new(cx),
             panel: Panel::Editor,
             last_panel: Panel::Editor,
+            slash: None,
+            panel_bookmark: None,
+            panel_scroll: point(px(0.), px(0.)),
             format_bar: false,
             motion: crate::ui_motion::Motion::default(),
             reduced,
@@ -422,6 +483,7 @@ impl NotesWindow {
         } else if !self.all_sessions().any(|s| s.editor.composing()) {
             self.composition_notice = false;
         }
+        self.sync_slash(event == "slash_trigger", window);
         if !self.pending_imports.is_empty() {
             self.apply_imports(window, cx);
         }
@@ -767,6 +829,15 @@ impl NotesWindow {
         }
     }
     fn hide(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.current.editor.composing()
+            || self
+                .field
+                .update(cx, |f, cx| f.marked_text_range(window, cx).is_some())
+        {
+            return;
+        }
+        self.cancel_slash();
+        self.release_panel_bookmark();
         self.remember_bounds(window);
         self.remember_position();
         self.save_now(cx);
@@ -797,6 +868,8 @@ impl NotesWindow {
             return;
         }
         self.pending_switch = None;
+        self.cancel_slash();
+        self.release_panel_bookmark();
         if let Some(id) = self.preview_bookmark.take() {
             self.current.editor.forget_bookmark(id);
         }
@@ -818,17 +891,59 @@ impl NotesWindow {
         self.schedule_save(cx);
         cx.notify();
     }
-    fn open_search_result(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
-        if self.current.editor.composing() || self.current.editor.is_locked() {
+    fn request_switch(
+        &mut self,
+        request: SwitchRequest,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.current.editor.composing()
+            || self.current.editor.is_locked()
+            || self
+                .field
+                .update(cx, |f, cx| f.marked_text_range(window, cx).is_some())
+        {
             return;
         }
-        if id != self.current.envelope.note_id && (self.current.dirty() || self.imports > 0) {
-            self.pending_switch = Some(id);
+        self.remember_position();
+        let leaving =
+            !matches!(&request,SwitchRequest::Note(id) if *id==self.current.envelope.note_id);
+        if leaving && (self.current.dirty() || self.imports > 0 || self.save_task.is_some()) {
+            self.pending_switch = Some(request);
             self.save_now(cx);
             cx.notify();
         } else {
-            self.switch(id, window, cx);
+            self.complete_switch(request, window, cx);
         }
+    }
+    fn complete_switch(
+        &mut self,
+        request: SwitchRequest,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let id = match request {
+            SwitchRequest::Note(id) => id,
+            SwitchRequest::New => {
+                let session = Session::new(Envelope::blank(), false).unwrap();
+                let id = session.envelope.note_id.clone();
+                self.others.insert(id.clone(), session);
+                id
+            }
+            SwitchRequest::Restore(id) => {
+                let Some(session) = self.session_mut(&id) else {
+                    return;
+                };
+                if let Err(error) = session.set_deleted(false) {
+                    self.message = Some(error);
+                    cx.notify();
+                    return;
+                }
+                id
+            }
+        };
+        self.switch(id, window, cx);
+        self.save_now(cx);
     }
     fn finish_pending_switch(&mut self, cx: &mut Context<Self>) {
         if self.current.editor.is_locked() {
@@ -850,23 +965,19 @@ impl NotesWindow {
                         && !v.current.dirty()
                         && !v.current.editor.composing()
                         && !v.current.editor.is_locked()
-                        && !v.field.update(cx, |field, cx| field.marked_text_range(window, cx).is_some())
+                        && !v.field.update(cx, |field, cx| {
+                            field.marked_text_range(window, cx).is_some()
+                        })
                     {
                         v.pending_switch = None;
-                        v.switch(target, window, cx);
+                        v.complete_switch(target, window, cx);
                     }
                 });
             });
         });
     }
     fn new_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.current.editor.composing() || self.current.editor.is_locked() {
-            return;
-        }
-        let s = Session::new(Envelope::blank(), false).unwrap();
-        let id = s.envelope.note_id.clone();
-        self.others.insert(id.clone(), s);
-        self.switch(id, window, cx);
+        self.request_switch(SwitchRequest::New, window, cx);
     }
     fn panel(&mut self, panel: Panel, window: &mut Window, cx: &mut Context<Self>) {
         if self.current.editor.composing() || self.current.editor.is_locked() {
@@ -878,6 +989,20 @@ impl NotesWindow {
             })
         {
             return;
+        }
+        self.cancel_slash();
+        if self.panel == Panel::Editor && panel != Panel::Editor {
+            self.panel_bookmark = Some(self.current.editor.bookmark());
+            self.panel_scroll = self.scroll.offset();
+        }
+        if panel == Panel::Editor {
+            if let Some(id) = self.panel_bookmark.take() {
+                if let Some(selection) = self.current.editor.bookmarked(id).cloned() {
+                    let _ = self.current.editor.select(selection.anchor, selection.head);
+                }
+                self.current.editor.forget_bookmark(id);
+                self.scroll.set_offset(self.panel_scroll);
+            }
         }
         if self.panel == Panel::Preview && panel != Panel::Preview {
             if let Some(id) = self.preview_bookmark.take() {
@@ -928,6 +1053,78 @@ impl NotesWindow {
             window.focus(&self.focus, cx);
         }
         cx.notify();
+    }
+    fn release_panel_bookmark(&mut self) {
+        if let Some(id) = self.panel_bookmark.take() {
+            self.current.editor.forget_bookmark(id);
+        }
+    }
+    fn cancel_slash(&mut self) {
+        if let Some(context) = self.slash.take() {
+            self.current.editor.forget_bookmark(context.bookmark);
+        }
+    }
+    fn sync_slash(&mut self, allow_open: bool, window: &Window) {
+        if self.panel != Panel::Editor || self.current.editor.is_locked() {
+            self.cancel_slash();
+            return;
+        }
+        if self.current.editor.composing() {
+            return;
+        }
+        let editor = &self.current.editor;
+        let selection = &editor.state.selection;
+        let plain = editor.state.doc.plain();
+        if let Some(context) = &mut self.slash {
+            let range = editor
+                .bookmarked(context.bookmark)
+                .map(model::Selection::range);
+            if let Some(range) = range.filter(|r| {
+                selection.range().is_empty()
+                    && r.end == selection.head
+                    && r.start < r.end
+                    && r.end <= plain.len()
+            }) {
+                let trigger = &plain[range.clone()];
+                if let Some(filter) = trigger
+                    .strip_prefix('/')
+                    .filter(|s| s.chars().all(|c| c.is_alphanumeric() || c == '-'))
+                {
+                    if context.filter != filter {
+                        context.filter = filter.into();
+                        context.selected = 0;
+                        self.menu_scroll.set_offset(point(px(0.), px(0.)));
+                    }
+                    context.anchor = self.layout.as_ref().and_then(|l| l.caret(range.start));
+                    return;
+                }
+            }
+            self.cancel_slash();
+            return;
+        }
+        if allow_open && selection.range().is_empty() && plain[..selection.head].ends_with('/') {
+            let start = selection.head - 1;
+            if start == 0
+                || plain[..start]
+                    .chars()
+                    .next_back()
+                    .is_some_and(char::is_whitespace)
+            {
+                let head = selection.head;
+                let anchor = self.current_layout(window).and_then(|l| l.caret(start));
+                let bookmark = self.current.editor.bookmark_selection(model::Selection {
+                    anchor: start,
+                    head,
+                });
+                self.menu_scroll.set_offset(point(px(0.), px(0.)));
+                self.slash = Some(SlashContext {
+                    bookmark,
+                    filter: String::new(),
+                    selected: 0,
+                    anchor,
+                });
+            }
+        }
     }
     fn insertion_target(&mut self) -> ImportTarget {
         ImportTarget {
@@ -1025,7 +1222,7 @@ impl NotesWindow {
         if self.current.editor.composing() || self.current.editor.is_locked() {
             return;
         }
-        let target = self.insertion_target();
+        let target = self.image_target();
         let picker = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
@@ -1054,6 +1251,18 @@ impl NotesWindow {
                     cx.notify();
                 });
             }));
+    }
+    fn image_target(&mut self) -> ImportTarget {
+        if let Some(context) = self.slash.take() {
+            self.current.editor.pin_bookmark_range(context.bookmark);
+            ImportTarget {
+                note: self.current.envelope.note_id.clone(),
+                session: self.current.id.clone(),
+                bookmark: context.bookmark,
+            }
+        } else {
+            self.insertion_target()
+        }
     }
     fn export(
         &mut self,
@@ -1117,16 +1326,12 @@ impl NotesWindow {
         if let Some(id) = next {
             self.switch(id, window, cx);
         } else {
-            self.new_note(window, cx);
+            self.complete_switch(SwitchRequest::New, window, cx);
         }
         self.save_now(cx);
     }
     fn restore(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(s) = self.session_mut(&id) {
-            let _ = s.set_deleted(false);
-        }
-        self.switch(id, window, cx);
-        self.save_now(cx);
+        self.request_switch(SwitchRequest::Restore(id), window, cx);
     }
     fn permanently_delete(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
         if self.current.editor.is_locked() || self.save_task.is_some() || self.imports > 0 {
@@ -1270,27 +1475,20 @@ impl NotesWindow {
             .into_any_element()
     }
     fn format_action(&mut self, action: FormatAction, window: &mut Window, cx: &mut Context<Self>) {
-        if self.current.editor.composing() || self.current.editor.is_locked() {
+        if !self.format_enabled(action)
+            || self
+                .field
+                .update(cx, |f, cx| f.marked_text_range(window, cx).is_some())
+        {
             return;
         }
         self.panel(Panel::Editor, window, cx);
+        if let Some(command) = action.native() {
+            let result = self.current.editor.command(command);
+            self.changed("format", result, window, cx);
+            return;
+        }
         let result = match action {
-            FormatAction::Bold => self.current.editor.toggle(Mark::Bold),
-            FormatAction::Italic => self.current.editor.toggle(Mark::Italic),
-            FormatAction::Paragraph => self.current.editor.block_kind(BlockKind::Paragraph),
-            FormatAction::Heading => self
-                .current
-                .editor
-                .block_kind(BlockKind::Heading { level: 1 }),
-            FormatAction::Bullets => self.current.editor.block_kind(BlockKind::ListItem {
-                style: ListStyle::Unordered,
-            }),
-            FormatAction::Numbers => self.current.editor.block_kind(BlockKind::ListItem {
-                style: ListStyle::Ordered,
-            }),
-            FormatAction::Task => self.current.editor.block_kind(BlockKind::ListItem {
-                style: ListStyle::Task { checked: false },
-            }),
             FormatAction::Link => {
                 self.panel(Panel::Link, window, cx);
                 return;
@@ -1299,6 +1497,13 @@ impl NotesWindow {
                 self.choose_image(window, cx);
                 return;
             }
+            FormatAction::PreviewImage => {
+                self.preview = self.selected_image();
+                self.preview_bookmark = Some(self.current.editor.bookmark());
+                self.panel(Panel::Preview, window, cx);
+                return;
+            }
+            FormatAction::RemoveImage => self.current.editor.replace(""),
             FormatAction::ExportText => {
                 self.export(notes::export::Format::Text, window, cx);
                 return;
@@ -1311,8 +1516,48 @@ impl NotesWindow {
                 self.delete_current(window, cx);
                 return;
             }
+            _ => unreachable!("native format command"),
         };
         self.changed("format", result, window, cx);
+    }
+    fn selected_image(&self) -> Option<String> {
+        let selection = self.current.editor.state.selection.range();
+        if selection.len() != model::OBJECT.len_utf8() {
+            return None;
+        }
+        self.current
+            .editor
+            .state
+            .doc
+            .fragment(selection)
+            .ok()?
+            .blocks
+            .iter()
+            .flat_map(|b| &b.content)
+            .find_map(|i| match i {
+                Inline::Image { asset, .. } => Some(asset.clone()),
+                _ => None,
+            })
+    }
+    fn format_enabled(&self, action: FormatAction) -> bool {
+        if self.current.editor.composing()
+            || self.current.editor.is_locked()
+            || self.current.envelope.deleted_at.is_some()
+        {
+            return false;
+        }
+        match action {
+            FormatAction::PreviewImage | FormatAction::RemoveImage => {
+                self.selected_image().is_some()
+            }
+            FormatAction::ExportText | FormatAction::ExportMarkdown => {
+                self.current.editor.state.doc.byte_len() > 0
+            }
+            FormatAction::Bold | FormatAction::Italic | FormatAction::Link => {
+                self.selected_image().is_none()
+            }
+            _ => true,
+        }
     }
     fn render_body(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let leaves = self.current.editor.state.doc.leaves();
@@ -1567,7 +1812,10 @@ fn search_snippet(plain: &str, query: &str) -> String {
     use unicode_segmentation::UnicodeSegmentation;
     let plain = plain.replace(model::OBJECT, "[图片]").replace('\n', " ");
     let lower = plain.to_lowercase();
-    let at = lower.find(query).unwrap_or(0);
+    let at = query
+        .split_whitespace()
+        .find_map(|term| lower.find(term))
+        .unwrap_or(0);
     let index = plain
         .char_indices()
         .map(|(i, _)| i)
@@ -1820,7 +2068,16 @@ impl Prototype {
         let mut editor = None;
         let result = cx.open_window(window_options(bounds), |window, cx| {
             let view = cx.new(|cx| {
-                NotesWindow::new(Some(main), store, workspace, language, night, reduced, window, cx)
+                NotesWindow::new(
+                    Some(main),
+                    store,
+                    workspace,
+                    language,
+                    night,
+                    reduced,
+                    window,
+                    cx,
+                )
             });
             #[cfg(all(feature = "notes-fixture", debug_assertions))]
             view.update(cx, |v, _| v.hidden_fixture = !activate);
@@ -1913,20 +2170,41 @@ impl Prototype {
         }
         cx.notify();
     }
-    pub(super) fn quit_after_control(&mut self, ready: ameow_next::control::lifecycle::ExitReady, cx: &mut Context<Self>) {
-        let Some(request) = ready.notes_request else { return; };
-        let Some(gate) = self.downloads.as_ref().map(|ui| ui.exit_permit.clone()) else { return; };
+    pub(super) fn quit_after_control(
+        &mut self,
+        ready: ameow_next::control::lifecycle::ExitReady,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(request) = ready.notes_request else {
+            return;
+        };
+        let Some(gate) = self.downloads.as_ref().map(|ui| ui.exit_permit.clone()) else {
+            return;
+        };
         if self.notes_quit != QuitState::Open
-            || request.kind != ExitKind::Control || request.status != ExitStatus::Granted
-            || gate.current() != Some(request) || self.notes_permit_pending != Some(request.id)
-        { return; }
+            || request.kind != ExitKind::Control
+            || request.status != ExitStatus::Granted
+            || gate.current() != Some(request)
+            || self.notes_permit_pending != Some(request.id)
+        {
+            return;
+        }
         if self.notes_view.as_ref().is_some_and(|view| {
             let v = view.read(cx);
-            !v.external_exit.as_ref().is_some_and(|(id, owner)| *id == request.id && std::sync::Arc::ptr_eq(owner, &gate))
-                || v.settle.is_some() || v.imports != 0 || v.save_task.is_some() || v.workspace_dirty
-                || v.all_sessions().any(|s| !s.editor.is_locked() || s.editor.composing() || s.dirty())
-        }) { return; }
-        if !gate.consume_control(request) { return; }
+            !v.external_exit.as_ref().is_some_and(|(id, owner)| {
+                *id == request.id && std::sync::Arc::ptr_eq(owner, &gate)
+            }) || v.settle.is_some()
+                || v.imports != 0
+                || v.save_task.is_some()
+                || v.workspace_dirty
+                || v.all_sessions()
+                    .any(|s| !s.editor.is_locked() || s.editor.composing() || s.dirty())
+        }) {
+            return;
+        }
+        if !gate.consume_control(request) {
+            return;
+        }
         self.notes_permit_pending = None;
         self.notes_quit = QuitState::Committed;
         self.quit_after_notes(cx);
