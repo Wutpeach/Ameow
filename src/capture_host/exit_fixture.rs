@@ -216,7 +216,6 @@ fn owned_target(cx: &mut App) -> (WindowHandle<Blank>, u64) {
                 let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
             }
             w.refresh();
-            let _ = w.draw(cx);
             hwnd.0 as usize as u64
         })
         .unwrap();
