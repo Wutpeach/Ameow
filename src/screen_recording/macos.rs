@@ -81,10 +81,6 @@ unsafe extern "C" {
 unsafe extern "C" {
     fn CGPreflightScreenCaptureAccess() -> bool;
     fn CGRequestScreenCaptureAccess() -> bool;
-    fn CGDisplayBounds(display: u32) -> NSRect;
-    fn CGDisplayCopyDisplayMode(display: u32) -> *const c_void;
-    fn CGDisplayModeGetPixelWidth(mode: *const c_void) -> usize;
-    fn CGDisplayModeGetPixelHeight(mode: *const c_void) -> usize;
     fn CGDisplayIsActive(display: u32) -> u32;
     fn CGWindowListCopyWindowInfo(options: u32, relative_window: u32) -> *const c_void;
 }
@@ -285,36 +281,36 @@ struct DisplayGeometry {
 impl DisplayGeometry {
     fn get(display: &Object) -> Result<Self, String> {
         let id: u32 = unsafe { msg_send![display, displayID] };
-        let points = unsafe { CGDisplayBounds(id) };
-        let mode = unsafe { CGDisplayCopyDisplayMode(id) };
-        if mode.is_null() || points.size.width <= 0.0 || points.size.height <= 0.0 {
-            if !mode.is_null() {
-                unsafe { CFRelease(mode) };
-            }
-            return Err("Display mode is unavailable".into());
-        }
-        let width = unsafe { CGDisplayModeGetPixelWidth(mode) };
-        let height = unsafe { CGDisplayModeGetPixelHeight(mode) };
-        unsafe { CFRelease(mode) };
-        if width == 0 || height == 0 || width > 16384 || height > 16384 {
+        let mapping = crate::screen_capture::displays()?
+            .into_iter()
+            .find(|mapping| mapping.id == u64::from(id))
+            .ok_or("The selected display has no desktop coordinate mapping")?;
+        Self::from_mapping(&mapping)
+    }
+    fn from_mapping(mapping: &crate::screen_capture::DisplayMapping) -> Result<Self, String> {
+        let physical = mapping.physical;
+        if physical.width == 0
+            || physical.height == 0
+            || physical.width > 16384
+            || physical.height > 16384
+        {
             return Err("Display exceeds supported capture dimensions".into());
         }
-        let scale_x = width as f64 / points.size.width;
-        let scale_y = height as f64 / points.size.height;
-        // macOS global positions are points. Convert using this display's backing scale.
-        // A region must fit one display; mixed-scale cross-display capture is rejected below.
-        let pixels = CaptureRect {
-            x: (points.origin.x * scale_x).round() as i32,
-            y: (points.origin.y * scale_y).round() as i32,
-            width: width as u32,
-            height: height as u32,
-        };
         Ok(Self {
-            id,
-            points,
-            pixels,
-            scale_x,
-            scale_y,
+            id: u32::try_from(mapping.id)
+                .map_err(|_| "Native display ID is outside CoreGraphics range")?,
+            points: NSRect::new(
+                NSPoint::new(mapping.logical.x, mapping.logical.y),
+                NSSize::new(mapping.logical.width, mapping.logical.height),
+            ),
+            pixels: CaptureRect {
+                x: physical.x,
+                y: physical.y,
+                width: physical.width,
+                height: physical.height,
+            },
+            scale_x: mapping.scale_x,
+            scale_y: mapping.scale_y,
         })
     }
     fn contains(&self, rect: CaptureRect) -> bool {
@@ -389,8 +385,12 @@ pub(super) fn available_targets() -> Result<RecordingTargets, String> {
                 id: u64::from(id),
                 label,
                 bounds: CaptureRect {
-                    x: (frame.origin.x * display.scale_x).round() as i32,
-                    y: (frame.origin.y * display.scale_y).round() as i32,
+                    x: (f64::from(display.pixels.x)
+                        + (frame.origin.x - display.points.origin.x) * display.scale_x)
+                        .floor() as i32,
+                    y: (f64::from(display.pixels.y)
+                        + (frame.origin.y - display.points.origin.y) * display.scale_y)
+                        .floor() as i32,
                     width: (frame.size.width * display.scale_x).round() as u32,
                     height: (frame.size.height * display.scale_y).round() as u32,
                 },
@@ -939,4 +939,93 @@ fn audio_sample(sample: SampleBuffer, sink: &NativeSink) -> Result<(), String> {
     }
     sink.submit_audio(&packed)
         .inspect_err(|error| sink.fail(error.clone()))
+}
+
+#[cfg(test)]
+mod coordinate_tests {
+    use super::*;
+    use crate::screen_capture::{DisplayMapping, LogicalRect, PixelRect};
+
+    #[test]
+    fn mixed_retina_region_uses_screenshot_atlas_origin_and_native_local_scale() {
+        let mapping = DisplayMapping {
+            id: 2,
+            logical: LogicalRect {
+                x: 1440.,
+                y: 0.,
+                width: 1920.,
+                height: 1080.,
+            },
+            physical: PixelRect {
+                x: 2880,
+                y: 0,
+                width: 1920,
+                height: 1080,
+            },
+            scale_x: 1.,
+            scale_y: 1.,
+        };
+        let geometry = DisplayGeometry::from_mapping(&mapping).unwrap();
+        let (x, y) = mapping.logical_to_physical(1560., 40.).unwrap();
+        let region = CaptureRect {
+            x,
+            y,
+            width: 600,
+            height: 300,
+        };
+        assert_eq!((x, y), (3000, 40));
+        assert_eq!(geometry.pixels.x, mapping.physical.x);
+        assert!(geometry.contains(region));
+        let source = geometry.source_rect(region);
+        assert_eq!(
+            (
+                source.origin.x,
+                source.origin.y,
+                source.size.width,
+                source.size.height
+            ),
+            (120., 40., 600., 300.)
+        );
+    }
+
+    #[test]
+    fn negative_atlas_origin_round_trips_without_multiplying_global_position_by_local_scale() {
+        let mapping = DisplayMapping {
+            id: 3,
+            logical: LogicalRect {
+                x: -1920.,
+                y: -200.,
+                width: 1920.,
+                height: 1080.,
+            },
+            physical: PixelRect {
+                x: -3840,
+                y: -400,
+                width: 1920,
+                height: 1080,
+            },
+            scale_x: 1.,
+            scale_y: 1.,
+        };
+        let geometry = DisplayGeometry::from_mapping(&mapping).unwrap();
+        let (x, y) = mapping.logical_to_physical(-1820., -100.).unwrap();
+        let region = CaptureRect {
+            x,
+            y,
+            width: 500,
+            height: 200,
+        };
+        assert!(geometry.contains(region));
+        let source = geometry.source_rect(region);
+        assert_eq!(
+            (
+                source.origin.x,
+                source.origin.y,
+                source.size.width,
+                source.size.height
+            ),
+            (100., 100., 500., 200.)
+        );
+        assert_eq!(mapping.physical_to_logical(x, y), Some((-1820., -100.)));
+    }
 }

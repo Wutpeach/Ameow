@@ -24,6 +24,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+/// Desktop pixel bounds, using screen_capture's display atlas on macOS.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CaptureRect {
     pub x: i32,
