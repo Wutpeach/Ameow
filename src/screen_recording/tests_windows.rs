@@ -99,6 +99,10 @@ fn real_windows_targets_loopback_and_source_loss() {
         fs::remove_file(&close).unwrap();
     }
     let script_text = r#"param([string]$Tone,[string]$Close)
+$ErrorActionPreference = 'Stop'
+function FixturePath([string]$Value) {if ($Value.StartsWith('\\?\UNC\')) {return '\\' + $Value.Substring(8)} elseif ($Value.StartsWith('\\?\')) {return $Value.Substring(4)};return $Value}
+$Tone = FixturePath $Tone
+$Close = FixturePath $Close
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 Add-Type -ReferencedAssemblies System.Windows.Forms -TypeDefinition @'
@@ -137,6 +141,7 @@ $timer.Add_Tick({
 })
 $timer.Start()
 [Windows.Forms.Application]::Run($f)
+[IO.File]::WriteAllText($Close + '.settled','native form loop ended')
 $timer.Stop()
 $player.Stop()
 $player.Dispose()
@@ -156,7 +161,10 @@ $f.Dispose()
         ))
         .spawn()
         .unwrap();
-    let mut fixture = OwnedFixture { child, close };
+    let mut fixture = OwnedFixture {
+        process: media::StreamingProcess::new(child).unwrap(),
+        close,
+    };
     let started = Instant::now();
     let window = loop {
         let targets = available_targets().unwrap();
@@ -388,6 +396,20 @@ $f.Dispose()
         thread::sleep(Duration::from_millis(50));
     }
     fixture.close();
+    let closing = Instant::now();
+    while unsafe {
+        windows::Win32::UI::WindowsAndMessaging::IsWindow(Some(windows::Win32::Foundation::HWND(
+            window.id as usize as *mut _,
+        )))
+    }
+    .as_bool()
+    {
+        assert!(
+            closing.elapsed() < Duration::from_secs(5),
+            "Owned fixture did not destroy its HWND after close request"
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
     let started = Instant::now();
     while !matches!(
         session.snapshot().phase,
@@ -409,7 +431,7 @@ $f.Dispose()
     fs::write(root.join("result.txt"), report.join("\n")).unwrap();
 }
 struct OwnedFixture {
-    child: std::process::Child,
+    process: media::StreamingProcess,
     close: PathBuf,
 }
 
@@ -656,12 +678,17 @@ impl Drop for OwnedFixture {
         self.close();
         let started = Instant::now();
         while started.elapsed() < Duration::from_secs(3) {
-            if self.child.try_wait().ok().flatten().is_some() {
+            if lock(&self.process.child)
+                .try_wait()
+                .ok()
+                .flatten()
+                .is_some()
+            {
                 return;
             }
             thread::sleep(Duration::from_millis(50));
         }
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        self.process.terminator().terminate();
+        let _ = lock(&self.process.child).wait();
     }
 }

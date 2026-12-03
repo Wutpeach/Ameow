@@ -15,7 +15,8 @@ use windows::{
     Graphics::{
         Capture::{
             Direct3D11CaptureFrame, Direct3D11CaptureFramePool, GraphicsCaptureItem,
-            GraphicsCaptureSession,
+            GraphicsCaptureSession, IDirect3D11CaptureFramePoolStatics2,
+            IGraphicsCaptureSessionStatics,
         },
         DirectX::{Direct3D11::IDirect3DDevice, DirectXPixelFormat},
         SizeInt32,
@@ -43,7 +44,7 @@ use windows::{
             WAVEFORMATEXTENSIBLE, eConsole, eRender,
         },
         System::{
-            Com::{CLSCTX_ALL, CoCreateInstance, CoTaskMemFree},
+            Com::{CLSCTX_ALL, CoCreateInstance, CoIncrementMTAUsage, CoTaskMemFree},
             WinRT::{
                 Direct3D11::{CreateDirect3D11DeviceFromDXGIDevice, IDirect3DDxgiInterfaceAccess},
                 Graphics::Capture::IGraphicsCaptureItemInterop,
@@ -61,6 +62,16 @@ use windows::{
 struct Apartment;
 impl Apartment {
     fn new() -> Result<Self, String> {
+        // WGC's asynchronous teardown and WinRT factories can outlive a recording thread.
+        static PROCESS_MTA: std::sync::OnceLock<Result<usize, String>> = std::sync::OnceLock::new();
+        PROCESS_MTA
+            .get_or_init(|| {
+                unsafe { CoIncrementMTAUsage() }
+                    .map(|cookie| cookie.0 as usize)
+                    .map_err(|error| format!("Maintain process WinRT apartment: {error}"))
+            })
+            .as_ref()
+            .map_err(Clone::clone)?;
         unsafe { RoInitialize(RO_INIT_MULTITHREADED) }
             .map_err(|e| format!("Initialize native capture: {e}"))?;
         Ok(Self)
@@ -70,6 +81,40 @@ impl Drop for Apartment {
     fn drop(&mut self) {
         unsafe { RoUninitialize() };
     }
+}
+
+fn capture_supported() -> Result<bool, String> {
+    let statics = factory::<GraphicsCaptureSession, IGraphicsCaptureSessionStatics>()
+        .map_err(|e| e.to_string())?;
+    let mut supported = false;
+    unsafe { (statics.vtable().IsSupported)(statics.as_raw(), &mut supported) }
+        .ok()
+        .map_err(|e| e.to_string())?;
+    Ok(supported)
+}
+fn create_frame_pool(
+    device: &IDirect3DDevice,
+    size: SizeInt32,
+) -> Result<Direct3D11CaptureFramePool, String> {
+    let statics = factory::<Direct3D11CaptureFramePool, IDirect3D11CaptureFramePoolStatics2>()
+        .map_err(|e| e.to_string())?;
+    let mut pool = ptr::null_mut();
+    unsafe {
+        (statics.vtable().CreateFreeThreaded)(
+            statics.as_raw(),
+            device.as_raw(),
+            DirectXPixelFormat::B8G8R8A8UIntNormalized,
+            2,
+            size,
+            &mut pool,
+        )
+    }
+    .ok()
+    .map_err(|e| format!("Create native frame pool: {e}"))?;
+    if pool.is_null() {
+        return Err("Native frame-pool factory returned no object".into());
+    }
+    Ok(unsafe { Direct3D11CaptureFramePool::from_raw(pool) })
 }
 
 fn rectangle(rect: RECT) -> Option<CaptureRect> {
@@ -217,9 +262,9 @@ struct CaptureSource {
 }
 impl Drop for CaptureSource {
     fn drop(&mut self) {
+        let _ = self.item.RemoveClosed(self.closed_token);
         let _ = self.session.Close();
         let _ = self.pool.Close();
-        let _ = self.item.RemoveClosed(self.closed_token);
     }
 }
 impl CaptureSource {
@@ -232,13 +277,7 @@ impl CaptureSource {
         if size.Width < 2 || size.Height < 2 || size.Width > 16384 || size.Height > 16384 {
             return Err("The recording target has no supported drawable size".into());
         }
-        let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(
-            device,
-            DirectXPixelFormat::B8G8R8A8UIntNormalized,
-            2,
-            size,
-        )
-        .map_err(|e| format!("Create native frame pool: {e}"))?;
+        let pool = create_frame_pool(device, size)?;
         let session = pool
             .CreateCaptureSession(&item)
             .map_err(|e| e.to_string())?;
@@ -382,7 +421,7 @@ impl CaptureSource {
 
 pub(super) fn capture(options: &RecordingOptions, sink: Arc<NativeSink>) -> Result<(), String> {
     let _apartment = Apartment::new()?;
-    if !GraphicsCaptureSession::IsSupported().map_err(|e| e.to_string())? {
+    if !capture_supported()? {
         return Err("Windows Graphics Capture is unavailable on this system".into());
     }
     let mut d3d = None;
@@ -482,6 +521,11 @@ pub(super) fn capture(options: &RecordingOptions, sink: Arc<NativeSink>) -> Resu
     let started = Instant::now();
     let interval = Duration::from_secs_f64(1.0 / f64::from(options.fps));
     while !sink.is_stopping() {
+        if let RecordingTarget::Window(id) = options.target {
+            if !unsafe { IsWindow(Some(HWND(id as usize as *mut _))) }.as_bool() {
+                return Err("The recorded window was closed; captured material is retained".into());
+            }
+        }
         let iteration = Instant::now();
         let mut changed = false;
         for source in &mut sources {
