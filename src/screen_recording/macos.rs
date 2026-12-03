@@ -5,7 +5,7 @@ use block2::RcBlock;
 use objc2::{
     AnyThread, DefinedClass, Encode, Encoding, RefEncode, class, define_class, extern_protocol,
     msg_send,
-    rc::{Retained, autoreleasepool},
+    rc::{Allocated, Retained, autoreleasepool},
     runtime::Bool,
     sel,
 };
@@ -407,7 +407,7 @@ fn display_filter(display: &Object, content: &Object) -> Result<Retained<Object>
         .collect();
     let excluded = NSArray::from_retained_slice(&excluded);
     let empty = NSArray::<Object>::new();
-    let allocated: *mut Object = unsafe { msg_send![class!(SCContentFilter), alloc] };
+    let allocated: Allocated<Object> = unsafe { msg_send![class!(SCContentFilter), alloc] };
     let filter: Option<Retained<Object>> = unsafe {
         msg_send![allocated,
         initWithDisplay: display excludingApplications: &*excluded exceptingWindows: &*empty]
@@ -479,7 +479,7 @@ impl StreamOwner {
         audio: bool,
     ) -> Result<Self, String> {
         let receiver = StreamReceiver::new(sink, audio);
-        let allocated: *mut Object = unsafe { msg_send![class!(SCStream), alloc] };
+        let allocated: Allocated<Object> = unsafe { msg_send![class!(SCStream), alloc] };
         let stream: Option<Retained<Object>> = unsafe {
             msg_send![allocated,
             initWithFilter: filter configuration: configuration delegate: &*receiver]
@@ -604,7 +604,8 @@ pub(super) fn capture(options: &RecordingOptions, sink: Arc<NativeSink>) -> Resu
                     .ok_or("No active display is available")?;
                 let geometry = DisplayGeometry::get(display)?;
                 selected_display = None;
-                let allocated: *mut Object = unsafe { msg_send![class!(SCContentFilter), alloc] };
+                let allocated: Allocated<Object> =
+                    unsafe { msg_send![class!(SCContentFilter), alloc] };
                 let filter: Option<Retained<Object>> =
                     unsafe { msg_send![allocated, initWithDesktopIndependentWindow: &*window] };
                 (
