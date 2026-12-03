@@ -1,0 +1,159 @@
+use super::*;
+
+async fn tick(cx: &mut AsyncWindowContext) {
+    cx.background_executor()
+        .timer(Duration::from_millis(60))
+        .await;
+    cx.update(|w, cx| {
+        w.refresh();
+        let _ = w.draw(cx);
+    })
+    .unwrap();
+}
+fn pointer(w: &mut Window, cx: &mut App, from: Point<Pixels>, to: Point<Pixels>) {
+    w.dispatch_event(
+        MouseDownEvent {
+            button: MouseButton::Left,
+            position: from,
+            click_count: 1,
+            ..Default::default()
+        }
+        .to_platform_input(),
+        cx,
+    );
+    w.dispatch_event(
+        MouseMoveEvent {
+            position: to,
+            pressed_button: Some(MouseButton::Left),
+            ..Default::default()
+        }
+        .to_platform_input(),
+        cx,
+    );
+    w.dispatch_event(
+        MouseUpEvent {
+            button: MouseButton::Left,
+            position: to,
+            click_count: 1,
+            ..Default::default()
+        }
+        .to_platform_input(),
+        cx,
+    );
+}
+fn raster(w: &mut Window, cx: &mut App, output: &std::path::Path, name: &str) {
+    w.refresh();
+    let _ = w.draw(cx);
+    let pixels = w.render_to_image().expect("native recording raster");
+    assert!(pixels.width() >= 360 && pixels.height() >= 120);
+    pixels.save(output.join(format!("{name}.png"))).unwrap();
+}
+async fn saved(view: &Entity<RecordingWindow>, cx: &mut AsyncWindowContext) {
+    for _ in 0..80 {
+        tick(cx).await;
+        if cx
+            .update(|_, cx| {
+                let v = view.read(cx);
+                v.selection_save.is_none() && v.selection_next.is_none()
+            })
+            .unwrap()
+        {
+            return;
+        }
+    }
+    panic!("recording selection did not settle");
+}
+
+pub(crate) fn run(args: &[String]) {
+    let output = args
+        .iter()
+        .position(|v| v == "--recording-fixture")
+        .and_then(|i| args.get(i + 1))
+        .map(PathBuf::from)
+        .expect("--recording-fixture <absolute-output-directory>");
+    assert!(output.is_absolute());
+    std::fs::create_dir_all(&output).unwrap();
+    let night = args.iter().any(|v| v == "--dark");
+    let english = args.iter().any(|v| v == "--english");
+    let language = if english {
+        Language::English
+    } else {
+        Language::Chinese
+    };
+    let result = Rc::new(Cell::new(false));
+    let done = result.clone();
+    #[cfg(windows)]
+    let foreground =
+        unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() }.0 as usize;
+    gpui_platform::application().with_assets(crate::Assets).run(move |cx: &mut App| {
+        #[cfg(target_os = "macos")] cx.set_activation_policy(ActivationPolicy::Accessory);
+        gpui_component::init(cx);
+        tokens::sync_kit_theme(night, cx);
+        let root = output.join("isolated-data");
+        std::fs::create_dir_all(&root).unwrap();
+        let handle = cx.open_window(WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(Bounds::new(point(px(-20000.),px(-20000.)), size(px(780.),px(580.))))),
+            titlebar: None, focus: false, show: false, ..Default::default()
+        }, |w, cx| cx.new(|cx| RecordingWindow::new(root.clone(), root.clone(), language, night, "Ctrl+Alt+Shift+R".into(), false, w, cx))).unwrap();
+        let view = handle.entity(cx).unwrap();
+        handle.update(cx, |v, w, cx| {
+            v.targets = Some(RecordingTargets { displays: vec![CaptureTarget { id: 101, label: "Display 1 · 2560 × 1440".into(), bounds: CaptureRect {x:0,y:0,width:2560,height:1440} }], windows: vec![CaptureTarget { id:202,label:"Owned teaching fixture".into(),bounds:CaptureRect{x:40,y:60,width:640,height:360} }] });
+            v.target = Some(RecordingTarget::Display(101));
+            w.refresh();cx.notify();
+        }).unwrap();
+        handle.update(cx, |_, w, cx| {w.spawn(cx, async move |cx| {
+            for _ in 0..3 { tick(cx).await; }
+            cx.update(|w,cx|raster(w,cx,&output,"configure")).unwrap();
+            cx.update(|w,cx| {
+                view.update(cx, |v,cx| {v.page=Page::Recording;v.compact=true;v.snapshot=Some(RecordingSnapshot {phase:RecordingPhase::Recording,elapsed:Duration::from_secs(3723),system_audio:SystemAudioStatus::Capturing,source:None,recovery_directory:root.clone(),error:None});cx.notify();});
+                w.resize(size(px(360.),px(132.)));
+            }).unwrap();
+            tick(cx).await;
+            cx.update(|w,cx|raster(w,cx,&output,"recording")).unwrap();
+            cx.update(|_,cx|view.update(cx, |v,cx|{v.page=Page::Settling;cx.notify();})).unwrap();
+            tick(cx).await;
+            cx.update(|w,cx|raster(w,cx,&output,"settling")).unwrap();
+            let source = RecordedSource { path:root.join("synthetic-source.mkv"),recovery_directory:root.clone(),duration:Duration::from_secs(10),width:640,height:360,has_system_audio:false };
+            cx.update(|w,cx| {
+                view.update(cx,|v,cx| {
+                    v.page=Page::Preview;v.compact=false;v.source=Some(source.clone());v.range=Some(source.full_range());v.position=Duration::from_secs(5);
+                    let buffer=image::RgbaImage::from_fn(640,360,|x,y|if (x/80+y/60)%2==0{image::Rgba([218,208,195,255])}else{image::Rgba([134,151,160,255])});
+                    v.frame=Some(Arc::new(RenderImage::new(vec![image::Frame::new(buffer)])));cx.notify();
+                });w.resize(size(px(780.),px(580.)));
+            }).unwrap();
+            tick(cx).await;
+            cx.update(|w,cx|raster(w,cx,&output,"preview-mp4")).unwrap();
+            let bounds=cx.update(|_,cx|view.read(cx).timeline.get().expect("painted timeline")).unwrap();
+            let y=bounds.origin.y+px(13.);
+            cx.update(|w,cx|pointer(w,cx,point(bounds.origin.x+px(3.),y),point(bounds.origin.x+bounds.size.width*0.2,y))).unwrap();
+            tick(cx).await;
+            cx.update(|w,cx|pointer(w,cx,point(bounds.origin.x+bounds.size.width-px(3.),y),point(bounds.origin.x+bounds.size.width*0.8,y))).unwrap();
+            saved(&view,cx).await;
+            let selected=cx.update(|_,cx|view.read(cx).range.unwrap()).unwrap();
+            assert!((selected.start.as_secs_f64()-2.).abs()<0.1 && (selected.end.as_secs_f64()-8.).abs()<0.1,"manual range was {selected:?}");
+            assert_eq!(source.saved_selection(),selected);
+            cx.update(|_,cx|view.update(cx,|v,cx|{v.gif=true;v.save_selection(cx);cx.notify();})).unwrap();
+            saved(&view,cx).await;
+            cx.update(|w,cx|raster(w,cx,&output,"preview-gif")).unwrap();
+            let missing=root.join("retry-selection");
+            cx.update(|_,cx|view.update(cx,|v,cx| {v.source.as_mut().unwrap().recovery_directory=missing.clone();v.save_selection(cx);})).unwrap();
+            for _ in 0..80 {tick(cx).await;if cx.update(|_,cx|view.read(cx).selection_failed).unwrap(){break;}}
+            cx.update(|w,cx| {
+                view.update(cx,|v,cx| {assert!(v.selection_failed);assert!(!v.prepare_exit(cx));v.cancel_exit(cx);});
+                raster(w,cx,&output,"selection-retry");
+            }).unwrap();
+            std::fs::create_dir_all(&missing).unwrap();
+            cx.update(|_,cx|view.update(cx,|v,cx|{v.selection_failed=false;v.notice=None;v.persist_next_selection(cx);})).unwrap();
+            saved(&view,cx).await;
+            assert_eq!(std::fs::read(missing.join("selection.json")).ok().and_then(|b|serde_json::from_slice::<TimeRange>(&b).ok()),Some(selected));
+            cx.update(|w,cx| {
+                view.update(cx,|v,cx|assert!(v.prepare_exit(cx)));
+                #[cfg(windows)] assert_eq!(foreground,unsafe {windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow()}.0 as usize,"foreground changed");
+                let receipt=serde_json::json!({"mode":"hidden GPUI raster and controlled platform events","syntheticStates":true,"nativeCapture":"NOT VERIFIED by this fixture","physicalInput":"NOT VERIFIED","systemAudio":"NOT VERIFIED by this fixture","checks":["configure/recording/settling/MP4/GIF render","manual in/out handles through controlled pointer events","selection persists","save failure blocks exit and retry settles"],"selection":selected,"night":night,"english":english,"exe":std::env::current_exe().unwrap(),"buildCommit":option_env!("AMEOW_DEV_BUILD_COMMIT"),"buildSourceSha256":option_env!("AMEOW_DEV_BUILD_SOURCE_SHA256"),"quads":w.painted_quads().len()});
+                std::fs::write(output.join("receipt.json"),serde_json::to_vec_pretty(&receipt).unwrap()).unwrap();
+                done.set(true);cx.quit();
+            }).unwrap();
+        }).detach();}).unwrap();
+    });
+    assert!(result.get(), "fixture did not finish");
+}

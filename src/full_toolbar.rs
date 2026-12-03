@@ -15,11 +15,13 @@ pub enum ToolAction {
     Paste,
     Folder,
     Queue,
+    Screenshot,
+    Recording,
     Notes,
     Settings,
 }
 impl ToolAction {
-    pub const ALL: [Self; 5] = [Self::Paste, Self::Folder, Self::Queue, Self::Notes, Self::Settings];
+    pub const ALL: [Self; 7] = [Self::Paste, Self::Folder, Self::Queue, Self::Screenshot, Self::Recording, Self::Notes, Self::Settings];
     pub fn name(self, english: bool) -> &'static str {
         match (self, english) {
             (Self::Paste, false) => "粘贴下载",
@@ -32,6 +34,10 @@ impl ToolAction {
             (Self::Settings, true) => "Settings",
             (Self::Notes, false) => "浮动笔记",
             (Self::Notes, true) => "Notes",
+            (Self::Screenshot, false) => "截图",
+            (Self::Screenshot, true) => "Screenshot",
+            (Self::Recording, false) => "录屏",
+            (Self::Recording, true) => "Recording",
         }
     }
     pub fn icon(self) -> &'static str {
@@ -41,6 +47,8 @@ impl ToolAction {
             Self::Queue => "icons/list.svg",
             Self::Settings => "icons/settings.svg",
             Self::Notes => "icons/pencil.svg",
+            Self::Screenshot => "icons/camera.svg",
+            Self::Recording => "icons/video.svg",
         }
     }
 }

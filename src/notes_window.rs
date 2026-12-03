@@ -1712,6 +1712,7 @@ impl Prototype {
             return;
         };
         let request = gate.current();
+        self.sync_screen_exit_request(request, cx);
         if let Some(id) = self.notes_permit_pending {
             if request.is_none_or(|r| r.id != id || r.status == ExitStatus::Denied) {
                 self.notes_permit_pending = None;
@@ -1725,6 +1726,7 @@ impl Prototype {
                 gate.reject(request.id);
                 return;
             }
+            if !self.screen_tools_for_permit(request, cx) { return; }
             if self.notes_permit_pending != Some(request.id) {
                 self.notes_permit_pending = Some(request.id);
                 if let Some(view) = &self.notes_view {
@@ -1748,6 +1750,7 @@ impl Prototype {
     pub(super) fn suspend_shortcuts(&mut self) {
         self.shortcut.suspend();
         self.notes_shortcut.suspend();
+        if let Some(screens) = &mut self.screens { screens.suspend_shortcuts(); }
     }
     pub(super) fn resume_shortcuts(&mut self) {
         if self.notes_quit != QuitState::Open {
@@ -1757,6 +1760,7 @@ impl Prototype {
         if self.notes_enabled {
             self.notes_shortcut.resume();
         }
+        if let Some(screens) = &mut self.screens { screens.resume_shortcuts(); }
     }
     fn notes_may_activate(&self) -> bool {
         #[cfg(all(feature = "notes-fixture", debug_assertions))]
@@ -1939,6 +1943,7 @@ impl Prototype {
         if !self.settle_notes_before_stop(cx) {
             return;
         }
+        if !self.screen_tools_before_exit(cx) { return; }
         self.shortcut.stop();
         self.notes_shortcut.stop();
         self.stop_notes_listener();
@@ -1954,6 +1959,7 @@ impl Prototype {
     }
     pub(super) fn cancel_notes_quit(&mut self, cx: &mut Context<Self>) {
         self.notes_quit = QuitState::Open;
+        self.cancel_screen_tools_exit(cx);
         if let Some(view) = &self.notes_view {
             view.update(cx, |v, _| v.lock_editing(false));
         }

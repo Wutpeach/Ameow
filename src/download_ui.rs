@@ -1801,7 +1801,8 @@ impl Prototype {
             }
             if let Err(error) = session.poll_download_failure() { eprintln!("Stable host readiness: {error}"); }
             if session.quit.load(std::sync::atomic::Ordering::Acquire) {
-                if session.download_startup_unavailable() { self.quit_after_notes(cx); } else { cx.quit(); }
+                if session.download_startup_unavailable() { self.quit_after_notes(cx); }
+                else if self.screen_tools_before_exit(cx) { cx.quit(); }
                 return;
             }
         }

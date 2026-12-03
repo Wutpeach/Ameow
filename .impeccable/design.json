@@ -1,8 +1,23 @@
 {
   "schemaVersion": 2,
-  "generatedAt": "2026-12-02T09:06:59.619476+00:00",
+  "generatedAt": "2026-12-03T06:46:46+00:00",
   "title": "Design System: Ameow",
   "extensions": {
+    "nativeScreenTools": {
+      "sourceFiles": ["src/capture_editor.rs", "src/capture_editor/radial.rs", "src/capture_annotation.rs", "src/capture_pin.rs", "src/recording_window.rs", "src/tokens.rs"],
+      "radial": {
+        "diameter": 216, "trackWidth": 4, "toolSize": 44, "iconSize": 24, "labelHeight": 30, "labelFontSize": 14,
+        "enterMs": 240, "exitMs": 110, "reducedMs": 65,
+        "groups": ["箭头", "区域", "画笔", "文字", "序号"],
+        "entry": "截图编辑局部Ctrl+Tab主动呼出，无自动弹出或点击呼出按钮",
+        "material": "v10轻中性材质、无中心环、根部渐隐及激活方向轨道染色",
+        "interaction": "原锚点越圈快划；图标、间隙、名称连续命中；右键和Esc逐层返回；P就近参数；表单和IME优先"
+      },
+      "editor": "圆盘模式保留短结果条，完整工具条共用原图、对象、属性与undo；PIN保留原标注编辑与源像素",
+      "recording": "录前范围、系统声与目的地；可拖控制条和快捷停止；停止直接进入手动入出点预览，MP4和GIF共用来源与选段",
+      "material": "tokens::Palette、NeutralMaterial和desktop_ui_font",
+      "verification": "源码配置和已确认方向，真实采集、权限、系统声、原生输入及本人UX按平台证据记录"
+    },
     "fullStatusFeedback": {
       "extensionReload": "Full左下复用组件异常的红色圆环叹号，重载文字在原浮窗；只改变提醒图形，不修改扩展、组件或App更新状态",
       "ringContinuity": "上一帧真实弧角/弧长/颜色接续；阶段和已知/未知切换180ms cubic ease-out，成功收环220ms；快速打断从当前帧继续，Reduced即时目标、休止不唤醒，业务/比例可用性不等待动画"
@@ -794,6 +809,18 @@
     }
   },
   "components": [
+    {
+      "name": "截图圆盘与结果操作",
+      "kind": "custom",
+      "refersTo": "screen-capture-radial",
+      "description": "216px外径和4px轨道，44px工具块、24px图标、30px名称胶囊与14px字。顶部顺时针箭头、区域、画笔、文字、序号。原生实现见capture_editor/radial.rs，文档不重画另一套编辑器。"
+    },
+    {
+      "name": "录制控制与轻量预览",
+      "kind": "custom",
+      "refersTo": "button-standard",
+      "description": "沿用中性控件与系统字体，录制期间短控制条可拖、快捷停止；预览手动选段并可见选择MP4或无声GIF，失败保全来源。原生源见recording_window.rs。"
+    },
     {
       "name": "页面视频胶囊与 Peek",
       "kind": "toolbar",

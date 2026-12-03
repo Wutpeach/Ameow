@@ -69,6 +69,7 @@ cancel-fixture = []
 # Finite local development execution; never present in a release build.
 dev-tools = []
 notes-fixture = ["gpui/test-support", "gpui_platform/test-support"]
+screen-tools-fixture = ["gpui/test-support", "gpui_platform/test-support"]
 
 [[example]]
 name = "session_media_fixture"
