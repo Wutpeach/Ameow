@@ -287,7 +287,12 @@ impl CaptureSource {
                     }
                     latest = Some(frame);
                 }
-                Err(error) if error.code() == HRESULT(0x80004003u32 as i32) => break,
+                Err(error)
+                    if error.code() == HRESULT(0)
+                        || error.code() == HRESULT(0x80004003u32 as i32) =>
+                {
+                    break;
+                }
                 Err(error) => return Err(format!("Read native capture frame: {error}")),
             }
         }
