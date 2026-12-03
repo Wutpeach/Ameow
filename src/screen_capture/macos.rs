@@ -73,7 +73,7 @@ unsafe extern "C" {
     fn CFDictionaryGetValue(dict: Ref, key: Ref) -> Ref;
     fn CFStringCreateWithCString(allocator: Ref, text: *const c_char, encoding: u32) -> Ref;
     fn CFStringGetCString(text: Ref, buffer: *mut c_char, size: isize, encoding: u32) -> u8;
-    fn CFNumberGetValue(number: Ref, ty: i32, value: *mut c_void) -> u8;
+    fn CFNumberGetValue(number: Ref, ty: isize, value: *mut c_void) -> u8;
 }
 #[link(name = "ApplicationServices", kind = "framework")]
 unsafe extern "C" {
