@@ -69,7 +69,7 @@ def wait_owned_job(job, timeout=15):
             raise TimeoutError("Owned installation child processes did not finish")
         time.sleep(.05)
 
-def run(exe, args, log):
+def run(exe, args, log, expect_failure=False):
     with log.open("w", encoding="utf8") as stream:
         process = subprocess.Popen([str(exe), *args], stdout=stream, stderr=subprocess.STDOUT)
         try:
@@ -86,8 +86,46 @@ def run(exe, args, log):
         finally:
             job.close()
             process.wait(timeout=5)
-    if code:
+    if bool(code) != expect_failure:
         raise RuntimeError(f"Command failed ({code}): {exe}; see {log}")
+    return code
+
+
+def verify_finalization(log, launch_expected=False):
+    text = log.read_text(encoding="utf-8-sig", errors="replace")
+    assert text.count("commit-migration: OK") == 1, "Installation must finish migration exactly once"
+    assert "INCOMPLETE" not in text, "Installation maintenance must succeed"
+    if launch_expected:
+        assert text.index("commit-migration: OK") < text.index("-- Run entry --"), "Finalize before launch"
+    else:
+        assert "-- Run entry --" not in text, "Unchecked/silent setup must not launch Ameow"
+
+
+def failed_finalization(installer, root, install_args, evidence, label):
+    state = (root / "state.json").read_bytes()
+    unknown = root / "versions" / "finalization-failure"
+    unknown.mkdir()
+    receipt = unknown / "bundle.json"
+    receipt.write_bytes(b"invalid signed ownership receipt")
+    log = evidence / (label + "-finalization-failure.log")
+    try:
+        code = run(installer, [*install_args, f"/LOG={log}"],
+            evidence / (label + "-finalization-failure-process.log"), expect_failure=True)
+        text = log.read_text(encoding="utf-8-sig", errors="replace")
+        assert "commit-migration: INCOMPLETE" in text
+        assert "Installation finalization failed" in text
+        assert "Some Ameow items could not be removed" not in text
+        assert "rollback-migration: OK" in text
+        assert "-- Run entry --" not in text
+        assert (root / "state.json").read_bytes() == state
+        assert receipt.read_bytes() == b"invalid signed ownership receipt"
+    finally:
+        receipt.unlink()
+        unknown.rmdir()
+    retry = evidence / (label + "-finalization-retry.log")
+    run(installer, [*install_args, f"/LOG={retry}"], evidence / (label + "-finalization-retry-process.log"))
+    verify_finalization(retry)
+    return code
 
 def stage_old(archive, version, destination):
     if digest(archive) != OLD[version]:
@@ -148,6 +186,7 @@ def scenario(delivery, installer, evidence, old=None, archive=None, verify_ready
     original_settings = settings.read_bytes()
     install_args = ["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/LANG=english", f"/DIR={root}"]
     run(installer, [*install_args, f"/LOG={evidence / (label + '-install.log')}"], evidence / (label + "-install-process.log"))
+    verify_finalization(evidence / (label + "-install.log"))
     state = json.loads((root / "state.json").read_text(encoding="utf8"))
     version = delivery["build"]["version"]
     assert state["pending"]["version"] == version, "Installed version must be pending, not falsely accepted"
@@ -159,7 +198,9 @@ def scenario(delivery, installer, evidence, old=None, archive=None, verify_ready
         assert not (root / "licenses").exists(), "Root license mirror must be omitted/pruned"
     first_state = (root / "state.json").read_bytes()
     run(installer, [*install_args, f"/LOG={evidence / (label + '-repair.log')}"], evidence / (label + "-repair-process.log"))
+    verify_finalization(evidence / (label + "-repair.log"))
     assert (root / "state.json").read_bytes() == first_state, "Same signed version repair must preserve state"
+    finalization_exit = failed_finalization(installer, root, install_args, evidence, label)
     locked_maintenance(root, evidence, label)
     if verify_ready:
         run(root / "Ameow.exe", ["--instance-root", str(data), "--exit-after-ms", "3500"],
@@ -178,7 +219,7 @@ def scenario(delivery, installer, evidence, old=None, archive=None, verify_ready
     assert not (root / "versions" / version / "Ameow.exe").exists()
     guard_fixture_registration()
     return {"scenario": label, "result": "PASS", "installRoot": str(root), "oldArchive": str(archive) if archive else None,
-            "readyVerified": verify_ready,
+            "readyVerified": verify_ready, "finalizationFailureExit": finalization_exit,
             "coverage": "native fixture installer, signed registration, same-version repair, occupied-maintenance refusal, retry/default data preservation and uninstall; published old archives staged without executing old production programs"}
 
 def main():
