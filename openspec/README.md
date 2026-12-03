@@ -20,6 +20,8 @@ OpenSpec 是本仓库正式行为要求的记录与更新体系。当前工程�
 
 按改动读取相关能力。GitHub Issue/PR 记录目标、决定与交付，OpenSpec changes 记录正式行为变更；已归档 change 保留需求与设计沿革。
 
+截图与录屏的已授权四阶段行为在 active change [native-screen-capture-recording](changes/native-screen-capture-recording/proposal.md) 中维护：[screen-capture](changes/native-screen-capture-recording/specs/screen-capture/spec.md) 定义选区、标注与可编辑 PIN，[screen-recording](changes/native-screen-capture-recording/specs/screen-recording/spec.md) 定义三种范围、系统声音、预览及 MP4/GIF。实施任务初始未勾选，规范齐备不代表产品实现或本人验收通过；完成后按维护流程同步主规范。接口与验证方法见 [截图与录屏工程指南](../docs/screen-capture.md)。
+
 维护方法见 [规范维护](../docs/spec-maintenance.md)。[DESIGN.md](../DESIGN.md) 与 sidecar 是设计 token/组件参考，实际值以关联 Rust 实现为准；正式行为边界在上述能力维护。
 
 [迁移映射与来源说明](../docs/spec-migration/README.md)保留旧章节去向、替代依据及迁移时点的验证范围，供查询规范来源。
