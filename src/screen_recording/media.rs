@@ -1,0 +1,973 @@
+use super::{
+    sink::{AudioFormat, NativeSink, VideoFrame},
+    *,
+};
+use crate::download::{
+    process_supervisor::{self, Control, ProcessOutcome, ProcessSpec},
+    runtime::{RuntimeLease, RuntimeManager, TrustedRuntimeRequirements},
+};
+use std::{
+    io::Write,
+    path::Path,
+    process::{Child, Command, Stdio},
+    sync::atomic::{AtomicBool, Ordering},
+};
+
+#[derive(Clone)]
+pub struct MediaRuntime {
+    lease: Arc<RuntimeLease>,
+    requirements: TrustedRuntimeRequirements,
+    recovery_catalog: PathBuf,
+}
+impl MediaRuntime {
+    pub fn prepare(cache_root: PathBuf) -> Result<Self, String> {
+        Self::prepare_with_control(cache_root, &Control::default())
+    }
+    pub fn prepare_with_control(cache_root: PathBuf, control: &Control) -> Result<Self, String> {
+        let requirements = TrustedRuntimeRequirements::compiled(
+            &[
+                ("ffmpeg.exe", &["-version"]),
+                ("ffprobe.exe", &["-version"]),
+            ],
+            &[],
+        );
+        let lease = RuntimeManager::new(cache_root.clone()).prepare(
+            &requirements,
+            control,
+            Arc::new(|_| {}),
+            |_| {},
+        )?;
+        if control.is_cancelled() {
+            return Err("Recording media preparation cancelled".into());
+        }
+        Ok(Self {
+            lease,
+            requirements,
+            recovery_catalog: cache_root.join("screen-recording-recovery"),
+        })
+    }
+    pub(super) fn register_session(
+        &self,
+        directory: &Path,
+        destination: &Path,
+    ) -> Result<(), String> {
+        fs::create_dir_all(&self.recovery_catalog).map_err(|e| e.to_string())?;
+        let name = directory
+            .file_name()
+            .ok_or("Recovery source name unavailable")?;
+        write_json(
+            &self.recovery_catalog.join(name).with_extension("json"),
+            &serde_json::json!({"directory":directory,"destination":destination}),
+        )
+    }
+    pub(super) fn run(
+        &self,
+        tool: &str,
+        args: Vec<String>,
+        cwd: &Path,
+        control: &Control,
+        limit: usize,
+        timeout: Option<Duration>,
+    ) -> Result<ProcessOutcome, String> {
+        let output = process_supervisor::run(
+            ProcessSpec {
+                executable: self.lease.file(tool)?,
+                args,
+                cwd: cwd.into(),
+                env: self.requirements.environment(cwd)?,
+                stdout_limit: limit,
+                stderr_limit: 64 * 1024,
+                timeout,
+            },
+            control,
+            Arc::new(|_| {}),
+        )?;
+        if !output.facts.resources_releasable() {
+            return Err("Media process did not settle".into());
+        }
+        if control.is_cancelled() {
+            return Err("Media operation cancelled".into());
+        }
+        if output.exit_code != 0 {
+            return Err(format!(
+                "Media encoder failed ({}): {}",
+                output.exit_code,
+                String::from_utf8_lossy(&output.stderr)
+            ));
+        }
+        Ok(output)
+    }
+}
+
+pub(super) fn encode_capture(runtime: &MediaRuntime, sink: &Arc<NativeSink>) -> Result<(), String> {
+    let result = encode_capture_inner(runtime, sink);
+    if let Err(error) = &result {
+        sink.fail(error.clone());
+    }
+    result
+}
+fn encode_capture_inner(runtime: &MediaRuntime, sink: &Arc<NativeSink>) -> Result<(), String> {
+    let first = loop {
+        if let Some(frame) = lock(&sink.latest).clone() {
+            break frame;
+        }
+        if sink.is_stopping() {
+            return Ok(());
+        }
+        if sink.elapsed() > Duration::from_secs(15) {
+            return Err("No screen frames arrived within 15 seconds".into());
+        }
+        thread::sleep(Duration::from_millis(10));
+    };
+    let (width, height) = (first.width, first.height);
+    let video = sink.directory.join("video.mkv");
+    let mut command = Command::new(runtime.lease.file("ffmpeg.exe")?);
+    command
+        .args([
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-nostdin",
+            "-n",
+            "-threads",
+            "2",
+            "-f",
+            "rawvideo",
+            "-pixel_format",
+            "bgra",
+            "-video_size",
+        ])
+        .arg(format!("{width}x{height}"))
+        .args([
+            "-framerate",
+            &sink.fps.to_string(),
+            "-i",
+            "pipe:0",
+            "-an",
+            "-vf",
+            "pad=ceil(iw/2)*2:ceil(ih/2)*2",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+            "-crf",
+            "20",
+            "-pix_fmt",
+            "yuv420p",
+            "-threads",
+            "2",
+            "-cluster_time_limit",
+            "1000",
+            "-flush_packets",
+            "1",
+            "-f",
+            "matroska",
+        ])
+        .arg(&video)
+        .current_dir(&sink.directory)
+        .env_clear()
+        .envs(runtime.requirements.environment(&sink.directory)?)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::from(
+            fs::File::create(sink.directory.join("encoder.log")).map_err(|e| e.to_string())?,
+        ));
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x08000000);
+    }
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::unix::process::CommandExt;
+        command.process_group(0);
+    }
+    let child = command
+        .spawn()
+        .map_err(|e| format!("Start recording encoder: {e}"))?;
+    let process = StreamingProcess::new(child)?;
+    let stdin = lock(&process.child)
+        .stdin
+        .take()
+        .ok_or("Recording encoder input unavailable")?;
+    let monitor = CaptureWatchdog::start(&process, sink.clone(), Duration::from_secs(15));
+    let result = (|| {
+        let mut input = stdin;
+        let mut frames = 0u64;
+        let mut canvas = Vec::new();
+        let mut encoded_frame = first.clone();
+        loop {
+            let elapsed = if sink.is_stopping() {
+                sink.snapshot().elapsed
+            } else {
+                sink.elapsed()
+            };
+            let expected = (elapsed.as_secs_f64() * f64::from(sink.fps)).ceil() as u64;
+            if frames >= expected.max(1) {
+                if sink.is_stopping() {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(3));
+                continue;
+            }
+            let frame_time = Duration::from_secs_f64(frames as f64 / f64::from(sink.fps));
+            if let Some(latest) = lock(&sink.latest)
+                .clone()
+                .filter(|frame| frame.at <= frame_time)
+            {
+                encoded_frame = latest;
+            }
+            let frame = &encoded_frame;
+            if frame.width == width && frame.height == height {
+                input
+                    .write_all(&frame.bgra)
+                    .map_err(|e| format!("Write recording video: {e}"))?;
+            } else {
+                fit_frame(frame, width, height, &mut canvas);
+                input.write_all(&canvas).map_err(|e| e.to_string())?;
+            }
+            frames += 1;
+        }
+        drop(input);
+        let wait_started = Instant::now();
+        loop {
+            if let Some(status) = lock(&process.child).try_wait().map_err(|e| e.to_string())? {
+                if !status.success() {
+                    return Err(format!(
+                        "Recording encoder exited {status}; see encoder.log in recovery directory"
+                    ));
+                }
+                break;
+            }
+            if wait_started.elapsed() > Duration::from_secs(15) {
+                return Err("Recording encoder finalization timed out".into());
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        Ok(())
+    })();
+    drop(monitor);
+    result
+}
+
+struct CaptureWatchdog {
+    done: Arc<AtomicBool>,
+    owner: Option<JoinHandle<()>>,
+}
+impl CaptureWatchdog {
+    fn start(process: &StreamingProcess, sink: Arc<NativeSink>, timeout: Duration) -> Self {
+        let child = process.child.clone();
+        #[cfg(windows)]
+        let job = process.job as usize;
+        let done = Arc::new(AtomicBool::new(false));
+        let finished = done.clone();
+        let owner = thread::spawn(move || {
+            let mut stopping = None;
+            while !finished.load(Ordering::Acquire) {
+                if sink.is_stopping() && stopping.is_none() {
+                    stopping = Some(Instant::now());
+                }
+                if stopping.is_some_and(|at: Instant| at.elapsed() >= timeout) {
+                    #[cfg(windows)]
+                    unsafe {
+                        windows_sys::Win32::System::JobObjects::TerminateJobObject(job as _, 1);
+                    }
+                    #[cfg(target_os = "macos")]
+                    unsafe {
+                        libc::killpg(lock(&child).id() as i32, libc::SIGKILL);
+                    }
+                    let _ = lock(&child).kill();
+                    sink.fail("Recording encoder stop timed out; process tree terminated and recovery files retained".into());
+                    break;
+                }
+                thread::sleep(Duration::from_millis(25));
+            }
+        });
+        Self {
+            done,
+            owner: Some(owner),
+        }
+    }
+}
+impl Drop for CaptureWatchdog {
+    fn drop(&mut self) {
+        self.done.store(true, Ordering::Release);
+        if let Some(owner) = self.owner.take() {
+            let _ = owner.join();
+        }
+    }
+}
+fn fit_frame(frame: &VideoFrame, width: u32, height: u32, canvas: &mut Vec<u8>) {
+    canvas.resize(width as usize * height as usize * 4, 0);
+    canvas.fill(0);
+    let scale = (f64::from(width) / f64::from(frame.width))
+        .min(f64::from(height) / f64::from(frame.height));
+    let w = (f64::from(frame.width) * scale).floor().max(1.) as u32;
+    let h = (f64::from(frame.height) * scale).floor().max(1.) as u32;
+    let (left, top) = ((width - w) / 2, (height - h) / 2);
+    for y in 0..h {
+        for x in 0..w {
+            let from = ((u64::from(y) * u64::from(frame.height) / u64::from(h))
+                * u64::from(frame.width)
+                + u64::from(x) * u64::from(frame.width) / u64::from(w))
+                as usize
+                * 4;
+            let to = ((y + top) as usize * width as usize + (x + left) as usize) * 4;
+            canvas[to..to + 4].copy_from_slice(&frame.bgra[from..from + 4]);
+        }
+    }
+}
+
+struct StreamingProcess {
+    child: Arc<Mutex<Child>>,
+    #[cfg(windows)]
+    job: windows_sys::Win32::Foundation::HANDLE,
+}
+impl StreamingProcess {
+    fn new(mut child: Child) -> Result<Self, String> {
+        #[cfg(windows)]
+        {
+            use std::os::windows::io::AsRawHandle;
+            use windows_sys::Win32::{Foundation::CloseHandle, System::JobObjects::*};
+            unsafe {
+                let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+                if job.is_null() {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err("Create recording process job failed".into());
+                }
+                let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+                info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+                if SetInformationJobObject(
+                    job,
+                    JobObjectExtendedLimitInformation,
+                    &info as *const _ as *const _,
+                    std::mem::size_of_val(&info) as u32,
+                ) == 0
+                    || AssignProcessToJobObject(job, child.as_raw_handle()) == 0
+                {
+                    let error = std::io::Error::last_os_error();
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    CloseHandle(job);
+                    return Err(format!("Own recording encoder job: {error}"));
+                }
+                Ok(Self {
+                    child: Arc::new(Mutex::new(child)),
+                    job,
+                })
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            Ok(Self {
+                child: Arc::new(Mutex::new(child)),
+            })
+        }
+    }
+}
+impl Drop for StreamingProcess {
+    fn drop(&mut self) {
+        let child = &mut *lock(&self.child);
+        if child.try_wait().ok().flatten().is_none() {
+            #[cfg(windows)]
+            unsafe {
+                windows_sys::Win32::System::JobObjects::TerminateJobObject(self.job, 1);
+            }
+            #[cfg(target_os = "macos")]
+            unsafe {
+                libc::killpg(child.id() as i32, libc::SIGKILL);
+            }
+            let _ = child.kill();
+        }
+        let _ = child.wait();
+        #[cfg(windows)]
+        unsafe {
+            windows_sys::Win32::Foundation::CloseHandle(self.job);
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct Probe {
+    streams: Vec<ProbeStream>,
+    format: Option<ProbeFormat>,
+}
+#[derive(Deserialize)]
+struct ProbeStream {
+    codec_type: Option<String>,
+    width: Option<u32>,
+    height: Option<u32>,
+    duration: Option<String>,
+}
+#[derive(Deserialize)]
+struct ProbeFormat {
+    duration: Option<String>,
+}
+pub(super) fn probe(
+    runtime: &MediaRuntime,
+    path: &Path,
+) -> Result<(u32, u32, Duration, bool), String> {
+    let cwd = path.parent().ok_or("Recording source parent unavailable")?;
+    let output = runtime.run(
+        "ffprobe.exe",
+        vec![
+            "-v".into(),
+            "error".into(),
+            "-show_streams".into(),
+            "-show_format".into(),
+            "-of".into(),
+            "json".into(),
+            path.display().to_string(),
+        ],
+        cwd,
+        &Control::default(),
+        1024 * 1024,
+        Some(Duration::from_secs(30)),
+    )?;
+    let facts: Probe = serde_json::from_slice(&output.stdout)
+        .map_err(|e| format!("Inspect recording source: {e}"))?;
+    let video = facts
+        .streams
+        .iter()
+        .find(|s| s.codec_type.as_deref() == Some("video"))
+        .ok_or("Recording has no video stream")?;
+    let (width, height) = (
+        video.width.ok_or("Recording width unavailable")?,
+        video.height.ok_or("Recording height unavailable")?,
+    );
+    let seconds = facts
+        .format
+        .and_then(|f| f.duration)
+        .or_else(|| video.duration.clone())
+        .and_then(|s| s.parse::<f64>().ok())
+        .filter(|s| s.is_finite() && *s > 0.)
+        .ok_or("Recording duration unavailable")?;
+    Ok((
+        width,
+        height,
+        Duration::from_secs_f64(seconds),
+        facts
+            .streams
+            .iter()
+            .any(|s| s.codec_type.as_deref() == Some("audio")),
+    ))
+}
+pub(super) fn settle_capture(
+    runtime: &MediaRuntime,
+    sink: &NativeSink,
+) -> Result<Option<RecordedSource>, String> {
+    if !sink.directory.join("video.mkv").is_file() {
+        return Ok(None);
+    }
+    match finalize(runtime, &sink.directory, sink.audio_format()) {
+        Ok(source) => Ok(Some(source)),
+        Err(error) => {
+            sink.fail(format!("Recording settlement: {error}"));
+            let path = sink.directory.join("video.mkv");
+            let (width, height, duration, has_system_audio) = probe(runtime, &path)?;
+            Ok(Some(RecordedSource {
+                path,
+                recovery_directory: sink.directory.clone(),
+                width,
+                height,
+                duration,
+                has_system_audio,
+            }))
+        }
+    }
+}
+fn finalize(
+    runtime: &MediaRuntime,
+    directory: &Path,
+    audio: Option<AudioFormat>,
+) -> Result<RecordedSource, String> {
+    let original_video = directory.join("video.mkv");
+    let (video, facts) = match probe(runtime, &original_video) {
+        Ok(facts) => (original_video, facts),
+        Err(_) => {
+            let repaired = tempfile::Builder::new()
+                .prefix("recovered-video-")
+                .suffix(".mkv")
+                .tempfile_in(directory)
+                .map_err(|e| e.to_string())?;
+            let path = repaired.path().to_path_buf();
+            drop(repaired);
+            runtime.run(
+                "ffmpeg.exe",
+                vec![
+                    "-v".into(),
+                    "error".into(),
+                    "-nostdin".into(),
+                    "-n".into(),
+                    "-i".into(),
+                    original_video.display().to_string(),
+                    "-map".into(),
+                    "0:v:0".into(),
+                    "-c".into(),
+                    "copy".into(),
+                    path.display().to_string(),
+                ],
+                directory,
+                &Control::default(),
+                1024,
+                Some(Duration::from_secs(120)),
+            )?;
+            let facts = probe(runtime, &path)?;
+            (path, facts)
+        }
+    };
+    let (width, height, duration, _) = facts;
+    let path = if let Some(audio) = audio {
+        let stage = tempfile::Builder::new()
+            .prefix("mux-")
+            .suffix(".mkv")
+            .tempfile_in(directory)
+            .map_err(|e| e.to_string())?;
+        let stage_path = stage.path().to_path_buf();
+        drop(stage);
+        let args = vec![
+            "-hide_banner".into(),
+            "-loglevel".into(),
+            "error".into(),
+            "-nostdin".into(),
+            "-n".into(),
+            "-i".into(),
+            video.display().to_string(),
+            "-f".into(),
+            audio.sample_format.ffmpeg().into(),
+            "-ar".into(),
+            audio.sample_rate.to_string(),
+            "-ac".into(),
+            audio.channels.to_string(),
+            "-i".into(),
+            directory.join("system-audio.pcm").display().to_string(),
+            "-map".into(),
+            "0:v:0".into(),
+            "-map".into(),
+            "1:a:0".into(),
+            "-c:v".into(),
+            "copy".into(),
+            "-c:a".into(),
+            "aac".into(),
+            "-b:a".into(),
+            "192k".into(),
+            "-af".into(),
+            "apad".into(),
+            "-t".into(),
+            decimal_time(duration),
+            "-threads".into(),
+            "2".into(),
+            stage_path.display().to_string(),
+        ];
+        runtime.run(
+            "ffmpeg.exe",
+            args,
+            directory,
+            &Control::default(),
+            1024,
+            Some(Duration::from_secs(120)),
+        )?;
+        let (_, _, _, has_audio) = probe(runtime, &stage_path)?;
+        if !has_audio {
+            return Err("System-audio mux produced no audio track".into());
+        }
+        stage_path
+    } else {
+        video
+    };
+    let source = RecordedSource {
+        path,
+        recovery_directory: directory.into(),
+        duration,
+        width,
+        height,
+        has_system_audio: audio.is_some(),
+    };
+    write_json(&directory.join("source.json"), &source)?;
+    Ok(source)
+}
+pub(super) fn recover_capture(
+    runtime: &MediaRuntime,
+    directory: &Path,
+) -> Result<RecordedSource, String> {
+    if !directory.join("session.json").is_file() {
+        return Err("Not an Ameow recording recovery directory".into());
+    }
+    let audio = fs::read(directory.join("audio.json"))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<AudioFormat>(&bytes).ok())
+        .filter(|_| fs::metadata(directory.join("system-audio.pcm")).is_ok_and(|m| m.len() > 0));
+    finalize(runtime, directory, audio)
+}
+
+pub(super) fn preview_frame(
+    source: &RecordedSource,
+    runtime: &MediaRuntime,
+    at: Duration,
+    max_width: u32,
+) -> Result<PreviewFrame, String> {
+    if at > source.duration || !(32..=1920).contains(&max_width) {
+        return Err("Invalid preview time or width".into());
+    }
+    let width = source.width.min(max_width).max(1);
+    let height =
+        ((u64::from(source.height) * u64::from(width)) / u64::from(source.width)).max(1) as u32;
+    let size = (width as usize)
+        .checked_mul(height as usize)
+        .and_then(|n| n.checked_mul(4))
+        .filter(|n| *n <= 16 * 1024 * 1024)
+        .ok_or("Preview frame exceeds bounded size")?;
+    let at = at.min(source.duration.saturating_sub(Duration::from_millis(100)));
+    let output = runtime.run(
+        "ffmpeg.exe",
+        vec![
+            "-v".into(),
+            "error".into(),
+            "-nostdin".into(),
+            "-ss".into(),
+            decimal_time(at),
+            "-i".into(),
+            source.path.display().to_string(),
+            "-frames:v".into(),
+            "1".into(),
+            "-vf".into(),
+            format!("scale={width}:{height}"),
+            "-pix_fmt".into(),
+            "rgba".into(),
+            "-threads".into(),
+            "2".into(),
+            "-f".into(),
+            "rawvideo".into(),
+            "pipe:1".into(),
+        ],
+        &source.recovery_directory,
+        &Control::default(),
+        size,
+        Some(Duration::from_secs(30)),
+    )?;
+    if output.stdout.len() != size {
+        return Err("Preview decoder did not return a complete frame".into());
+    }
+    Ok(PreviewFrame {
+        width,
+        height,
+        rgba: output.stdout,
+        at,
+    })
+}
+
+#[derive(Clone, Debug)]
+pub struct ExportSnapshot {
+    pub phase: ExportPhase,
+    pub elapsed: Duration,
+    pub output: Option<PathBuf>,
+    pub error: Option<String>,
+}
+pub struct ExportJob {
+    state: Arc<Mutex<ExportSnapshot>>,
+    control: Control,
+    owner: Mutex<Option<JoinHandle<()>>>,
+    started: Instant,
+}
+impl ExportJob {
+    pub fn start(
+        source: RecordedSource,
+        mut options: ExportOptions,
+        runtime: MediaRuntime,
+    ) -> Result<Self, String> {
+        validate_range(&source, options.range)?;
+        if let ExportFormat::Gif { max_width, fps } = options.format {
+            if !(64..=1920).contains(&max_width) || !(1..=30).contains(&fps) {
+                return Err("GIF width must be 64..1920 and frame rate 1..30".into());
+            }
+        }
+        let parent = options
+            .destination
+            .parent()
+            .ok_or("Export destination needs a directory")?;
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        options.destination = fs::canonicalize(parent).map_err(|e| e.to_string())?.join(
+            options
+                .destination
+                .file_name()
+                .ok_or("Export file name missing")?,
+        );
+        if options.destination.exists() {
+            return Err("The export file already exists; choose another name".into());
+        }
+        source.save_selection(options.range)?;
+        let control = Control::default();
+        let shared_control = control.clone();
+        let state = Arc::new(Mutex::new(ExportSnapshot {
+            phase: ExportPhase::Encoding,
+            elapsed: Duration::ZERO,
+            output: None,
+            error: None,
+        }));
+        let shared = state.clone();
+        let started = Instant::now();
+        let owner = thread::Builder::new()
+            .name("screen-recording-export".into())
+            .spawn(move || {
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    export(&source, &options, &runtime, &shared_control)
+                }));
+                let result = result.unwrap_or_else(|_| {
+                    Err("Export owner panicked; recording source retained".into())
+                });
+                let mut state = lock(&shared);
+                state.elapsed = started.elapsed();
+                match result {
+                    Ok(output) => {
+                        state.phase = ExportPhase::Complete;
+                        state.output = Some(output);
+                    }
+                    Err(_) if shared_control.is_cancelled() => state.phase = ExportPhase::Cancelled,
+                    Err(error) => {
+                        state.phase = ExportPhase::Failed;
+                        state.error = Some(error);
+                    }
+                }
+            })
+            .map_err(|e| e.to_string())?;
+        Ok(Self {
+            state,
+            control,
+            owner: Mutex::new(Some(owner)),
+            started,
+        })
+    }
+    pub fn snapshot(&self) -> ExportSnapshot {
+        let mut snapshot = lock(&self.state).clone();
+        if snapshot.phase == ExportPhase::Encoding {
+            snapshot.elapsed = self.started.elapsed();
+        }
+        snapshot
+    }
+    pub fn cancel(&self) {
+        self.control.cancel();
+    }
+    pub fn wait(&self) -> ExportSnapshot {
+        let mut owner = lock(&self.owner);
+        if let Some(handle) = owner.take() {
+            let _ = handle.join();
+        }
+        self.snapshot()
+    }
+}
+impl Drop for ExportJob {
+    fn drop(&mut self) {
+        self.cancel();
+        self.wait();
+    }
+}
+fn export(
+    source: &RecordedSource,
+    options: &ExportOptions,
+    runtime: &MediaRuntime,
+    control: &Control,
+) -> Result<PathBuf, String> {
+    let parent = options
+        .destination
+        .parent()
+        .ok_or("Export directory missing")?;
+    let suffix = match options.format {
+        ExportFormat::Mp4 => ".mp4",
+        ExportFormat::Gif { .. } => ".gif",
+    };
+    let stage = tempfile::Builder::new()
+        .prefix(".ameow-export-")
+        .suffix(suffix)
+        .tempfile_in(parent)
+        .map_err(|e| e.to_string())?;
+    let mut args: Vec<String> = [
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-nostdin",
+        "-y",
+        "-ss",
+    ]
+    .into_iter()
+    .map(str::to_owned)
+    .collect();
+    args.extend([
+        decimal_time(options.range.start),
+        "-i".into(),
+        source.path.display().to_string(),
+    ]);
+    // Two passes avoid holding every selected video frame behind palettegen's EOF.
+    let palette = if let ExportFormat::Gif { max_width, fps } = options.format {
+        let palette = tempfile::Builder::new()
+            .prefix(".ameow-palette-")
+            .suffix(".png")
+            .tempfile_in(parent)
+            .map_err(|e| e.to_string())?;
+        let filter = format!(
+            "fps={fps},scale=w='min(iw,{max_width})':h=-1:flags=lanczos,palettegen=max_colors=192:stats_mode=diff"
+        );
+        let palette_args = vec![
+            "-v".into(),
+            "error".into(),
+            "-nostdin".into(),
+            "-y".into(),
+            "-ss".into(),
+            decimal_time(options.range.start),
+            "-i".into(),
+            source.path.display().to_string(),
+            "-t".into(),
+            decimal_time(options.range.end - options.range.start),
+            "-vf".into(),
+            filter,
+            "-frames:v".into(),
+            "1".into(),
+            "-threads".into(),
+            "2".into(),
+            "-filter_threads".into(),
+            "1".into(),
+            "-update".into(),
+            "1".into(),
+            palette.path().display().to_string(),
+        ];
+        runtime.run(
+            "ffmpeg.exe",
+            palette_args,
+            &source.recovery_directory,
+            control,
+            1024,
+            None,
+        )?;
+        args.extend(["-i".into(), palette.path().display().to_string()]);
+        Some(palette)
+    } else {
+        None
+    };
+    args.extend([
+        "-t".into(),
+        decimal_time(options.range.end - options.range.start),
+    ]);
+    match options.format {
+        ExportFormat::Mp4 => args.extend(
+            [
+                "-map",
+                "0:v:0",
+                "-map",
+                "0:a?",
+                "-c:v",
+                "libx264",
+                "-preset",
+                "veryfast",
+                "-crf",
+                "20",
+                "-pix_fmt",
+                "yuv420p",
+                "-c:a",
+                "aac",
+                "-b:a",
+                "192k",
+                "-movflags",
+                "+faststart",
+            ]
+            .into_iter()
+            .map(str::to_owned),
+        ),
+        ExportFormat::Gif { max_width, fps } => {
+            args.extend(["-filter_complex".into(), format!("[0:v]fps={fps},scale=w='min(iw,{max_width})':h=-1:flags=lanczos[v];[v][1:v]paletteuse=dither=sierra2_4a"), "-an".into(), "-loop".into(), "0".into()]);
+        }
+    }
+    args.extend([
+        "-threads".into(),
+        "2".into(),
+        "-filter_complex_threads".into(),
+        "1".into(),
+        "-f".into(),
+        if matches!(options.format, ExportFormat::Mp4) {
+            "mp4"
+        } else {
+            "gif"
+        }
+        .into(),
+        stage.path().display().to_string(),
+    ]);
+    runtime.run(
+        "ffmpeg.exe",
+        args,
+        &source.recovery_directory,
+        control,
+        1024,
+        None,
+    )?;
+    drop(palette);
+    let (_, _, _, audio) = probe(runtime, stage.path())?;
+    if matches!(options.format, ExportFormat::Mp4) && source.has_system_audio && !audio {
+        return Err("MP4 export lost its system-audio stream".into());
+    }
+    if control.is_cancelled() {
+        return Err("Export cancelled before publication".into());
+    }
+    stage.as_file().sync_all().map_err(|e| e.to_string())?;
+    stage
+        .persist_noclobber(&options.destination)
+        .map_err(|e| format!("Publish export without replacement: {e}"))?;
+    Ok(options.destination.clone())
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn blocked_encoder_pipe_and_abnormal_drop_settle_owned_processes() {
+    use std::os::windows::process::CommandExt;
+    let directory = tempfile::tempdir().unwrap();
+    let options = RecordingOptions {
+        target: RecordingTarget::Display(1),
+        destination: directory.path().into(),
+        system_audio: false,
+        fps: 30,
+    };
+    let sink = Arc::new(NativeSink::new(&options, directory.path().into()).unwrap());
+    let child = Command::new("powershell.exe")
+        .args(["-NoProfile", "-Command", "Start-Sleep -Seconds 60"])
+        .creation_flags(0x08000000)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let process = StreamingProcess::new(child).unwrap();
+    let mut input = lock(&process.child).stdin.take().unwrap();
+    let watcher = CaptureWatchdog::start(&process, sink.clone(), Duration::from_millis(300));
+    let stop_sink = sink.clone();
+    let stopper = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(100));
+        stop_sink.request_stop();
+    });
+    let started = Instant::now();
+    assert!(input.write_all(&vec![0; 4 * 1024 * 1024]).is_err());
+    drop(input);
+    stopper.join().unwrap();
+    drop(watcher);
+    assert!(started.elapsed() < Duration::from_secs(5));
+    assert!(lock(&process.child).wait().unwrap().code().is_some());
+    assert!(
+        sink.snapshot()
+            .error
+            .as_deref()
+            .is_some_and(|s| s.contains("timed out"))
+    );
+    drop(process);
+    let child = Command::new("powershell.exe")
+        .args(["-NoProfile", "-Command", "Start-Sleep -Seconds 60"])
+        .creation_flags(0x08000000)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let process = StreamingProcess::new(child).unwrap();
+    let child = process.child.clone();
+    let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _owned = process;
+        panic!("injected encoder owner unwind")
+    }));
+    assert!(caught.is_err());
+    assert!(lock(&child).try_wait().unwrap().is_some());
+}
