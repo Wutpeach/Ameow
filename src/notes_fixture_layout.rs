@@ -139,7 +139,43 @@ pub(super) async fn run(
         assert_eq!(view.read(cx).current.editor.state, initial);
     })
     .unwrap();
-    checks.push("Aa starts collapsed; expanding preserves caret geometry; mouse bold preserves reverse range and one undo");
+    checks.push("T starts collapsed; expanding preserves caret geometry; mouse bold preserves reverse range and one undo");
+    let toggle = cx
+        .update(|_, cx| view.read(cx).chrome_bounds.borrow()["notes-format-toggle"])
+        .unwrap();
+    cx.update(|w, cx| {
+        click(w, cx, point(px(374.), px(422.)));
+        assert!(!view.read(cx).format_bar);
+        assert_eq!(view.read(cx).current.editor.state, initial);
+    })
+    .unwrap();
+    tick(cx).await;
+    cx.update(|w, cx| {
+        assert_eq!(
+            view.read(cx).chrome_bounds.borrow()["notes-format-toggle"],
+            toggle
+        );
+        click(w, cx, point(px(374.), px(422.)));
+        assert!(view.read(cx).format_bar);
+    })
+    .unwrap();
+    tick(cx).await;
+    cx.update(|_, cx| {
+        assert_eq!(
+            view.read(cx).chrome_bounds.borrow()["notes-format-toggle"],
+            toggle
+        );
+        assert!(
+            !view
+                .read(cx)
+                .chrome_bounds
+                .borrow()
+                .contains_key("format-collapse")
+        );
+    })
+    .unwrap();
+    checks.push("T stays at the bottom right for expand/collapse; selection and document remain unchanged; no X in tool strip");
+
     cx.update(|w, cx| view.update(cx, |v, cx| v.footer_action(0, w, cx)))
         .unwrap();
     tick(cx).await;
@@ -336,16 +372,30 @@ pub(super) async fn run(
     tick(cx).await;
     checks.push("minimum window retains query input and scrolls selected action into view");
     cx.update(|w, cx| {
-        let before = view.read(cx).chrome_drag_requests;
-        click(w, cx, point(px(200.), px(20.)));
-        assert_eq!(view.read(cx).chrome_drag_requests, before + 1);
+        let state = view.read(cx).current.editor.state.clone();
+        let result = w.dispatch_event(
+            MouseDownEvent {
+                button: MouseButton::Left,
+                position: point(px(200.), px(20.)),
+                click_count: 1,
+                ..Default::default()
+            }
+            .to_platform_input(),
+            cx,
+        );
+        assert!(result.propagate);
+        assert_eq!(view.read(cx).current.editor.state, state);
         click(w, cx, point(px(24.), px(20.)));
-        assert_eq!(view.read(cx).chrome_drag_requests, before + 1);
+        assert!(view.read(cx).panel == Panel::Format);
+        key(w, cx, "escape", false);
+        draw(w, cx);
+        click(w, cx, point(px(56.), px(20.)));
         assert!(view.read(cx).panel == Panel::Browse);
         key(w, cx, "escape", false);
+        draw(w, cx);
     })
     .unwrap();
-    checks.push("title-only synthetic drag request; browse button is isolated from drag dispatch");
+    checks.push("left actions/search buttons map correctly; title dispatch propagates without editing; native drag proof is external WM_NCHITTEST");
     let original = cx
         .update(|w, cx| {
             view.update(cx, |v, cx| {
@@ -521,6 +571,6 @@ pub(super) async fn run(
         .unwrap();
     })
     .unwrap();
-    checks.push("custom close hides through existing save flow; stored state and in-session Aa choice retained; motion released");
+    checks.push("custom close hides through existing save flow; stored state and in-session format-bar choice retained; motion released");
     std::fs::write(output.join("layout-checks.json"),serde_json::to_vec_pretty(&serde_json::json!({"checks":checks,"actualInput":"synthetic GPUI dispatch/native composition callbacks; actual Windows file-sharing failure","humanUX":"UNREVIEWED","restartExpectedFormatBar":false})).unwrap()).unwrap();
 }

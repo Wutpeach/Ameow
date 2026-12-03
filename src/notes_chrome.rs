@@ -114,9 +114,8 @@ enum Tool {
     Image,
     Lists,
     Task,
-    Collapse,
 }
-const TOOLS: [Tool; 8] = [
+const TOOLS: [Tool; 7] = [
     Tool::Headings,
     Tool::Bold,
     Tool::Italic,
@@ -124,7 +123,6 @@ const TOOLS: [Tool; 8] = [
     Tool::Image,
     Tool::Lists,
     Tool::Task,
-    Tool::Collapse,
 ];
 
 impl NotesWindow {
@@ -730,8 +728,7 @@ impl NotesWindow {
             Command::Browse => self.panel(Panel::Browse, w, cx),
             Command::Deleted => self.panel(Panel::Deleted, w, cx),
             Command::ToggleBar => {
-                self.format_bar = !self.format_bar;
-                cx.notify();
+                self.footer_action(TOOLS.len(), w, cx);
             }
             Command::Format(action) => self.format_action(action, w, cx),
         }
@@ -859,7 +856,7 @@ impl NotesWindow {
             p.neutral
         };
         let button = gpui_base::Button::new(id)
-            .focusable(id.starts_with("notes-") && id != "notes-aa")
+            .focusable(id.starts_with("notes-") && id != "notes-format-toggle")
             .disabled(disabled)
             .accessibility_label(label)
             .aria_toggled(selected.into())
@@ -963,6 +960,59 @@ impl NotesWindow {
         let l = self.language;
         let title = self.current.editor.state.doc.title();
         let disabled = self.current.editor.composing() || self.current.editor.is_locked();
+        let label = div()
+            .id("notes-title-label")
+            .absolute()
+            .left_0()
+            .right(px(64.))
+            .h_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .px(px(4.))
+            .text_size(px(13.))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(p.neutral)
+            .child(div().min_w_0().truncate().child(if title.is_empty() {
+                l.text("新笔记", "New note").into()
+            } else {
+                title
+            }));
+        #[cfg(all(feature = "notes-fixture", debug_assertions))]
+        let label = {
+            let bounds = self.chrome_bounds.clone();
+            label.on_prepaint(move |rect, _, _| {
+                bounds.borrow_mut().insert("title-label", rect);
+            })
+        };
+        let drag = div()
+            .id("notes-title-drag")
+            .h_full()
+            .flex_1()
+            .min_w_0()
+            .relative()
+            .window_control_area(WindowControlArea::Drag)
+            .child(label)
+            .when(cfg!(target_os = "macos"), |s| {
+                s.on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|v, _, w, _| {
+                        #[cfg(all(feature = "notes-fixture", debug_assertions))]
+                        if v.hidden_fixture {
+                            return;
+                        }
+                        let _ = v;
+                        w.start_window_move();
+                    }),
+                )
+            });
+        #[cfg(all(feature = "notes-fixture", debug_assertions))]
+        let drag = {
+            let bounds = self.chrome_bounds.clone();
+            drag.on_prepaint(move |rect, _, _| {
+                bounds.borrow_mut().insert("title-drag", rect);
+            })
+        };
         div()
             .h(px(40.))
             .flex_none()
@@ -971,8 +1021,28 @@ impl NotesWindow {
             .gap(px(4.))
             .px(px(10.))
             .child(self.control(
+                "notes-menu",
+                "icons/terminal.svg",
+                l.text("搜索动作", "Search actions"),
+                self.panel == Panel::Format,
+                disabled,
+                false,
+                cx,
+                |v, w, cx| {
+                    v.panel(
+                        if v.panel == Panel::Format {
+                            Panel::Editor
+                        } else {
+                            Panel::Format
+                        },
+                        w,
+                        cx,
+                    )
+                },
+            ))
+            .child(self.control(
                 "notes-browse",
-                "icons/list.svg",
+                "icons/files.svg",
                 if cfg!(target_os = "macos") {
                     l.text("搜索笔记 ⌘F", "Search notes ⌘F")
                 } else {
@@ -998,57 +1068,7 @@ impl NotesWindow {
                 cx,
                 Self::new_note,
             ))
-            .child(
-                div()
-                    .id("notes-title-drag")
-                    .h_full()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .px(px(4.))
-                    .text_size(px(13.))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(p.neutral)
-                    .child(div().truncate().child(if title.is_empty() {
-                        l.text("新笔记", "New note").into()
-                    } else {
-                        title
-                    }))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|v, _, w, cx| {
-                            #[cfg(all(feature = "notes-fixture", debug_assertions))]
-                            if v.hidden_fixture {
-                                v.chrome_drag_requests += 1;
-                                return;
-                            }
-                            let _ = (v, cx);
-                            w.start_window_move();
-                        }),
-                    ),
-            )
-            .child(self.control(
-                "notes-menu",
-                "icons/ellipsis.svg",
-                l.text("搜索动作", "Search actions"),
-                self.panel == Panel::Format,
-                disabled,
-                false,
-                cx,
-                |v, w, cx| {
-                    v.panel(
-                        if v.panel == Panel::Format {
-                            Panel::Editor
-                        } else {
-                            Panel::Format
-                        },
-                        w,
-                        cx,
-                    )
-                },
-            ))
+            .child(drag)
             .child(self.control(
                 "notes-close",
                 "icons/x.svg",
@@ -1062,19 +1082,18 @@ impl NotesWindow {
             .into_any_element()
     }
     pub(super) fn footer_action(&mut self, index: usize, w: &mut Window, cx: &mut Context<Self>) {
-        if !self.format_bar {
-            self.format_bar = true;
+        if !self.format_bar || index >= TOOLS.len() {
+            self.format_bar = !self.format_bar;
+            self.footer_cursor = if self.format_bar { TOOLS.len() } else { 0 };
+            if !self.format_bar {
+                window_focus(self, w, cx);
+            }
             cx.notify();
             return;
         }
-        match TOOLS[index.min(TOOLS.len() - 1)] {
+        match TOOLS[index] {
             Tool::Headings => self.panel(Panel::Headings, w, cx),
             Tool::Lists => self.panel(Panel::Lists, w, cx),
-            Tool::Collapse => {
-                self.format_bar = false;
-                window_focus(self, w, cx);
-                cx.notify();
-            }
             tool => self.format_action(
                 match tool {
                     Tool::Bold => FormatAction::Bold,
@@ -1089,7 +1108,7 @@ impl NotesWindow {
         }
     }
     pub(super) fn footer_count(&self) -> usize {
-        if self.format_bar { TOOLS.len() } else { 1 }
+        if self.format_bar { TOOLS.len() + 1 } else { 1 }
     }
     fn footer(&self, w: &Window, cx: &mut Context<Self>) -> AnyElement {
         let l = self.language;
@@ -1118,7 +1137,7 @@ impl NotesWindow {
             let strip = div()
                 .absolute()
                 .left(px(12.))
-                .right(px(12.))
+                .right(px(48.))
                 .h(px(28.))
                 .flex()
                 .items_center()
@@ -1173,12 +1192,6 @@ impl NotesWindow {
                             l.text("待办", "Task list"),
                             formatting.contains(FormatAction::Task),
                         ),
-                        Tool::Collapse => (
-                            "format-collapse",
-                            "icons/x.svg",
-                            l.text("收起排版条", "Hide format bar"),
-                            false,
-                        ),
                     };
                     self.control(
                         id,
@@ -1193,21 +1206,25 @@ impl NotesWindow {
                 }));
             row = row.child(strip);
         }
-        if !self.format_bar {
-            row = row.child(div().opacity(1. - presence.alpha).child(self.control(
-                "notes-aa",
-                "Aa",
-                l.text("展开排版条", "Show format bar"),
-                false,
-                self.current.editor.is_locked(),
-                self.footer_focus.is_focused(w),
-                cx,
-                |v, _, cx| {
-                    v.format_bar = true;
-                    cx.notify();
-                },
-            )));
-        }
+        row = row.child(self.control(
+            "notes-format-toggle",
+            "icons/type.svg",
+            if self.format_bar {
+                l.text("收起排版条", "Hide format bar")
+            } else {
+                l.text("展开排版条", "Show format bar")
+            },
+            self.format_bar,
+            if self.format_bar {
+                disabled
+            } else {
+                self.current.editor.is_locked()
+            },
+            self.footer_focus.is_focused(w)
+                && self.footer_cursor == if self.format_bar { TOOLS.len() } else { 0 },
+            cx,
+            |v, w, cx| v.footer_action(TOOLS.len(), w, cx),
+        ));
         row.text_color(p.neutral).into_any_element()
     }
 }
