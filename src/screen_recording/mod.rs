@@ -11,6 +11,8 @@ mod sink;
 mod tests;
 #[cfg(all(test, windows))]
 mod tests_windows;
+#[cfg(all(test, target_os = "macos"))]
+mod tests_macos;
 
 pub use audio_preview::{AudioPreview, AudioPreviewPhase, AudioPreviewSnapshot};
 pub use media::{ExportJob, ExportSnapshot, MediaRuntime};
