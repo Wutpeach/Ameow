@@ -465,36 +465,42 @@ impl Envelope {
     }
 }
 #[derive(Clone, Debug)]
+struct Bookmark {
+    selection: Selection,
+    end_before_input: bool,
+}
+#[derive(Clone, Debug)]
 struct Composition {
     before: Snapshot,
     marked: Range<usize>,
     original_range: Range<usize>,
-    bookmarks: HashMap<u64, Selection>,
+    bookmarks: HashMap<u64, Bookmark>,
 }
 #[derive(Clone, Debug)]
 struct Change {
-    range: Range<usize>,
-    inserted: usize,
-    before: HashMap<u64, Selection>,
-    after: HashMap<u64, Selection>,
+    edits: Vec<(Range<usize>, usize)>,
+    before: HashMap<u64, Bookmark>,
+    after: HashMap<u64, Bookmark>,
 }
 impl Change {
     fn new(range: Range<usize>, inserted: usize) -> Self {
         Self {
-            range,
-            inserted,
+            edits: vec![(range, inserted)],
             before: HashMap::new(),
             after: HashMap::new(),
         }
     }
-    fn position(&self, p: usize) -> usize {
-        if p < self.range.start {
-            p
-        } else if p > self.range.end {
-            p - self.range.len() + self.inserted
-        } else {
-            self.range.start + self.inserted
+    fn position(&self, mut p: usize) -> usize {
+        for (range, inserted) in &self.edits {
+            p = if p < range.start {
+                p
+            } else if p > range.end {
+                p - range.len() + inserted
+            } else {
+                range.start + inserted
+            };
         }
+        p
     }
     fn selection(&self, s: &Selection) -> Selection {
         Selection {
@@ -502,19 +508,71 @@ impl Change {
             head: self.position(s.head),
         }
     }
+    fn bookmark(&self, bookmark: &Bookmark) -> Bookmark {
+        if !bookmark.end_before_input {
+            return Bookmark {
+                selection: self.selection(&bookmark.selection),
+                end_before_input: false,
+            };
+        }
+        let mut selection = bookmark.selection.clone();
+        for (range, inserted) in &self.edits {
+            let map = |position: usize, before: bool| {
+                if position < range.start || (before && position == range.start) {
+                    position
+                } else if position > range.end {
+                    position - range.len() + inserted
+                } else {
+                    range.start + inserted
+                }
+            };
+            let anchor = map(selection.anchor, selection.anchor >= selection.head);
+            let head = map(selection.head, selection.head >= selection.anchor);
+            selection = Selection { anchor, head };
+        }
+        Bookmark {
+            selection,
+            end_before_input: true,
+        }
+    }
     fn inverse(&self) -> Self {
         Self {
-            range: self.range.start..self.range.start + self.inserted,
-            inserted: self.range.len(),
+            edits: self
+                .edits
+                .iter()
+                .rev()
+                .map(|(range, inserted)| (range.start..range.start + inserted, range.len()))
+                .collect(),
             before: self.after.clone(),
             after: self.before.clone(),
         }
     }
 }
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub enum Mark {
     Bold,
     Italic,
+}
+#[derive(Clone, Debug)]
+pub enum FormatCommand {
+    Toggle(Mark),
+    Block(BlockKind),
+    Link(Option<String>),
+}
+#[derive(Clone, Debug)]
+struct InputRuleRestore {
+    generation: u64,
+    range: Range<usize>,
+    opening: String,
+    closing: String,
+    content_marks: Vec<(Range<usize>, Marks)>,
+    kind: BlockKind,
+    marks: Marks,
+}
+struct InputRule {
+    range: Range<usize>,
+    body: Range<usize>,
+    command: FormatCommand,
 }
 #[derive(Clone, Debug)]
 pub struct Editor {
@@ -526,9 +584,10 @@ pub struct Editor {
     composition: Option<Composition>,
     undo: Vec<(Arc<Snapshot>, Arc<Snapshot>, Option<Change>)>,
     redo: Vec<(Arc<Snapshot>, Arc<Snapshot>, Option<Change>)>,
-    bookmarks: HashMap<u64, Selection>,
+    bookmarks: HashMap<u64, Bookmark>,
     next_bookmark: u64,
     pending_change: Option<Change>,
+    input_rule: Option<InputRuleRestore>,
 }
 impl Editor {
     pub fn insert_fragment(&mut self, fragment: &Document) -> Result<()> {
@@ -591,6 +650,7 @@ impl Editor {
             bookmarks: HashMap::new(),
             next_bookmark: 1,
             pending_change: None,
+            input_rule: None,
         })
     }
     pub fn composing(&self) -> bool {
@@ -688,6 +748,33 @@ impl Editor {
     pub fn delete(&mut self, backward: bool) -> Result<()> {
         self.writable()?;
         self.ready()?;
+        if backward {
+            if let Some(rule) = self
+                .input_rule
+                .take()
+                .filter(|r| r.generation == self.generation)
+            {
+                let before = self.state.clone();
+                self.state.typing_marks = rule.marks.clone();
+                self.replace_range(rule.range.end..rule.range.end, &rule.closing, None)?;
+                self.replace_range(rule.range.start..rule.range.start, &rule.opening, None)?;
+                let base = rule.range.start + rule.opening.len();
+                for (range, marks) in rule.content_marks {
+                    self.state.selection = Selection {
+                        anchor: base + range.start,
+                        head: base + range.end,
+                    };
+                    self.format_content(|m| *m = marks.clone());
+                }
+                let head = rule.range.end + rule.opening.len() + rule.closing.len();
+                self.state.selection = Selection { anchor: head, head };
+                let (index, _) = self.state.doc.locate(rule.range.start);
+                Arc::make_mut(&mut self.state.doc.blocks[index]).kind = rule.kind;
+                self.state.typing_marks = rule.marks;
+                self.commit(before);
+                return Ok(());
+            }
+        }
         let before = self.state.clone();
         let s = &self.state.selection;
         let range = if s.anchor == s.head {
@@ -718,10 +805,7 @@ impl Editor {
         self.commit(before);
         Ok(())
     }
-    fn format(&mut self, mut f: impl FnMut(&mut Marks)) -> Result<()> {
-        self.writable()?;
-        self.ready()?;
-        let before = self.state.clone();
+    fn format_content(&mut self, mut f: impl FnMut(&mut Marks)) {
         let range = self.state.selection.range();
         if range.is_empty() {
             f(&mut self.state.typing_marks);
@@ -747,10 +831,8 @@ impl Editor {
                 target.normalize();
             }
         }
-        self.commit(before);
-        Ok(())
     }
-    pub fn toggle(&mut self, mark: Mark) -> Result<()> {
+    fn toggle_content(&mut self, mark: Mark) {
         let range = self.state.selection.range();
         let flag = |m: &Marks| match mark {
             Mark::Bold => m.bold,
@@ -779,21 +861,12 @@ impl Editor {
                 })
                 .all(|x| x)
         };
-        self.format(|m| match mark {
+        self.format_content(|m| match mark {
             Mark::Bold => m.bold = enabled,
             Mark::Italic => m.italic = enabled,
         })
     }
-    pub fn link(&mut self, link: Option<String>) -> Result<()> {
-        if let Some(link) = &link {
-            validate_link(link)?;
-        }
-        self.format(|m| m.link = link.clone())
-    }
-    pub fn block_kind(&mut self, kind: BlockKind) -> Result<()> {
-        self.writable()?;
-        self.ready()?;
-        let before = self.state.clone();
+    fn block_content(&mut self, kind: BlockKind) {
         let range = self.state.selection.range();
         let (a, _) = self.state.doc.locate(range.start);
         let (mut b, local) = self.state.doc.locate(range.end);
@@ -803,6 +876,48 @@ impl Editor {
         for block in &mut self.state.doc.blocks[a..=b] {
             Arc::make_mut(block).kind = kind.clone();
         }
+    }
+    pub fn toggle(&mut self, mark: Mark) -> Result<()> {
+        self.command(FormatCommand::Toggle(mark))
+    }
+    pub fn link(&mut self, link: Option<String>) -> Result<()> {
+        self.command(FormatCommand::Link(link))
+    }
+    pub fn block_kind(&mut self, kind: BlockKind) -> Result<()> {
+        self.command(FormatCommand::Block(kind))
+    }
+    fn apply_command(&mut self, command: FormatCommand) {
+        match command {
+            FormatCommand::Toggle(mark) => self.toggle_content(mark),
+            FormatCommand::Block(kind) => self.block_content(kind),
+            FormatCommand::Link(link) => self.format_content(|m| m.link = link.clone()),
+        }
+    }
+    pub fn command(&mut self, command: FormatCommand) -> Result<()> {
+        self.writable()?;
+        self.ready()?;
+        if let FormatCommand::Link(Some(link)) = &command {
+            validate_link(link)?;
+        }
+        let before = self.state.clone();
+        self.apply_command(command);
+        self.commit(before);
+        Ok(())
+    }
+    pub fn command_replacing(&mut self, range: Range<usize>, command: FormatCommand) -> Result<()> {
+        self.writable()?;
+        self.ready()?;
+        self.state.doc.boundary(range.start)?;
+        self.state.doc.boundary(range.end)?;
+        if range.start > range.end {
+            return Err("Invalid command range".into());
+        }
+        if let FormatCommand::Link(Some(link)) = &command {
+            validate_link(link)?;
+        }
+        let before = self.state.clone();
+        self.replace_range(range, "", None)?;
+        self.apply_command(command);
         self.commit(before);
         Ok(())
     }
@@ -927,6 +1042,7 @@ impl Editor {
             });
         }
         self.generation += 1;
+        self.pending_change = None;
         Ok(())
     }
     pub fn native_commit(&mut self, range16: Option<Range<usize>>, text: &str) -> Result<()> {
@@ -948,27 +1064,105 @@ impl Editor {
         self.replace_range(range, text, None)?;
         if let Some(c) = &self.composition {
             self.pending_change = Some(Change {
-                range: c.original_range.clone(),
-                inserted: self.state.doc.byte_len() + c.original_range.len()
-                    - c.before.doc.byte_len(),
+                edits: vec![(
+                    c.original_range.clone(),
+                    self.state.doc.byte_len() + c.original_range.len() - c.before.doc.byte_len(),
+                )],
                 before: c.bookmarks.clone(),
                 after: self.bookmarks.clone(),
             });
         }
         self.composition = None;
+        let restore = if !text.is_empty()
+            && !text.contains(['\n', '\r'])
+            && before.selection.range().is_empty()
+        {
+            self.apply_input_rule()
+        } else {
+            None
+        };
         self.commit(before);
+        self.input_rule = restore.map(|mut rule| {
+            rule.generation = self.generation;
+            rule
+        });
         Ok(())
+    }
+    fn apply_input_rule(&mut self) -> Option<InputRuleRestore> {
+        let head = self.state.selection.head;
+        let (index, local) = self.state.doc.locate(head);
+        let block = &self.state.doc.blocks[index];
+        let kind = block.kind.clone();
+        let base = head - local;
+        let plain = self.state.doc.plain();
+        let prefix = &plain[base..head];
+        let rule = input_rule(prefix, base, &kind)?;
+        let opening = plain[rule.range.start..rule.body.start].to_string();
+        let closing = plain[rule.body.end..rule.range.end].to_string();
+        let mut at = 0;
+        let content_marks = block
+            .slice(rule.body.start - base..rule.body.end - base)
+            .into_iter()
+            .filter_map(|inline| {
+                let len = inline.len();
+                let range = at..at + len;
+                at += len;
+                match inline {
+                    Inline::Text { marks, .. } => Some((range, marks)),
+                    _ => None,
+                }
+            })
+            .collect();
+        let marks = self.state.typing_marks.clone();
+        self.replace_range(rule.body.end..rule.range.end, "", None)
+            .ok()?;
+        self.replace_range(rule.range.start..rule.body.start, "", None)
+            .ok()?;
+        let new_head = rule.range.start + rule.body.len();
+        self.state.selection = Selection {
+            anchor: rule.range.start,
+            head: new_head,
+        };
+        match rule.command {
+            FormatCommand::Toggle(Mark::Bold) => self.format_content(|m| m.bold = true),
+            FormatCommand::Toggle(Mark::Italic) => self.format_content(|m| m.italic = true),
+            command => self.apply_command(command),
+        }
+        self.state.selection = Selection {
+            anchor: new_head,
+            head: new_head,
+        };
+        self.state.typing_marks = marks.clone();
+        Some(InputRuleRestore {
+            generation: 0,
+            range: rule.range.start..new_head,
+            opening,
+            closing,
+            content_marks,
+            kind,
+            marks,
+        })
     }
     pub fn unmark(&mut self) {
         if let Some(c) = self.composition.take() {
             self.pending_change = Some(Change {
-                range: c.original_range.clone(),
-                inserted: self.state.doc.byte_len() + c.original_range.len()
-                    - c.before.doc.byte_len(),
+                edits: vec![(
+                    c.original_range.clone(),
+                    self.state.doc.byte_len() + c.original_range.len() - c.before.doc.byte_len(),
+                )],
                 before: c.bookmarks.clone(),
                 after: self.bookmarks.clone(),
             });
+            let restore = if c.before.selection.range().is_empty() {
+                self.apply_input_rule()
+            } else {
+                None
+            };
             self.commit(c.before);
+            self.input_rule = restore.map(|mut rule| {
+                rule.generation = self.generation;
+                rule
+            });
         }
     }
     pub fn cancel_composition(&mut self) {
@@ -981,7 +1175,7 @@ impl Editor {
     }
     fn rebase_bookmarks(&mut self, change: &Change) {
         for target in self.bookmarks.values_mut() {
-            *target = change.selection(target);
+            *target = change.bookmark(target);
         }
     }
     fn restore_bookmarks(&mut self, change: &Change) {
@@ -990,20 +1184,42 @@ impl Editor {
                 .after
                 .get(id)
                 .cloned()
-                .unwrap_or_else(|| change.selection(target));
+                .unwrap_or_else(|| change.bookmark(target));
         }
     }
     fn apply_change(&mut self, mut change: Change) {
         change.before = self.bookmarks.clone();
         self.rebase_bookmarks(&change);
         change.after = self.bookmarks.clone();
-        self.pending_change = Some(change);
+        if let Some(pending) = &mut self.pending_change {
+            pending.edits.extend(change.edits);
+            pending.after = change.after;
+        } else {
+            self.pending_change = Some(change);
+        }
     }
     pub fn bookmark(&mut self) -> u64 {
+        self.bookmark_selection(self.state.selection.clone())
+    }
+    pub fn bookmark_selection(&mut self, selection: Selection) -> u64 {
         let id = self.next_bookmark;
         self.next_bookmark += 1;
-        self.bookmarks.insert(id, self.state.selection.clone());
+        self.bookmarks.insert(
+            id,
+            Bookmark {
+                selection,
+                end_before_input: false,
+            },
+        );
         id
+    }
+    pub fn bookmarked(&self, id: u64) -> Option<&Selection> {
+        self.bookmarks.get(&id).map(|b| &b.selection)
+    }
+    pub fn pin_bookmark_range(&mut self, id: u64) {
+        if let Some(bookmark) = self.bookmarks.get_mut(&id) {
+            bookmark.end_before_input = true;
+        }
     }
     pub fn forget_bookmark(&mut self, id: u64) {
         self.bookmarks.remove(&id);
@@ -1014,7 +1230,8 @@ impl Editor {
         let target = self
             .bookmarks
             .remove(&id)
-            .ok_or("Image insertion target expired")?;
+            .ok_or("Image insertion target expired")?
+            .selection;
         let selection = self.state.selection.clone();
         let mut fragment = fragment.clone();
         if fragment.blocks.len() == 1
@@ -1049,6 +1266,123 @@ impl Editor {
         Ok(())
     }
 }
+fn input_rule(prefix: &str, base: usize, kind: &BlockKind) -> Option<InputRule> {
+    if *kind == BlockKind::Paragraph {
+        let block = match prefix {
+            "# " => Some(BlockKind::Heading { level: 1 }),
+            "## " => Some(BlockKind::Heading { level: 2 }),
+            "### " => Some(BlockKind::Heading { level: 3 }),
+            "- " => Some(BlockKind::ListItem {
+                style: ListStyle::Unordered,
+            }),
+            "1. " => Some(BlockKind::ListItem {
+                style: ListStyle::Ordered,
+            }),
+            "[] " | "[ ] " | "- [ ] " => Some(BlockKind::ListItem {
+                style: ListStyle::Task { checked: false },
+            }),
+            "[x] " | "[X] " | "- [x] " | "- [X] " => Some(BlockKind::ListItem {
+                style: ListStyle::Task { checked: true },
+            }),
+            _ => None,
+        };
+        if let Some(kind) = block {
+            return Some(InputRule {
+                range: base..base + prefix.len(),
+                body: base + prefix.len()..base + prefix.len(),
+                command: FormatCommand::Block(kind),
+            });
+        }
+    }
+    if matches!(
+        kind,
+        BlockKind::ListItem {
+            style: ListStyle::Unordered
+        }
+    ) {
+        let checked = match prefix {
+            "[] " | "[ ] " => Some(false),
+            "[x] " | "[X] " => Some(true),
+            _ => None,
+        };
+        if let Some(checked) = checked {
+            return Some(InputRule {
+                range: base..base + prefix.len(),
+                body: base + prefix.len()..base + prefix.len(),
+                command: FormatCommand::Block(BlockKind::ListItem {
+                    style: ListStyle::Task { checked },
+                }),
+            });
+        }
+    }
+    let escaped = |at: usize| {
+        prefix[..at]
+            .chars()
+            .rev()
+            .take_while(|c| *c == '\\')
+            .count()
+            % 2
+            != 0
+    };
+    for (delimiter, mark) in [("**", Mark::Bold), ("*", Mark::Italic)] {
+        if let Some(body) = prefix.strip_suffix(delimiter) {
+            let close = body.len();
+            if escaped(close) {
+                continue;
+            }
+            if let Some(start) = body.rfind(delimiter) {
+                let text = &body[start + delimiter.len()..];
+                if text.is_empty()
+                    || text.trim() != text
+                    || text.contains(['*', OBJECT])
+                    || escaped(start)
+                    || prefix[..start]
+                        .chars()
+                        .next_back()
+                        .is_some_and(|c| c == '*' || c.is_alphanumeric())
+                {
+                    continue;
+                }
+                return Some(InputRule {
+                    range: base + start..base + prefix.len(),
+                    body: base + start + delimiter.len()..base + prefix.len() - delimiter.len(),
+                    command: FormatCommand::Toggle(mark),
+                });
+            }
+        }
+    }
+    if let Some(body) = prefix.strip_suffix(')') {
+        if let Some(middle) = body.rfind("](") {
+            let url = &body[middle + 2..];
+            let mut depth = 0usize;
+            let balanced = url.chars().all(|c| match c {
+                '(' => {
+                    depth += 1;
+                    true
+                }
+                ')' if depth > 0 => {
+                    depth -= 1;
+                    true
+                }
+                ')' => false,
+                _ => true,
+            }) && depth == 0;
+            if balanced && validate_link(url).is_ok() {
+                if let Some(start) = body[..middle].rfind('[') {
+                    let text = &body[start + 1..middle];
+                    if !text.is_empty() && !text.contains(['[', ']', OBJECT]) && !escaped(start) {
+                        return Some(InputRule {
+                            range: base + start..base + prefix.len(),
+                            body: base + start + 1..base + middle,
+                            command: FormatCommand::Link(Some(url.into())),
+                        });
+                    }
+                }
+            }
+        }
+    }
+    None
+}
 pub fn to_utf16(text: &str, byte: usize) -> usize {
     text[..byte].encode_utf16().count()
 }
@@ -1072,6 +1406,255 @@ pub fn from_utf16(text: &str, range: Range<usize>) -> Result<Range<usize>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn type_native(e: &mut Editor, text: &str) {
+        for ch in text.chars() {
+            e.native_commit(None, &ch.to_string()).unwrap();
+        }
+    }
+    #[test]
+    fn markdown_blocks_restore_literal_and_share_one_history_step() {
+        for (literal, kind) in [
+            ("# ", BlockKind::Heading { level: 1 }),
+            ("## ", BlockKind::Heading { level: 2 }),
+            ("### ", BlockKind::Heading { level: 3 }),
+            (
+                "- ",
+                BlockKind::ListItem {
+                    style: ListStyle::Unordered,
+                },
+            ),
+            (
+                "1. ",
+                BlockKind::ListItem {
+                    style: ListStyle::Ordered,
+                },
+            ),
+            (
+                "[] ",
+                BlockKind::ListItem {
+                    style: ListStyle::Task { checked: false },
+                },
+            ),
+            (
+                "[x] ",
+                BlockKind::ListItem {
+                    style: ListStyle::Task { checked: true },
+                },
+            ),
+        ] {
+            let mut e = Editor::new(&Envelope::blank()).unwrap();
+            type_native(&mut e, literal.trim_end());
+            let before = e.state.clone();
+            let history = e.history_len().0;
+            e.native_commit(None, " ").unwrap();
+            assert_eq!(e.state.doc.plain(), "");
+            assert_eq!(e.state.doc.blocks[0].kind, kind);
+            assert_eq!(e.history_len().0, history + 1);
+            e.delete(true).unwrap();
+            assert_eq!(e.state.doc.plain(), literal);
+            assert_eq!(e.state.doc.blocks[0].kind, BlockKind::Paragraph);
+            e.undo().unwrap();
+            assert_eq!(e.state.doc.blocks[0].kind, kind);
+            e.undo().unwrap();
+            assert_eq!(e.state, before);
+            e.redo().unwrap();
+            type_native(&mut e, "继续");
+            assert_eq!(e.state.doc.blocks[0].kind, kind);
+        }
+    }
+    #[test]
+    fn markdown_inline_closes_marks_and_retains_literals_and_valid_links() {
+        for (literal, plain, bold, italic, link) in [
+            ("**粗体**", "粗体", true, false, None),
+            ("*斜体*", "斜体", false, true, None),
+            (
+                "[链接](https://example.com)",
+                "链接",
+                false,
+                false,
+                Some("https://example.com"),
+            ),
+        ] {
+            let mut e = Editor::new(&Envelope::blank()).unwrap();
+            type_native(&mut e, literal);
+            assert_eq!(e.state.doc.plain(), plain);
+            assert!(
+                matches!(&e.state.doc.blocks[0].content[0], Inline::Text {marks,..} if marks.bold==bold && marks.italic==italic && marks.link.as_deref()==link)
+            );
+            assert_eq!(e.state.typing_marks, Marks::default());
+            e.delete(true).unwrap();
+            assert_eq!(e.state.doc.plain(), literal);
+            e.undo().unwrap();
+            type_native(&mut e, " normal");
+            assert!(
+                matches!(e.state.doc.blocks[0].content.last().unwrap(),Inline::Text {marks,..} if *marks == Marks::default())
+            );
+        }
+        for literal in [
+            r"\*literal*",
+            r"\**literal**",
+            "[link](javascript:bad)",
+            "**unfinished",
+            "C:/work/file",
+            "https://example.com/path",
+            "word*inside*",
+        ] {
+            let mut e = Editor::new(&Envelope::blank()).unwrap();
+            type_native(&mut e, literal);
+            assert_eq!(e.state.doc.plain(), literal);
+        }
+    }
+    #[test]
+    fn markdown_link_waits_for_outer_close_of_balanced_url_parentheses() {
+        let mut e = Editor::new(&Envelope::blank()).unwrap();
+        let partial = "[wiki](https://en.wikipedia.org/wiki/Function_(mathematics)";
+        type_native(&mut e, partial);
+        assert_eq!(e.state.doc.plain(), partial);
+        let before = e.state.clone();
+        let history = e.history_len().0;
+        e.native_commit(None, ")").unwrap();
+        assert_eq!(e.state.doc.plain(), "wiki");
+        assert!(
+            matches!(&e.state.doc.blocks[0].content[0],Inline::Text {marks,..} if marks.link.as_deref()==Some("https://en.wikipedia.org/wiki/Function_(mathematics)"))
+        );
+        assert_eq!(e.history_len().0, history + 1);
+        e.delete(true).unwrap();
+        assert_eq!(e.state.doc.plain(), format!("{partial})"));
+        e.undo().unwrap();
+        assert_eq!(e.state.doc.plain(), "wiki");
+        e.undo().unwrap();
+        assert_eq!(e.state, before);
+        e.redo().unwrap();
+        assert_eq!(e.state.doc.plain(), "wiki");
+    }
+    #[test]
+    fn pinned_trigger_range_excludes_native_continuation_and_composition_replacements() {
+        for reversed in [false, true] {
+            let mut e = Editor::new(&Envelope::blank()).unwrap();
+            e.replace("/image").unwrap();
+            let target = e.bookmark_selection(if reversed {
+                Selection { anchor: 6, head: 0 }
+            } else {
+                Selection { anchor: 0, head: 6 }
+            });
+            e.pin_bookmark_range(target);
+            e.native_mark(None, "n", None).unwrap();
+            e.native_mark(None, "ne", None).unwrap();
+            e.native_commit(None, "next").unwrap();
+            assert_eq!(e.bookmarked(target).unwrap().range(), 0..6);
+            assert_eq!(e.state.doc.plain(), "/imagenext");
+            let before = e.state.clone();
+            let history = e.history_len().0;
+            let mut image = Document::default();
+            Arc::make_mut(&mut image.blocks[0])
+                .content
+                .push(Inline::Image {
+                    asset: format!("{}.png", "a".repeat(64)),
+                    alt: String::new(),
+                });
+            e.insert_at_bookmark(target, &image).unwrap();
+            assert_eq!(e.state.doc.plain(), format!("{OBJECT}next"));
+            assert_eq!(e.history_len().0, history + 1);
+            e.undo().unwrap();
+            assert_eq!(e.state, before);
+            e.redo().unwrap();
+            assert_eq!(e.state.doc.plain(), format!("{OBJECT}next"));
+        }
+    }
+    #[test]
+    fn markdown_composition_cancel_and_commit_are_atomic() {
+        let mut e = Editor::new(&Envelope::blank()).unwrap();
+        e.native_mark(None, "## ", None).unwrap();
+        assert_eq!(e.state.doc.blocks[0].kind, BlockKind::Paragraph);
+        e.cancel_composition();
+        assert_eq!(e.state.doc.plain(), "");
+        e.native_mark(None, "## ", None).unwrap();
+        e.native_commit(None, "## ").unwrap();
+        assert_eq!(e.state.doc.blocks[0].kind, BlockKind::Heading { level: 2 });
+        assert_eq!(e.history_len(), (1, 0));
+        e.undo().unwrap();
+        assert_eq!(e.state.doc.plain(), "");
+        e.native_mark(None, "[] ", None).unwrap();
+        e.unmark();
+        assert_eq!(
+            e.state.doc.blocks[0].kind,
+            BlockKind::ListItem {
+                style: ListStyle::Task { checked: false }
+            }
+        );
+        e.delete(true).unwrap();
+        assert_eq!(e.state.doc.plain(), "[] ");
+    }
+    #[test]
+    fn closing_markdown_maps_internal_import_targets_and_preserves_mixed_marks() {
+        let mut e = Editor::new(&Envelope::blank()).unwrap();
+        type_native(&mut e, "**abc");
+        e.select(3, 3).unwrap();
+        let target = e.bookmark();
+        e.select(3, 4).unwrap();
+        e.toggle(Mark::Italic).unwrap();
+        e.select(5, 5).unwrap();
+        type_native(&mut e, "**");
+        assert_eq!(e.state.doc.plain(), "abc");
+        assert_eq!(e.bookmarked(target).unwrap().head, 1);
+        assert!(
+            matches!(&e.state.doc.blocks[0].content[1],Inline::Text {text,marks} if text=="b" && marks.bold && marks.italic)
+        );
+        e.delete(true).unwrap();
+        assert_eq!(e.state.doc.plain(), "**abc**");
+        assert_eq!(e.bookmarked(target).unwrap().head, 3);
+        assert!(
+            matches!(&e.state.doc.blocks[0].content[1],Inline::Text {text,marks} if text=="b" && !marks.bold && marks.italic)
+        );
+        e.undo().unwrap();
+        assert_eq!(e.bookmarked(target).unwrap().head, 1);
+        let mut image = Document::default();
+        Arc::make_mut(&mut image.blocks[0])
+            .content
+            .push(Inline::Image {
+                asset: format!("{}.png", "a".repeat(64)),
+                alt: String::new(),
+            });
+        e.insert_at_bookmark(target, &image).unwrap();
+        assert_eq!(e.state.doc.plain(), format!("a{OBJECT}bc"));
+        e.undo().unwrap();
+        assert_eq!(e.state.doc.plain(), "abc");
+        e.undo().unwrap();
+        assert_eq!(e.state.doc.plain(), "**abc*");
+    }
+    #[test]
+    fn pasted_markdown_and_rules_after_moving_remain_literal() {
+        let mut e = Editor::new(&Envelope::blank()).unwrap();
+        e.replace("# pasted\n**literal**").unwrap();
+        assert_eq!(e.state.doc.blocks[0].kind, BlockKind::Paragraph);
+        assert_eq!(e.state.doc.plain(), "# pasted\n**literal**");
+        let mut e = Editor::new(&Envelope::blank()).unwrap();
+        type_native(&mut e, "# ");
+        e.replace("heading").unwrap();
+        e.delete(true).unwrap();
+        assert_eq!(e.state.doc.plain(), "headin");
+    }
+    #[test]
+    fn trigger_command_replaces_only_bookmarked_range_and_undo_restores_caret() {
+        let mut e = Editor::new(&Envelope::blank()).unwrap();
+        e.replace("before /bold after").unwrap();
+        e.select(12, 12).unwrap();
+        let before = e.state.clone();
+        let history = e.history_len().0;
+        e.command_replacing(7..12, FormatCommand::Toggle(Mark::Bold))
+            .unwrap();
+        assert_eq!(e.state.doc.plain(), "before  after");
+        assert!(e.state.typing_marks.bold);
+        assert_eq!(e.history_len().0, history + 1);
+        e.undo().unwrap();
+        assert_eq!(e.state, before);
+        e.select(e.state.doc.byte_len(), 0).unwrap();
+        let selection = e.state.selection.clone();
+        e.command(FormatCommand::Toggle(Mark::Italic)).unwrap();
+        assert_eq!(e.state.selection, selection);
+        e.undo().unwrap();
+        assert_eq!(e.state.selection, selection);
+    }
     #[test]
     fn saved_exit_snapshot_is_readable_but_late_edits_are_frozen() {
         let mut e = Editor::new(&Envelope::blank()).unwrap();

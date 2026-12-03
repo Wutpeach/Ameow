@@ -58,7 +58,9 @@ async fn saved(view: &Entity<NotesWindow>, cx: &mut AsyncWindowContext) {
         if cx
             .update(|_, cx| {
                 let v = view.read(cx);
-                v.save_task.is_none() && !v.all_sessions().any(Session::dirty)
+                v.save_task.is_none()
+                    && v.pending_switch.is_none()
+                    && !v.all_sessions().any(Session::dirty)
             })
             .unwrap()
         {
@@ -402,12 +404,20 @@ pub(super) async fn run(
                 let id = v.current.envelope.note_id.clone();
                 v.save_now(cx);
                 v.new_note(w, cx);
-                v.replace_text_in_range(None, "目标笔记", w, cx);
                 v.save_now(cx);
                 id
             })
         })
         .unwrap();
+    saved(view, cx).await;
+    cx.update(|w, cx| {
+        view.update(cx, |v, cx| {
+            assert_ne!(v.current.envelope.note_id, original);
+            v.replace_text_in_range(None, "目标笔记", w, cx);
+            v.save_now(cx);
+        })
+    })
+    .unwrap();
     saved(view, cx).await;
     let target = cx
         .update(|w, cx| {
@@ -468,6 +478,68 @@ pub(super) async fn run(
                 .unwrap();
         })
         .unwrap();
+        let (restored, note_count) = cx
+            .update(|w, cx| {
+                view.update(cx, |v, cx| {
+                    let mut note = Envelope::blank();
+                    let mut editor = model::Editor::new(&note).unwrap();
+                    editor.replace("归档待恢复").unwrap();
+                    note.snapshot = editor.state;
+                    note.revision = editor.revision;
+                    note.deleted_at = Some(model::now());
+                    v.store.save(&note).unwrap();
+                    let id = note.note_id.clone();
+                    v.others
+                        .insert(id.clone(), Session::new(note, true).unwrap());
+                    let note_count = v.all_sessions().count();
+                    v.new_note(w, cx);
+                    assert_eq!(v.current.envelope.note_id, original);
+                    assert_eq!(v.pending_switch, Some(SwitchRequest::New));
+                    (id, note_count)
+                })
+            })
+            .unwrap();
+        for _ in 0..40 {
+            tick(cx).await;
+            if cx
+                .update(|_, cx| view.read(cx).save_task.is_none())
+                .unwrap()
+            {
+                break;
+            }
+        }
+        cx.update(|w, cx| {
+            view.update(cx, |v, cx| {
+                assert_eq!(v.current.envelope.note_id, original);
+                assert!(
+                    v.current.dirty() && v.error_text().is_some() && v.pending_switch.is_none()
+                );
+                assert_eq!(v.all_sessions().count(), note_count);
+                v.restore(restored.clone(), w, cx);
+                assert_eq!(v.current.envelope.note_id, original);
+                assert_eq!(
+                    v.pending_switch,
+                    Some(SwitchRequest::Restore(restored.clone()))
+                );
+            })
+        })
+        .unwrap();
+        for _ in 0..40 {
+            tick(cx).await;
+            if cx
+                .update(|_, cx| view.read(cx).save_task.is_none())
+                .unwrap()
+            {
+                break;
+            }
+        }
+        cx.update(|_, cx| {
+            let v = view.read(cx);
+            assert_eq!(v.current.envelope.note_id, original);
+            assert!(v.current.dirty() && v.error_text().is_some() && v.pending_switch.is_none());
+            assert!(v.others[&restored].envelope.deleted_at.is_some());
+        })
+        .unwrap();
         drop(lock);
         cx.update(|_, cx| {
             view.update(cx, |v, cx| {
@@ -478,12 +550,44 @@ pub(super) async fn run(
         .unwrap();
         saved(view, cx).await;
         cx.update(|w, cx| {
+            view.update(cx, |v, cx| {
+                assert_eq!(v.current.envelope.note_id, original);
+                v.new_note(w, cx);
+                assert_ne!(v.current.envelope.note_id, original);
+                assert_eq!(v.current.editor.state.doc.plain(), "");
+            })
+        })
+        .unwrap();
+        saved(view, cx).await;
+        cx.update(|w, cx| {
+            view.update(cx, |v, cx| {
+                v.switch(original.clone(), w, cx);
+                v.restore(restored.clone(), w, cx);
+                assert_eq!(v.current.envelope.note_id, restored);
+                assert!(v.current.envelope.deleted_at.is_none());
+            })
+        })
+        .unwrap();
+        saved(view, cx).await;
+        cx.update(|w, cx| {
+            view.update(cx, |v, cx| {
+                v.switch(original.clone(), w, cx);
+                v.save_now(cx);
+                v.panel(Panel::Browse, w, cx);
+                v.field.update(cx, |f, cx| f.set_value("目标", w, cx));
+            })
+        })
+        .unwrap();
+        saved(view, cx).await;
+        tick(cx).await;
+        cx.update(|w, cx| {
             assert_eq!(view.read(cx).current.envelope.note_id, original);
             key(w, cx, "enter", false);
             assert_eq!(view.read(cx).current.envelope.note_id, target);
         })
         .unwrap();
         checks.push("actual Windows sharing failure cancels search switch and retains original; retry saves then explicit selection opens target");
+        checks.push("actual Windows sharing failure blocks New and Restore without creating or restoring a target; retry permits both entries");
     }
 
     cx.update(|w, cx| {
@@ -501,7 +605,10 @@ pub(super) async fn run(
             v.replace_text_in_range(None, " · 待确认", w, cx)
         });
         key(w, cx, "enter", false);
-        assert_eq!(view.read(cx).pending_switch.as_ref(), Some(&original));
+        assert_eq!(
+            view.read(cx).pending_switch.as_ref(),
+            Some(&SwitchRequest::Note(original.clone()))
+        );
     })
     .unwrap();
     saved(view, cx).await;
@@ -521,7 +628,10 @@ pub(super) async fn run(
     tick(cx).await;
     cx.update(|w, cx| {
         key(w, cx, "enter", false);
-        assert_eq!(view.read(cx).pending_switch.as_ref(), Some(&target));
+        assert_eq!(
+            view.read(cx).pending_switch.as_ref(),
+            Some(&SwitchRequest::Note(target.clone()))
+        );
         key(w, cx, "escape", false);
         view.update(cx, |v, cx| {
             assert!(v.pending_switch.is_none());

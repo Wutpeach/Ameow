@@ -50,7 +50,7 @@ impl NotesWindow {
                     .select(pos, pos + model::OBJECT.len_utf8());
                 self.preview_bookmark = Some(self.current.editor.bookmark());
                 self.preview = Some(asset);
-                self.panel = Panel::Preview;
+                self.panel(Panel::Preview, window, cx);
                 self.schedule_save(cx);
                 cx.notify();
                 return;
@@ -199,6 +199,19 @@ impl NotesWindow {
         if self.current.editor.composing() {
             return;
         }
+        if key == "escape"
+            && self
+                .last_composition_cancel
+                .take()
+                .is_some_and(|at| at.elapsed() < Duration::from_millis(100))
+        {
+            cx.stop_propagation();
+            return;
+        }
+        if self.slash.is_some() && self.panel == Panel::Editor && self.slash_key(event, window, cx)
+        {
+            return;
+        }
         if self.footer_focus.is_focused(window) && self.panel == Panel::Editor {
             let count = self.footer_count();
             match key {
@@ -220,14 +233,6 @@ impl NotesWindow {
             return;
         }
         if key == "escape" {
-            if self
-                .last_composition_cancel
-                .take()
-                .is_some_and(|at| at.elapsed() < Duration::from_millis(100))
-            {
-                cx.stop_propagation();
-                return;
-            }
             if self.panel != Panel::Editor {
                 self.panel(Panel::Editor, window, cx);
             } else {
@@ -468,12 +473,31 @@ impl Element for Surface {
                 leaves: self.leaves.clone(),
                 geometry,
             });
-            if view.reveal_caret {
+            let scrolled = if view.reveal_caret {
                 view.reveal_caret = false;
                 view.ensure_caret_visible(window)
             } else {
                 false
+            };
+            let anchor = view
+                .slash
+                .as_ref()
+                .and_then(|context| view.current.editor.bookmarked(context.bookmark))
+                .and_then(|selection| {
+                    view.layout.as_ref().and_then(|layout| {
+                        layout.caret(selection.range().start).map(|(point, line)| {
+                            let delta = window.pixel_snap_point(view.scroll.offset())
+                                - window.pixel_snap_point(layout.scroll);
+                            (point + delta, line)
+                        })
+                    })
+                });
+            let mut anchor_changed = false;
+            if let Some(context) = &mut view.slash {
+                anchor_changed = context.anchor != anchor;
+                context.anchor = anchor;
             }
+            scrolled || anchor_changed
         });
         if reveal {
             let owner = self.owner.clone();
@@ -561,7 +585,16 @@ impl EntityInputHandler for NotesWindow {
             self.last_composition_cancel = Some(std::time::Instant::now());
         }
         let result = self.current.editor.native_commit(r, text);
-        self.changed("native_commit", result, window, cx);
+        self.changed(
+            if text == "/" {
+                "slash_trigger"
+            } else {
+                "native_commit"
+            },
+            result,
+            window,
+            cx,
+        );
     }
     fn replace_and_mark_text_in_range(
         &mut self,

@@ -25,7 +25,6 @@ pub(super) fn begin(v: &mut NotesWindow, w: &mut Window, cx: &mut Context<NotesW
         cx,
     );
     v.new_note(w, cx);
-    v.replace_text_in_range(None, "另一篇 中文", w, cx);
     v.save_now(cx);
     first
 }
@@ -40,7 +39,7 @@ async fn saved(view: &Entity<NotesWindow>, cx: &mut AsyncWindowContext) {
                 w.refresh();
                 let _ = w.draw(cx);
                 let v = view.read(cx);
-                v.imports == 0 && v.save_task.is_none() && !v.all_sessions().any(Session::dirty)
+                v.imports == 0 && v.save_task.is_none() && v.pending_switch.is_none() && !v.all_sessions().any(Session::dirty)
             })
             .unwrap()
         {
@@ -259,6 +258,12 @@ pub(super) async fn host_exit(
 }
 pub(super) async fn complete(view: &Entity<NotesWindow>, cx: &mut AsyncWindowContext, first: &str) {
     saved(view, cx).await;
+    cx.update(|w,cx|view.update(cx,|v,cx|{
+        assert_ne!(v.current.envelope.note_id,first);
+        v.replace_text_in_range(None,"另一篇 中文",w,cx);
+        v.save_now(cx);
+    })).unwrap();
+    saved(view,cx).await;
     // Hold a normal composition longer than the autosave debounce. Only committed
     // revisions may reach disk, and an explicit exit notice must clear on commit.
     let committed = cx
