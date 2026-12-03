@@ -223,6 +223,37 @@ impl NotesWindow {
             cx.stop_propagation();
             return;
         }
+        if self.panel == Panel::Format {
+            let count = FormatAction::ALL.len();
+            match key {
+                "up" | "tab" if key == "up" || mods.shift => {
+                    self.menu_cursor = (self.menu_cursor + count - 1) % count;
+                    cx.notify();
+                }
+                "down" | "tab" => {
+                    self.menu_cursor = (self.menu_cursor + 1) % count;
+                    cx.notify();
+                }
+                "home" => {
+                    self.menu_cursor = 0;
+                    cx.notify();
+                }
+                "end" => {
+                    self.menu_cursor = count - 1;
+                    cx.notify();
+                }
+                "enter" | "space" => {
+                    self.format_action(FormatAction::ALL[self.menu_cursor], window, cx)
+                }
+                "b" if primary => self.format_action(FormatAction::Bold, window, cx),
+                "i" if primary => self.format_action(FormatAction::Italic, window, cx),
+                "k" if primary => self.format_action(FormatAction::Link, window, cx),
+                _ => return,
+            }
+            self.menu_scroll.scroll_to_item(self.menu_cursor);
+            cx.stop_propagation();
+            return;
+        }
         if self.panel != Panel::Editor {
             return;
         }

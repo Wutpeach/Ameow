@@ -37,6 +37,64 @@ enum Panel {
     Link,
     Preview,
 }
+#[derive(Clone, Copy)]
+enum FormatAction {
+    Bold,
+    Italic,
+    Paragraph,
+    Heading,
+    Bullets,
+    Numbers,
+    Task,
+    Link,
+    Image,
+    ExportText,
+    ExportMarkdown,
+    Delete,
+}
+impl FormatAction {
+    const ALL: [Self; 12] = [
+        Self::Bold,
+        Self::Italic,
+        Self::Paragraph,
+        Self::Heading,
+        Self::Bullets,
+        Self::Numbers,
+        Self::Task,
+        Self::Link,
+        Self::Image,
+        Self::ExportText,
+        Self::ExportMarkdown,
+        Self::Delete,
+    ];
+    fn label(self, l: Language) -> &'static str {
+        match self {
+            Self::Bold => l.text("粗体", "Bold"),
+            Self::Italic => l.text("斜体", "Italic"),
+            Self::Paragraph => l.text("正文", "Paragraph"),
+            Self::Heading => l.text("标题", "Heading"),
+            Self::Bullets => l.text("无序列表", "Bulleted list"),
+            Self::Numbers => l.text("有序列表", "Numbered list"),
+            Self::Task => l.text("待办", "Task list"),
+            Self::Link => l.text("链接…", "Link…"),
+            Self::Image => l.text("插入图片…", "Insert image…"),
+            Self::ExportText => l.text("导出纯文本…", "Export text…"),
+            Self::ExportMarkdown => l.text("导出 Markdown 与图片…", "Export Markdown with images…"),
+            Self::Delete => l.text("移到最近删除", "Move to Recently deleted"),
+        }
+    }
+    fn shortcut(self) -> &'static str {
+        match (self, cfg!(target_os = "macos")) {
+            (Self::Bold, true) => "⌘B",
+            (Self::Bold, false) => "Ctrl+B",
+            (Self::Italic, true) => "⌘I",
+            (Self::Italic, false) => "Ctrl+I",
+            (Self::Link, true) => "⌘K",
+            (Self::Link, false) => "Ctrl+K",
+            _ => "",
+        }
+    }
+}
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum QuitState {
     Open,
@@ -68,6 +126,9 @@ pub(super) struct NotesWindow {
     current: Session,
     others: HashMap<String, Session>,
     focus: FocusHandle,
+    menu_focus: FocusHandle,
+    menu_cursor: usize,
+    menu_scroll: ScrollHandle,
     field: Entity<InputState>,
     tooltips: crate::ui_tooltip::Host,
     panel: Panel,
@@ -216,6 +277,9 @@ impl NotesWindow {
             current,
             others,
             focus,
+            menu_focus: cx.focus_handle(),
+            menu_cursor: 0,
+            menu_scroll: ScrollHandle::new(),
             field,
             tooltips: crate::ui_tooltip::Host::new(cx),
             panel: Panel::Editor,
@@ -714,6 +778,10 @@ impl NotesWindow {
                 s.set_placeholder(placeholder, window, cx);
                 s.focus(window, cx);
             });
+        } else if panel == Panel::Format {
+            self.menu_cursor = 0;
+            self.menu_scroll.set_offset(point(px(0.), px(0.)));
+            window.focus(&self.menu_focus, cx);
         } else {
             window.focus(&self.focus, cx);
         }
@@ -1091,12 +1159,161 @@ impl NotesWindow {
             .py(px(6.))
             .justify_start()
             .rounded(px(tokens::CONTROL_RADIUS))
+            .border_1()
+            .border_color(transparent_black())
+            .focus(move |s| s.border_color(p.blue))
             .text_size(px(13.))
             .text_color(p.primary_text())
             .cursor_pointer()
             .hover(move |s| s.bg(tokens::NeutralMaterial::new(p.night).control_hover()))
             .child(label)
             .on_click(cx.listener(move |v, _, w, cx| action(v, w, cx)))
+            .into_any_element()
+    }
+    fn format_action(&mut self, action: FormatAction, window: &mut Window, cx: &mut Context<Self>) {
+        if self.current.editor.composing() || self.current.editor.is_locked() {
+            return;
+        }
+        self.panel(Panel::Editor, window, cx);
+        let result = match action {
+            FormatAction::Bold => self.current.editor.toggle(Mark::Bold),
+            FormatAction::Italic => self.current.editor.toggle(Mark::Italic),
+            FormatAction::Paragraph => self.current.editor.block_kind(BlockKind::Paragraph),
+            FormatAction::Heading => self
+                .current
+                .editor
+                .block_kind(BlockKind::Heading { level: 1 }),
+            FormatAction::Bullets => self.current.editor.block_kind(BlockKind::ListItem {
+                style: ListStyle::Unordered,
+            }),
+            FormatAction::Numbers => self.current.editor.block_kind(BlockKind::ListItem {
+                style: ListStyle::Ordered,
+            }),
+            FormatAction::Task => self.current.editor.block_kind(BlockKind::ListItem {
+                style: ListStyle::Task { checked: false },
+            }),
+            FormatAction::Link => {
+                self.panel(Panel::Link, window, cx);
+                return;
+            }
+            FormatAction::Image => {
+                self.choose_image(window, cx);
+                return;
+            }
+            FormatAction::ExportText => {
+                self.export(notes::export::Format::Text, window, cx);
+                return;
+            }
+            FormatAction::ExportMarkdown => {
+                self.export(notes::export::Format::Markdown, window, cx);
+                return;
+            }
+            FormatAction::Delete => {
+                self.delete_current(window, cx);
+                return;
+            }
+        };
+        self.changed("format", result, window, cx);
+    }
+    fn format_menu(
+        &self,
+        trigger: std::rc::Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let p = self.palette();
+        let material = tokens::NeutralMaterial::new(p.night);
+        div()
+            .id("notes-format")
+            .w(px(232.))
+            .max_h((window.viewport_size().height - px(64.)).max(px(100.)))
+            .overflow_y_scroll()
+            .track_scroll(&self.menu_scroll)
+            .p(px(4.))
+            .flex()
+            .flex_col()
+            .rounded(px(tokens::MENU_RADIUS))
+            .border_1()
+            .border_color(material.control_edge())
+            .bg(material.menu_fill())
+            .shadow(material.menu_shadow())
+            .occlude()
+            .track_focus(&self.menu_focus)
+            .role(Role::Menu)
+            .aria_label(self.language.text("格式与更多", "Format and more"))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down_out(cx.listener(move |v, event: &MouseDownEvent, w, cx| {
+                if trigger
+                    .get()
+                    .is_some_and(|bounds| bounds.contains(&event.position))
+                {
+                    return;
+                }
+                if v.panel == Panel::Format {
+                    v.panel(Panel::Editor, w, cx);
+                    cx.stop_propagation();
+                }
+            }))
+            .children(
+                FormatAction::ALL
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, action)| {
+                        let item = gpui_base::Button::new(("notes-command", index))
+                            .focusable(false)
+                            .accessibility_label(action.label(self.language))
+                            .role(Role::MenuItem)
+                            .w_full()
+                            .h(px(26.))
+                            .px(px(8.))
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(8.))
+                            .rounded(px(tokens::CONTROL_RADIUS))
+                            .text_size(px(13.))
+                            .text_color(if matches!(action, FormatAction::Delete) {
+                                p.red
+                            } else {
+                                p.primary_text()
+                            })
+                            .when(self.menu_cursor == index, |s| {
+                                s.bg(material.control_hover()).aria_active_descendant()
+                            })
+                            .cursor_pointer()
+                            .on_hover(cx.listener(move |v, inside, _, cx| {
+                                if *inside {
+                                    v.menu_cursor = index;
+                                    cx.notify();
+                                }
+                            }))
+                            .child(div().min_w_0().flex_1().child(action.label(self.language)))
+                            .when(!action.shortcut().is_empty(), |s| {
+                                s.child(
+                                    div()
+                                        .text_size(px(11.))
+                                        .text_color(p.neutral)
+                                        .child(action.shortcut()),
+                                )
+                            })
+                            .on_click(
+                                cx.listener(move |v, _, w, cx| v.format_action(action, w, cx)),
+                            );
+                        div()
+                            .flex_none()
+                            .when(matches!(index, 2 | 8 | 9 | 11), |s| {
+                                s.child(
+                                    div()
+                                        .h(px(1.))
+                                        .mx(px(4.))
+                                        .my(px(4.))
+                                        .bg(material.control_edge()),
+                                )
+                            })
+                            .child(item)
+                            .into_any_element()
+                    }),
+            )
             .into_any_element()
     }
     fn render_body(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -1164,7 +1381,24 @@ impl NotesWindow {
         }
         let store = self.store.clone();
         let note = self.current.envelope.note_id.clone();
-        let context = RenderContext::from_app(cx)
+        let context = RenderContext::from_app(cx);
+        let text_style = context
+            .style()
+            .clone()
+            .with_paragraph_gap(rems(0.))
+            .with_heading(|level| {
+                let mut style = StyleRefinement::default();
+                style.text = TextStyleRefinement {
+                    font_size: Some(px(if level == 1 { 20. } else { 17. }).into()),
+                    line_height: Some(px(26.).into()),
+                    ..Default::default()
+                };
+                style.padding.top = Some(px(8.).into());
+                style.padding.bottom = Some(px(4.).into());
+                style
+            });
+        let context = context
+            .with_style(text_style)
             .with_body_font_size(px(15.))
             .on_link_click(|url, event, _, cx| {
                 let mods = event.modifiers();
@@ -1222,6 +1456,7 @@ impl NotesWindow {
                                         self.language.text("切换待办", "Toggle task"),
                                     )
                                     .size(px(20.))
+                                    .mt(px(1.))
                                     .when(task_position, |s| {
                                         s.flex().items_center().justify_center()
                                     })
@@ -1295,7 +1530,8 @@ impl NotesWindow {
             .min_h_0()
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
-            .p(px(16.))
+            .px(px(20.))
+            .py(px(16.))
             .cursor_text()
             .on_mouse_down(MouseButton::Left, cx.listener(Self::pointer_down))
             .on_mouse_move(cx.listener(Self::pointer_move))
@@ -1331,21 +1567,41 @@ impl Render for NotesWindow {
         let material = tokens::NeutralMaterial::new(p.night);
         let l = self.language;
         let title = self.current.editor.state.doc.title();
+        let trigger_bounds = std::rc::Rc::new(std::cell::Cell::new(None::<Bounds<Pixels>>));
+        let measured_trigger = trigger_bounds.clone();
         let toolbar = div()
             .flex()
             .items_center()
-            .gap(px(2.))
-            .px(px(10.))
-            .h(px(42.))
+            .gap(px(4.))
+            .px(px(12.))
+            .h(px(44.))
             .flex_none()
             .border_b_1()
             .border_color(material.control_edge())
             .child(self.icon(
                 "notes-browse",
-                "icons/list.svg",
-                l.text("浏览与搜索笔记", "Browse and search notes"),
+                if matches!(self.panel, Panel::Browse | Panel::Deleted) {
+                    "icons/chevron-left.svg"
+                } else {
+                    "icons/list.svg"
+                },
+                if matches!(self.panel, Panel::Browse | Panel::Deleted) {
+                    l.text("返回编辑", "Back to editing")
+                } else {
+                    l.text("浏览与搜索笔记", "Browse and search notes")
+                },
                 cx,
-                |v, w, cx| v.panel(Panel::Browse, w, cx),
+                |v, w, cx| {
+                    v.panel(
+                        if matches!(v.panel, Panel::Browse | Panel::Deleted) {
+                            Panel::Editor
+                        } else {
+                            Panel::Browse
+                        },
+                        w,
+                        cx,
+                    )
+                },
             ))
             .child(
                 div()
@@ -1353,8 +1609,22 @@ impl Render for NotesWindow {
                     .min_w(px(0.))
                     .truncate()
                     .text_size(px(13.))
-                    .font_weight(FontWeight::MEDIUM)
-                    .child(if title.is_empty() {
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(if matches!(self.panel, Panel::Browse | Panel::Deleted) {
+                        l.text(
+                            if self.panel == Panel::Deleted {
+                                "最近删除"
+                            } else {
+                                "笔记"
+                            },
+                            if self.panel == Panel::Deleted {
+                                "Recently deleted"
+                            } else {
+                                "Notes"
+                            },
+                        )
+                        .into()
+                    } else if title.is_empty() {
                         l.text("新笔记", "New note").into()
                     } else {
                         title
@@ -1367,143 +1637,34 @@ impl Render for NotesWindow {
                 cx,
                 Self::new_note,
             ))
-            .child(self.icon(
-                "notes-menu",
-                "icons/ellipsis.svg",
-                l.text("格式与更多", "Format and more"),
-                cx,
-                |v, w, cx| {
-                    v.panel(
-                        if v.panel == Panel::Format {
-                            Panel::Editor
-                        } else {
-                            Panel::Format
-                        },
-                        w,
+            .child(
+                div()
+                    .on_children_prepainted(move |children, _, _| {
+                        measured_trigger.set(children.first().copied())
+                    })
+                    .child(self.icon(
+                        "notes-menu",
+                        "icons/ellipsis.svg",
+                        l.text("格式与更多", "Format and more"),
                         cx,
-                    )
-                },
-            ));
+                        |v, w, cx| {
+                            v.panel(
+                                if v.panel == Panel::Format {
+                                    Panel::Editor
+                                } else {
+                                    Panel::Format
+                                },
+                                w,
+                                cx,
+                            )
+                        },
+                    )),
+            );
+        let menu = (self.panel == Panel::Format && !self.current.editor.is_locked())
+            .then(|| self.format_menu(trigger_bounds, window, cx));
         let content =
             match self.panel {
-                Panel::Editor => self.render_body(window, cx),
-                Panel::Format => {
-                    let primary = if cfg!(target_os = "macos") {
-                        "⌘"
-                    } else {
-                        "Ctrl+"
-                    };
-                    div()
-                        .id("notes-format")
-                        .flex_1()
-                        .overflow_y_scroll()
-                        .p(px(10.))
-                        .flex()
-                        .flex_col()
-                        .child(self.menu_item(
-                            "format-bold",
-                            format!("{}   {primary}B", l.text("粗体", "Bold")),
-                            cx,
-                            |v, w, cx| {
-                                let r = v.current.editor.toggle(Mark::Bold);
-                                v.panel = Panel::Editor;
-                                v.changed("bold", r, w, cx);
-                                window_focus(v, w, cx);
-                            },
-                        ))
-                        .child(self.menu_item(
-                            "format-italic",
-                            format!("{}   {primary}I", l.text("斜体", "Italic")),
-                            cx,
-                            |v, w, cx| {
-                                let r = v.current.editor.toggle(Mark::Italic);
-                                v.panel = Panel::Editor;
-                                v.changed("italic", r, w, cx);
-                                window_focus(v, w, cx);
-                            },
-                        ))
-                        .children(
-                            [
-                                (
-                                    "format-paragraph",
-                                    l.text("正文", "Paragraph"),
-                                    BlockKind::Paragraph,
-                                ),
-                                (
-                                    "format-heading",
-                                    l.text("标题", "Heading"),
-                                    BlockKind::Heading { level: 1 },
-                                ),
-                                (
-                                    "format-bullets",
-                                    l.text("无序列表", "Bulleted list"),
-                                    BlockKind::ListItem {
-                                        style: ListStyle::Unordered,
-                                    },
-                                ),
-                                (
-                                    "format-numbers",
-                                    l.text("有序列表", "Numbered list"),
-                                    BlockKind::ListItem {
-                                        style: ListStyle::Ordered,
-                                    },
-                                ),
-                                (
-                                    "format-task",
-                                    l.text("待办", "Task list"),
-                                    BlockKind::ListItem {
-                                        style: ListStyle::Task { checked: false },
-                                    },
-                                ),
-                            ]
-                            .into_iter()
-                            .map(|(id, label, kind)| {
-                                self.menu_item(id, label.into(), cx, move |v, w, cx| {
-                                    let r = v.current.editor.block_kind(kind.clone());
-                                    v.panel = Panel::Editor;
-                                    v.changed("block_format", r, w, cx);
-                                    window_focus(v, w, cx);
-                                })
-                            }),
-                        )
-                        .child(self.menu_item(
-                            "format-link",
-                            format!("{}   {primary}K", l.text("链接", "Link")),
-                            cx,
-                            |v, w, cx| v.panel(Panel::Link, w, cx),
-                        ))
-                        .child(self.menu_item(
-                            "format-image",
-                            l.text("插入图片…", "Insert image…").into(),
-                            cx,
-                            |v, w, cx| {
-                                v.panel = Panel::Editor;
-                                v.choose_image(w, cx);
-                            },
-                        ))
-                        .child(self.menu_item(
-                            "export-text",
-                            l.text("导出纯文本…", "Export text…").into(),
-                            cx,
-                            |v, w, cx| v.export(notes::export::Format::Text, w, cx),
-                        ))
-                        .child(
-                            self.menu_item(
-                                "export-markdown",
-                                l.text("导出 Markdown 与图片…", "Export Markdown with images…")
-                                    .into(),
-                                cx,
-                                |v, w, cx| v.export(notes::export::Format::Markdown, w, cx),
-                            ),
-                        )
-                        .child(self.menu_item(
-                            "notes-delete",
-                            l.text("移到最近删除", "Move to Recently deleted").into(),
-                            cx,
-                            Self::delete_current,
-                        ))
-                        .into_any_element()
-                }
+                Panel::Editor | Panel::Format => self.render_body(window, cx),
                 Panel::Browse | Panel::Deleted => {
                     let deleted = self.panel == Panel::Deleted;
                     let query = self.field.read(cx).value().to_lowercase();
@@ -1526,7 +1687,8 @@ impl Render for NotesWindow {
                         .min_h_0()
                         .flex()
                         .flex_col()
-                        .p(px(10.))
+                        .px(px(16.))
+                        .py(px(12.))
                         .gap(px(8.))
                         .child(Input::new(&self.field))
                         .child(
@@ -1578,18 +1740,26 @@ impl Render for NotesWindow {
                                     div()
                                         .mb(px(4.))
                                         .rounded(px(tokens::CONTROL_RADIUS))
-                                        .border_1()
-                                        .border_color(material.control_edge())
                                         .child(
                                             gpui_base::Button::new(SharedString::from(format!(
                                                 "note-row-{id}"
                                             )))
                                             .w_full()
                                             .h_auto()
-                                            .p(px(10.))
+                                            .px(px(10.))
+                                            .py(px(10.))
                                             .flex()
                                             .flex_col()
+                                            .gap(px(4.))
                                             .items_start()
+                                            .rounded(px(tokens::CONTROL_RADIUS))
+                                            .border_1()
+                                            .border_color(transparent_black())
+                                            .focus(move |s| s.border_color(p.blue))
+                                            .text_size(px(13.))
+                                            .when(id == self.current.envelope.note_id, |s| {
+                                                s.bg(material.control_fill())
+                                            })
                                             .text_color(p.primary_text())
                                             .cursor_pointer()
                                             .hover(move |s| s.bg(material.control_hover()))
@@ -1609,6 +1779,7 @@ impl Render for NotesWindow {
                                                     .w_full()
                                                     .truncate()
                                                     .text_size(px(12.))
+                                                    .line_height(px(18.))
                                                     .text_color(p.neutral)
                                                     .child(preview),
                                             )
@@ -1628,6 +1799,16 @@ impl Render for NotesWindow {
                                                 .accessibility_label(
                                                     l.text("永久删除", "Delete permanently"),
                                                 )
+                                                .w_full()
+                                                .h(px(28.))
+                                                .px(px(10.))
+                                                .justify_start()
+                                                .rounded(px(tokens::CONTROL_RADIUS))
+                                                .border_1()
+                                                .border_color(transparent_black())
+                                                .focus(move |s| s.border_color(p.blue))
+                                                .cursor_pointer()
+                                                .hover(move |s| s.bg(material.control_hover()))
                                                 .text_size(px(12.))
                                                 .text_color(p.red)
                                                 .child(l.text("永久删除…", "Delete permanently…"))
@@ -1714,6 +1895,7 @@ impl Render for NotesWindow {
             };
         div()
             .size_full()
+            .relative()
             .flex()
             .flex_col()
             .bg(material.settings_film())
@@ -1725,7 +1907,7 @@ impl Render for NotesWindow {
             .key_context("Notes")
             .on_key_down(cx.listener(Self::key))
             .child(toolbar)
-            .when(self.panel != Panel::Editor, |s| {
+            .when(matches!(self.panel, Panel::Link | Panel::Preview), |s| {
                 s.child(self.menu_item(
                     "notes-back",
                     l.text("返回编辑   Esc", "Back to editing   Esc").into(),
@@ -1734,6 +1916,16 @@ impl Render for NotesWindow {
                 ))
             })
             .child(content)
+            .when_some(menu, |s, menu| {
+                s.child(
+                    div().absolute().right(px(12.)).top(px(42.)).child(deferred(
+                        anchored()
+                            .anchor(gpui::Anchor::TopRight)
+                            .snap_to_window_with_margin(Edges::all(px(8.)))
+                            .child(menu),
+                    )),
+                )
+            })
             .when(self.current.editor.is_locked(), |s| {
                 s.child(
                     div()

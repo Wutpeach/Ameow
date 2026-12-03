@@ -7,6 +7,8 @@ mod boundaries;
 mod cli_exit;
 #[path = "notes_fixture_exercise.rs"]
 mod exercise;
+#[path = "notes_fixture_layout.rs"]
+mod layout;
 pub(crate) fn run(args: &[String]) {
     let value = |flag: &str| {
         args.iter()
@@ -19,6 +21,7 @@ pub(crate) fn run(args: &[String]) {
     };
     let show = args.iter().any(|a| a == "--show");
     let host_exercise = args.iter().any(|a| a == "--notes-host-exercise");
+    let layout_exercise = args.iter().any(|a| a == "--notes-layout-exercise");
     #[cfg(not(windows))]
     if host_exercise {
         eprintln!("Host command capture is a Windows diagnostic");
@@ -41,6 +44,8 @@ pub(crate) fn run(args: &[String]) {
     let task_style = value("--notes-task-style").and_then(|s| s.parse::<u8>().ok());
     let scene = value("--notes-scene").unwrap_or_else(|| "editor".into());
     let night = args.iter().any(|a| a == "--dark");
+    let width = value("--notes-width").and_then(|s| s.parse::<f32>().ok()).unwrap_or(400.).clamp(320., 960.);
+    let height = value("--notes-height").and_then(|s| s.parse::<f32>().ok()).unwrap_or(440.).clamp(280., 960.);
     if store.list().0.is_empty() {
         let mut note = Envelope::blank();
         let mut e = model::Editor::new(&note).unwrap();
@@ -105,8 +110,9 @@ pub(crate) fn run(args: &[String]) {
 if show{v.visible=true;native::show(w,cx);w.focus(&v.focus,cx);} });}).unwrap();
         if let Some((main,_))=&host_owner{main.update(cx,|m,_|{m.notes_window=Some(window);m.notes_view=Some(view.clone());});}
         let first=window.update(cx,|_,w,cx|view.update(cx,|v,cx|if exercise{exercise::begin(v,w,cx)}else{v.current.envelope.note_id.clone()})).unwrap();
-        if let Some(output)=capture{std::fs::create_dir_all(&output).unwrap();window.update(cx,|_,w,cx|{w.resize(size(px(400.),px(440.)));w.refresh();w.spawn(cx,async move|cx|{
+        if let Some(output)=capture{std::fs::create_dir_all(&output).unwrap();window.update(cx,|_,w,cx|{w.resize(size(px(width),px(height)));w.refresh();w.spawn(cx,async move|cx|{
             if exercise{exercise::complete(&view,cx,&first).await;}
+            if layout_exercise { layout::run(&view, cx, &output).await; }
             for _ in 0..5{cx.background_executor().timer(Duration::from_millis(160)).await;let _=cx.update(|w,cx|{w.refresh();let _=w.draw(cx);});}
             let _=cx.update(|w,cx|{let image=w.render_to_image().expect("native Notes raster");assert!(image.width()>=320&&image.height()>=280);image.save(output.join("notes-native.png")).unwrap();let diagnostics=view.read(cx);
                 std::fs::write(output.join("receipt.json"),serde_json::to_vec_pretty(&serde_json::json!({"width":image.width(),"height":image.height(),"quads":w.painted_quads().len(),"geometryLeaves":diagnostics.layout.as_ref().map(|l|l.geometry.len()),"text":diagnostics.current.editor.state.doc.plain(),"mode":"hidden native raster","actualInput":"NOT VERIFIED","scriptExercise":exercise,"query":diagnostics.field.read(cx).value().to_string(),"deletedNotes":diagnostics.all_sessions().filter(|s|s.envelope.deleted_at.is_some()).count(),"tasks":diagnostics.current.editor.state.doc.blocks.iter().filter_map(|b|if let BlockKind::ListItem{style:ListStyle::Task{checked}}=b.kind{Some(checked)}else{None}).collect::<Vec<_>>(),"savedRevision":diagnostics.current.saved_revision,"revision":diagnostics.current.editor.revision,"notes":diagnostics.all_sessions().count()})).unwrap()).unwrap();result.set(true);if !host_exercise{if exercise{view.update(cx,|v,cx|v.settle(Settle::Disable,cx));}else{cx.quit();}}});
