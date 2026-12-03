@@ -178,8 +178,6 @@ pub(super) struct NotesWindow {
     #[cfg(all(feature = "notes-fixture", debug_assertions))]
     hidden_fixture: bool,
     #[cfg(all(feature = "notes-fixture", debug_assertions))]
-    chrome_drag_requests: usize,
-    #[cfg(all(feature = "notes-fixture", debug_assertions))]
     chrome_bounds: std::rc::Rc<std::cell::RefCell<HashMap<&'static str, Bounds<Pixels>>>>,
     #[cfg(all(feature = "notes-fixture", debug_assertions))]
     task_probe_style: Option<u8>,
@@ -374,8 +372,6 @@ impl NotesWindow {
             trace: None,
             #[cfg(all(feature = "notes-fixture", debug_assertions))]
             hidden_fixture: false,
-            #[cfg(all(feature = "notes-fixture", debug_assertions))]
-            chrome_drag_requests: 0,
             #[cfg(all(feature = "notes-fixture", debug_assertions))]
             chrome_bounds: Default::default(),
             #[cfg(all(feature = "notes-fixture", debug_assertions))]

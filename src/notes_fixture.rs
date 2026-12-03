@@ -25,6 +25,7 @@ pub(crate) fn run(args: &[String]) {
     let host_exercise = args.iter().any(|a| a == "--notes-host-exercise");
     let layout_exercise = args.iter().any(|a| a == "--notes-layout-exercise");
     let motion_exercise = args.iter().any(|a| a == "--notes-motion-exercise");
+    let header_exercise = args.iter().any(|a| a == "--notes-header-exercise");
     let hold_ms = value("--notes-capture-hold-ms")
         .and_then(|s| s.parse::<u64>().ok())
         .unwrap_or(0)
@@ -129,8 +130,12 @@ if show{v.visible=true;native::show(w,cx);w.focus(&v.focus,cx);} });}).unwrap();
         if let Some(output)=capture{std::fs::create_dir_all(&output).unwrap();window.update(cx,|_,w,cx|{native::resize_quiet(w, size(px(width),px(height)),cx);w.refresh();w.spawn(cx,async move|cx|{
             if exercise{exercise::complete(&view,cx,&first).await;}
             if layout_exercise { layout::run(&view, cx, &output).await; }
+            if header_exercise { cx.update(|w,cx| {w.refresh();let _=w.draw(cx);capture_header(&view,w,cx,&output);}).unwrap(); }
             if motion_exercise { motion::run(&view, cx, &output).await; }
-            if hold_ms > 0 { cx.background_executor().timer(Duration::from_millis(hold_ms)).await; }
+            if hold_ms > 0 {
+                if header_exercise { for _ in 0..(hold_ms/50) {cx.background_executor().timer(Duration::from_millis(50)).await;cx.update(|w,cx|{w.refresh();let _=w.draw(cx);}).unwrap();} }
+                else { cx.background_executor().timer(Duration::from_millis(hold_ms)).await; }
+            }
             for _ in 0..5{cx.background_executor().timer(Duration::from_millis(160)).await;let _=cx.update(|w,cx|{w.refresh();let _=w.draw(cx);});}
             let _=cx.update(|w,cx|{let image=w.render_to_image().expect("native Notes raster");assert!(image.width()>=320&&image.height()>=280);image.save(output.join("notes-native.png")).unwrap();let diagnostics=view.read(cx);
                 std::fs::write(output.join("receipt.json"),serde_json::to_vec_pretty(&serde_json::json!({"width":image.width(),"height":image.height(),"quads":w.painted_quads().len(),"geometryLeaves":diagnostics.layout.as_ref().map(|l|l.geometry.len()),"text":diagnostics.current.editor.state.doc.plain(),"mode":"hidden native raster","actualInput":"NOT VERIFIED","scriptExercise":exercise,"formatBar":diagnostics.format_bar,"motionMoving":diagnostics.motion.moving(),"logicalVisible":diagnostics.visible,"native":native::snapshot(w),"query":diagnostics.field.read(cx).value().to_string(),"deletedNotes":diagnostics.all_sessions().filter(|s|s.envelope.deleted_at.is_some()).count(),"tasks":diagnostics.current.editor.state.doc.blocks.iter().filter_map(|b|if let BlockKind::ListItem{style:ListStyle::Task{checked}}=b.kind{Some(checked)}else{None}).collect::<Vec<_>>(),"savedRevision":diagnostics.current.saved_revision,"revision":diagnostics.current.editor.revision,"notes":diagnostics.all_sessions().count()})).unwrap()).unwrap();result.set(true);if !host_exercise{if exercise{view.update(cx,|v,cx|v.settle(Settle::Disable,cx));}else{cx.quit();}}});
@@ -143,4 +148,61 @@ if show{v.visible=true;native::show(w,cx);w.focus(&v.focus,cx);} });}).unwrap();
     if !show && !ok.get() {
         std::process::exit(1);
     }
+}
+
+fn capture_header(
+    view: &Entity<NotesWindow>,
+    w: &mut Window,
+    cx: &mut App,
+    output: &std::path::Path,
+) {
+    #[cfg(windows)]
+    let title_down = w
+        .dispatch_event(
+            MouseDownEvent {
+                button: MouseButton::Left,
+                position: point(w.viewport_size().width / 2., px(20.)),
+                click_count: 1,
+                ..Default::default()
+            }
+            .to_platform_input(),
+            cx,
+        )
+        .propagate;
+    #[cfg(windows)]
+    w.dispatch_event(
+        MouseUpEvent {
+            button: MouseButton::Left,
+            position: point(w.viewport_size().width / 2., px(20.)),
+            click_count: 1,
+            ..Default::default()
+        }
+        .to_platform_input(),
+        cx,
+    );
+    #[cfg(not(windows))]
+    let title_down = false;
+    let v = view.read(cx);
+    let bounds = v
+        .chrome_bounds
+        .borrow()
+        .iter()
+        .map(|(id, b)| {
+            (
+                (*id).to_owned(),
+                [
+                    f32::from(b.origin.x),
+                    f32::from(b.origin.y),
+                    f32::from(b.size.width),
+                    f32::from(b.size.height),
+                ],
+            )
+        })
+        .collect::<std::collections::BTreeMap<_, _>>();
+    let panel = match v.panel {
+        Panel::Browse => "browse",
+        Panel::Format => "actions",
+        _ => "other",
+    };
+    std::fs::write(output.join("header.json"),serde_json::to_vec_pretty(&serde_json::json!({"bounds":bounds,"titleMouseDownPropagates":title_down,"formatBar":v.format_bar,"panel":panel,"hostAttached":v.main.is_some(),"viewport":[f32::from(w.viewport_size().width),f32::from(w.viewport_size().height)]})).unwrap()).unwrap();
 }
