@@ -14,6 +14,23 @@ Search, Recently deleted and action search share a centered overlay above the do
 
 Ctrl/Cmd+B, I and K format; K remains Link and is not an action-search shortcut. Z and Shift+Z undo/redo; F searches; N creates another note; S requests save. Image paste, external file drop and the file picker copy into Notes-owned storage before committing a reference. Clicking an image opens its preview. Ctrl/Cmd-click opens a link. Switching keeps each note's independent selection, scroll and undo history. History lasts for the live session; saved text, marks, lists, tasks, images and editing position survive restart. Recent deletion has no expiry. Permanent deletion asks explicitly and removes only that note and its owned files.
 
+Markdown shortcuts use the same native document and undo history as the format bar. Complete a supported line-start marker with a space to create a heading, list, or task. Complete paired inline markers to apply bold or italic, or a Markdown link with a valid complete URL. Immediately pressing Backspace after a conversion restores its literal text. Incomplete syntax and normal pasted content stay literal. Composition remains owned by the input method until it commits.
+
+| Type | Result |
+| --- | --- |
+| `# `, `## `, `### ` at a paragraph start | Heading levels 1, 2, and 3 |
+| `- ` or `1. ` at a paragraph start | Bulleted or numbered list |
+| `[] ` or `[ ] ` at a paragraph start | Unchecked task |
+| `[x] ` at a paragraph start | Checked task |
+| `**text**` or `*text*` | Bold or italic text |
+| `[text](https://example.com)` | Link text to a complete HTTP, HTTPS, or mailto URL |
+
+Asterisk shortcuts start at a paragraph boundary or after whitespace or punctuation. Markers embedded in a word and backslash-escaped markers stay literal. These shortcuts format the supported native content; they do not enable code blocks, quotes, or a Markdown source mode.
+
+At an insertion boundary, type / to open the nearby format menu and continue typing to filter. Arrow keys select and Enter confirms; clicking a result uses the same command. Confirmation replaces only the trigger text. Escape closes the menu and keeps the slash and query in the note. Slashes inside paths and URLs stay literal. The menu stays within the window and does not move the footer or body viewport.
+
+Action search operates on the current note, text range, or image. Available actions and their shortcuts follow that target. Note search remains a separate way to switch notes. Cancel either query to keep the current note, range, and scroll. A failed save keeps the original note available for retry before switching.
+
 Motion uses finite, interruptible 120–160ms feedback with shorter exits. It does not delay input or commands. Reduced motion uses the final state immediately; settled presentation requests no animation frames. Hiding clears motion, tooltips and focus while retaining the continuation session.
 
 Healthy saves are silent. Failed saves keep dirty input and offer retry. Hiding does not reactivate the window after an asynchronous save failure. Exit and tool disable wait for determinate input and successful flush; failures retain the recovery session. Regular quit obtains this permission before sending the download owner its irreversible Stop. Its host barrier also closes Full/hotkey first-open and settings-enable entry points when the editor has never been created. If Stop is not accepted, the reversible barrier is released; a successful Stop is never undone to hide a Notes failure. Update restart obtains it before helper authorization or restart commit; an update scheduled while downloads run obtains fresh permission when they become idle. The editor freezes during this final save, so a granted revision cannot be followed by unsaved new edits. Cancellation or save failure restores editing. There is one bounded settlement action. A local disable may deny a still-pending external exit permit and return its queue reservation, then finish saving before disabling; it cannot preempt a granted exit. An incoming external permit is denied while a local quit/disable is settling, and a local quit does not overwrite an external save. Every accepted permit receives grant, denial or owner cancellation. CLI quit/restart uses the same permission before arming its observer and stopping the queue. Its final ready message carries that exact Control request to the GUI. After the stopped acknowledgement, only the matching still-granted request with the same frozen, saved Notes state is consumed for final quit. This finishes the existing CLI operation without treating it as a new ordinary quit; stale, cancelled, pending, denied and update requests cannot use this route. Disabling Notes then releases its window, input, tasks and hotkey without stopping downloads. A host quit still ends Notes.
@@ -38,12 +55,15 @@ ameow --notes-fixture <absolute isolated root> --notes-capture <absolute output 
 ameow --notes-fixture <absolute fresh isolated root> --notes-capture <output> --notes-exercise
 ameow --notes-fixture <absolute fresh isolated root> --notes-capture <output> --notes-host-exercise
 ameow --notes-fixture <absolute fresh isolated root> --notes-capture <output> --notes-layout-exercise
+ameow --notes-fixture <absolute fresh isolated root> --notes-capture <output> --notes-interaction-exercise
 ameow --notes-fixture <absolute fresh isolated root> --notes-capture <output> --notes-motion-exercise [--notes-reduced-motion]
 ~~~
 
 The explicit debug fixture uses the production model/view/store, has its own root, and creates no download owner or global hotkey. A window is shown only with --show. Capture uses an owned hidden native GPUI raster; exercise calls are scripted input callbacks. The exercise checks cross-note import ownership, saved snapshots, long-document caret following, actual Windows file-sharing write failure/retry and save-before-disable. The Windows host exercise additionally uses an unmounted host with an isolated command transport, proves that a real Notes write failure emits no Stop, retries the latest revision, rejects late edits, and emits exactly one Stop before simulating the original queue acknowledgement. It runs no download owner or installer. Those scripts do not establish real IME, candidate popup location, native clipboard, drag or focus behavior. Verify these separately on each platform. The test-support feature is rejected for release GUI builds and is absent from normal product builds.
 
 The layout exercise dispatches synthetic pointer and key events inside the owned GPUI window. It checks format-bar viewport continuity, action and note queries, menu dismissal, formatting and undo at a reversed selection, query composition ownership, editor focus restoration, composition/exit-lock guards, actual Windows sharing-denied save recovery, custom close/hide and minimum-size scrolling. The finite motion exercise records native raster frames with actual elapsed timestamps, reversals, reduced motion and hidden release. It claims neither display FPS nor physical input smoothness. These fixtures send no OS input. Capture accepts --notes-width and --notes-height within the window's supported size range.
+
+The interaction exercise covers committed Markdown input, immediate Backspace, slash filtering, keyboard and mouse execution, literal cancellation, command targets, and layer reversal. It also checks reverse cross-block formatting and undo, search cancellation, composition ownership, image removal and undo, hidden-session continuation, empty-note availability, and link cancellation. Add --english, --dark, or --notes-reduced-motion to select those fixture variants. These remain controlled callbacks and do not establish physical IME or cross-application focus behavior.
 
 ## Stable launch with an unavailable download tool
 

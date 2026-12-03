@@ -785,11 +785,30 @@
         "width": "min(viewportWidth - 32, 480)",
         "height": "min(content, 320, viewportHeight - 64)",
         "commandRowHeight": 32,
+        "commandGroupHeight": 30,
         "noteRowHeight": 54,
+        "deletedExtraRowHeight": 24,
         "hintHeight": 28,
         "keyboard": "arrows, Enter, Esc; Ctrl/Cmd+K remains link",
         "selection": "original document range and scroll retained; first mask click dismisses",
         "save": "switch waits for saved current revision; failure remains on original"
+      },
+      "continuousEditing": {
+        "context": "document selection and per-note Session remain authoritative; focus and selection restore separately",
+        "inputRules": "committed Markdown becomes native document format and shares undo; immediate backspace restores trigger text",
+        "slashMenu": "caret anchored with window-edge avoidance; query stays in document; confirm replaces only trigger range; cancel retains literal text",
+        "inputOwnership": "composition precedes format rules, menu commands and dismissal; URL and path slashes remain literal",
+        "actions": "target and availability derive from current note, text range or image; query cancellation does not edit document"
+      },
+      "slashMenu": {
+        "maximumWidth": 264,
+        "maximumHeight": 188,
+        "rowHeight": 30,
+        "padding": 4,
+        "horizontalInset": 12,
+        "headerGuard": 44,
+        "footerGuard": 38,
+        "placement": "caret anchor; choose space below or above and shrink to available height; never cover caret row; internal scrolling keeps selected command visible"
       },
       "motion": {
         "hoverEnterMs": 120,

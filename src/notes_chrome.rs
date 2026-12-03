@@ -2,6 +2,63 @@ use super::*;
 #[cfg(all(feature = "notes-fixture", debug_assertions))]
 use gpui_base::ElementExt as _;
 use gpui_base::FocusTrapElement as _;
+const COMMAND_GROUP_HEIGHT: f32 = 30.;
+fn matches_query(text: &str, query: &str) -> bool {
+    let text = text.to_lowercase();
+    query
+        .to_lowercase()
+        .split_whitespace()
+        .all(|term| text.contains(term))
+}
+fn matched_text(text: String, query: &str, p: Palette) -> StyledText {
+    let terms = query.to_lowercase();
+    let mut lower = String::new();
+    let mut boundaries = Vec::new();
+    for (start, ch) in text.char_indices() {
+        for folded in ch.to_lowercase() {
+            let at = lower.len();
+            lower.push(folded);
+            boundaries.push((at, lower.len(), start, start + ch.len_utf8()));
+        }
+    }
+    let mut ranges = Vec::new();
+    for term in terms.split_whitespace() {
+        for (at, _) in lower.match_indices(term) {
+            let start = boundaries
+                .iter()
+                .find(|b| b.0 <= at && b.1 > at)
+                .map(|b| b.2);
+            let end = boundaries
+                .iter()
+                .rev()
+                .find(|b| b.0 < at + term.len() && b.1 >= at + term.len())
+                .map(|b| b.3);
+            if let (Some(start), Some(end)) = (start, end) {
+                ranges.push(start..end);
+            }
+        }
+    }
+    ranges.sort_by_key(|r| r.start);
+    let mut merged: Vec<Range<usize>> = Vec::new();
+    for range in ranges {
+        if let Some(previous) = merged.last_mut().filter(|p| p.end >= range.start) {
+            previous.end = previous.end.max(range.end);
+        } else {
+            merged.push(range);
+        }
+    }
+    StyledText::new(text).with_highlights(merged.into_iter().map(|range| {
+        (
+            range,
+            HighlightStyle {
+                font_weight: Some(FontWeight::SEMIBOLD),
+                color: Some(p.primary_text()),
+                background_color: Some(p.blue.opacity(0.12)),
+                ..Default::default()
+            },
+        )
+    }))
+}
 
 #[derive(Default)]
 pub(super) struct Feedback {
@@ -58,6 +115,9 @@ impl Command {
             Self::Format(
                 FormatAction::ExportText | FormatAction::ExportMarkdown | FormatAction::Delete,
             ) => l.text("文件", "File"),
+            Self::Format(FormatAction::PreviewImage | FormatAction::RemoveImage) => {
+                l.text("图片", "Image")
+            }
             _ => l.text("排版", "Format"),
         }
     }
@@ -69,6 +129,9 @@ impl Command {
                 "icons/download.svg"
             }
             Self::Format(FormatAction::Delete) => "icons/x.svg",
+            Self::Format(FormatAction::PreviewImage | FormatAction::RemoveImage) => {
+                "icons/image.svg"
+            }
             _ => "icons/pencil.svg",
         }
     }
@@ -86,6 +149,7 @@ struct Formatting {
     link: bool,
     paragraph: bool,
     heading: bool,
+    heading_level: Option<u8>,
     bullets: bool,
     numbers: bool,
     task: bool,
@@ -97,7 +161,9 @@ impl Formatting {
             FormatAction::Italic => self.italic,
             FormatAction::Link => self.link,
             FormatAction::Paragraph => self.paragraph,
-            FormatAction::Heading => self.heading,
+            FormatAction::Heading => self.heading && self.heading_level == Some(1),
+            FormatAction::Heading2 => self.heading && self.heading_level == Some(2),
+            FormatAction::Heading3 => self.heading && self.heading_level == Some(3),
             FormatAction::Bullets => self.bullets,
             FormatAction::Numbers => self.numbers,
             FormatAction::Task => self.task,
@@ -126,6 +192,235 @@ const TOOLS: [Tool; 7] = [
 ];
 
 impl NotesWindow {
+    fn slash_actions(&self) -> Vec<FormatAction> {
+        let filter = self.slash.as_ref().map_or("", |s| s.filter.as_str());
+        FormatAction::ALL
+            .into_iter()
+            .filter(|a| {
+                a.native().is_some() || matches!(a, FormatAction::Link | FormatAction::Image)
+            })
+            .filter(|a| {
+                matches_query(
+                    &format!(
+                        "{} {}",
+                        a.label(Language::Chinese),
+                        a.label(Language::English)
+                    ),
+                    filter,
+                )
+            })
+            .collect()
+    }
+    pub(super) fn slash_key(
+        &mut self,
+        event: &KeyDownEvent,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let count = self.slash_actions().len();
+        let key = event.keystroke.key.as_str();
+        match key {
+            "escape" => self.cancel_slash(),
+            "up" | "down" if count > 0 => {
+                let context = self.slash.as_mut().unwrap();
+                context.selected = if key == "up" {
+                    (context.selected + count - 1) % count
+                } else {
+                    (context.selected + 1) % count
+                };
+                self.menu_scroll.scroll_to_item(context.selected);
+            }
+            "enter" | "tab" if count > 0 => self.confirm_slash(w, cx),
+            "enter" | "tab" => {
+                self.cancel_slash();
+                return false;
+            }
+            _ => return false,
+        }
+        cx.notify();
+        cx.stop_propagation();
+        true
+    }
+    pub(super) fn confirm_slash(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.current.editor.composing() || self.current.editor.is_locked() {
+            return;
+        }
+        self.sync_slash(false, w);
+        let Some(action) = self
+            .slash
+            .as_ref()
+            .and_then(|s| self.slash_actions().get(s.selected).copied())
+        else {
+            return;
+        };
+        if !self.format_enabled(action) {
+            return;
+        }
+        if action == FormatAction::Image {
+            self.choose_image(w, cx);
+            window_focus(self, w, cx);
+            cx.notify();
+            return;
+        }
+        let Some(context) = self.slash.take() else {
+            return;
+        };
+        if action == FormatAction::Link {
+            self.panel(Panel::Link, w, cx);
+            self.slash = Some(context);
+            return;
+        }
+        let range = self
+            .current
+            .editor
+            .bookmarked(context.bookmark)
+            .map(model::Selection::range);
+        self.current.editor.forget_bookmark(context.bookmark);
+        if let (Some(range), Some(command)) = (range, action.native()) {
+            let result = self.current.editor.command_replacing(range, command);
+            window_focus(self, w, cx);
+            self.changed("slash_command", result, w, cx);
+        }
+    }
+    fn slash_menu(&self, alpha: f32, w: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let context = self.slash.as_ref().unwrap();
+        let p = self.palette();
+        let material = tokens::NeutralMaterial::new(p.night);
+        let width = (f32::from(w.viewport_size().width) - 24.).min(264.);
+        let desired = ((self.slash_actions().len().max(1) as f32) * 30. + 8.).min(188.);
+        let (anchor, line) = context.anchor.unwrap_or((point(px(20.), px(60.)), px(22.)));
+        let x = f32::from(anchor.x).clamp(
+            12.,
+            (f32::from(w.viewport_size().width) - width - 12.).max(12.),
+        );
+        let top = 44.;
+        let bottom = f32::from(w.viewport_size().height) - 38.;
+        let below = f32::from(anchor.y + line).max(top) + 4.;
+        let above = (f32::from(anchor.y) - 4.).min(bottom);
+        let below_space = (bottom - below).max(0.);
+        let above_space = (above - top).max(0.);
+        let use_below =
+            below_space >= desired || (above_space < desired && below_space >= above_space);
+        let height = desired.min(if use_below { below_space } else { above_space });
+        let y = if use_below { below } else { above - height };
+        let frame = div()
+            .id("notes-slash-menu")
+            .opacity(alpha.max(0.001))
+            .absolute()
+            .left(px(x))
+            .top(px(y))
+            .w(px(width))
+            .h(px(height))
+            .rounded(px(tokens::MENU_RADIUS))
+            .border_1()
+            .border_color(material.control_edge())
+            .bg(material.menu_fill())
+            .shadow(material.menu_shadow())
+            .overflow_hidden()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+        let mut menu = div()
+            .id("notes-slash-options")
+            .size_full()
+            .p(px(4.))
+            .overflow_y_scroll()
+            .track_scroll(&self.menu_scroll)
+            .role(Role::ListBox)
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+        let actions = self.slash_actions();
+        if actions.is_empty() {
+            menu = menu.child(
+                div()
+                    .px(px(8.))
+                    .text_size(px(13.))
+                    .text_color(p.neutral)
+                    .child(self.language.text("没有匹配的格式", "No matching formats")),
+            );
+        }
+        for (index, action) in actions.into_iter().enumerate() {
+            let disabled = !self.format_enabled(action);
+            let button = gpui_base::Button::new(("notes-slash-action", index))
+                .focusable(false)
+                .disabled(disabled)
+                .w_full()
+                .h(px(30.))
+                .px(px(8.))
+                .flex()
+                .items_center()
+                .justify_between()
+                .rounded(px(tokens::CONTROL_RADIUS))
+                .role(Role::ListBoxOption)
+                .aria_selected(context.selected == index)
+                .text_size(px(13.))
+                .text_color(if disabled {
+                    p.disabled_text()
+                } else {
+                    p.primary_text()
+                })
+                .when(context.selected == index, |s| {
+                    s.bg(material.control_hover())
+                })
+                .active(move |s| s.bg(material.control_fill()))
+                .child(
+                    div()
+                        .min_w_0()
+                        .flex_1()
+                        .truncate()
+                        .child(action.label(self.language)),
+                )
+                .child(
+                    div()
+                        .text_size(px(10.))
+                        .text_color(p.neutral)
+                        .child(action.shortcut()),
+                )
+                .on_hover(cx.listener(move |v, inside, _, cx| {
+                    if *inside {
+                        if let Some(s) = &mut v.slash {
+                            s.selected = index;
+                        }
+                        cx.notify();
+                    }
+                }))
+                .on_click(cx.listener(move |v, _, w, cx| {
+                    if let Some(s) = &mut v.slash {
+                        s.selected = index;
+                    }
+                    v.confirm_slash(w, cx);
+                }));
+            #[cfg(all(feature = "notes-fixture", debug_assertions))]
+            let button = {
+                let selected = context.selected == index;
+                let bounds = self.chrome_bounds.clone();
+                button.on_prepaint(move |rect, _, _| {
+                    if selected {
+                        bounds.borrow_mut().insert("slash-selected", rect);
+                    }
+                })
+            };
+            menu = menu.child(button);
+        }
+        #[cfg(all(feature = "notes-fixture", debug_assertions))]
+        {
+            let mut bounds = self.chrome_bounds.borrow_mut();
+            bounds.insert(
+                "slash-requested",
+                Bounds::new(point(px(x), px(y)), size(px(width), px(height))),
+            );
+            bounds.insert(
+                "slash-render-anchor",
+                Bounds::new(anchor, size(px(0.), line)),
+            );
+        }
+        let frame = frame.child(menu);
+        #[cfg(all(feature = "notes-fixture", debug_assertions))]
+        let frame = {
+            let bounds = self.chrome_bounds.clone();
+            frame.on_prepaint(move |rect, _, _| {
+                bounds.borrow_mut().insert("slash-menu", rect);
+            })
+        };
+        frame.into_any_element()
+    }
     pub(super) fn query_key(
         &mut self,
         event: &KeyDownEvent,
@@ -200,7 +495,18 @@ impl NotesWindow {
             return;
         }
         let link = self.field.read(cx).value().to_string();
-        let result = self.current.editor.link(Some(link));
+        let result = if let Some(range) = self
+            .slash
+            .as_ref()
+            .and_then(|s| self.current.editor.bookmarked(s.bookmark))
+            .map(model::Selection::range)
+        {
+            self.current
+                .editor
+                .command_replacing(range, model::FormatCommand::Link(Some(link)))
+        } else {
+            self.current.editor.link(Some(link))
+        };
         if result.is_ok() {
             self.panel(Panel::Editor, w, cx);
         }
@@ -249,10 +555,22 @@ impl NotesWindow {
             rows.len()
         };
         let row_height = if panel == Panel::Format { 32. } else { 54. };
+        let mut group_count = 0;
+        let mut previous_group = "";
+        for command in &commands {
+            let group = command.group(l);
+            if group != previous_group {
+                group_count += 1;
+                previous_group = group;
+            }
+        }
         let desired = if panel == Panel::Link {
             176.
         } else {
-            (count as f32 * row_height + 108.).max(148.)
+            (count as f32 * (row_height + if panel == Panel::Deleted { 24. } else { 0. })
+                + group_count as f32 * COMMAND_GROUP_HEIGHT
+                + 108.)
+                .max(148.)
         };
         let height = (desired + if self.error_text().is_some() { 80. } else { 0. })
             .min(320.)
@@ -322,6 +640,13 @@ impl NotesWindow {
                 .p(px(4.))
                 .flex()
                 .flex_col();
+            #[cfg(all(feature = "notes-fixture", debug_assertions))]
+            {
+                let bounds = self.chrome_bounds.clone();
+                results = results.on_prepaint(move |rect, _, _| {
+                    bounds.borrow_mut().insert("query-results", rect);
+                });
+            }
             if count == 0 {
                 results = results.child(
                     div()
@@ -350,7 +675,8 @@ impl NotesWindow {
                 let disabled = self.current.editor.is_locked()
                     || self.current.editor.composing()
                     || query_composing
-                    || !open;
+                    || !open
+                    || matches!(command,Command::Format(a) if !self.format_enabled(a));
                 let danger = matches!(command, Command::Format(FormatAction::Delete));
                 let button = gpui_base::Button::new(("notes-action", index))
                     .focusable(false)
@@ -375,19 +701,18 @@ impl NotesWindow {
                     .when(self.menu_cursor == index, |s| {
                         s.bg(material.control_hover()).aria_active_descendant()
                     })
+                    .active(move |s| s.bg(material.control_fill()))
                     .child(
                         svg()
                             .path(command.icon())
                             .size(px(14.))
                             .text_color(p.neutral),
                     )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .child(command.label(l, self.format_bar)),
-                    )
+                    .child(div().flex_1().min_w_0().truncate().child(matched_text(
+                        command.label(l, self.format_bar).into(),
+                        &self.query,
+                        p,
+                    )))
                     .child(
                         div()
                             .text_size(px(11.))
@@ -405,16 +730,31 @@ impl NotesWindow {
                             v.command(command, w, cx);
                         }
                     }));
+                #[cfg(all(feature = "notes-fixture", debug_assertions))]
+                let button = {
+                    let bounds = self.chrome_bounds.clone();
+                    button.on_prepaint(move |rect, _, _| {
+                        if index == 0 {
+                            bounds.borrow_mut().insert("query-first-action", rect);
+                        }
+                        if index + 1 == count {
+                            bounds.borrow_mut().insert("query-last-action", rect);
+                        }
+                    })
+                };
                 results = results.child(
                     div()
                         .flex_none()
                         .when(heading, |s| {
                             s.child(
                                 div()
+                                    .h(px(COMMAND_GROUP_HEIGHT))
+                                    .flex_none()
                                     .px(px(8.))
                                     .pt(px(8.))
                                     .pb(px(4.))
                                     .text_size(px(11.))
+                                    .line_height(px(18.))
                                     .text_color(p.neutral)
                                     .child(next),
                             )
@@ -445,6 +785,7 @@ impl NotesWindow {
                         .when(selected, |s| {
                             s.bg(material.control_hover()).aria_active_descendant()
                         })
+                        .active(move |s| s.bg(material.control_fill()))
                         .child(
                             div()
                                 .w_full()
@@ -458,11 +799,15 @@ impl NotesWindow {
                                         .truncate()
                                         .text_size(px(13.))
                                         .font_weight(FontWeight::MEDIUM)
-                                        .child(if row.title.is_empty() {
-                                            l.text("新笔记", "New note").into()
-                                        } else {
-                                            row.title
-                                        }),
+                                        .child(matched_text(
+                                            if row.title.is_empty() {
+                                                l.text("新笔记", "New note").into()
+                                            } else {
+                                                row.title
+                                            },
+                                            &self.query,
+                                            p,
+                                        )),
                                 )
                                 .child(div().text_size(px(10.)).text_color(p.neutral).child(
                                     if row.current {
@@ -479,7 +824,7 @@ impl NotesWindow {
                                 .text_size(px(12.))
                                 .line_height(px(18.))
                                 .text_color(p.neutral)
-                                .child(row.snippet),
+                                .child(matched_text(row.snippet, &self.query, p)),
                         )
                         .on_hover(cx.listener(move |v, inside, _, cx| {
                             if *inside {
@@ -494,7 +839,7 @@ impl NotesWindow {
                             if panel == Panel::Deleted {
                                 v.restore(id.clone(), w, cx);
                             } else {
-                                v.open_search_result(id.clone(), w, cx);
+                                v.request_switch(SwitchRequest::Note(id.clone()), w, cx);
                             }
                         }));
                 results = results.child(div().flex_none().child(button).when(
@@ -633,6 +978,7 @@ impl NotesWindow {
                             .text_size(px(13.))
                             .text_color(p.primary_text())
                             .when(self.menu_cursor == i, |s| s.bg(material.control_hover()))
+                            .active(move |s| s.bg(material.control_fill()))
                             .child(action.label(self.language))
                             .when(formatting.contains(action), |s| {
                                 s.child(svg().path("icons/check.svg").size(px(12.)))
@@ -659,22 +1005,23 @@ impl NotesWindow {
             .chain(std::iter::once(Command::ToggleBar))
             .chain(FormatAction::ALL.into_iter().map(Command::Format))
             .filter(|a| {
-                let q = self.query.to_lowercase();
-                a.label(self.language, self.format_bar)
-                    .to_lowercase()
-                    .contains(&q)
-                    || a.label(Language::English, self.format_bar)
-                        .to_lowercase()
-                        .contains(&q)
+                matches_query(
+                    &format!(
+                        "{} {}",
+                        a.label(Language::Chinese, self.format_bar),
+                        a.label(Language::English, self.format_bar)
+                    ),
+                    &self.query,
+                )
             })
             .collect()
     }
     fn note_rows(&self, deleted: bool) -> Vec<NoteRow> {
-        let query = self.query.to_lowercase();
+        let query = self.query.trim().to_lowercase();
         let mut rows = self
             .all_sessions()
             .filter(|s| s.envelope.deleted_at.is_some() == deleted)
-            .filter(|s| s.editor.state.doc.plain().to_lowercase().contains(&query))
+            .filter(|s| matches_query(&s.editor.state.doc.plain(), &query))
             .map(|s| NoteRow {
                 id: s.envelope.note_id.clone(),
                 title: s.editor.state.doc.title(),
@@ -709,11 +1056,14 @@ impl NotesWindow {
             if self.panel == Panel::Deleted {
                 self.restore(id, w, cx);
             } else {
-                self.open_search_result(id, w, cx);
+                self.request_switch(SwitchRequest::Note(id), w, cx);
             }
         }
     }
     fn command(&mut self, action: Command, w: &mut Window, cx: &mut Context<Self>) {
+        if matches!(action, Command::Format(a) if !self.format_enabled(a)) {
+            return;
+        }
         if self.current.editor.is_locked()
             || self.current.editor.composing()
             || self
@@ -735,7 +1085,12 @@ impl NotesWindow {
     }
     fn small_actions(panel: Panel) -> &'static [FormatAction] {
         match panel {
-            Panel::Headings => &[FormatAction::Paragraph, FormatAction::Heading],
+            Panel::Headings => &[
+                FormatAction::Paragraph,
+                FormatAction::Heading,
+                FormatAction::Heading2,
+                FormatAction::Heading3,
+            ],
             Panel::Lists => &[
                 FormatAction::Bullets,
                 FormatAction::Numbers,
@@ -776,12 +1131,20 @@ impl NotesWindow {
             link: true,
             paragraph: true,
             heading: true,
+            heading_level: match leaves[a].0.kind {
+                BlockKind::Heading { level } => Some(level),
+                _ => None,
+            },
             bullets: true,
             numbers: true,
             task: true,
         };
         let mut text = false;
         for (block, base) in &leaves[a..=b] {
+            if !matches!(block.kind,BlockKind::Heading {level} if Some(level)==result.heading_level)
+            {
+                result.heading_level = None;
+            }
             result.paragraph &= matches!(block.kind, BlockKind::Paragraph);
             result.heading &= matches!(block.kind, BlockKind::Heading { .. });
             result.bullets &= matches!(
@@ -873,6 +1236,7 @@ impl NotesWindow {
                 transparent_black()
             })
             .focus(move |s| s.border_color(p.blue))
+            .active(move |s| s.bg(material.control_fill()))
             .bg(if selected || pressed {
                 material.control_fill()
             } else {
@@ -1144,12 +1508,18 @@ impl NotesWindow {
                 .gap(px(4.))
                 .opacity(presence.alpha)
                 .children(TOOLS.into_iter().enumerate().map(|(i, tool)| {
+                    let unavailable = match tool {
+                        Tool::Bold => !self.format_enabled(FormatAction::Bold),
+                        Tool::Italic => !self.format_enabled(FormatAction::Italic),
+                        Tool::Link => !self.format_enabled(FormatAction::Link),
+                        _ => false,
+                    };
                     let (id, glyph, label, marked) = match tool {
                         Tool::Headings => (
                             "format-heading",
                             "H",
                             l.text("标题与正文", "Heading and paragraph"),
-                            formatting.contains(FormatAction::Heading),
+                            formatting.heading,
                         ),
                         Tool::Bold => (
                             "format-bold",
@@ -1198,7 +1568,7 @@ impl NotesWindow {
                         glyph,
                         label,
                         marked,
-                        disabled || !self.format_bar,
+                        disabled || !self.format_bar || unavailable,
                         self.footer_focus.is_focused(w) && self.footer_cursor == i,
                         cx,
                         move |v, w, cx| v.footer_action(i, w, cx),
@@ -1237,6 +1607,13 @@ impl Render for NotesWindow {
         let locked = self.current.editor.is_locked();
         let querying = (self.panel.query() || self.panel == Panel::Link) && !locked;
         let small = self.panel.small_menu() && !locked;
+        let slash_open = self.slash.is_some()
+            && self.panel == Panel::Editor
+            && !self.current.editor.composing()
+            && !locked;
+        let slash_presence = self
+            .motion
+            .presence_for("slash-menu", slash_open, 110, 70, 0);
         if querying || small {
             self.last_panel = self.panel;
         }
@@ -1435,6 +1812,32 @@ impl Render for NotesWindow {
                             .child(menu),
                     ),
             );
+        }
+        if slash_open {
+            let overlay = div()
+                .absolute()
+                .left(px(-1.))
+                .right(px(-1.))
+                .top(px(-1.))
+                .bottom(px(-1.))
+                .occlude()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|v, _, _, cx| {
+                        v.cancel_slash();
+                        cx.notify();
+                        cx.stop_propagation();
+                    }),
+                )
+                .child(self.slash_menu(slash_presence.alpha, w, cx));
+            #[cfg(all(feature = "notes-fixture", debug_assertions))]
+            let overlay = {
+                let bounds = self.chrome_bounds.clone();
+                overlay.on_prepaint(move |rect, _, _| {
+                    bounds.borrow_mut().insert("slash-overlay", rect);
+                })
+            };
+            root = root.child(overlay);
         }
         if locked {
             root = root.child(
