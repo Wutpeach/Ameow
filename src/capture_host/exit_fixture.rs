@@ -5,7 +5,6 @@ use ameow_next::{
     download::queue::{DownloadCoordinator, QueueCommand},
     notes::store::Store,
 };
-use gpui::prelude::*;
 use std::{
     cell::Cell,
     rc::Rc,
@@ -376,10 +375,10 @@ async fn update(
         .spawn(async move {
             let runtime =
                 ameow_next::screen_recording::MediaRuntime::prepare(runtime_root).unwrap();
-            let source = ameow_next::screen_recording::recover_recording(&recovery, &runtime)
-                .unwrap()
-                .source
-                .unwrap();
+            let source: ameow_next::screen_recording::RecordedSource =
+                serde_json::from_slice(&std::fs::read(recovery.join("source.json")).unwrap())
+                    .unwrap();
+            assert!(source.path.is_file());
             (runtime, source)
         })
         .await;
