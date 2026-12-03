@@ -159,6 +159,10 @@ impl DownloadUi {
     pub(crate) fn notes_test_transport()->(Self,Receiver<QueueCommand>){let(commands,receiver)=mpsc::sync_channel(8);let(evidence,_)=mpsc::sync_channel(1);let(_,replies)=mpsc::channel();let mut ui=Self::with_transport(commands,evidence,replies,Arc::new(Mutex::new(None)));ui.snapshot=Some(Arc::new(crate::queue_fixture::snapshot(Vec::new())));(ui,receiver)}
     #[cfg(all(feature="notes-fixture",debug_assertions))]
     pub(crate) fn notes_fixture_stopped(&mut self){if let Some(snapshot)=&mut self.snapshot{Arc::make_mut(snapshot).stopping=true;Arc::make_mut(snapshot).stopped=true;}}
+    #[cfg(all(feature="notes-fixture",feature="screen-tools-fixture",debug_assertions))]
+    pub(crate) fn exit_fixture_snapshot(&mut self, snapshot: QueueSnapshot) {
+        self.snapshot = Some(Arc::new(snapshot));
+    }
     #[cfg(all(feature="notes-fixture",debug_assertions))]
     pub(crate) fn notes_control_transport()->(Self,Receiver<QueueCommand>,mpsc::Sender<UiReply>){
         let(commands,receiver)=mpsc::sync_channel(8);let(evidence,_)=mpsc::sync_channel(1);let(sender,replies)=mpsc::channel();
@@ -781,6 +785,11 @@ impl DownloadUi {
         self.presentation.close_queue();
         self.sync_exit_issue();
         true
+    }
+    pub(super) fn cancel_local_exit(&mut self) {
+        self.exit_intent.pending = false;
+        self.exit_when_stopped = false;
+        self.exit_open = false;
     }
     pub(super) fn exit_issue(&self) -> Option<ExitIssue> { self.exit_issue }
     fn sync_exit_issue(&mut self) {

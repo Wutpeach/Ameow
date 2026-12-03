@@ -3620,6 +3620,14 @@ impl DownloadCoordinator {
         model.stopped = true;
         self.shared.publish(&model);
     }
+    #[cfg(all(feature = "notes-fixture", feature = "screen-tools-fixture", debug_assertions))]
+    pub fn exit_fixture_queue(root: &std::path::Path) -> Self {
+        let queue = Self::notes_fixture_queue(root);
+        let shared = queue.shared.clone();
+        thread::Builder::new().name("exit-fixture-real-queue".into())
+            .spawn(move || dispatch(shared)).expect("fixture queue dispatcher");
+        queue
+    }
     pub fn snapshot(&self) -> QueueSnapshot {
         let view = lock(&self.shared.published).clone();
         (*view).clone()

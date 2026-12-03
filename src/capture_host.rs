@@ -9,6 +9,12 @@ use ameow_next::notes::lifecycle::{ExitKind, ExitRequest, ExitStatus};
 use ameow_next::{screen_capture, screen_tools::Preferences, shortcut::ShortcutPreference};
 use gpui::*;
 use std::{path::PathBuf, time::Duration};
+#[cfg(all(
+    feature = "screen-tools-fixture",
+    feature = "notes-fixture",
+    debug_assertions
+))]
+pub(crate) mod exit_fixture;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ToolShortcut {
@@ -83,6 +89,12 @@ pub struct ScreenTools {
     shortcut_capture: ShortcutCapture,
     recording_active: bool,
     registrations_valid: bool,
+    #[cfg(all(
+        feature = "screen-tools-fixture",
+        feature = "notes-fixture",
+        debug_assertions
+    ))]
+    fixture_quiet: bool,
 }
 
 impl ScreenTools {
@@ -98,6 +110,12 @@ impl ScreenTools {
         Self {
             root,
             registrations_valid: preferences.is_some(),
+            #[cfg(all(
+                feature = "screen-tools-fixture",
+                feature = "notes-fixture",
+                debug_assertions
+            ))]
+            fixture_quiet: false,
             preferences,
             notice,
             screenshot,
@@ -314,6 +332,15 @@ impl Prototype {
     fn screen_notice(&mut self, error: String, cx: &mut Context<Self>) {
         if let Some(s) = &mut self.screens {
             s.notice = Some(error);
+        }
+        #[cfg(all(
+            feature = "screen-tools-fixture",
+            feature = "notes-fixture",
+            debug_assertions
+        ))]
+        if self.screens.as_ref().is_some_and(|s| s.fixture_quiet) {
+            cx.notify();
+            return;
         }
         self.open_screen_preferences(cx);
         cx.notify();
@@ -585,39 +612,48 @@ impl Prototype {
             cx,
         ) {
             Ok((window, view)) => {
-                let events = cx.subscribe(&view, |m, _, event, cx| {
-                    match event {
-                        RecordingEvent::Active(active) => {
-                            if let Some(s) = &mut m.screens {
-                                s.recording_active = *active;
-                                if *active
-                                    && s.shortcut_capture == ShortcutCapture::None
-                                    && s.exit == Exit::Open
-                                {
-                                    s.stop.resume();
-                                } else {
-                                    s.stop.suspend();
-                                }
-                            }
-                        }
-                        RecordingEvent::SelectRegion => m.capture_screen(true, cx),
-                    }
-                    if matches!(event, RecordingEvent::Active(true)) {
-                        if let Some(error) = m.screens.as_ref().and_then(|s| s.stop.error.clone()) {
-                            m.screen_notice(error, cx);
-                        }
-                    }
-                    cx.notify();
-                });
-                self.screens.as_mut().unwrap().recorder = Some(Recorder {
-                    window,
-                    view,
-                    _events: events,
-                    window_missing: false,
-                });
+                self.attach_screen_recorder(window, view, cx);
             }
             Err(error) => self.screen_notice(error, cx),
         }
+    }
+
+    pub(super) fn attach_screen_recorder(
+        &mut self,
+        window: WindowHandle<RecordingWindow>,
+        view: Entity<RecordingWindow>,
+        cx: &mut Context<Self>,
+    ) {
+        let events = cx.subscribe(&view, |m, _, event, cx| {
+            match event {
+                RecordingEvent::Active(active) => {
+                    if let Some(s) = &mut m.screens {
+                        s.recording_active = *active;
+                        if *active
+                            && s.shortcut_capture == ShortcutCapture::None
+                            && s.exit == Exit::Open
+                        {
+                            s.stop.resume();
+                        } else {
+                            s.stop.suspend();
+                        }
+                    }
+                }
+                RecordingEvent::SelectRegion => m.capture_screen(true, cx),
+            }
+            if matches!(event, RecordingEvent::Active(true)) {
+                if let Some(error) = m.screens.as_ref().and_then(|s| s.stop.error.clone()) {
+                    m.screen_notice(error, cx);
+                }
+            }
+            cx.notify();
+        });
+        self.screens.as_mut().unwrap().recorder = Some(Recorder {
+            window,
+            view,
+            _events: events,
+            window_missing: false,
+        });
     }
 
     pub(super) fn stop_screen_recording(&mut self, cx: &mut Context<Self>) {
@@ -926,6 +962,24 @@ impl Prototype {
         }
     }
 
+    pub(super) fn screen_tools_before_stop(&mut self, cx: &mut Context<Self>) -> bool {
+        match self.prepare_screen_tools_exit(ExitOwner::Local, cx) {
+            Ok(true) => true,
+            Ok(false) => {
+                self.start_screen_settlement(cx);
+                false
+            }
+            Err(error) => {
+                self.cancel_notes_quit(cx);
+                if let Some(ui) = &mut self.downloads {
+                    ui.cancel_local_exit();
+                }
+                self.screen_notice(error, cx);
+                false
+            }
+        }
+    }
+
     fn prepare_screen_tools_exit(
         &mut self,
         owner: ExitOwner,
@@ -942,7 +996,11 @@ impl Prototype {
         s.restore_region_window(cx)?;
         s.pause_shortcuts();
         if let Some(r) = &s.recorder {
-            if !r.view.update(cx, |v, cx| v.prepare_exit(cx)) {
+            let ready = r.view.update(cx, |v, cx| v.prepare_exit(cx));
+            if let Some(error) = r.view.read(cx).exit_error() {
+                return Err(error);
+            }
+            if !ready {
                 return Ok(false);
             }
         }
@@ -1028,6 +1086,23 @@ impl Prototype {
                         .recorder
                         .as_ref()
                         .is_none_or(|r| r.view.update(cx, |v, cx| v.prepare_exit(cx)));
+                    if let Some(error) = s
+                        .recorder
+                        .as_ref()
+                        .and_then(|r| r.view.read(cx).exit_error())
+                    {
+                        s.settlement = None;
+                        if quitting {
+                            m.cancel_notes_quit(cx);
+                            if let Some(ui) = &mut m.downloads {
+                                ui.cancel_local_exit();
+                            }
+                        } else if let Some(recorder) = &s.recorder {
+                            recorder.view.update(cx, |v, cx| v.cancel_exit(cx));
+                        }
+                        m.screen_notice(error, cx);
+                        return true;
+                    }
                     if !ready {
                         return false;
                     }
@@ -1039,7 +1114,7 @@ impl Prototype {
                     s.stop.suspend();
                     s.settlement = None;
                     if quitting {
-                        m.quit_after_notes(cx);
+                        m.stop_and_exit(cx);
                     }
                     cx.notify();
                     true

@@ -1,5 +1,51 @@
 use super::*;
 
+#[cfg(feature = "notes-fixture")]
+impl EditorOwner {
+    pub(crate) fn exit_fixture_unhandled(root: PathBuf, output: PathBuf, cx: &mut App) -> Self {
+        let mut owner = Self::new(root).unwrap();
+        owner.fixture_hidden = true;
+        let display = screen_capture::displays().unwrap().remove(0).physical;
+        owner
+            .open_prepared(
+                DesktopSnapshot {
+                    bounds: PixelRect {
+                        width: 240,
+                        height: 160,
+                        ..display
+                    },
+                    image: PixelImage::new(240, 160, vec![180; 240 * 160 * 4]).unwrap(),
+                },
+                CandidateSnapshot::default(),
+                output,
+                Language::Chinese,
+                false,
+                true,
+                false,
+                cx,
+            )
+            .unwrap();
+        owner
+    }
+    pub(crate) fn exit_fixture_discard(&mut self, cx: &mut App) {
+        for view in self
+            .windows
+            .iter()
+            .filter_map(|v| v.upgrade())
+            .collect::<Vec<_>>()
+        {
+            let handle = view.read(cx).handle;
+            handle
+                .update(cx, |_, w, cx| {
+                    view.update(cx, |v, cx| {
+                        v.close(w, cx);
+                    })
+                })
+                .unwrap();
+        }
+    }
+}
+
 fn mouse(position: [f32; 2]) -> Point<Pixels> {
     point(px(position[0]), px(position[1]))
 }

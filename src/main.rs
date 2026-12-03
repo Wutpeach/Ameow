@@ -267,6 +267,8 @@ struct Prototype {
     shortcut_allowed: bool,
     notes_shortcut: global_shortcut::Controller,
     screens: Option<capture_host::ScreenTools>,
+    #[cfg(all(feature="notes-fixture",feature="screen-tools-fixture",debug_assertions))]
+    exit_fixture_final: Option<std::rc::Rc<std::cell::Cell<bool>>>,
     #[cfg(all(feature = "notes-fixture", debug_assertions))]
     notes_hidden_fixture: bool,
     _notes_shortcut_task: Option<Task<()>>,
@@ -437,6 +439,8 @@ impl Prototype {
             shortcut,
             notes_shortcut,
             screens: None,
+            #[cfg(all(feature="notes-fixture",feature="screen-tools-fixture",debug_assertions))]
+            exit_fixture_final: None,
             #[cfg(all(feature = "notes-fixture", debug_assertions))]
             notes_hidden_fixture: false,
             _notes_shortcut_task: None,
@@ -1410,6 +1414,12 @@ impl Render for Prototype {
 }
 fn main() {
     let args: Vec<_> = std::env::args().collect();
+    if args.iter().any(|a| a == "--screen-exit-fixture") {
+        #[cfg(all(feature="screen-tools-fixture",feature="notes-fixture",debug_assertions))]
+        { capture_host::exit_fixture::run(&args); return; }
+        #[cfg(not(all(feature="screen-tools-fixture",feature="notes-fixture",debug_assertions)))]
+        { eprintln!("Exit fixture requires screen-tools-fixture and notes-fixture debug features"); std::process::exit(2); }
+    }
     if let Some(index) = args.iter().position(|a| a == "--screen-tools-fixture") {
         #[cfg(all(feature = "screen-tools-fixture", debug_assertions))]
         {

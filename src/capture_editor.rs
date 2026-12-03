@@ -335,6 +335,10 @@ impl EditorOwner {
         }
     }
     pub fn settle(&mut self, cx: &mut App) -> Result<(), String> {
+        #[cfg(all(feature = "screen-tools-fixture", debug_assertions))]
+        let activate = !self.fixture_hidden;
+        #[cfg(not(all(feature = "screen-tools-fixture", debug_assertions)))]
+        let activate = true;
         let windows = self
             .windows
             .iter()
@@ -362,7 +366,9 @@ impl EditorOwner {
                     v.message = Some(message.clone());
                     cx.notify();
                 });
-                w.activate_window();
+                if activate {
+                    w.activate_window();
+                }
             });
             return Err(message);
         }

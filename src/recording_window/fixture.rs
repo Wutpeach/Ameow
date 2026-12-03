@@ -1,5 +1,102 @@
 use super::*;
 
+#[cfg(feature = "notes-fixture")]
+pub(crate) fn exit_open(
+    root: PathBuf,
+    output: PathBuf,
+    cx: &mut App,
+) -> (WindowHandle<RecordingWindow>, Entity<RecordingWindow>) {
+    let handle = cx
+        .open_window(
+            WindowOptions {
+                show: false,
+                focus: false,
+                window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                    point(px(-20000.), px(-20000.)),
+                    size(px(540.), px(480.)),
+                ))),
+                ..Default::default()
+            },
+            |w, cx| {
+                cx.new(|cx| {
+                    let mut view = RecordingWindow::new(
+                        root,
+                        output,
+                        Language::Chinese,
+                        false,
+                        String::new(),
+                        false,
+                        w,
+                        cx,
+                    );
+                    view.fixture_quiet = true;
+                    view
+                })
+            },
+        )
+        .unwrap();
+    (handle, handle.entity(cx).unwrap())
+}
+#[cfg(feature = "notes-fixture")]
+pub(crate) fn exit_start(view: &Entity<RecordingWindow>, window: u64, cx: &mut App) {
+    view.update(cx, |v, cx| {
+        v.target = Some(RecordingTarget::Window(window));
+        v.audio = false;
+        v.start(cx);
+    });
+}
+#[cfg(feature = "notes-fixture")]
+pub(crate) fn exit_source(
+    view: &Entity<RecordingWindow>,
+    source: RecordedSource,
+    runtime: MediaRuntime,
+    cx: &mut App,
+) {
+    view.update(cx, |v, cx| {
+        v.runtime = Some(runtime);
+        v.show_source(source, None, cx);
+    });
+}
+#[cfg(feature = "notes-fixture")]
+pub(crate) fn exit_state(view: &Entity<RecordingWindow>, cx: &App) -> serde_json::Value {
+    let v = view.read(cx);
+    serde_json::json!({"active":v.active(),"busy":v.busy(),"exiting":v.exiting,
+        "picker":v.picker_pending,"exportStarting":v.export_start!=ExportStart::Idle,"exporting":v.exporting(),
+        "selectionFailed":v.selection_failed,"notice":v.notice,"source":v.source.as_ref().map(|s|s.path.clone()),
+        "native":v.session.as_ref().map(|s|format!("{:?}",s.snapshot().phase))})
+}
+#[cfg(feature = "notes-fixture")]
+pub(crate) fn exit_fail_selection(view: &Entity<RecordingWindow>, missing: PathBuf, cx: &mut App) {
+    view.update(cx, |v, cx| {
+        v.source.as_mut().unwrap().recovery_directory = missing;
+        v.save_selection(cx);
+    });
+}
+#[cfg(feature = "notes-fixture")]
+pub(crate) fn exit_retry_selection(view: &Entity<RecordingWindow>, cx: &mut App) {
+    view.update(cx, |v, cx| {
+        v.selection_failed = false;
+        v.notice = None;
+        v.persist_next_selection(cx);
+    });
+}
+#[cfg(feature = "notes-fixture")]
+pub(crate) fn exit_picker_begin(view: &Entity<RecordingWindow>, cx: &mut App) {
+    view.update(cx, |v, cx| assert!(v.begin_save_picker(cx)));
+}
+#[cfg(feature = "notes-fixture")]
+pub(crate) fn exit_picker_complete(
+    view: &Entity<RecordingWindow>,
+    path: Option<PathBuf>,
+    cx: &mut App,
+) {
+    view.update(cx, |v, cx| v.finish_save_picker(Ok(path), cx));
+}
+#[cfg(feature = "notes-fixture")]
+pub(crate) fn exit_export(view: &Entity<RecordingWindow>, path: PathBuf, cx: &mut App) {
+    view.update(cx, |v, cx| v.export_to(path, cx));
+}
+
 async fn tick(cx: &mut AsyncWindowContext) {
     cx.background_executor()
         .timer(Duration::from_millis(60))

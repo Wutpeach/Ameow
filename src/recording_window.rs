@@ -88,11 +88,15 @@ pub struct RecordingWindow {
     export_notice: Option<String>,
     notice: Option<String>,
     picker_pending: bool,
+    preserve_picker_export: bool,
+    picker_export_error: Option<String>,
     stop_pending: bool,
     compact: bool,
     exiting: bool,
     _poll: Task<()>,
     _work: Option<Task<()>>,
+    #[cfg(all(feature = "screen-tools-fixture", debug_assertions))]
+    fixture_quiet: bool,
 }
 impl EventEmitter<RecordingEvent> for RecordingWindow {}
 
@@ -237,11 +241,15 @@ impl RecordingWindow {
             export_notice: None,
             notice: None,
             picker_pending: false,
+            preserve_picker_export: false,
+            picker_export_error: None,
             stop_pending: false,
             compact: false,
             exiting: false,
             _poll: poll,
             _work: None,
+            #[cfg(all(feature = "screen-tools-fixture", debug_assertions))]
+            fixture_quiet: false,
         };
         if load_targets {
             this.load_targets(cx);
@@ -259,12 +267,15 @@ impl RecordingWindow {
             || self.selection_save.is_some()
             || self.audio_preview.is_some()
             || self.audio_wait.is_some()
+            || self.picker_pending
     }
     fn exporting(&self) -> bool {
         self.export.is_some() || self.export_start != ExportStart::Idle
     }
     pub fn cancel_exit(&mut self, cx: &mut Context<Self>) {
         self.exiting = false;
+        self.preserve_picker_export = false;
+        self.picker_export_error = None;
         self.stop_pending = false;
         cx.notify();
     }
@@ -303,10 +314,25 @@ impl RecordingWindow {
     }
     pub fn prepare_exit(&mut self, cx: &mut Context<Self>) -> bool {
         self.exiting = true;
+        if self.picker_pending {
+            self.preserve_picker_export = true;
+            return false;
+        }
         self.pause_playback(cx);
         self.stop(cx);
-        self.cancel_export(cx);
+        if !self.preserve_picker_export {
+            self.cancel_export(cx);
+        }
         !self.busy() && !self.frame_busy
+    }
+    pub fn exit_error(&self) -> Option<String> {
+        self.picker_export_error.clone().or_else(|| {
+            self.selection_failed.then(|| {
+                self.notice.clone().unwrap_or_else(|| {
+                    "E_RECORDING_SELECTION_SAVE: retry saving selection before exit".into()
+                })
+            })
+        })
     }
     pub fn set_region(&mut self, region: CaptureRect, cx: &mut Context<Self>) {
         if self.page == Page::Configure {
@@ -481,6 +507,11 @@ impl RecordingWindow {
         cx.notify();
     }
     fn poll(&mut self, mut window: Option<&mut Window>, cx: &mut Context<Self>) -> bool {
+        let window_lost = window.is_none();
+        #[cfg(all(feature = "screen-tools-fixture", debug_assertions))]
+        if self.fixture_quiet {
+            window = None;
+        }
         let now = Instant::now();
         let delta = now.duration_since(self.last_tick);
         self.last_tick = now;
@@ -551,6 +582,9 @@ impl RecordingWindow {
                     self.export = None;
                 }
                 ExportPhase::Failed => {
+                    if self.preserve_picker_export {
+                        self.picker_export_error = snapshot.error.clone();
+                    }
                     self.notice = snapshot.error;
                     self.export = None;
                 }
@@ -596,7 +630,7 @@ impl RecordingWindow {
         {
             self.request_frame(w, cx);
         }
-        if window.is_none() {
+        if window_lost {
             self.pause_playback(cx);
             if !self.busy() && !self.frame_busy {
                 self.session = None;
@@ -840,7 +874,7 @@ impl RecordingWindow {
         cx.notify();
     }
     fn choose_directory(&mut self, cx: &mut Context<Self>) {
-        if self.picker_pending || self.active() {
+        if self.picker_pending || self.active() || self.exiting {
             return;
         }
         self.picker_pending = true;
@@ -890,37 +924,58 @@ impl RecordingWindow {
         )
     }
     fn save_as(&mut self, cx: &mut Context<Self>) {
-        if self.picker_pending || self.exporting() {
+        if !self.begin_save_picker(cx) {
             return;
         }
-        self.picker_pending = true;
-        self.pause_playback(cx);
         let picker = cx.prompt_for_new_path(&self.output, Some(&self.suggested_name()));
         cx.spawn(async move |this, cx| {
-            let result = picker.await;
-            let _ = this.update(cx, |v, cx| {
-                v.picker_pending = false;
-                match result {
-                    Ok(Ok(Some(path))) => v.export_to(path, cx),
-                    Ok(Ok(None)) => {}
-                    _ => {
-                        v.notice = Some(
-                            v.language
-                                .text(
-                                    "无法打开另存窗口，请重试",
-                                    "Could not open Save As. Try again",
-                                )
-                                .into(),
-                        )
-                    }
-                }
-                cx.notify();
-            });
+            let result = match picker.await {
+                Ok(Ok(path)) => Ok(path),
+                _ => Err("save-as picker failed".into()),
+            };
+            let _ = this.update(cx, |v, cx| v.finish_save_picker(result, cx));
         })
         .detach();
     }
+    fn begin_save_picker(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.picker_pending || self.exporting() || self.exiting {
+            return false;
+        }
+        self.picker_pending = true;
+        self.pause_playback(cx);
+        true
+    }
+    fn finish_save_picker(
+        &mut self,
+        result: Result<Option<PathBuf>, String>,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.picker_pending {
+            return;
+        }
+        self.picker_pending = false;
+        match result {
+            Ok(Some(path)) => self.export_to(path, cx),
+            Ok(None) => {}
+            _ => {
+                self.notice = Some(
+                    self.language
+                        .text(
+                            "无法打开另存窗口，请重试",
+                            "Could not open Save As. Try again",
+                        )
+                        .into(),
+                );
+                if self.preserve_picker_export {
+                    self.picker_export_error = self.notice.clone();
+                }
+            }
+        }
+        cx.notify();
+    }
     fn export_to(&mut self, destination: PathBuf, cx: &mut Context<Self>) {
-        if self.exporting() || self.picker_pending || self.exiting {
+        if self.exporting() || self.picker_pending || (self.exiting && !self.preserve_picker_export)
+        {
             return;
         }
         let (Some(source), Some(range), Some(runtime)) =
@@ -959,7 +1014,8 @@ impl RecordingWindow {
                     .await,
             );
             let updated = this.update(cx, |v, cx| {
-                let cancelled = v.export_start == ExportStart::Cancelled || v.exiting;
+                let cancelled = v.export_start == ExportStart::Cancelled
+                    || (v.exiting && !v.preserve_picker_export);
                 v.export_start = ExportStart::Idle;
                 match result.take().unwrap() {
                     Ok(job) => {
@@ -968,7 +1024,12 @@ impl RecordingWindow {
                         }
                         v.export = Some(job);
                     }
-                    Err(error) => v.notice = Some(error),
+                    Err(error) => {
+                        if v.preserve_picker_export {
+                            v.picker_export_error = Some(error.clone());
+                        }
+                        v.notice = Some(error);
+                    }
                 }
                 cx.notify();
             });

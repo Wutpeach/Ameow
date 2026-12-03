@@ -1677,6 +1677,14 @@ pub(super) fn window_options(bounds: Bounds<Pixels>) -> WindowOptions {
     }
 }
 impl Prototype {
+    #[cfg(all(feature="notes-fixture", feature="screen-tools-fixture", debug_assertions))]
+    pub(crate) fn exit_fixture_edit_note(&mut self, text: &str, cx: &mut Context<Self>) -> bool {
+        let Some(view) = self.notes_view.clone() else { return false; };
+        let editable = !view.read(cx).current.editor.is_locked();
+        let handle = self.notes_window.unwrap();
+        handle.update(cx, |_,w,cx|view.update(cx, |v,cx|v.replace_text_in_range(None,text,w,cx))).unwrap();
+        editable
+    }
     pub(super) fn start_notes_listener(&mut self, cx: &mut Context<Self>) {
         if !self.notes_enabled || self.notes_entries_closed() || self._notes_shortcut_task.is_some()
         {
@@ -1943,6 +1951,8 @@ impl Prototype {
         self.shortcut.stop();
         self.notes_shortcut.stop();
         self.stop_notes_listener();
+        #[cfg(all(feature="notes-fixture",feature="screen-tools-fixture",debug_assertions))]
+        if let Some(done) = &self.exit_fixture_final { done.set(true); return; }
         cx.quit();
     }
     fn notes_entries_closed(&self) -> bool {
@@ -1985,6 +1995,7 @@ impl Prototype {
             cx.notify();
             return false;
         }
+        if !self.screen_tools_before_stop(cx) { return false; }
         if let Some(view) = &self.notes_view {
             self.notes_quit = QuitState::Saving;
             if !view.update(cx, |v, cx| v.settle(Settle::Quit, cx)) {
