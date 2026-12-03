@@ -1,0 +1,172 @@
+use crate::shortcut::{ShortcutChord, ShortcutPlatform, ShortcutPreference};
+use serde::{Deserialize, Serialize};
+use std::{
+    io::Write,
+    path::{Path, PathBuf},
+};
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct Preferences {
+    pub screenshot_enabled: bool,
+    pub recording_enabled: bool,
+    pub radial_menu: bool,
+    pub screenshot_shortcut: ShortcutPreference,
+    pub stop_shortcut: ShortcutPreference,
+}
+
+fn chord(key: &str, mac_code: u16) -> ShortcutPreference {
+    ShortcutPreference {
+        chord: Some(ShortcutChord {
+            platform: ShortcutPlatform::current(),
+            key: key.into(),
+            key_code: if cfg!(target_os = "macos") {
+                mac_code
+            } else {
+                ShortcutChord::windows_key(key).unwrap()
+            },
+            control: true,
+            alt: true,
+            shift: true,
+            command: false,
+        }),
+    }
+}
+impl Default for Preferences {
+    fn default() -> Self {
+        Self {
+            screenshot_enabled: true,
+            recording_enabled: true,
+            radial_menu: true,
+            screenshot_shortcut: chord("s", 1),
+            stop_shortcut: chord("r", 15),
+        }
+    }
+}
+impl Preferences {
+    pub fn load(root: &Path) -> Result<Self, String> {
+        let path = root.join("screen-tools.json");
+        match std::fs::read(&path) {
+            Ok(bytes) if bytes.len() <= 16384 => {
+                let value: Self = serde_json::from_slice(&bytes)
+                    .map_err(|e| format!("E_SCREEN_SETTINGS_READ: {e}"))?;
+                value.validate(&[])?;
+                Ok(value)
+            }
+            Ok(_) => Err("E_SCREEN_SETTINGS_READ: preferences exceed 16 KiB".into()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(e) => Err(format!("E_SCREEN_SETTINGS_READ: {e}")),
+        }
+    }
+    pub fn validate(&self, other_shortcuts: &[ShortcutPreference]) -> Result<(), String> {
+        self.screenshot_shortcut.validate().map_err(str::to_owned)?;
+        self.stop_shortcut.validate().map_err(str::to_owned)?;
+        if self.screenshot_shortcut.conflicts_with(&self.stop_shortcut)
+            || other_shortcuts.iter().any(|s| {
+                self.screenshot_shortcut.conflicts_with(s) || self.stop_shortcut.conflicts_with(s)
+            })
+        {
+            return Err("duplicate".into());
+        }
+        Ok(())
+    }
+    pub fn persist(&self, root: &Path) -> Result<(), String> {
+        self.validate(&[])?;
+        std::fs::create_dir_all(root).map_err(|e| format!("E_SCREEN_SETTINGS_SAVE: {e}"))?;
+        let mut file = tempfile::NamedTempFile::new_in(root)
+            .map_err(|e| format!("E_SCREEN_SETTINGS_SAVE: {e}"))?;
+        let bytes = serde_json::to_vec_pretty(self).map_err(|e| e.to_string())?;
+        file.write_all(&bytes)
+            .and_then(|()| file.as_file().sync_all())
+            .map_err(|e| format!("E_SCREEN_SETTINGS_SAVE: {e}"))?;
+        file.persist(root.join("screen-tools.json"))
+            .map_err(|e| format!("E_SCREEN_SETTINGS_SAVE: {e}"))?;
+        Ok(())
+    }
+}
+
+pub fn data_root(args: &[String]) -> Result<PathBuf, String> {
+    crate::control::isolated_root(args)
+        .map_err(|e| e.to_string())?
+        .map_or_else(crate::download::runtime::RuntimeManager::default_root, Ok)
+}
+
+pub fn saved_output_directory(root: &Path, args: &[String]) -> Result<Option<PathBuf>, String> {
+    let value = |flag: &str| {
+        args.iter()
+            .position(|a| a == flag)
+            .and_then(|i| args.get(i + 1))
+            .map(PathBuf::from)
+    };
+    let path = if value("--instance-root").is_some() {
+        root.join("settings.json")
+    } else {
+        value("--settings-path").unwrap_or_else(|| root.join("ui-settings.json"))
+    };
+    match std::fs::read(path) {
+        Ok(bytes) if bytes.len() <= 1024 * 1024 => {
+            #[derive(Deserialize)]
+            struct Output {
+                output_dir: PathBuf,
+            }
+            serde_json::from_slice::<Output>(&bytes)
+                .map(|v| Some(v.output_dir))
+                .map_err(|e| format!("E_SCREEN_OUTPUT_READ: {e}"))
+        }
+        Ok(_) => Err("E_SCREEN_OUTPUT_READ: settings exceed 1 MiB".into()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            Ok(value("--output").or_else(|| value("--instance-root").map(|r| r.join("output"))))
+        }
+        Err(e) => Err(format!("E_SCREEN_OUTPUT_READ: {e}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn disabled_shortcut_and_layout_survive_restart() {
+        let root = tempfile::tempdir().unwrap();
+        let p = Preferences {
+            radial_menu: false,
+            screenshot_shortcut: ShortcutPreference { chord: None },
+            ..Default::default()
+        };
+        p.persist(root.path()).unwrap();
+        assert_eq!(Preferences::load(root.path()).unwrap(), p);
+        assert!(
+            !p.screenshot_shortcut
+                .conflicts_with(&ShortcutPreference::default())
+        );
+    }
+    #[test]
+    fn rejects_internal_and_existing_shortcut_collisions() {
+        let mut p = Preferences::default();
+        assert!(
+            p.validate(&[
+                ShortcutPreference::default(),
+                ShortcutPreference::notes_default()
+            ])
+            .is_ok()
+        );
+        p.stop_shortcut = p.screenshot_shortcut.clone();
+        assert!(p.validate(&[]).is_err());
+        p.stop_shortcut = ShortcutPreference::default();
+        assert!(p.validate(&[ShortcutPreference::default()]).is_err());
+    }
+    #[test]
+    fn output_preferences_are_available_without_initializing_an_engine() {
+        let root = tempfile::tempdir().unwrap();
+        let chosen = root.path().join("chosen-output");
+        std::fs::write(
+            root.path().join("ui-settings.json"),
+            serde_json::json!({"output_dir":chosen}).to_string(),
+        )
+        .unwrap();
+        assert_eq!(
+            saved_output_directory(root.path(), &[]).unwrap(),
+            Some(chosen)
+        );
+        assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 1);
+    }
+}
