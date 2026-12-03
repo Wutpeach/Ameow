@@ -16,10 +16,10 @@
 ## 3. 主线交付
 
 - [x] 3.1 受影响普通bin和fixture编译、定向原生检查、strict规范检查通过，报告按Windows／Mac／本人UX真实边界列明。
-- [ ] 3.2 提交push／ready PR整合main，安全同步根main，仅构建受影响普通GUI并复核8项保护hash与入口身份。
+- [x] 3.2 提交push／ready PR整合main，安全同步根main，仅构建受影响普通GUI并复核8项保护hash与入口身份。
 
 ## Workflow follow-up
 
 - 完成技术范围后同步主规范并归档当前change；本人UX独立等待用户体验，不关闭Issue。
 
-技术证据：D:/Ameow-handoffs/notes-v1-implementation-20261202/native-chrome-20261203/REPORT.md。3.2 在主线整合与普通入口构建后按实际收口；Mac 本轮未跑，本人 UX 仍待体验。
+技术证据：D:/Ameow-handoffs/notes-v1-implementation-20261202/native-chrome-20261203/REPORT.md。3.2 已由PR135整合 f6c51bee，并在根main完成普通GUI构建、11源码Git blob同源与8保护文件核对；Mac 本轮未跑，本人 UX 仍待体验。
