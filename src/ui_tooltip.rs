@@ -16,7 +16,7 @@ impl Host {
         Self { overlay: cx.new(|_| TooltipOverlay::new()), owner: Rc::default(), seen: Rc::default(),
             bounds: Rc::default(), pressed: Rc::default() }
     }
-    fn hide(&self, cx: &mut App) {
+    pub(crate) fn hide(&self, cx: &mut App) {
         self.owner.borrow_mut().take();
         self.bounds.set(None);
         self.overlay.update(cx, |overlay, cx| overlay.hide(cx));

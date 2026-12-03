@@ -72,7 +72,7 @@ impl Motion {
         notices.get(id).map(|(text, danger)| (text.clone(), *danger, presence))
     }
     pub fn moving(&self) -> bool { self.tracks.borrow().values().any(|track| track.seen == self.frame.get() && track.value.moving(self.now.get())) }
-    #[cfg(any(test, all(feature = "app-update-fixture", debug_assertions)))]
+    #[cfg(any(test, all(any(feature = "app-update-fixture", feature = "notes-fixture"), debug_assertions)))]
     pub fn sampled(&self, id: &str) -> Option<f32> { self.tracks.borrow().get(id).map(|track| track.value.sample(self.now.get())) }
     pub fn reveal(&self, id: &str, presence: Presence, child: impl IntoElement) -> Div {
         let height = self.heights.borrow_mut().entry(id.into()).or_insert_with(|| Rc::new(Cell::new(0.))).clone();
