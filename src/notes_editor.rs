@@ -473,23 +473,31 @@ impl Element for Surface {
                 leaves: self.leaves.clone(),
                 geometry,
             });
+            let scrolled = if view.reveal_caret {
+                view.reveal_caret = false;
+                view.ensure_caret_visible(window)
+            } else {
+                false
+            };
+            let anchor = view
+                .slash
+                .as_ref()
+                .and_then(|context| view.current.editor.bookmarked(context.bookmark))
+                .and_then(|selection| {
+                    view.layout.as_ref().and_then(|layout| {
+                        layout.caret(selection.range().start).map(|(point, line)| {
+                            let delta = window.pixel_snap_point(view.scroll.offset())
+                                - window.pixel_snap_point(layout.scroll);
+                            (point + delta, line)
+                        })
+                    })
+                });
             let mut anchor_changed = false;
             if let Some(context) = &mut view.slash {
-                if let Some(selection) = view.current.editor.bookmarked(context.bookmark) {
-                    let anchor = view
-                        .layout
-                        .as_ref()
-                        .and_then(|l| l.caret(selection.range().start));
-                    anchor_changed = context.anchor != anchor;
-                    context.anchor = anchor;
-                }
+                anchor_changed = context.anchor != anchor;
+                context.anchor = anchor;
             }
-            if view.reveal_caret {
-                view.reveal_caret = false;
-                view.ensure_caret_visible(window) || anchor_changed
-            } else {
-                anchor_changed
-            }
+            scrolled || anchor_changed
         });
         if reveal {
             let owner = self.owner.clone();

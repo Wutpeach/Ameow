@@ -69,6 +69,34 @@ async fn draw(cx: &mut AsyncWindowContext) {
     })
     .unwrap();
 }
+async fn draw_requested(cx: &mut AsyncWindowContext) {
+    cx.background_executor()
+        .timer(Duration::from_millis(35))
+        .await;
+    cx.update(|w, cx| {
+        let _ = w.draw(cx);
+    })
+    .unwrap();
+}
+fn slash_anchor_current(v: &NotesWindow, w: &Window) -> bool {
+    let Some(context) = v.slash.as_ref() else {
+        return false;
+    };
+    let Some(selection) = v.current.editor.bookmarked(context.bookmark) else {
+        return false;
+    };
+    let Some(anchor) = v
+        .current_layout(w)
+        .and_then(|layout| layout.caret(selection.range().start))
+    else {
+        return false;
+    };
+    context.anchor == Some(anchor)
+        && v.chrome_bounds
+            .borrow()
+            .get("slash-render-anchor")
+            .is_some_and(|render| render.origin == anchor.0 && render.size.height == anchor.1)
+}
 fn assert_slash_geometry(v: &NotesWindow, w: &mut Window, stage: &str) {
     use std::io::Write;
     let bounds = v.chrome_bounds.borrow();
@@ -112,7 +140,7 @@ fn assert_slash_geometry(v: &NotesWindow, w: &mut Window, stage: &str) {
         "selection":v.current.editor.state.selection,
         "scroll":[f32::from(v.scroll.offset().x),f32::from(v.scroll.offset().y)],
         "menuScroll":[f32::from(v.menu_scroll.offset().x),f32::from(v.menu_scroll.offset().y)],
-        "moving":v.motion.moving(),"reduced":v.reduced,
+        "moving":v.motion.moving(),"reduced":v.reduced,"renderAnchorMatchesGeometry":slash_anchor_current(v,w),
     });
     drop(bounds);
     let path = v.store.root.join("slash-geometry.jsonl");
@@ -127,6 +155,7 @@ fn assert_slash_geometry(v: &NotesWindow, w: &mut Window, stage: &str) {
         || menu.top() < px(44.)
         || menu.bottom() > w.viewport_size().height - px(38.)
         || menu.size.height > px(188.)
+        || !slash_anchor_current(v, w)
         || caret.is_none_or(|(point, line)| {
             !(menu.bottom() <= point.y - px(4.) || menu.top() >= point.y + line + px(4.))
         })
@@ -145,6 +174,10 @@ fn assert_slash_geometry(v: &NotesWindow, w: &mut Window, stage: &str) {
     assert!(menu.left() >= px(0.) && menu.right() <= w.viewport_size().width);
     assert!(menu.top() >= px(44.) && menu.bottom() <= w.viewport_size().height - px(38.));
     assert!(menu.size.height <= px(188.));
+    assert!(
+        slash_anchor_current(v, w),
+        "slash render anchor does not match current native geometry"
+    );
     assert!(
         menu.bottom() <= caret.y - px(4.) || menu.top() >= caret.y + line + px(4.),
         "slash menu overlaps the current caret line"
@@ -239,13 +272,11 @@ pub(super) async fn scene(view: &Entity<NotesWindow>, cx: &mut AsyncWindowContex
     .unwrap();
     let mut settled = 0;
     for _ in 0..30 {
-        draw(cx).await;
+        draw_requested(cx).await;
         let ready = cx
-            .update(|_, cx| {
+            .update(|w, cx| {
                 let v = view.read(cx);
-                !v.motion.moving()
-                    && (!scene.starts_with("slash")
-                        || v.slash.as_ref().is_some_and(|s| s.anchor.is_some()))
+                !v.motion.moving() && (!scene.starts_with("slash") || slash_anchor_current(v, w))
             })
             .unwrap();
         settled = if ready { settled + 1 } else { 0 };
@@ -270,6 +301,10 @@ pub(super) async fn scene(view: &Entity<NotesWindow>, cx: &mut AsyncWindowContex
             }
             return;
         }
+    }
+    if scene.starts_with("slash") {
+        cx.update(|w, cx| assert_slash_geometry(view.read(cx), w, scene))
+            .unwrap();
     }
     panic!("Notes scene did not settle: {scene}");
 }
