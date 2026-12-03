@@ -1,4 +1,5 @@
 //! Independent native screen recording, recoverable sources and bounded media operations.
+mod audio_preview;
 mod media;
 #[cfg(windows)]
 #[path = "windows.rs"]
@@ -12,6 +13,7 @@ mod tests;
 #[cfg(all(test, windows))]
 mod tests_windows;
 
+pub use audio_preview::{AudioPreview, AudioPreviewPhase, AudioPreviewSnapshot};
 pub use media::{ExportJob, ExportSnapshot, MediaRuntime};
 use serde::{Deserialize, Serialize};
 use std::{

@@ -20,6 +20,8 @@ using System.Drawing.Imaging;
 using System.Threading;
 using System.Windows.Forms;
 public class AmeowPassiveForm : Form {
+ [System.Runtime.InteropServices.DllImport("user32.dll")] static extern bool ShowWindow(IntPtr window,int command);
+ protected override void OnShown(EventArgs e){base.OnShown(e);ShowWindow(Handle,4);}
  protected override bool ShowWithoutActivation {get{return true;}}
  protected override CreateParams CreateParams {get {var p=base.CreateParams;p.ExStyle|=0x08000000;return p;}}
 }
@@ -127,6 +129,8 @@ Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 Add-Type -ReferencedAssemblies System.Windows.Forms -TypeDefinition @'
 public class AmeowPassiveFixture : System.Windows.Forms.Form {
+ [System.Runtime.InteropServices.DllImport("user32.dll")] static extern bool ShowWindow(System.IntPtr window,int command);
+ protected override void OnShown(System.EventArgs e){base.OnShown(e);ShowWindow(Handle,4);}
  protected override bool ShowWithoutActivation {get{return true;}}
  protected override System.Windows.Forms.CreateParams CreateParams {
   get {var p=base.CreateParams;p.ExStyle|=0x08000000;return p;}
@@ -153,7 +157,7 @@ $timer = New-Object Windows.Forms.Timer
 $timer.Interval = 100
 $timer.Add_Tick({
   $label.Text = 'Native target ' + [Math]::Round($clock.Elapsed.TotalSeconds,1)
-  if ((Test-Path -LiteralPath $Close) -or $clock.Elapsed.TotalSeconds -gt 75) { $f.Close() }
+  if ((Test-Path -LiteralPath $Close) -or $clock.Elapsed.TotalSeconds -gt 240) { $f.Close() }
 })
 $timer.Start()
 [Windows.Forms.Application]::Run($f)
@@ -205,6 +209,13 @@ $f.Dispose()
         })
         .unwrap();
     let mut report = Vec::new();
+    let capture_seconds = std::env::var("AMEOW_RECORDING_NATIVE_SECONDS")
+        .ok()
+        .and_then(|s| s.parse::<u64>().ok())
+        .unwrap_or(3)
+        .clamp(3, 120);
+    let capture_scope = std::env::var("AMEOW_RECORDING_NATIVE_TARGETS")
+        .unwrap_or_else(|_| "region,display,window".into());
     for (name, target) in [
         (
             "region",
@@ -218,6 +229,9 @@ $f.Dispose()
         ("display", RecordingTarget::Display(display.id)),
         ("window", RecordingTarget::Window(window.id)),
     ] {
+        if !capture_scope.split(',').any(|scope| scope == name) {
+            continue;
+        }
         let session = RecordingSession::start(
             RecordingOptions {
                 target,
@@ -229,19 +243,41 @@ $f.Dispose()
         )
         .unwrap();
         let started = Instant::now();
+        let mut memory = vec!["elapsed_ms,parent_working_set,encoder_working_set".to_string()];
+        let mut next_sample = Duration::ZERO;
         loop {
             let snapshot = session.snapshot();
+            if started.elapsed() >= next_sample {
+                let encoder = fs::read(snapshot.recovery_directory.join("encoder-process.json"))
+                    .ok()
+                    .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+                    .and_then(|json| json.get("pid").and_then(|v| v.as_u64()))
+                    .and_then(|pid| working_set(pid as u32));
+                memory.push(format!(
+                    "{},{},{}",
+                    started.elapsed().as_millis(),
+                    working_set(std::process::id())
+                        .map(|v| v.to_string())
+                        .unwrap_or_default(),
+                    encoder.map(|v| v.to_string()).unwrap_or_default()
+                ));
+                next_sample = started.elapsed() + Duration::from_secs(1);
+            }
             assert_ne!(snapshot.phase, RecordingPhase::Failed, "{snapshot:?}");
             if snapshot.phase == RecordingPhase::Recording
-                && snapshot.elapsed > Duration::from_secs(3)
+                && snapshot.elapsed > Duration::from_secs(capture_seconds)
             {
                 break;
             }
-            assert!(started.elapsed() < Duration::from_secs(20), "{snapshot:?}");
+            assert!(
+                started.elapsed() < Duration::from_secs(capture_seconds + 20),
+                "{snapshot:?}"
+            );
             thread::sleep(Duration::from_millis(50));
         }
         session.stop();
         session.stop();
+        fs::write(root.join(format!("{name}-memory.csv")), memory.join("\n")).unwrap();
         let settled = session.wait();
         assert_eq!(settled.phase, RecordingPhase::Ready, "{settled:?}");
         let source = settled.source.clone().unwrap();
@@ -251,6 +287,39 @@ $f.Dispose()
             .preview_frame(&runtime, source.duration / 2, 640)
             .unwrap();
         assert!(preview.rgba.iter().any(|&v| v > 20));
+        let raw = root.join(format!("{name}-preview.rgba"));
+        fs::write(&raw, &preview.rgba).unwrap();
+        runtime
+            .run(
+                "ffmpeg.exe",
+                vec![
+                    "-v".into(),
+                    "error".into(),
+                    "-n".into(),
+                    "-f".into(),
+                    "rawvideo".into(),
+                    "-pixel_format".into(),
+                    "rgba".into(),
+                    "-video_size".into(),
+                    format!("{}x{}", preview.width, preview.height),
+                    "-i".into(),
+                    raw.display().to_string(),
+                    "-frames:v".into(),
+                    "1".into(),
+                    "-threads".into(),
+                    "2".into(),
+                    "-update".into(),
+                    "1".into(),
+                    root.join(format!("{name}-preview.png"))
+                        .display()
+                        .to_string(),
+                ],
+                &root,
+                &Control::default(),
+                1024,
+                Some(Duration::from_secs(20)),
+            )
+            .unwrap();
         for (format, suffix) in [
             (ExportFormat::Mp4, "mp4"),
             (
@@ -357,6 +426,42 @@ $f.Dispose()
 struct OwnedFixture {
     child: std::process::Child,
     close: PathBuf,
+}
+
+fn working_set(pid: u32) -> Option<u64> {
+    use windows_sys::Win32::{Foundation::CloseHandle, System::Threading::OpenProcess};
+    #[repr(C)]
+    struct Counters {
+        bytes: u32,
+        faults: u32,
+        sizes: [usize; 8],
+    }
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn K32GetProcessMemoryInfo(
+            process: windows_sys::Win32::Foundation::HANDLE,
+            counters: *mut Counters,
+            bytes: u32,
+        ) -> i32;
+    }
+    unsafe {
+        let process = OpenProcess(0x0410, 0, pid);
+        if process.is_null() {
+            return None;
+        }
+        let mut counters = Counters {
+            bytes: std::mem::size_of::<Counters>() as u32,
+            faults: 0,
+            sizes: [0; 8],
+        };
+        let result = K32GetProcessMemoryInfo(
+            process,
+            &mut counters,
+            std::mem::size_of::<Counters>() as u32,
+        );
+        CloseHandle(process);
+        (result != 0).then_some(counters.sizes[1] as u64)
+    }
 }
 impl OwnedFixture {
     fn close(&mut self) {

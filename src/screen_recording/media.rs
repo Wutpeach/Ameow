@@ -97,6 +97,55 @@ impl MediaRuntime {
         }
         Ok(output)
     }
+    pub(super) fn audio_decoder(
+        &self,
+        source: &RecordedSource,
+        range: TimeRange,
+    ) -> Result<StreamingProcess, String> {
+        let mut command = Command::new(self.lease.file("ffmpeg.exe")?);
+        command
+            .args(["-v", "error", "-nostdin", "-ss"])
+            .arg(decimal_time(range.start))
+            .arg("-i")
+            .arg(&source.path)
+            .arg("-t")
+            .arg(decimal_time(range.end - range.start))
+            .args([
+                "-vn",
+                "-ac",
+                "2",
+                "-ar",
+                "48000",
+                "-c:a",
+                "pcm_f32le",
+                "-threads",
+                "2",
+                "-f",
+                "f32le",
+                "pipe:1",
+            ])
+            .current_dir(&source.recovery_directory)
+            .env_clear()
+            .envs(self.requirements.environment(&source.recovery_directory)?)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            command.creation_flags(0x08000000);
+        }
+        #[cfg(target_os = "macos")]
+        {
+            use std::os::unix::process::CommandExt;
+            command.process_group(0);
+        }
+        StreamingProcess::new(
+            command
+                .spawn()
+                .map_err(|e| format!("Start audio preview decoder: {e}"))?,
+        )
+    }
 }
 
 pub(super) fn encode_capture(runtime: &MediaRuntime, sink: &Arc<NativeSink>) -> Result<(), String> {
@@ -186,6 +235,10 @@ fn encode_capture_inner(runtime: &MediaRuntime, sink: &Arc<NativeSink>) -> Resul
         .spawn()
         .map_err(|e| format!("Start recording encoder: {e}"))?;
     let process = StreamingProcess::new(child)?;
+    write_json(
+        &sink.directory.join("encoder-process.json"),
+        &serde_json::json!({"pid":lock(&process.child).id()}),
+    )?;
     let stdin = lock(&process.child)
         .stdin
         .take()
@@ -247,6 +300,7 @@ fn encode_capture_inner(runtime: &MediaRuntime, sink: &Arc<NativeSink>) -> Resul
         Ok(())
     })();
     drop(monitor);
+    process.verify_settled()?;
     result
 }
 
@@ -256,9 +310,7 @@ struct CaptureWatchdog {
 }
 impl CaptureWatchdog {
     fn start(process: &StreamingProcess, sink: Arc<NativeSink>, timeout: Duration) -> Self {
-        let child = process.child.clone();
-        #[cfg(windows)]
-        let job = process.job as usize;
+        let termination = process.terminator();
         let done = Arc::new(AtomicBool::new(false));
         let finished = done.clone();
         let owner = thread::spawn(move || {
@@ -268,15 +320,7 @@ impl CaptureWatchdog {
                     stopping = Some(Instant::now());
                 }
                 if stopping.is_some_and(|at: Instant| at.elapsed() >= timeout) {
-                    #[cfg(windows)]
-                    unsafe {
-                        windows_sys::Win32::System::JobObjects::TerminateJobObject(job as _, 1);
-                    }
-                    #[cfg(target_os = "macos")]
-                    unsafe {
-                        libc::killpg(lock(&child).id() as i32, libc::SIGKILL);
-                    }
-                    let _ = lock(&child).kill();
+                    termination.terminate();
                     sink.fail("Recording encoder stop timed out; process tree terminated and recovery files retained".into());
                     break;
                 }
@@ -318,13 +362,102 @@ fn fit_frame(frame: &VideoFrame, width: u32, height: u32, canvas: &mut Vec<u8>) 
     }
 }
 
-struct StreamingProcess {
+pub(super) struct StreamingProcess {
+    pub(super) child: Arc<Mutex<Child>>,
+    #[cfg(windows)]
+    job: Arc<ProcessJob>,
+}
+#[cfg(windows)]
+struct ProcessJob(windows_sys::Win32::Foundation::HANDLE);
+#[cfg(windows)]
+unsafe impl Send for ProcessJob {}
+#[cfg(windows)]
+unsafe impl Sync for ProcessJob {}
+#[cfg(windows)]
+impl Drop for ProcessJob {
+    fn drop(&mut self) {
+        unsafe {
+            windows_sys::Win32::Foundation::CloseHandle(self.0);
+        }
+    }
+}
+
+#[derive(Clone)]
+pub(super) struct ProcessTermination {
     child: Arc<Mutex<Child>>,
     #[cfg(windows)]
-    job: windows_sys::Win32::Foundation::HANDLE,
+    job: Arc<ProcessJob>,
+}
+impl ProcessTermination {
+    pub(super) fn terminate(&self) {
+        #[cfg(windows)]
+        unsafe {
+            windows_sys::Win32::System::JobObjects::TerminateJobObject(self.job.0, 1);
+        }
+        #[cfg(target_os = "macos")]
+        unsafe {
+            libc::killpg(lock(&self.child).id() as i32, libc::SIGKILL);
+        }
+        let _ = lock(&self.child).kill();
+    }
 }
 impl StreamingProcess {
-    fn new(mut child: Child) -> Result<Self, String> {
+    pub(super) fn verify_settled(&self) -> Result<(), String> {
+        #[cfg(windows)]
+        {
+            use windows_sys::Win32::System::JobObjects::*;
+            let started = Instant::now();
+            loop {
+                let mut info: JOBOBJECT_BASIC_ACCOUNTING_INFORMATION =
+                    unsafe { std::mem::zeroed() };
+                if unsafe {
+                    QueryInformationJobObject(
+                        self.job.0,
+                        JobObjectBasicAccountingInformation,
+                        &mut info as *mut _ as _,
+                        std::mem::size_of_val(&info) as u32,
+                        std::ptr::null_mut(),
+                    )
+                } == 0
+                {
+                    return Err(format!(
+                        "Query recording media process settlement: {}",
+                        std::io::Error::last_os_error()
+                    ));
+                }
+                if info.ActiveProcesses == 0 {
+                    return Ok(());
+                }
+                self.terminator().terminate();
+                if started.elapsed() > Duration::from_secs(5) {
+                    return Err(
+                        "Recording media process tree did not settle after termination".into(),
+                    );
+                }
+                thread::sleep(Duration::from_millis(10));
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            if lock(&self.child)
+                .try_wait()
+                .map_err(|e| e.to_string())?
+                .is_some()
+            {
+                Ok(())
+            } else {
+                Err("Recording media process has not exited".into())
+            }
+        }
+    }
+    pub(super) fn terminator(&self) -> ProcessTermination {
+        ProcessTermination {
+            child: self.child.clone(),
+            #[cfg(windows)]
+            job: self.job.clone(),
+        }
+    }
+    pub(super) fn new(mut child: Child) -> Result<Self, String> {
         #[cfg(windows)]
         {
             use std::os::windows::io::AsRawHandle;
@@ -354,7 +487,7 @@ impl StreamingProcess {
                 }
                 Ok(Self {
                     child: Arc::new(Mutex::new(child)),
-                    job,
+                    job: Arc::new(ProcessJob(job)),
                 })
             }
         }
@@ -368,23 +501,10 @@ impl StreamingProcess {
 }
 impl Drop for StreamingProcess {
     fn drop(&mut self) {
-        let child = &mut *lock(&self.child);
-        if child.try_wait().ok().flatten().is_none() {
-            #[cfg(windows)]
-            unsafe {
-                windows_sys::Win32::System::JobObjects::TerminateJobObject(self.job, 1);
-            }
-            #[cfg(target_os = "macos")]
-            unsafe {
-                libc::killpg(child.id() as i32, libc::SIGKILL);
-            }
-            let _ = child.kill();
+        if lock(&self.child).try_wait().ok().flatten().is_none() {
+            self.terminator().terminate();
         }
-        let _ = child.wait();
-        #[cfg(windows)]
-        unsafe {
-            windows_sys::Win32::Foundation::CloseHandle(self.job);
-        }
+        let _ = lock(&self.child).wait();
     }
 }
 

@@ -7,6 +7,7 @@ fn handles_are_send_sync_and_stop_is_idempotent() {
     send_sync::<RecordingSession>();
     send_sync::<ExportJob>();
     send_sync::<MediaRuntime>();
+    send_sync::<AudioPreview>();
     let directory = tempfile::tempdir().unwrap();
     let options = RecordingOptions {
         target: RecordingTarget::Display(1),
@@ -72,6 +73,21 @@ fn recovery_excludes_live_sources_and_preserves_trim() {
     assert_eq!(source.saved_selection(), selection);
 }
 
+#[test]
+fn cancelled_preparation_settles_without_component_acquisition() {
+    let root = tempfile::tempdir().unwrap();
+    let control = Control::default();
+    control.cancel();
+    assert!(MediaRuntime::prepare_with_control(root.path().into(), &control).is_err());
+    assert!(!fs::read_dir(root.path()).unwrap().any(|entry| {
+        entry
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .starts_with("runtime-")
+    }));
+}
+
 pub(super) fn evidence_root(name: &str) -> PathBuf {
     let root = PathBuf::from(
         std::env::var_os("AMEOW_RECORDING_EVIDENCE_ROOT")
@@ -118,6 +134,8 @@ fn real_media_trim_gif_cancel_retry_and_no_overwrite() {
                     "sine=frequency=440:sample_rate=48000",
                     "-t",
                     "3",
+                    "-af",
+                    "volume=0.08",
                     "-c:v",
                     "libx264",
                     "-threads",
@@ -286,6 +304,18 @@ fn real_media_trim_gif_cancel_retry_and_no_overwrite() {
     assert_eq!(job.wait().phase, ExportPhase::Cancelled);
     assert!(!cancelled_path.exists());
     assert_eq!(source.saved_selection(), range);
+    assert_eq!(fs::read(&source.path).unwrap(), before);
+    let audio =
+        AudioPreview::start(source.clone(), runtime.clone(), range.start, range.end).unwrap();
+    let played = audio.wait();
+    assert_eq!(played.phase, AudioPreviewPhase::Settled, "{played:?}");
+    assert!(played.settled);
+    assert_eq!(played.position, range.end);
+    let audio =
+        AudioPreview::start(source.clone(), runtime.clone(), range.start, range.end).unwrap();
+    audio.stop();
+    audio.stop();
+    assert!(audio.wait().settled);
     assert_eq!(fs::read(&source.path).unwrap(), before);
     let retry = ExportJob::start(
         source.clone(),
