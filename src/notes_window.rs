@@ -1685,6 +1685,10 @@ impl Prototype {
         handle.update(cx, |_,w,cx|view.update(cx, |v,cx|v.replace_text_in_range(None,text,w,cx))).unwrap();
         editable
     }
+    #[cfg(all(feature="notes-fixture", feature="screen-tools-fixture", debug_assertions))]
+    pub(crate) fn exit_fixture_lock_note(&mut self, cx: &mut Context<Self>) {
+        self.notes_view.as_ref().unwrap().update(cx, |v,_|v.lock_editing(true));
+    }
     pub(super) fn start_notes_listener(&mut self, cx: &mut Context<Self>) {
         if !self.notes_enabled || self.notes_entries_closed() || self._notes_shortcut_task.is_some()
         {
@@ -1999,7 +2003,8 @@ impl Prototype {
         if let Some(view) = &self.notes_view {
             self.notes_quit = QuitState::Saving;
             if !view.update(cx, |v, cx| v.settle(Settle::Quit, cx)) {
-                self.notes_quit = QuitState::Open;
+                self.cancel_notes_quit(cx);
+                if let Some(ui) = &mut self.downloads { ui.cancel_local_exit(); }
                 self.notes_notice = Some(
                     self.language
                         .text(

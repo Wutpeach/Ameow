@@ -35,6 +35,7 @@ impl Drive {
             .push(serde_json::json!({"sequence":self.events.len(),"event":name,"data":data}));
     }
     fn poll(&mut self, w: &mut Window, cx: &mut App) {
+        self.queue.exit_fixture_assert_no_preparation();
         for command in self.commands.try_iter() {
             let stop = matches!(command, QueueCommand::Stop);
             self.queue.apply(command);
@@ -50,15 +51,18 @@ impl Drive {
                 .exit_fixture_snapshot(self.queue.snapshot());
             m.poll_downloads(w, cx);
         });
+        self.queue.exit_fixture_assert_no_preparation();
     }
     fn admission(&mut self) {
+        self.queue.exit_fixture_assert_no_preparation();
         assert!(!self.queue.snapshot().stopping);
         let id = self
             .queue
             .submit("https://youtu.be/jNQXAC9IVRw".into())
             .expect("real queue still admits requests");
         self.queue.cancel(id);
-        self.event("admissionRestored", serde_json::json!({"job":id}));
+        self.queue.exit_fixture_assert_no_preparation();
+        self.event("admissionRestored", serde_json::json!({"job":id,"downloadPreparationAttempts":0,"downloadPreparationGeneration":0,"runtimeRootIsBlockedFile":true}));
     }
 }
 async fn tick(d: &mut Drive, cx: &mut AsyncWindowContext) {
@@ -132,6 +136,28 @@ async fn local(d: &mut Drive, root: &std::path::Path, cx: &mut AsyncWindowContex
         serde_json::json!({"notesEditable":true,"queueStopping":false}),
     );
     cx.update(|_, cx| discard(d, cx)).unwrap();
+    cx.update(|w, cx| {
+        d.main.update(cx, |m, cx| {
+            m.exit_fixture_lock_note(cx);
+            m.downloads.as_mut().unwrap().request_menu_exit();
+        });
+        d.poll(w, cx);
+        assert!(
+            editable(d, cx),
+            "Notes immediate refusal left its editor locked"
+        );
+        let main = d.main.read(cx);
+        assert!(
+            main.screens.as_ref().unwrap().exit == Exit::Open,
+            "Notes immediate refusal stranded screen tools Ready(Local)"
+        );
+        assert!(main.notes_quit == crate::notes_window::QuitState::Open);
+        assert!(!main.downloads.as_ref().unwrap().exit_when_stopped);
+        assert!(main.notes_notice.is_some());
+    })
+    .unwrap();
+    d.admission();
+    d.event("notesImmediateRefusalRestoredTools",serde_json::json!({"actualEditorLockedBeforeRequest":true,"notesEditableAfter":true,"toolsOpen":true}));
     cx.update(|_, cx| {
         d.main
             .update(cx, |m, _| m.downloads.as_mut().unwrap().request_menu_exit())

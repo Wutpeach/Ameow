@@ -3622,11 +3622,27 @@ impl DownloadCoordinator {
     }
     #[cfg(all(feature = "notes-fixture", feature = "screen-tools-fixture", debug_assertions))]
     pub fn exit_fixture_queue(root: &std::path::Path) -> Self {
-        let queue = Self::notes_fixture_queue(root);
+        let mut queue = Self::notes_fixture_queue(root);
+        let blocked = root.join("download-runtime-disabled");
+        std::fs::write(&blocked, b"Exit fixture does not prepare download tools").unwrap();
+        let state = Arc::get_mut(&mut queue.shared).unwrap();
+        let runtime = Arc::new(super::runtime::RuntimeManager::new(blocked));
+        state.manager = runtime.clone();
+        state.services.runtime = runtime;
         let shared = queue.shared.clone();
         thread::Builder::new().name("exit-fixture-real-queue".into())
             .spawn(move || dispatch(shared)).expect("fixture queue dispatcher");
         queue
+    }
+    #[cfg(all(feature = "notes-fixture", feature = "screen-tools-fixture", debug_assertions))]
+    pub fn exit_fixture_assert_no_preparation(&self) {
+        let model = lock(&self.shared.model);
+        assert!(!model.preparation_requested && !model.preparing);
+        assert_eq!(model.preparation.attempt, 0);
+        assert_eq!(*lock(&self.shared.preparation_generation), 0);
+        assert!(lock(&self.shared.available).is_empty());
+        assert!(model.records.values().all(|r| r.running.is_none() && r.view.attempt == 0));
+        assert!(self.shared.manager.root.is_file());
     }
     pub fn snapshot(&self) -> QueueSnapshot {
         let view = lock(&self.shared.published).clone();
