@@ -59,6 +59,9 @@ chinesetraditional.MaintenanceFailed=無法安全完成此安裝。請保留此�
 english.FinalizationFailed=Installation finalization failed.%nKeep this folder, close Ameow and any programs using its files,%nthen retry with the current trusted installer. Details:
 chinesesimplified.FinalizationFailed=安装收尾失败。%n请保留此文件夹，退出 Ameow 并关闭占用其文件的程序后，%n使用当前可信安装包重试。详情：
 chinesetraditional.FinalizationFailed=安裝收尾失敗。%n請保留此資料夾，結束 Ameow 並關閉使用其檔案的程式後，%n使用目前可信安裝套件重試。詳細資訊：
+english.InstallationIncomplete=Installation incomplete
+chinesesimplified.InstallationIncomplete=安装未完成
+chinesetraditional.InstallationIncomplete=安裝未完成
 english.RollbackFailed=The previous installation could not be fully restored. Keep this folder and retry with the current trusted installer. Remaining items:
 chinesesimplified.RollbackFailed=未能完整恢复原安装。请保留此文件夹，并使用当前可信安装包重试。未完成项目：
 chinesetraditional.RollbackFailed=未能完整還原原安裝。請保留此資料夾，並使用目前可信安裝套件重試。未完成項目：
@@ -287,6 +290,14 @@ function GetCustomSetupExitCode: Integer;
 begin
   Result := 0;
   if MigrationPrepared and not InstallCompleted then Result := 1;
+end;
+
+procedure CurPageChanged(CurPageID: Integer);
+begin
+  if (CurPageID = wpFinished) and MigrationPrepared and not InstallCompleted then begin
+    WizardForm.FinishedHeadingLabel.Caption := CustomMessage('InstallationIncomplete');
+    WizardForm.FinishedLabel.Caption := CustomMessage('MaintenanceFailed');
+  end;
 end;
 
 procedure DeinitializeSetup;
