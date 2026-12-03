@@ -348,6 +348,13 @@ fn screenshot(source: Source, width: u32, height: u32) -> Result<PixelImage, Str
                 let _: () = msg_send![&*config, setWidth: width as usize];
                 let _: () = msg_send![&*config, setHeight: height as usize];
                 let _: () = msg_send![&*config, setShowsCursor: false];
+                if matches!(source, Source::Window(_)) {
+                    let supported: bool = msg_send![&*config, respondsToSelector: objc2::sel!(setIgnoreShadowsSingleWindow:)];
+                    if !supported {
+                        return Err("E_CAPTURE_WINDOW_UNSUPPORTED: native window capture cannot exclude shadows".into());
+                    }
+                    let _: () = msg_send![&*config, setIgnoreShadowsSingleWindow: true];
+                }
             }
             let image_tx = tx.clone();
             let done = RcBlock::new(move |image: Ref, error: *mut AnyObject| {
@@ -593,7 +600,11 @@ fn add_element(
     else {
         return;
     };
+    let window_bounds = mapped_rect(window.rect, mappings);
     for bounds in mapped_rect(rect, mappings) {
+        if window_bounds.contains(&bounds) {
+            continue;
+        }
         out.push(CaptureCandidate {
             bounds,
             label: element_label(element),

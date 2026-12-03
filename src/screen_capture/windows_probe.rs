@@ -2,15 +2,15 @@
 use super::*;
 use ::windows::{
     Win32::{
-        Foundation::{HWND, RECT},
-        Graphics::Gdi::UpdateWindow,
+        Foundation::{HWND, LPARAM, RECT, WPARAM},
+        Graphics::Gdi::{CreateBitmap, DeleteObject, HBITMAP, HGDIOBJ, UpdateWindow},
         UI::{
             HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetThreadDpiAwarenessContext},
             WindowsAndMessaging::{
                 CreateWindowExW, DestroyWindow, DispatchMessageW, GetWindowRect, MSG, PM_REMOVE,
-                PeekMessageW, SW_SHOWNOACTIVATE, ShowWindow, TranslateMessage, WINDOW_STYLE,
-                WS_BORDER, WS_CHILD, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
-                WS_VISIBLE,
+                PeekMessageW, STM_SETIMAGE, SW_SHOWNOACTIVATE, SendMessageW, ShowWindow,
+                TranslateMessage, WINDOW_STYLE, WS_BORDER, WS_CHILD, WS_EX_NOACTIVATE,
+                WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE,
             },
         },
     },
@@ -36,6 +36,26 @@ fn output() -> PathBuf {
 }
 
 struct Window(HWND);
+struct Bitmap(HBITMAP);
+impl Drop for Bitmap {
+    fn drop(&mut self) {
+        let _ = unsafe { DeleteObject(HGDIOBJ(self.0.0)) };
+    }
+}
+fn marker(hwnd: HWND, rgba: [u8; 4]) -> Bitmap {
+    let bgra = [rgba[2], rgba[1], rgba[0], 0].repeat(40 * 30);
+    let bitmap = Bitmap(unsafe { CreateBitmap(40, 30, 1, 32, Some(bgra.as_ptr().cast())) });
+    assert!(!bitmap.0.0.is_null());
+    unsafe {
+        SendMessageW(
+            hwnd,
+            STM_SETIMAGE,
+            Some(WPARAM(0)),
+            Some(LPARAM(bitmap.0.0 as isize)),
+        );
+    }
+    bitmap
+}
 impl Drop for Window {
     fn drop(&mut self) {
         let _ = unsafe { DestroyWindow(self.0) };
@@ -122,12 +142,12 @@ fn fixture_window() {
         )
     }
     .unwrap();
-    let black = unsafe {
+    let red = unsafe {
         CreateWindowExW(
             WS_EX_NOACTIVATE,
             w!("STATIC"),
             w!(""),
-            WS_CHILD | WS_VISIBLE | WINDOW_STYLE(4),
+            WS_CHILD | WS_VISIBLE | WINDOW_STYLE(14),
             20,
             15,
             40,
@@ -139,12 +159,12 @@ fn fixture_window() {
         )
     }
     .unwrap();
-    let white = unsafe {
+    let blue = unsafe {
         CreateWindowExW(
             WS_EX_NOACTIVATE,
             w!("STATIC"),
             w!(""),
-            WS_CHILD | WS_VISIBLE | WINDOW_STYLE(6),
+            WS_CHILD | WS_VISIBLE | WINDOW_STYLE(14),
             80,
             15,
             40,
@@ -156,6 +176,8 @@ fn fixture_window() {
         )
     }
     .unwrap();
+    let red_bitmap = marker(red, [240, 32, 16, 255]);
+    let blue_bitmap = marker(blue, [16, 96, 240, 255]);
     unsafe {
         let _ = ShowWindow(window.0, SW_SHOWNOACTIVATE);
         let _ = UpdateWindow(window.0);
@@ -163,7 +185,7 @@ fn fixture_window() {
     let ready = serde_json::json!({
         "pid":std::process::id(), "hwnd":window.0.0 as isize,
         "window":bounds(window.0), "button":bounds(button), "edit":bounds(edit),
-        "black":bounds(black), "white":bounds(white),
+        "red":bounds(red), "blue":bounds(blue),
         "no_activate":true, "mouse_input":false,
     });
     fs::write(
@@ -188,6 +210,8 @@ fn fixture_window() {
         thread::sleep(Duration::from_millis(10));
     }
     drop(window);
+    drop(red_bitmap);
+    drop(blue_bitmap);
     unsafe {
         let _ = SetThreadDpiAwarenessContext(dpi);
     }
@@ -279,8 +303,8 @@ fn capture_native_fixture() {
     }
     let snapshot = capture_desktop().expect("GDI desktop capture failed");
     let crop = snapshot.crop(window).expect("owned window crop failed");
-    let black = sample(&crop, window, rect("black"));
-    let white = sample(&crop, window, rect("white"));
+    let red = sample(&crop, window, rect("red"));
+    let blue = sample(&crop, window, rect("blue"));
     let png = out.join("owned-fixture.png");
     image::save_buffer_with_format(
         &png,
@@ -291,11 +315,51 @@ fn capture_native_fixture() {
         image::ImageFormat::Png,
     )
     .unwrap();
+    let mut wgc_ok = true;
+    let wgc = if std::env::var_os("AMEOW_CAPTURE_PROBE_WGC").as_deref()
+        == Some(std::ffi::OsStr::new("1"))
+    {
+        match capture_window(hwnd) {
+            Ok(frame) => {
+                let path = out.join("owned-fixture-wgc.png");
+                image::save_buffer_with_format(
+                    &path,
+                    &frame.rgba,
+                    frame.width,
+                    frame.height,
+                    image::ColorType::Rgba8,
+                    image::ImageFormat::Png,
+                )
+                .unwrap();
+                wgc_ok = frame.width == window.width && frame.height == window.height;
+                let samples = if wgc_ok {
+                    let r = sample(&frame, window, rect("red"));
+                    let b = sample(&frame, window, rect("blue"));
+                    wgc_ok = r == [240, 32, 16, 255] && b == [16, 96, 240, 255];
+                    serde_json::json!({"red_rgba":r, "blue_rgba":b})
+                } else {
+                    serde_json::Value::Null
+                };
+                serde_json::json!({"status":"captured", "width":frame.width, "height":frame.height, "samples":samples, "matched":wgc_ok, "image":path})
+            }
+            Err(error) => {
+                wgc_ok = false;
+                serde_json::json!({"status":"error", "error":error})
+            }
+        }
+    } else {
+        serde_json::json!({"status":"not_requested"})
+    };
+    let mappings: Vec<_> = displays().unwrap().into_iter().map(|m| serde_json::json!({
+        "id":m.id, "physical":m.physical,
+        "logical":{"x":m.logical.x,"y":m.logical.y,"width":m.logical.width,"height":m.logical.height},
+        "scale_x":m.scale_x, "scale_y":m.scale_y,
+    })).collect();
     let report = serde_json::json!({
         "schema":1, "fixture_pid":ready["pid"], "runner_pid":std::process::id(),
         "native_source":"GDI desktop snapshot and UIAutomation8 raw view",
-        "window":window, "desktop":snapshot.bounds, "controls":results,
-        "black_rgba":black, "white_rgba":white, "image":png,
+        "window":window, "desktop":snapshot.bounds, "controls":results, "displays":mappings,
+        "red_rgba":red, "blue_rgba":blue, "image":png, "wgc":wgc,
         "clipboard":"untouched", "mouse_input":false, "activation_requested":false,
         "scope":"owned Win32 controls only; no browser coverage or human OS input",
     });
@@ -308,8 +372,9 @@ fn capture_native_fixture() {
         results.iter().all(|r| r["matched"] == true),
         "internal target mismatch; see report.json"
     );
-    assert_eq!(black, [0, 0, 0, 255], "black marker mismatch");
-    assert_eq!(white, [255, 255, 255, 255], "white marker mismatch");
+    assert_eq!(red, [240, 32, 16, 255], "red marker mismatch");
+    assert_eq!(blue, [16, 96, 240, 255], "blue marker mismatch");
     assert_eq!((crop.width, crop.height), (window.width, window.height));
+    assert!(wgc_ok, "requested WGC source proof failed; see report.json");
     drop(helper);
 }

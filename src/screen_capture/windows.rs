@@ -238,7 +238,7 @@ impl DibSurface {
                 biHeight: -height,
                 biPlanes: 1,
                 biBitCount: 32,
-                biCompression: BI_RGB,
+                biCompression: BI_RGB.0,
                 ..Default::default()
             },
             ..Default::default()
