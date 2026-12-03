@@ -52,7 +52,7 @@ struct CMTime {
 }
 unsafe impl Encode for CMTime {
     const ENCODING: Encoding = Encoding::Struct(
-        "CMTime",
+        "?",
         &[i64::ENCODING, i32::ENCODING, u32::ENCODING, i64::ENCODING],
     );
 }
