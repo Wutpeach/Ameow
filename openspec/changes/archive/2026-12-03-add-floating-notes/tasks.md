@@ -42,11 +42,13 @@
 - [x] 6.1 对完整首版做必要集成检查和 scoped review，核窗口、输入、图文保存、搜索恢复及导出；完成受影响OpenSpec严格校验，记录真实失败与未测范围。
 
 最终产品27b1030b：review-final-27b1030b为有界PASS+NOTES；CLI empty/dirty真实宿主与observer终态、17案及精确交付5案通过；Mac27普通四bin/fixture检查和真实CLI quit成功，6b图文及10a正常Full/启停证据仍保留原SHA。14主规范严格校验通过。本人UX、候选定位/部分系统图片入口、完整失焦置顶等未测边界仍列VALIDATION-MATRIX，不冒填平台全通过。
-- [ ] 6.2 提交并push完整实现，建立ready PR，检查受影响项目并按授权合远端main；回读PR状态与准确main SHA，不启动发行或站点部署。
-- [ ] 6.3 安全同步根main并准备匹配普通GUI/CLI/Host及相关开发资源，按四jobs/仅构建低优先级执行；复核全部原dirty文件哈希和必要恢复资料。
-- [ ] 6.4 交付普通开发入口、结果/PR/main身份及Windows/Mac实际验证限制，技术完成与待本人UX分开；回报来源主聊，不双写或关闭Issue/Project。
+- [x] 6.2 提交并push完整实现，建立ready PR，检查受影响项目并按授权合远端main；回读PR状态与准确main SHA，不启动发行或站点部署。
+- [x] 6.3 安全同步根main并准备匹配普通GUI/CLI/Host及相关开发资源，按四jobs/仅构建低优先级执行；复核全部原dirty文件哈希和必要恢复资料。
+- [x] 6.4 交付普通开发入口、结果/PR/main身份及Windows/Mac实际验证限制，技术完成与待本人UX分开；回报来源主聊，不双写或关闭Issue/Project。
 
 ## Workflow follow-up
 
 - 技术交付满足范围后沿既有流程同步正式spec并归档本change，保留本人体验待审与实际平台未知。
 - GitHub父子Issue和Project由来源主聊按用户体验与最新事实收口。
+
+交付回执：PR132已merge到main（bb07b1fc），根main安全快进和无fixture普通GUI/CLI/updater/Host构建通过；8项原文件哈希未变。DELIVERY.md及ordinary-build/RECEIPT.json留准确结果，最终归档后main身份见DELIVERY-RECEIPT.json。技术任务完成与本人UX未验收分开，GitHubIssue/Project仍交来源主聊处理。
