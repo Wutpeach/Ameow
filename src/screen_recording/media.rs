@@ -1090,4 +1090,59 @@ fn blocked_encoder_pipe_and_abnormal_drop_settle_owned_processes() {
     }));
     assert!(caught.is_err());
     assert!(lock(&child).try_wait().unwrap().is_some());
+    let helper = directory.path().join("descendant.ps1");
+    fs::write(&helper,r#"param([string]$Root)
+while(-not (Test-Path -LiteralPath (Join-Path $Root 'start-gate'))){Start-Sleep -Milliseconds 10}
+$child=Start-Process powershell.exe -WindowStyle Hidden -ArgumentList @('-NoProfile','-Command','Start-Sleep -Seconds 60') -PassThru
+[IO.File]::WriteAllText((Join-Path $Root 'descendant.pid'),[string]$child.Id)
+Start-Sleep -Seconds 60
+"#).unwrap();
+    let child = Command::new("powershell.exe")
+        .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
+        .arg(&helper)
+        .arg(directory.path())
+        .creation_flags(0x08000000)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let process = StreamingProcess::new(child).unwrap();
+    fs::write(directory.path().join("start-gate"), b"assigned-to-job").unwrap();
+    let started = Instant::now();
+    let pid = loop {
+        if let Some(pid) = fs::read_to_string(directory.path().join("descendant.pid"))
+            .ok()
+            .and_then(|value| value.parse::<u32>().ok())
+        {
+            break pid;
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "Owned descendant fixture did not start"
+        );
+        thread::sleep(Duration::from_millis(20));
+    };
+    struct ProcessHandle(windows_sys::Win32::Foundation::HANDLE);
+    impl Drop for ProcessHandle {
+        fn drop(&mut self) {
+            unsafe {
+                windows_sys::Win32::Foundation::CloseHandle(self.0);
+            }
+        }
+    }
+    let descendant = ProcessHandle(unsafe {
+        windows_sys::Win32::System::Threading::OpenProcess(0x00100000, 0, pid)
+    });
+    assert!(!descendant.0.is_null());
+    let root = process.child.clone();
+    let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _owner = process;
+        panic!("injected owner failure with descendant")
+    }));
+    assert!(caught.is_err());
+    assert!(lock(&root).try_wait().unwrap().is_some());
+    assert_eq!(
+        unsafe { windows_sys::Win32::System::Threading::WaitForSingleObject(descendant.0, 5000) },
+        windows_sys::Win32::Foundation::WAIT_OBJECT_0
+    );
 }
