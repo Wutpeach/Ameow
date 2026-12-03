@@ -183,6 +183,9 @@ impl NotesWindow {
         cx: &mut Context<Self>,
     ) {
         let key = event.keystroke.key.as_str();
+        if self.panel.query() || self.panel == Panel::Link {
+            return;
+        }
         if self.current.editor.is_locked() {
             cx.stop_propagation();
             return;
@@ -194,6 +197,26 @@ impl NotesWindow {
             mods.control
         };
         if self.current.editor.composing() {
+            return;
+        }
+        if self.footer_focus.is_focused(window) && self.panel == Panel::Editor {
+            let count = self.footer_count();
+            match key {
+                "left" | "up" => self.footer_cursor = (self.footer_cursor + count - 1) % count,
+                "right" | "down" => self.footer_cursor = (self.footer_cursor + 1) % count,
+                "tab" => {
+                    if mods.shift {
+                        window.focus_prev(cx);
+                    } else {
+                        window.focus_next(cx);
+                    }
+                }
+                "enter" | "space" => self.footer_action(self.footer_cursor, window, cx),
+                "escape" => window.focus(&self.focus, cx),
+                _ => return,
+            }
+            cx.notify();
+            cx.stop_propagation();
             return;
         }
         if key == "escape" {
@@ -213,6 +236,15 @@ impl NotesWindow {
             cx.stop_propagation();
             return;
         }
+        if key == "tab" && self.panel == Panel::Editor && !primary {
+            if mods.shift {
+                window.focus_prev(cx);
+            } else {
+                window.focus_next(cx);
+            }
+            cx.stop_propagation();
+            return;
+        }
         if primary && key == "f" {
             self.panel(Panel::Browse, window, cx);
             cx.stop_propagation();
@@ -223,8 +255,8 @@ impl NotesWindow {
             cx.stop_propagation();
             return;
         }
-        if self.panel == Panel::Format {
-            let count = FormatAction::ALL.len();
+        if self.panel.small_menu() {
+            let count = self.small_menu_count();
             match key {
                 "up" | "tab" if key == "up" || mods.shift => {
                     self.menu_cursor = (self.menu_cursor + count - 1) % count;
@@ -242,9 +274,7 @@ impl NotesWindow {
                     self.menu_cursor = count - 1;
                     cx.notify();
                 }
-                "enter" | "space" => {
-                    self.format_action(FormatAction::ALL[self.menu_cursor], window, cx)
-                }
+                "enter" | "space" => self.confirm_small_menu(window, cx),
                 "b" if primary => self.format_action(FormatAction::Bold, window, cx),
                 "i" if primary => self.format_action(FormatAction::Italic, window, cx),
                 "k" if primary => self.format_action(FormatAction::Link, window, cx),
@@ -255,6 +285,9 @@ impl NotesWindow {
             return;
         }
         if self.panel != Panel::Editor {
+            return;
+        }
+        if !self.focus.is_focused(window) {
             return;
         }
         let mut handled = true;

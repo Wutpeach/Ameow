@@ -538,6 +538,14 @@ async fn degraded_host(
             .plain()
             .contains("下载不可用时仍可保存 Notes")
     );
+    handle.update(cx, |_, w, cx| {
+        w.refresh(); let _ = w.draw(cx);
+        std::fs::write(output.join("ordinary-path-native.json"), serde_json::to_vec_pretty(&serde_json::json!({
+            "native":native::snapshot(w), "hostAttached":view.read(cx).main.is_some(),
+            "builder":"notes_window::window_options", "viewport":[f32::from(w.viewport_size().width),f32::from(w.viewport_size().height)]
+        })).unwrap()).unwrap();
+        w.render_to_image().unwrap().save(output.join("ordinary-path-native.png")).unwrap();
+    }).unwrap();
     receipt(
         output,
         serde_json::json!({"case":"c-host","startupErrorRetained":true,"notesOpenedAndSaved":true,

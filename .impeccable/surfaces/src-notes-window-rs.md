@@ -3,6 +3,7 @@ version: 1
 slug: "src-notes-window-rs"
 primary_target: "src/notes_window.rs"
 related_targets:
+  - "src/notes_chrome.rs"
   - "src/notes_editor.rs"
   - "src/notes_native.rs"
   - "src/notes/model.rs"
@@ -21,9 +22,9 @@ OWN-WORLD: 沿用 main374d1441 的轻中性材质、细轮廓、系统字体和�
 
 STORY: 普通呼出继续最近篇并可立即写；新建是明确独立动作。标题由正文首个非空行产生，搜索按需帮助回到另一篇，真实保存错误在操作附近提供重试。
 
-FIRST VIEWPORT: 初始约400×440的可调整窗口，顶部为当前标题、浏览/搜索、新建和必要操作，正文为主区。格式与低频导出/删除由就近菜单展开，预览临时覆盖正文并可Esc退出。位置尺寸记忆，不随输入增高；保留所属平台窗口惯例。
+FIRST VIEWPORT: 初始约400×440的可调整窗口，顶部为当前标题、浏览/搜索、新建和必要操作，正文为主区。顶栏自绘并隐藏系统装饰；只有标题空白拖移，X保存后隐藏。Aa默认收起并在固定34px底栏替换为排版工具；低频导出/删除在动作查询，预览临时覆盖正文并可Esc退出。位置尺寸记忆，不随输入增高，保留resize和系统阴影。
 
-FORM: seed: none (pinned)。批准稿指定“常态只呈现标题、浏览/搜索、新建、必要操作与正文”，并要求“沿当前设计体系制作”，不重开风格或工具条探索。窗口数据与Full、下载目录独立，失焦仍浮动且不持续抢焦点。
+FORM: seed: none (pinned)。批准稿指定“常态只呈现标题、浏览/搜索、新建、必要操作与正文”，并要求“沿当前设计体系制作”，后续用户明确增加默认收起的Aa排版条、完整自绘chrome和同窗查询浮层；沿现有材质实施。窗口数据与Full、下载目录独立，失焦仍浮动且不持续抢焦点。
 
 FINISH: unreviewed and undocumented is unfinished; this build ends with the finish review, the verdict, DESIGN.md, and every shipping raster carrying its provenance
 
@@ -37,4 +38,6 @@ Notes 使用同一 Ameow 宿主内的 Rust/GPUI 原生编辑层，不接 WebView
 
 ## Window layout refinement
 
-顶部44px统一一行入口，正文15px／22px、水平20px／垂直16px留白，段落只保留窗口8px块间距。格式与更多改为右上232px浮层，保留正文与反向选区；26px菜单行按排版、图片、导出／删除分组，方向键和Tab可达，Esc／外部点击返回编辑。小窗口菜单滚动，禁止组合未决和退出锁期间改格式。搜索／最近删除共用标题返回与紧凑两行结果，不新增常驻工具条或保存成功栏。所属平台标题栏、阴影与窗口操作不作推断或改动。本轮隐藏GPUI像素与受控输入验证单独留证，真实操作手感和本人UX仍待审。
+40px自绘顶栏，28px命中与15px字形。正文15px／22px、水平20px／垂直16px，段落统一8px间距。34px底栏始终保留，Aa展开与收起不改变正文几何；选中态派生自编辑Snapshot。标题／列表180px小菜单在入口附近，笔记／最近删除／动作查询以共用居中浮层叠在正文之上。输入在顶、内部滚动、底部轻键盘提示，遮罩首点击不穿透，取消恢复原反向选区与滚动。切篇先可靠保存；失败保持原篇。Ctrl/Cmd+K继续链接，不新增虚假动作快捷键。
+
+Motion有限进入160ms／退出100ms，hover120ms／90ms，小菜单140ms／90ms，减少动态直达终态。隐藏清提示、动效和焦点；组合输入与退出barrier优先。Windows本轮完整窗口WGC和原生style／矩形证明无系统标题带，受控派发证明局部交互及实际保存失败恢复；不是Windows真人OS输入或系统拖移验收。Mac本轮未编译／运行，本人UX继续待用户体验。

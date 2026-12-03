@@ -56,7 +56,7 @@ use tokens::Palette;
 use ui_tooltip::TooltipExt as _;
 
 const DIAGNOSTIC: &str = "Ameow · Phase 1 mock diagnostic\nE_MOCK_DOWNLOAD: simulated download failure\nNo backend request was made.";
-gpui_kit_assets::icon_assets!(WrenchAsset, [Wrench, ClipboardPaste, List, Pencil]);
+gpui_kit_assets::icon_assets!(WrenchAsset, [Wrench, ClipboardPaste, List, Pencil, Link, Image]);
 struct Assets;
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> anyhow::Result<Option<Cow<'static, [u8]>>> {
@@ -74,7 +74,7 @@ impl AssetSource for Assets {
             "icons/check.svg" => Some(Cow::Borrowed(include_bytes!("../assets/check.svg"))),
             "icons/eye-off.svg" => Some(Cow::Borrowed(include_bytes!("../assets/eye-off.svg"))),
             "icons/settings.svg" => Some(Cow::Borrowed(include_bytes!("../assets/settings.svg"))),
-            "icons/wrench.svg" | "icons/clipboard-paste.svg" | "icons/list.svg" | "icons/pencil.svg" => WrenchAsset.load(path)?,
+            "icons/wrench.svg" | "icons/clipboard-paste.svg" | "icons/list.svg" | "icons/pencil.svg" | "icons/link.svg" | "icons/image.svg" => WrenchAsset.load(path)?,
             "icons/sliders-horizontal.svg" => Some(Cow::Borrowed(include_bytes!("../assets/sliders-horizontal.svg"))),
             "icons/download.svg" => Some(Cow::Borrowed(include_bytes!("../assets/download.svg"))),
             "icons/blocks.svg" => Some(Cow::Borrowed(include_bytes!("../assets/blocks.svg"))),
@@ -525,7 +525,7 @@ impl Prototype {
         }
         if let Some(ui) = &mut self.downloads { ui.language = self.language; }
         if let(Some(handle),Some(view))=(self.notes_window,self.notes_view.clone()){
-            if !view.read(cx).matches_preferences(self.night,self.language){let night=self.night;let language=self.language;let _=handle.update(cx,|_,window,cx|view.update(cx,|v,cx|v.preferences(night,language,window,cx)));}
+            if !view.read(cx).matches_preferences(self.night,self.language,self.model.reduced){let night=self.night;let language=self.language;let reduced=self.model.reduced;let _=handle.update(cx,|_,window,cx|view.update(cx,|v,cx|v.preferences(night,language,reduced,window,cx)));}
         }
         let icon = self.downloads.as_ref().and_then(|ui| ui.settings()).map(|s| s.tray_icon).unwrap_or_default();
         if let Some(tray) = &mut self.tray {
