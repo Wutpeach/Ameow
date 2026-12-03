@@ -7,7 +7,9 @@ use crate::{
     tokens::{self, NeutralMaterial, Palette},
     ui_text::Language,
 };
-use ameow_next::screen_capture::{self, DesktopSnapshot, PixelImage, PixelRect};
+use ameow_next::screen_capture::{
+    self, CandidateSnapshot, DesktopSnapshot, DisplayMapping, PixelImage, PixelRect,
+};
 use gpui::{prelude::*, *};
 use gpui_component::input::{Input, InputState};
 use std::{
@@ -17,16 +19,24 @@ use std::{
     sync::Arc,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
+mod native;
 mod radial;
 use radial::{Group, Menu};
+#[cfg(all(feature = "capture-fixture", debug_assertions))]
+mod fixture;
+#[cfg(all(feature = "capture-fixture", debug_assertions))]
+pub(crate) use fixture::run as run_fixture;
+#[cfg(all(feature = "capture-fixture", not(debug_assertions)))]
+compile_error!("Capture fixtures must not ship in release builds");
 type SelectionComplete = Box<dyn FnOnce(Option<PixelRect>, &mut App)>;
 type SharedSelection = Rc<RefCell<Option<SelectionComplete>>>;
 type OverlayPeers = Rc<RefCell<Vec<WeakEntity<CaptureEditor>>>>;
 
 pub(crate) struct EditorOwner {
     store: PinStore,
-    windows: Vec<Entity<CaptureEditor>>,
+    windows: Vec<WeakEntity<CaptureEditor>>,
     restored: bool,
+    prepared_candidates: Option<CandidateSnapshot>,
 }
 impl EditorOwner {
     pub fn new(root: PathBuf) -> Result<Self, String> {
@@ -34,6 +44,7 @@ impl EditorOwner {
             store: PinStore::open(root.join("pins"))?,
             windows: Vec::new(),
             restored: false,
+            prepared_candidates: None,
         })
     }
     pub fn open(
@@ -46,10 +57,12 @@ impl EditorOwner {
         radial: bool,
         cx: &mut App,
     ) -> Result<(), String> {
-        self.windows.retain(|v| !v.read(cx).closed);
+        self.windows
+            .retain(|v| v.upgrade().is_some_and(|v| !v.read(cx).closed));
         if let Some(editor) = self
             .windows
             .iter()
+            .filter_map(|v| v.upgrade())
             .find(|v| v.read(cx).pin.is_none() && v.read(cx).selection_complete.is_none())
         {
             editor
@@ -68,6 +81,23 @@ impl EditorOwner {
         self.open_document(
             doc, bounds, output_dir, language, night, reduced, radial, None, None, cx,
         )
+    }
+    #[allow(clippy::too_many_arguments)]
+    pub fn open_prepared(
+        &mut self,
+        snapshot: DesktopSnapshot,
+        candidates: CandidateSnapshot,
+        output_dir: PathBuf,
+        language: Language,
+        night: bool,
+        reduced: bool,
+        radial: bool,
+        cx: &mut App,
+    ) -> Result<(), String> {
+        self.prepared_candidates = Some(candidates);
+        let result = self.open(snapshot, output_dir, language, night, reduced, radial, cx);
+        self.prepared_candidates = None;
+        result
     }
     pub fn restore(
         &mut self,
@@ -147,6 +177,20 @@ impl EditorOwner {
             cx,
         )
     }
+    pub fn select_region_prepared(
+        &mut self,
+        snapshot: DesktopSnapshot,
+        candidates: CandidateSnapshot,
+        language: Language,
+        night: bool,
+        complete: SelectionComplete,
+        cx: &mut App,
+    ) -> Result<(), String> {
+        self.prepared_candidates = Some(candidates);
+        let result = self.select_region(snapshot, language, night, complete, cx);
+        self.prepared_candidates = None;
+        result
+    }
     fn open_document(
         &mut self,
         doc: Document,
@@ -160,21 +204,41 @@ impl EditorOwner {
         complete: Option<SelectionComplete>,
         cx: &mut App,
     ) -> Result<(), String> {
-        let displays = cx.displays();
+        let mut displays = cx.displays();
+        if let Some(preferred) = pin.as_ref().and_then(|(_, p)| p.display) {
+            displays.sort_by_key(|d| d.uuid().ok().map(|id| *id.as_bytes()) != Some(preferred));
+        }
         if displays.is_empty() {
             return Err("No display available".into());
         }
         let peers: OverlayPeers = Rc::default();
         let complete = complete.map(|f| Rc::new(RefCell::new(Some(f))));
+        let mapping = screen_capture::displays()?;
+        let candidates = Arc::new(if pin.is_none() {
+            match self
+                .prepared_candidates
+                .take()
+                .map(Ok)
+                .unwrap_or_else(screen_capture::freeze_candidates)
+            {
+                Ok(c) => c,
+                Err(e) => CandidateSnapshot {
+                    candidates: Vec::new(),
+                    warnings: vec![e],
+                },
+            }
+        } else {
+            CandidateSnapshot::default()
+        });
         for display in displays {
             let bounds = pin
                 .as_ref()
-                .map(|(_, p)| recover_bounds(p.bounds, cx))
+                .map(|(_, p)| recover_bounds(p.bounds, p.display, cx))
                 .unwrap_or_else(|| display.bounds());
             let view_rect = if pin.is_some() {
                 doc.selection
             } else {
-                display_source_rect(display.as_ref(), desktop)?
+                display_source_rect(display.as_ref(), desktop, &mapping)?
             };
             if view_rect.width < 1. || view_rect.height < 1. {
                 continue;
@@ -185,6 +249,7 @@ impl EditorOwner {
             let pin = pin.clone();
             let complete = complete.clone();
             let peers_for_view = peers.clone();
+            let candidates = candidates.clone();
             let mut editor = None;
             let _handle = cx
                 .open_window(
@@ -201,8 +266,9 @@ impl EditorOwner {
                         ..Default::default()
                     },
                     |w, cx| {
+                        let position_error = native::place(w, bounds, cx).err();
                         let view = cx.new(|cx| {
-                            CaptureEditor::new(
+                            let mut editor = CaptureEditor::new(
                                 doc,
                                 desktop,
                                 output_dir,
@@ -215,9 +281,14 @@ impl EditorOwner {
                                 complete,
                                 view_rect,
                                 peers_for_view,
+                                candidates,
                                 w,
                                 cx,
-                            )
+                            );
+                            if let Some(error) = position_error {
+                                editor.message = Some(error);
+                            }
+                            editor
                         });
                         editor = Some(view.clone());
                         cx.new(|cx| gpui_component::Root::new(view, w, cx))
@@ -226,10 +297,11 @@ impl EditorOwner {
                 .map_err(|e| format!("Open screenshot editor: {e}"))?;
             let view = editor.expect("editor created with native window");
             peers.borrow_mut().push(view.downgrade());
-            self.windows.push(view);
+            self.windows.push(view.downgrade());
             if self
                 .windows
                 .last()
+                .and_then(|v| v.upgrade())
                 .is_some_and(|v| v.read(cx).pin.is_some())
             {
                 break;
@@ -238,7 +310,7 @@ impl EditorOwner {
         Ok(())
     }
     pub fn set_radial(&mut self, radial: bool, cx: &mut App) {
-        for v in &self.windows {
+        for v in self.windows.iter().filter_map(|v| v.upgrade()) {
             v.update(cx, |v, cx| {
                 v.radial = radial;
                 if !radial {
@@ -249,9 +321,18 @@ impl EditorOwner {
         }
     }
     pub fn settle(&mut self, cx: &mut App) -> Result<(), String> {
-        if let Some(view) = self.windows.iter().find(|v| {
+        let windows = self
+            .windows
+            .iter()
+            .filter_map(|v| v.upgrade())
+            .collect::<Vec<_>>();
+        if let Some(view) = windows.iter().find(|v| {
             let v = v.read(cx);
-            !v.closed && (v.busy || (v.pin.is_none() && !v.handled))
+            !v.closed
+                && (v.busy
+                    || (v.selection_complete.is_none()
+                        && v.pin.is_none()
+                        && (!v.handled || v.text_target.is_some())))
         }) {
             let message = view
                 .read(cx)
@@ -271,7 +352,7 @@ impl EditorOwner {
             });
             return Err(message);
         }
-        for view in &self.windows {
+        for view in &windows {
             if view.read(cx).closed {
                 continue;
             }
@@ -280,7 +361,8 @@ impl EditorOwner {
                 .update(cx, |_, w, cx| view.update(cx, |v, cx| v.save_pin(w, cx)))
                 .map_err(|e| e.to_string())??;
         }
-        for view in self.windows.drain(..) {
+        self.windows.clear();
+        for view in windows {
             if view.read(cx).closed {
                 continue;
             }
@@ -297,7 +379,7 @@ impl EditorOwner {
         Ok(())
     }
     pub fn has_open_work(&self, cx: &App) -> bool {
-        self.windows.iter().any(|v| {
+        self.windows.iter().filter_map(|v| v.upgrade()).any(|v| {
             let v = v.read(cx);
             !v.closed
                 && (v.busy
@@ -340,7 +422,6 @@ enum Action {
     Redo,
     Delete,
     Parameters,
-    Select,
     Tools,
     Confirm,
     Back,
@@ -360,6 +441,7 @@ struct CaptureEditor {
     selection_complete: Option<SharedSelection>,
     view_rect: Rect,
     peers: OverlayPeers,
+    candidates: Arc<CandidateSnapshot>,
     language: Language,
     night: bool,
     reduced: bool,
@@ -375,9 +457,14 @@ struct CaptureEditor {
     parameters: Option<Group>,
     parameter_from_menu: bool,
     parameter_anchor: [f32; 2],
+    parameter_drag: Option<Group>,
+    slider_focus: FocusHandle,
     pointer: [f32; 2],
     candidate: Option<Rect>,
     candidate_at: Instant,
+    candidate_index: usize,
+    candidate_point: Option<(i32, i32)>,
+    candidate_label: Option<String>,
     image: Option<Arc<RenderImage>>,
     image_dirty: bool,
     icons: [[Arc<RenderImage>; 2]; 5],
@@ -387,6 +474,7 @@ struct CaptureEditor {
     message: Option<String>,
     saved: Option<PathBuf>,
     busy: bool,
+    export_failed: bool,
     handled: bool,
     pin_save_failed: bool,
     pin_task: Option<Task<()>>,
@@ -411,6 +499,7 @@ impl CaptureEditor {
         complete: Option<SharedSelection>,
         view_rect: Rect,
         peers: OverlayPeers,
+        candidates: Arc<CandidateSnapshot>,
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -445,13 +534,22 @@ impl CaptureEditor {
             selection_complete: complete,
             view_rect,
             peers,
+            message: candidates.warnings.first().cloned(),
+            candidates,
             language,
             night,
             reduced,
             radial,
             tool: None,
             style: Style::default(),
-            styles: std::array::from_fn(|_| Style::default()),
+            styles: std::array::from_fn(|index| {
+                let mut s = Style::default();
+                if index == Tool::Highlight as usize {
+                    s.width = 16.;
+                    s.color = [255, 218, 56, 255];
+                }
+                s
+            }),
             region: Tool::RegionOutline,
             pen: Tool::Pen,
             selected: None,
@@ -460,9 +558,14 @@ impl CaptureEditor {
             parameters: None,
             parameter_from_menu: false,
             parameter_anchor: [12., 12.],
+            parameter_drag: None,
+            slider_focus: cx.focus_handle(),
             pointer: [0., 0.],
             candidate: None,
             candidate_at: Instant::now() - Duration::from_secs(1),
+            candidate_index: 0,
+            candidate_point: None,
+            candidate_label: None,
             image: None,
             image_dirty: true,
             icons: std::array::from_fn(|index| {
@@ -471,9 +574,9 @@ impl CaptureEditor {
             ring_cache: None,
             input,
             text_target: None,
-            message: None,
             saved: None,
             busy: false,
+            export_failed: false,
             handled: false,
             pin_save_failed: false,
             pin_task: None,
@@ -543,7 +646,7 @@ impl CaptureEditor {
             height: r.height.ceil() as u32,
         }
     }
-    fn placement(&self, w: &Window) -> PinPlacement {
+    fn placement(&self, w: &Window, cx: &App) -> PinPlacement {
         let b = w.bounds();
         PinPlacement {
             bounds: [
@@ -553,6 +656,10 @@ impl CaptureEditor {
                 b.size.height.as_f32(),
             ],
             zoom: self.zoom,
+            display: w
+                .display(cx)
+                .and_then(|d| d.uuid().ok())
+                .map(|id| *id.as_bytes()),
         }
     }
     fn save_pin(&mut self, w: &Window, cx: &mut App) -> Result<(), String> {
@@ -576,7 +683,7 @@ impl CaptureEditor {
             }
         }
         if let Some(id) = &self.pin {
-            let result = self.store.save(id, &self.doc, self.placement(w));
+            let result = self.store.save(id, &self.doc, self.placement(w, cx));
             self.pin_save_failed = result.is_err();
             result?;
         }
@@ -594,11 +701,11 @@ impl CaptureEditor {
             cx.background_executor()
                 .timer(Duration::from_millis(160))
                 .await;
-            let Ok(Some((store, id, doc, placement))) = this.update_in(cx, |v, w, _| {
+            let Ok(Some((store, id, doc, placement))) = this.update_in(cx, |v, w, cx| {
                 let id = v.pin.clone()?;
                 v.pin_saving = true;
                 v.pin_pending = false;
-                Some((v.store.clone(), id, v.doc.clone(), v.placement(w)))
+                Some((v.store.clone(), id, v.doc.clone(), v.placement(w, cx)))
             }) else {
                 return;
             };
@@ -710,6 +817,17 @@ impl CaptureEditor {
         cx.notify();
     }
     fn parameters(&mut self, g: Group, from_menu: bool, cx: &mut Context<Self>) {
+        if g != self.group() || (self.selected.is_none() && self.tool.is_none()) {
+            self.selected = None;
+            self.tool = Some(match g {
+                Group::Arrow => Tool::Arrow,
+                Group::Region => self.region,
+                Group::Pen => self.pen,
+                Group::Text => Tool::Text,
+                Group::Number => Tool::Number,
+            });
+            self.style = self.styles[self.tool.unwrap() as usize].clone();
+        }
         self.parameters = Some(g);
         self.parameter_from_menu = from_menu;
         self.parameter_anchor = self.pointer;
@@ -721,7 +839,13 @@ impl CaptureEditor {
                 self.menu = None;
             }
             w.focus(&self.focus, cx);
-        } else if self.menu.take().is_some() {
+        } else if let Some(menu) = &mut self.menu {
+            if menu.closing.is_some() {
+                self.menu = None;
+            } else {
+                menu.close_from = menu.progress(self.reduced);
+                menu.closing = Some(Instant::now());
+            }
         } else if self.text_target.take().is_some() {
             w.focus(&self.focus, cx);
         } else if self.tool.take().is_some() || self.selected.take().is_some() {
@@ -773,7 +897,10 @@ impl CaptureEditor {
             if let Some(g) = m.hit(self.pointer, false) {
                 self.choose(g, w, cx);
             } else {
-                self.menu = None;
+                if let Some(menu) = &mut self.menu {
+                    menu.close_from = menu.progress(self.reduced);
+                    menu.closing = Some(Instant::now());
+                }
                 cx.notify();
             }
             cx.stop_propagation();
@@ -803,7 +930,12 @@ impl CaptureEditor {
             self.drag = Some(Drag::Select { start: p });
             return;
         }
-        if let Some(id) = self.doc.hit_test(p, 6. / self.transform(w).0) {
+        if let Some(id) = self
+            .tool
+            .is_none()
+            .then(|| self.doc.hit_test(p, 6. / self.transform(w).0))
+            .flatten()
+        {
             self.selected = Some(id);
             self.tool = None;
             if let Some(a) = self.doc.objects.iter().find(|a| a.id == id) {
@@ -835,7 +967,6 @@ impl CaptureEditor {
                 .find(|a| a.id == id)
                 .unwrap()
                 .clone();
-            self.doc.checkpoint();
             self.drag = Some(Drag::MoveObject { start: p, original });
             cx.notify();
             return;
@@ -877,13 +1008,11 @@ impl CaptureEditor {
                 .iter()
                 .position(|a| (p.x - a.x).hypot(p.y - a.y) < tolerance)
             {
-                self.doc.checkpoint();
                 self.drag = Some(Drag::Resize {
                     original: r,
                     handle,
                 });
             } else if r.contains(p) {
-                self.doc.checkpoint();
                 self.drag = Some(Drag::MoveSelection {
                     start: p,
                     original: r,
@@ -895,8 +1024,37 @@ impl CaptureEditor {
         }
         cx.notify();
     }
+    fn refresh_candidate(&mut self) {
+        let candidate = self.candidate_point.and_then(|at| {
+            let items = self.candidates.candidates_at(at.0, at.1);
+            items
+                .get(self.candidate_index % items.len().max(1))
+                .cloned()
+        });
+        self.candidate_label = candidate.as_ref().map(|c| c.label.clone());
+        self.candidate = candidate.map(|c| {
+            Rect {
+                x: (c.bounds.x - self.desktop.x) as f32,
+                y: (c.bounds.y - self.desktop.y) as f32,
+                width: c.bounds.width as f32,
+                height: c.bounds.height as f32,
+            }
+            .clipped(self.doc.source.width, self.doc.source.height)
+        });
+    }
     fn pointer_move(&mut self, e: &MouseMoveEvent, w: &mut Window, cx: &mut Context<Self>) {
         self.pointer = [e.position.x.as_f32(), e.position.y.as_f32()];
+        if let Some(g) = self.parameter_drag {
+            let x =
+                self.parameter_anchor[0].clamp(12., (self.viewport(w)[0] - 288.).max(12.)) + 14.;
+            let (min, max) = self.parameter_limits(g);
+            let value = (min + (self.pointer[0] - x).clamp(0., 248.) / 248. * (max - min)).round();
+            self.set_parameter_value(g, value, false, w, cx);
+            return;
+        }
+        if self.parameters.is_some() {
+            return;
+        }
         if let Some(menu) = &mut self.menu {
             if menu.closing.is_none() {
                 let active = menu.hit(self.pointer, menu.held);
@@ -957,35 +1115,52 @@ impl CaptureEditor {
             None => {
                 if !self.selected_area && self.candidate_at.elapsed() > Duration::from_millis(100) {
                     self.candidate_at = Instant::now();
-                    self.candidate = screen_capture::candidates_at(
-                        self.desktop.x + p.x as i32,
-                        self.desktop.y + p.y as i32,
-                    )
-                    .ok()
-                    .and_then(|items| {
-                        items
-                            .into_iter()
-                            .find(|a| a.bounds.width > 0 && a.bounds.height > 0)
-                    })
-                    .map(|c| {
-                        Rect {
-                            x: (c.bounds.x - self.desktop.x) as f32,
-                            y: (c.bounds.y - self.desktop.y) as f32,
-                            width: c.bounds.width as f32,
-                            height: c.bounds.height as f32,
-                        }
-                        .clipped(self.doc.source.width, self.doc.source.height)
-                    });
+                    let at = (self.desktop.x + p.x as i32, self.desktop.y + p.y as i32);
+                    if self.candidate_point.is_none_or(|old| {
+                        (i64::from(old.0) - i64::from(at.0)).abs()
+                            + (i64::from(old.1) - i64::from(at.1)).abs()
+                            > 3
+                    }) {
+                        self.candidate_index = 0;
+                    }
+                    self.candidate_point = Some(at);
+                    self.refresh_candidate();
                 }
             }
         }
         cx.notify();
     }
     fn pointer_up(&mut self, _: &MouseUpEvent, w: &mut Window, cx: &mut Context<Self>) {
+        if self.parameter_drag.take().is_some() {
+            self.changed(w, cx);
+            return;
+        }
         let Some(drag) = self.drag.take() else {
             return;
         };
         match drag {
+            Drag::MoveObject { original, .. } => {
+                if let Some(edited) = self
+                    .doc
+                    .objects
+                    .iter()
+                    .find(|a| a.id == original.id)
+                    .cloned()
+                {
+                    if edited != original {
+                        let id = original.id;
+                        if let Some(a) = self.doc.objects.iter_mut().find(|a| a.id == id) {
+                            *a = original;
+                        }
+                        self.doc.update(id, |a| *a = edited);
+                    }
+                }
+            }
+            Drag::Resize { original, .. } | Drag::MoveSelection { original, .. } => {
+                let selection = self.doc.selection;
+                self.doc.selection = original;
+                self.doc.set_selection(selection);
+            }
             Drag::Draw { object } => {
                 if object.points.len() > 1 {
                     self.selected = Some(self.doc.add(object));
@@ -1003,7 +1178,6 @@ impl CaptureEditor {
                     self.close_peers(cx);
                 }
             }
-            _ => {}
         }
         self.changed(w, cx);
     }
@@ -1034,6 +1208,19 @@ impl CaptureEditor {
         } else {
             mods.control
         };
+        if key == "tab" && !mods.control && !self.selected_area {
+            if let Some(at) = self.candidate_point {
+                let count = self.candidates.candidates_at(at.0, at.1).len();
+                if count > 0 {
+                    self.candidate_index =
+                        (self.candidate_index + if mods.shift { count - 1 } else { 1 }) % count;
+                    self.refresh_candidate();
+                    cx.notify();
+                }
+            }
+            cx.stop_propagation();
+            return;
+        }
         if key == "tab"
             && mods.control
             && self.radial
@@ -1045,7 +1232,25 @@ impl CaptureEditor {
                 return;
             }
             self.parameters = None;
-            self.menu = Some(Menu::new(self.pointer, self.viewport(w)));
+            let resume = self
+                .menu
+                .as_ref()
+                .filter(|m| m.closing.is_some())
+                .map(|m| m.progress(self.reduced));
+            let mut menu = Menu::new(self.pointer, self.viewport(w));
+            if let Some(progress) = resume {
+                menu.opened = Instant::now()
+                    - Duration::from_secs_f32(
+                        progress
+                            * (if self.reduced {
+                                radial::REDUCED_MS
+                            } else {
+                                radial::ENTER_MS
+                            }) as f32
+                            / 1000.,
+                    );
+            }
+            self.menu = Some(menu);
             cx.stop_propagation();
             cx.notify();
             return;
@@ -1118,6 +1323,13 @@ impl CaptureEditor {
         if matches!(
             a,
             Action::Copy | Action::Save | Action::SaveAs | Action::Pin
+        ) && self.drag.is_some()
+        {
+            self.pointer_up(&MouseUpEvent::default(), w, cx);
+        }
+        if matches!(
+            a,
+            Action::Copy | Action::Save | Action::SaveAs | Action::Pin
         ) && self.text_target.is_some()
         {
             self.commit_text(w, cx);
@@ -1138,11 +1350,6 @@ impl CaptureEditor {
             }
             Action::Close => {
                 self.close(w, cx);
-            }
-            Action::Select => {
-                self.tool = None;
-                self.selected = None;
-                cx.notify();
             }
             Action::Parameters => self.parameters(self.group(), false, cx),
             Action::Undo => {
@@ -1198,23 +1405,40 @@ impl CaptureEditor {
                 }
                 let b = w.bounds();
                 let r = self.doc.selection;
+                let screen = self.screen_rect(r, w);
                 let scale = w.scale_factor();
                 let placement = PinPlacement {
                     bounds: [
-                        b.origin.x.as_f32() + 24.,
-                        b.origin.y.as_f32() + 24.,
+                        b.origin.x.as_f32() + screen[0],
+                        b.origin.y.as_f32() + screen[1],
                         (r.width / scale).clamp(180., 1000.),
                         (r.height / scale + 38.).clamp(140., 800.),
                     ],
                     zoom: 1.,
+                    display: w
+                        .display(cx)
+                        .and_then(|d| d.uuid().ok())
+                        .map(|id| *id.as_bytes()),
                 };
-                match self.store.create(&self.doc, placement) {
+                let document = match self.doc.cropped_for_pin() {
+                    Ok(doc) => doc,
+                    Err(error) => {
+                        self.message = Some(error);
+                        cx.notify();
+                        return;
+                    }
+                };
+                match self.store.create(&document, placement) {
                     Ok(id) => {
+                        self.doc = document;
                         self.pin = Some(id);
                         self.menu = None;
                         self.parameters = None;
                         self.tool = None;
-                        w.resize(size(px(placement.bounds[2]), px(placement.bounds[3])));
+                        let bounds = recover_bounds(placement.bounds, placement.display, cx);
+                        if let Err(error) = native::place(w, bounds, cx) {
+                            self.message = Some(error);
+                        }
                         self.changed(w, cx);
                     }
                     Err(e) => {
@@ -1232,6 +1456,7 @@ impl CaptureEditor {
         let image = match self.doc.render() {
             Ok(i) => i,
             Err(e) => {
+                self.export_failed = true;
                 self.message = Some(e);
                 cx.notify();
                 return;
@@ -1257,11 +1482,15 @@ impl CaptureEditor {
                 v.busy = false;
                 match result {
                     Ok(path) => {
+                        v.export_failed = false;
                         v.handled = v.edit_revision == revision;
                         v.saved = Some(path);
                         v.message = Some(v.language.text("已保存", "Saved").into());
                     }
-                    Err(e) => v.message = Some(e),
+                    Err(e) => {
+                        v.export_failed = true;
+                        v.message = Some(e);
+                    }
                 }
                 cx.notify();
             });
@@ -1278,7 +1507,7 @@ fn render_image(mut image: ImageData) -> Arc<RenderImage> {
         image::RgbaImage::from_raw(image.width, image.height, image.rgba).unwrap(),
     )]))
 }
-fn recover_bounds(saved: [f32; 4], cx: &App) -> Bounds<Pixels> {
+fn recover_bounds(saved: [f32; 4], preferred: Option<[u8; 16]>, cx: &App) -> Bounds<Pixels> {
     let displays = cx.displays();
     let mut bounds = Bounds::new(
         point(px(saved[0]), px(saved[1])),
@@ -1287,79 +1516,48 @@ fn recover_bounds(saved: [f32; 4], cx: &App) -> Bounds<Pixels> {
             px(saved[3].clamp(140., 3000.)),
         ),
     );
-    if !displays.iter().any(|d| d.bounds().intersects(&bounds)) {
-        if let Some(display) = displays.first() {
-            bounds.origin = display.bounds().origin;
-        }
+    if let Some(display) = displays
+        .iter()
+        .find(|d| preferred.is_some() && d.uuid().ok().map(|id| *id.as_bytes()) == preferred)
+        .or_else(|| {
+            displays
+                .iter()
+                .find(|d| d.bounds().contains(&bounds.origin))
+        })
+        .or_else(|| displays.iter().find(|d| d.bounds().intersects(&bounds)))
+        .or(displays.first())
+    {
+        let available = display.visible_bounds();
+        bounds.size.width = bounds.size.width.min(available.size.width);
+        bounds.size.height = bounds.size.height.min(available.size.height);
+        bounds.origin.x = bounds
+            .origin
+            .x
+            .max(available.left())
+            .min(available.right() - bounds.size.width);
+        bounds.origin.y = bounds
+            .origin
+            .y
+            .max(available.top())
+            .min(available.bottom() - bounds.size.height);
     }
     bounds
 }
-fn display_source_rect(display: &dyn PlatformDisplay, desktop: PixelRect) -> Result<Rect, String> {
-    #[cfg(windows)]
-    let bounds = {
-        use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, HMONITOR, MONITORINFO};
-        let mut info = MONITORINFO {
-            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
-            ..Default::default()
-        };
-        let monitor = HMONITOR(u64::from(display.id()) as usize as *mut _);
-        if !unsafe { GetMonitorInfoW(monitor, &mut info) }.as_bool() {
-            return Err("Read screenshot display geometry failed".into());
-        }
-        [
-            info.rcMonitor.left as f32,
-            info.rcMonitor.top as f32,
-            (info.rcMonitor.right - info.rcMonitor.left) as f32,
-            (info.rcMonitor.bottom - info.rcMonitor.top) as f32,
-        ]
-    };
-    #[cfg(target_os = "macos")]
-    let bounds = {
-        #[repr(C)]
-        struct NativePoint {
-            x: f64,
-            y: f64,
-        }
-        #[repr(C)]
-        struct NativeSize {
-            width: f64,
-            height: f64,
-        }
-        #[repr(C)]
-        struct NativeRect {
-            origin: NativePoint,
-            size: NativeSize,
-        }
-        #[link(name = "CoreGraphics", kind = "framework")]
-        unsafe extern "C" {
-            fn CGDisplayBounds(display: u32) -> NativeRect;
-            fn CGDisplayPixelsWide(display: u32) -> usize;
-        }
-        let id = u64::from(display.id()) as u32;
-        let b = unsafe { CGDisplayBounds(id) };
-        let scale = unsafe { CGDisplayPixelsWide(id) } as f64 / b.size.width;
-        [
-            (b.origin.x * scale) as f32,
-            (b.origin.y * scale) as f32,
-            (b.size.width * scale) as f32,
-            (b.size.height * scale) as f32,
-        ]
-    };
-    #[cfg(not(any(windows, target_os = "macos")))]
-    let bounds = {
-        let b = display.bounds();
-        [
-            b.origin.x.as_f32(),
-            b.origin.y.as_f32(),
-            b.size.width.as_f32(),
-            b.size.height.as_f32(),
-        ]
-    };
+fn display_source_rect(
+    display: &dyn PlatformDisplay,
+    desktop: PixelRect,
+    mappings: &[DisplayMapping],
+) -> Result<Rect, String> {
+    let id = u64::from(display.id());
+    let mapping = mappings
+        .iter()
+        .find(|m| m.id == id)
+        .ok_or("Screenshot display mapping unavailable; retry capture")?;
     Ok(Rect {
-        x: bounds[0] - desktop.x as f32,
-        y: bounds[1] - desktop.y as f32,
-        width: bounds[2],
-        height: bounds[3],
+        x: (mapping.physical.x - desktop.x) as f32,
+        y: (mapping.physical.y - desktop.y) as f32,
+        width: mapping.physical.width as f32,
+        height: mapping.physical.height as f32,
     }
     .clipped(desktop.width, desktop.height))
 }
@@ -1442,6 +1640,7 @@ impl CaptureEditor {
             .cursor_pointer()
             .hover(move |s| s.bg(m.well()))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(move |v, _, w, cx| v.action(action, w, cx)))
             .child(label.into())
     }
@@ -1476,7 +1675,11 @@ impl CaptureEditor {
             )
             .on_click(cx.listener(move |v, _, w, cx| v.choose(g, w, cx)))
             .child(img(self.icons[g.index()][usize::from(active)].clone()).size(px(20.)))
-            .child(g.label(self.language == Language::Chinese))
+            .children(
+                self.pin
+                    .is_none()
+                    .then_some(g.label(self.language == Language::Chinese)),
+            )
     }
     fn toolbar(&self, w: &Window, cx: &mut Context<Self>) -> AnyElement {
         let p = Palette::new(self.night);
@@ -1504,7 +1707,7 @@ impl CaptureEditor {
             .top(px(top))
             .flex()
             .flex_wrap()
-            .max_w(px((width - 16.).max(160.)))
+            .w(px(bar_width.min((width - left - 8.).max(160.))))
             .items_center()
             .gap(px(2.))
             .p(px(4.))
@@ -1543,18 +1746,28 @@ impl CaptureEditor {
                 cx,
             ))
             .child(self.button(
-                "capture-save-as",
-                self.language.text("另存", "Save as"),
-                Action::SaveAs,
-                cx,
-            ))
-            .child(self.button(
                 "capture-close",
                 self.language.text("关闭", "Close"),
                 Action::Close,
                 cx,
             ));
-        if self.doc.can_undo() {
+        if self.export_failed {
+            bar = bar.child(self.button(
+                "capture-save-as",
+                self.language.text("另存", "Save as"),
+                Action::SaveAs,
+                cx,
+            ));
+        }
+        if !full && self.selected.is_some() {
+            bar = bar.child(self.button(
+                "capture-properties",
+                self.language.text("属性", "Style"),
+                Action::Parameters,
+                cx,
+            ));
+        }
+        if full && self.doc.can_undo() {
             bar = bar.child(self.button(
                 "capture-undo",
                 self.language.text("撤销", "Undo"),
@@ -1562,7 +1775,7 @@ impl CaptureEditor {
                 cx,
             ));
         }
-        if self.doc.can_redo() {
+        if full && self.doc.can_redo() {
             bar = bar.child(self.button(
                 "capture-redo",
                 self.language.text("重做", "Redo"),
@@ -1570,7 +1783,7 @@ impl CaptureEditor {
                 cx,
             ));
         }
-        if self.selected.is_some() {
+        if full && self.selected.is_some() {
             bar = bar.child(self.button(
                 "capture-delete",
                 self.language.text("删除", "Delete"),
@@ -1602,13 +1815,18 @@ impl CaptureEditor {
             ));
         }
         let c = menu.center;
-        let mut layer = div().absolute().inset_0().child(
-            img(self.ring_cache.as_ref().unwrap().2.clone())
-                .absolute()
-                .left(px(c[0] - 108.))
-                .top(px(c[1] - 108.))
-                .size(px(radial::DIAMETER)),
-        );
+        let mut layer = div()
+            .id("capture-radial-layer")
+            .occlude()
+            .absolute()
+            .inset_0()
+            .child(
+                img(self.ring_cache.as_ref().unwrap().2.clone())
+                    .absolute()
+                    .left(px(c[0] - 108.))
+                    .top(px(c[1] - 108.))
+                    .size(px(radial::DIAMETER)),
+            );
         for g in Group::ALL {
             let active = menu.active == Some(g);
             let i = g.index();
@@ -1671,7 +1889,7 @@ impl CaptureEditor {
                 .border_1()
                 .border_color(m.control_edge())
                 .bg(if active {
-                    p.blue.into()
+                    rgb(0x0b71f2).into()
                 } else {
                     m.settings_film()
                 })
@@ -1696,6 +1914,7 @@ impl CaptureEditor {
         let y = self.parameter_anchor[1].clamp(12., (height - 280.).max(12.));
         let mut panel = div()
             .id("capture-properties-panel")
+            .occlude()
             .absolute()
             .left(px(x))
             .top(px(y))
@@ -1710,6 +1929,7 @@ impl CaptureEditor {
             .border_color(m.control_edge())
             .shadow(m.menu_shadow())
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(|v, _, w, cx| {
@@ -1777,12 +1997,23 @@ impl CaptureEditor {
                         .cursor_pointer()
                         .child(label)
                         .on_click(cx.listener(move |v, _, w, cx| {
+                            let previous = if g == Group::Region { v.region } else { v.pen };
+                            v.styles[previous as usize] = v.style.clone();
+                            v.style = v.styles[tool as usize].clone();
                             if g == Group::Region {
                                 v.region = tool;
                             } else {
                                 v.pen = tool;
                             }
                             v.tool = Some(tool);
+                            if let Some(id) = v.selected {
+                                let style = v.style.clone();
+                                v.doc.update(id, |a| {
+                                    a.tool = tool;
+                                    a.style = style;
+                                });
+                                v.changed(w, cx);
+                            }
                             v.update_selected_style(w, cx);
                             cx.notify();
                         })),
@@ -1825,6 +2056,65 @@ impl CaptureEditor {
             );
         }
         panel = panel.child(colors);
+        let (min, max) = self.parameter_limits(g);
+        let value = self.parameter_value(g);
+        let fraction = ((value - min) / (max - min)).clamp(0., 1.);
+        panel = panel.child(
+            div()
+                .id("capture-parameter-slider")
+                .relative()
+                .w_full()
+                .h(px(18.))
+                .cursor_pointer()
+                .track_focus(&self.slider_focus)
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |v, e: &MouseDownEvent, w, cx| {
+                        w.focus(&v.slider_focus, cx);
+                        if let Some(id) = v.selected {
+                            if v.doc.objects.iter().any(|a| a.id == id) {
+                                v.doc.checkpoint();
+                            }
+                        }
+                        v.parameter_drag = Some(g);
+                        let value = (min
+                            + (e.position.x.as_f32() - x - 14.).clamp(0., 248.) / 248.
+                                * (max - min))
+                            .round();
+                        v.set_parameter_value(g, value, false, w, cx);
+                        cx.stop_propagation();
+                    }),
+                )
+                .on_key_down(cx.listener(move |v, e: &KeyDownEvent, w, cx| {
+                    let delta = match e.keystroke.key.as_str() {
+                        "left" | "down" => -1.,
+                        "right" | "up" => 1.,
+                        _ => return,
+                    };
+                    let value = (v.parameter_value(g) + delta).clamp(min, max);
+                    v.set_parameter_value(g, value, true, w, cx);
+                    cx.stop_propagation();
+                }))
+                .child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .right_0()
+                        .top(px(7.))
+                        .h(px(4.))
+                        .rounded(px(2.))
+                        .bg(m.well()),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .left(px(fraction * 234.))
+                        .top(px(2.))
+                        .size(px(14.))
+                        .rounded_full()
+                        .bg(p.blue),
+                ),
+        );
         let sizes: Vec<f32> = if matches!(g, Group::Text | Group::Number) {
             vec![16., 24., 32., 48.]
         } else if g == Group::Region && self.region == Tool::Mosaic {
@@ -2011,6 +2301,54 @@ impl CaptureEditor {
             self.changed(w, cx);
         }
     }
+    fn parameter_limits(&self, g: Group) -> (f32, f32) {
+        if matches!(g, Group::Text | Group::Number) {
+            (4., 128.)
+        } else if g == Group::Region && self.region == Tool::Mosaic {
+            (2., 64.)
+        } else {
+            (1., 32.)
+        }
+    }
+    fn parameter_value(&self, g: Group) -> f32 {
+        if matches!(g, Group::Text | Group::Number) {
+            self.style.font_size
+        } else if g == Group::Region && self.region == Tool::Mosaic {
+            self.style.mosaic_size as f32
+        } else {
+            self.style.width
+        }
+    }
+    fn set_parameter_value(
+        &mut self,
+        g: Group,
+        value: f32,
+        history: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if matches!(g, Group::Text | Group::Number) {
+            self.style.font_size = value;
+        } else if g == Group::Region && self.region == Tool::Mosaic {
+            self.style.mosaic_size = value as u32;
+        } else {
+            self.style.width = value;
+        }
+        if history {
+            self.update_selected_style(w, cx);
+        } else {
+            if let Some(tool) = self.tool {
+                self.styles[tool as usize] = self.style.clone();
+            }
+            if let Some(id) = self.selected {
+                if let Some(a) = self.doc.objects.iter_mut().find(|a| a.id == id) {
+                    a.style = self.style.clone();
+                    self.image_dirty = true;
+                }
+            }
+            cx.notify();
+        }
+    }
 }
 impl Render for CaptureEditor {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -2100,7 +2438,7 @@ impl Render for CaptureEditor {
                 }),
             )
             .on_scroll_wheel(cx.listener(|v, e: &ScrollWheelEvent, w, cx| {
-                if v.pin.is_some() {
+                if v.pin.is_some() && v.parameters.is_none() && v.text_target.is_none() {
                     let delta = e.delta.pixel_delta(px(24.)).y.as_f32();
                     v.zoom = (v.zoom * (if delta > 0. { 1.1 } else { 0.9 })).clamp(0.1, 8.);
                     v.changed(w, cx);
@@ -2184,9 +2522,19 @@ impl Render for CaptureEditor {
                         .bg(m.menu_fill())
                         .text_size(px(12.))
                         .child(format!(
-                            "{} × {}",
+                            "{} × {}{}",
                             r.width.round() as u32,
-                            r.height.round() as u32
+                            r.height.round() as u32,
+                            if self.selected_area {
+                                String::new()
+                            } else {
+                                self.candidate_label
+                                    .as_ref()
+                                    .map(|s| {
+                                        format!(" · {}", s.chars().take(40).collect::<String>())
+                                    })
+                                    .unwrap_or_default()
+                            }
                         )),
                 );
             }
@@ -2218,19 +2566,23 @@ impl Render for CaptureEditor {
                     .items_center()
                     .px(px(10.))
                     .bg(m.settings_film())
-                    .window_control_area(WindowControlArea::Drag)
                     .child(
                         div()
                             .flex_1()
+                            .h_full()
+                            .flex()
+                            .items_center()
+                            .window_control_area(WindowControlArea::Drag)
+                            .on_mouse_down(MouseButton::Left, |_, w, cx| {
+                                w.start_window_move();
+                                cx.stop_propagation();
+                            })
                             .text_size(px(12.))
-                            .child(format!("PIN  {:.0}%", self.zoom * 100.)),
+                            .child(format!(
+                                "PIN  {:.0}%",
+                                self.transform(w).0 * w.scale_factor() * 100.
+                            )),
                     )
-                    .child(self.button(
-                        "pin-select",
-                        self.language.text("选择", "Select"),
-                        Action::Select,
-                        cx,
-                    ))
                     .child(self.button(
                         "pin-tools",
                         self.language.text("标注", "Annotate"),
@@ -2293,7 +2645,14 @@ impl Render for CaptureEditor {
                     .border_1()
                     .border_color(m.control_edge())
                     .text_size(px(12.))
-                    .child(format!("{label}   Ctrl+Tab   P"))
+                    .child(format!(
+                        "{label}{}   Ctrl+Tab   P   Esc",
+                        if self.tool.is_some() {
+                            format!("  {:.0}px", self.parameter_value(self.group()))
+                        } else {
+                            String::new()
+                        }
+                    ))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(cx.listener(|v, _, _, cx| v.parameters(v.group(), false, cx))),
             );
@@ -2321,6 +2680,7 @@ impl Render for CaptureEditor {
             root = root.child(self.property_view(g, w, cx));
         }
         if let Some((_, at)) = self.text_target {
+            let field_width = (width - 16.).min(330.).max(140.);
             let [x, y, _, _] = self.screen_rect(
                 Rect {
                     x: at.x,
@@ -2333,14 +2693,16 @@ impl Render for CaptureEditor {
             root = root.child(
                 div()
                     .id("capture-text-field")
+                    .occlude()
                     .absolute()
-                    .left(px(x.clamp(8., (width - 340.).max(8.))))
+                    .left(px(x.clamp(8., (width - field_width - 8.).max(8.))))
                     .top(px(y.clamp(8., (height - 60.).max(8.))))
-                    .w(px(330.))
+                    .w(px(field_width))
                     .p(px(6.))
                     .rounded(px(10.))
                     .bg(m.menu_fill())
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
                     .child(Input::new(&self.input)),
             );
         }

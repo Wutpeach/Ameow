@@ -17,6 +17,8 @@ pub(crate) struct PinPlacement {
     /// Logical desktop x, y, width and height. Negative monitor origins are valid.
     pub bounds: [f32; 4],
     pub zoom: f32,
+    #[serde(default)]
+    pub display: Option<[u8; 16]>,
 }
 
 impl PinPlacement {
@@ -264,6 +266,7 @@ mod tests {
         PinPlacement {
             bounds: [-300., 25., 240., 160.],
             zoom: 0.5,
+            display: None,
         }
     }
 

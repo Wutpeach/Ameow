@@ -203,6 +203,8 @@ impl Annotation {
             || !(4. ..=512.).contains(&self.style.font_size)
             || !(2..=256).contains(&self.style.mosaic_size)
             || self.text.len() > 1_048_576
+            || self.style.font_family.len() > 128
+            || self.style.font_family.contains('\0')
         {
             return Err("Invalid annotation data".into());
         }
@@ -415,6 +417,61 @@ impl Document {
             render_object(&mut image, object)?;
         }
         Ok(image)
+    }
+    /// A PIN retains its selected source pixels and the same editable object/history graph.
+    pub fn cropped_for_pin(&self) -> Result<Self, String> {
+        self.validate()?;
+        let r = self
+            .selection
+            .clipped(self.source.width, self.source.height);
+        let x = r.x.floor() as u32;
+        let y = r.y.floor() as u32;
+        let right = (r.x + r.width).ceil().min(self.source.width as f32) as u32;
+        let bottom = (r.y + r.height).ceil().min(self.source.height as f32) as u32;
+        if right <= x || bottom <= y {
+            return Err("Select an area before pinning".into());
+        }
+        let width = right - x;
+        let height = bottom - y;
+        let mut rgba = Vec::with_capacity(width as usize * height as usize * 4);
+        for row in y..bottom {
+            let start = (row as usize * self.source.width as usize + x as usize) * 4;
+            rgba.extend_from_slice(&self.source.rgba[start..start + width as usize * 4]);
+        }
+        let shift = |objects: &mut Vec<Annotation>| {
+            for object in objects {
+                for p in &mut object.points {
+                    p.x -= x as f32;
+                    p.y -= y as f32;
+                }
+            }
+        };
+        let shift_rect = |r: Rect| {
+            Rect {
+                x: r.x - x as f32,
+                y: r.y - y as f32,
+                ..r
+            }
+            .clipped(width, height)
+        };
+        let mut document = Self {
+            source: ImageData {
+                width,
+                height,
+                rgba,
+            },
+            selection: shift_rect(self.selection),
+            objects: self.objects.clone(),
+            undo: self.undo.clone(),
+            redo: self.redo.clone(),
+            next_id: self.next_id,
+        };
+        shift(&mut document.objects);
+        for revision in document.undo.iter_mut().chain(&mut document.redo) {
+            shift(&mut revision.objects);
+            revision.selection = shift_rect(revision.selection);
+        }
+        Ok(document)
     }
     pub fn render(&self) -> Result<ImageData, String> {
         let full = self.render_full()?;
@@ -1102,6 +1159,35 @@ mod tests {
         assert_eq!(result.rgba[0], 100);
         document.set_selection(Rect::default());
         assert!(document.render().is_err());
+    }
+    #[test]
+    fn pin_crops_original_pixels_and_keeps_existing_object_edits_and_history() {
+        let mut doc = Document::new(image(80, 60, [244, 244, 244, 255])).unwrap();
+        doc.set_selection(Rect {
+            x: 20.,
+            y: 10.,
+            width: 40.,
+            height: 30.,
+        });
+        let id = doc.add(region(
+            Tool::Arrow,
+            Point::new(24., 14.),
+            Point::new(50., 30.),
+        ));
+        let before = doc.render().unwrap();
+        let mut pin = doc.cropped_for_pin().unwrap();
+        assert_eq!((pin.source.width, pin.source.height), (40, 30));
+        assert_eq!(pin.render().unwrap(), before);
+        assert_eq!(pin.objects[0].points[0], Point::new(4., 4.));
+        pin.move_object(id, 2., 2.);
+        assert!(pin.undo());
+        assert_eq!(pin.render().unwrap(), before);
+        assert!(pin.undo());
+        assert!(pin.objects.is_empty());
+        assert!(pin.redo());
+        assert_eq!(pin.render().unwrap(), before);
+        assert_eq!(doc.source.width, 80);
+        assert_eq!(doc.objects[0].points[0], Point::new(24., 14.));
     }
 
     #[test]

@@ -1,4 +1,4 @@
-use gpui::{RenderImage, point, px};
+use gpui::RenderImage;
 use std::{
     sync::Arc,
     time::{Duration, Instant},
@@ -223,17 +223,16 @@ pub fn icon(group: Group, active: bool, night: bool) -> Arc<RenderImage> {
     );
     let mut bytes = pix.take();
     for c in bytes.chunks_exact_mut(4) {
+        if c[3] > 0 {
+            for channel in 0..3 {
+                c[channel] = (u32::from(c[channel]) * 255 / u32::from(c[3])).min(255) as u8;
+            }
+        }
         c.swap(0, 2);
     }
     Arc::new(RenderImage::new(vec![image::Frame::new(
         image::RgbaImage::from_raw(48, 48, bytes).unwrap(),
     )]))
-}
-pub fn position(c: [f32; 2], g: Group) -> gpui::Point<gpui::Pixels> {
-    point(
-        px(c[0] + g.angle().cos() * 106. - 22.),
-        px(c[1] + g.angle().sin() * 106. - 22.),
-    )
 }
 #[cfg(test)]
 mod tests {
