@@ -2727,3 +2727,43 @@ pub(super) fn notes_fixture_finish_recording(main: Entity<Prototype>, window: &m
         s.change_notes_enabled(false, cx);
     });
 }
+
+#[cfg(all(feature = "notes-fixture", debug_assertions, windows))]
+pub(super) fn notes_fixture_draft_during_quit(main:Entity<Prototype>,case:&str,window:&mut Window,cx:&mut App)->serde_json::Value{
+    use ameow_next::shortcut::ShortcutPreference;
+    let (ameow,ameow_owner)=crate::global_shortcut::notes_fixture_reserve();
+    let (notes,notes_owner)=crate::global_shortcut::notes_fixture_reserve();
+    let (candidate,mut candidate_owner)=crate::global_shortcut::notes_fixture_reserve();
+    let conflict=case.contains("conflict");let external=case.contains("external");let target_notes=case.contains("notes");
+    if !conflict{candidate_owner.suspend();}
+    main.update(cx,|m,_|{m.shortcut=ameow_owner;m.notes_shortcut=notes_owner;m.shortcut_allowed=true;});
+    if case.contains("saving") {
+        main.update(cx,|m,cx|m.summon_notes(false,cx));
+        let v=main.read(cx).notes_view.clone().unwrap();
+        v.update(cx,|v,_|v.notes_fixture_hold_import());
+    }
+
+    let projection=Projection::from_main(main.read(cx));
+    let settings=cx.new(|cx|SettingsWindow::new(main.clone(),projection,window,cx));
+    settings.update(cx,|s,cx|{s.begin_shortcut(target_notes,window,cx);s.shortcut_draft=candidate.chord.clone();});
+    let gate=main.read(cx).downloads.as_ref().unwrap().exit_permit.clone();
+    let external_id=if external{
+        let r=gate.request(ameow_next::notes::lifecycle::ExitKind::Update{interactive:true});
+        main.update(cx,|m,cx|m.poll_notes_exit(cx));Some(r.id)
+    }else{main.update(cx,|m,cx|m.stop_and_exit(cx));None};
+    settings.update(cx,|s,cx|{
+        let event=KeyDownEvent{keystroke:Keystroke::parse("tab").unwrap(),is_held:false,prefer_character_input:false};
+        assert!(s.shortcut_key(&event,window,cx));assert!(!s.shortcut_recording);
+    });
+    if let Some(id)=external_id{gate.cancel(id);main.update(cx,|m,cx|m.poll_notes_exit(cx));}
+    let (ameow_active,notes_active,ameow_suspended,notes_suspended)= {
+        let m=main.read(cx);(m.shortcut.is_active(),m.notes_shortcut.is_active(),m.shortcut.is_suspended(),m.notes_shortcut.is_suspended())
+    };
+    let availability=|preference:&ShortcutPreference|{let mut proof=crate::global_shortcut::Controller::default();proof.observe(preference);proof.is_active()};
+    let old_ameow_free=availability(&ameow);let old_notes_free=availability(&notes);
+    serde_json::json!({"case":case,"nonemptyTabSubmission":true,"candidateConflict":conflict,"external":external,
+        "ameowActive":ameow_active,"notesActive":notes_active,"ameowSuspended":ameow_suspended,"notesSuspended":notes_suspended,
+        "oldAmeowFree":old_ameow_free,"oldNotesFree":old_notes_free,
+        "expectedRegistrations":if external{ameow_active&&notes_active&&!old_ameow_free&&!old_notes_free}else{!ameow_active&&!notes_active&&old_ameow_free&&old_notes_free},
+        "settingsNotice":settings.read(cx).shortcut_notice,"method":"actual SettingsWindow nonempty draft Tab handler and owned native registrations; no OS keys"})
+}

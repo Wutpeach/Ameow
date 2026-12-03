@@ -141,6 +141,8 @@ impl CurrentLayout {
     }
 }
 impl NotesWindow {
+    #[cfg(all(feature = "notes-fixture", debug_assertions))]
+    pub(super) fn notes_fixture_hold_import(&mut self) { self.imports += 1; }
     pub(super) fn matches_preferences(&self, night: bool, language: Language) -> bool {
         self.night == night && self.language == language
     }
@@ -2132,6 +2134,24 @@ impl Prototype {
             Err(e) => self.notes_notice = Some(e),
         }
         cx.notify();
+    }
+    pub(super) fn quit_after_control(&mut self, ready: ameow_next::control::lifecycle::ExitReady, cx: &mut Context<Self>) {
+        let Some(request) = ready.notes_request else { return; };
+        let Some(gate) = self.downloads.as_ref().map(|ui| ui.exit_permit.clone()) else { return; };
+        if self.notes_quit != QuitState::Open
+            || request.kind != ExitKind::Control || request.status != ExitStatus::Granted
+            || gate.current() != Some(request) || self.notes_permit_pending != Some(request.id)
+        { return; }
+        if self.notes_view.as_ref().is_some_and(|view| {
+            let v = view.read(cx);
+            !v.external_exit.as_ref().is_some_and(|(id, owner)| *id == request.id && std::sync::Arc::ptr_eq(owner, &gate))
+                || v.settle.is_some() || v.imports != 0 || v.save_task.is_some() || v.workspace_dirty
+                || v.all_sessions().any(|s| !s.editor.is_locked() || s.editor.composing() || s.dirty())
+        }) { return; }
+        if !gate.consume_control(request) { return; }
+        self.notes_permit_pending = None;
+        self.notes_quit = QuitState::Committed;
+        self.quit_after_notes(cx);
     }
     pub(super) fn quit_after_notes(&mut self, cx: &mut Context<Self>) {
         if !self.settle_notes_before_stop(cx) {

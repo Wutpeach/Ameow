@@ -85,7 +85,7 @@ impl SettingsWindow {
             }
         )
     }
-    fn begin_shortcut(&mut self, notes: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn begin_shortcut(&mut self, notes: bool, window: &mut Window, cx: &mut Context<Self>) {
         if self.projection.pending || self.picker_pending {
             return;
         }
@@ -93,7 +93,7 @@ impl SettingsWindow {
             && self
                 .main
                 .update(cx, |main, _| {
-                    main.shortcut.is_pending() || main.notes_shortcut.is_pending()
+                    main.notes_quit != crate::notes_window::QuitState::Open || main.shortcut.is_pending() || main.notes_shortcut.is_pending()
                 })
                 .unwrap_or(true)
         {
@@ -199,6 +199,9 @@ impl SettingsWindow {
         let result = self
             .main
             .update(cx, |main, cx| {
+                if main.notes_quit != crate::notes_window::QuitState::Open {
+                    return Err("closing".to_owned());
+                }
                 if !main.shortcut_allowed {
                     return Err("busy".to_owned());
                 }

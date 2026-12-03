@@ -272,7 +272,7 @@ impl Controller {
     pub fn is_suspended(&self) -> bool {
         self.suspended
     }
-    #[cfg(any(test, all(feature = "app-update-fixture", debug_assertions)))]
+    #[cfg(any(test, all(any(feature = "app-update-fixture", feature = "notes-fixture"), debug_assertions)))]
     pub fn is_active(&self) -> bool {
         self.active.is_some()
     }
@@ -347,6 +347,7 @@ pub fn error_text(error: &str, language: crate::ui_text::Language) -> String {
             "Registration failed; previous shortcut unavailable",
         ),
         "busy" => language.text("正在保存，请稍后重试", "Saving. Try again shortly"),
+        "closing" => language.text("正在退出，快捷键未更改", "Exiting. Shortcut was not changed"),
         _ => language.text("无法注册此组合", "Could not register this shortcut"),
     };
     text.into()
@@ -403,4 +404,15 @@ mod notes_tests {
         assert!(notes.is_active());
         notes.stop();
     }
+}
+
+#[cfg(all(feature = "notes-fixture", debug_assertions, windows))]
+pub(crate) fn notes_fixture_reserve() -> (ShortcutPreference, Controller) {
+    for key in ['j','k','l','u','o','p','g','h','t','y'] {
+        let mut chord=ShortcutPreference::notes_default().chord.unwrap();chord.key=key.to_string();chord.key_code=ShortcutChord::windows_key(&chord.key).unwrap();
+        let preference=ShortcutPreference{chord:Some(chord)};
+        let mut controller=Controller::default();controller.observe(&preference);
+        if controller.is_active(){return (preference,controller);}
+    }
+    panic!("No free owned hotkey for Notes settings fixture");
 }

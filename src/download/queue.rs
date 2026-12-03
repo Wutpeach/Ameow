@@ -3613,6 +3613,13 @@ impl DownloadCoordinator {
             #[cfg(test)] preparation_test_joined: std::sync::atomic::AtomicBool::new(false),
         }) }
     }
+    #[cfg(all(feature = "notes-fixture", debug_assertions))]
+    pub fn notes_fixture_stop_ack(&self) {
+        let mut model = lock(&self.shared.model);
+        assert!(model.stopping);
+        model.stopped = true;
+        self.shared.publish(&model);
+    }
     pub fn snapshot(&self) -> QueueSnapshot {
         let view = lock(&self.shared.published).clone();
         (*view).clone()

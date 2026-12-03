@@ -24,7 +24,7 @@ use std::{
 };
 
 pub enum UiReply {
-    ControlExitReady,
+    ControlExitReady(ameow_next::control::lifecycle::ExitReady),
     NativePreference(ameow_next::control::native_preferences::Request),
     SettingsRevision { reply: CommandReply, revision: u64 },
     AppUpdate(ameow_next::app_update::service::Handle),
@@ -107,6 +107,7 @@ pub struct DownloadUi {
     pub queue_open: bool,
     pub exit_open: bool,
     pub exit_when_stopped: bool,
+    control_exit: Option<ameow_next::control::lifecycle::ExitReady>,
     exit_issue: Option<ExitIssue>,
     exit_intent: ExitIntent,
     pub hidden: bool,
@@ -158,6 +159,12 @@ impl DownloadUi {
     pub(crate) fn notes_test_transport()->(Self,Receiver<QueueCommand>){let(commands,receiver)=mpsc::sync_channel(8);let(evidence,_)=mpsc::sync_channel(1);let(_,replies)=mpsc::channel();let mut ui=Self::with_transport(commands,evidence,replies,Arc::new(Mutex::new(None)));ui.snapshot=Some(Arc::new(crate::queue_fixture::snapshot(Vec::new())));(ui,receiver)}
     #[cfg(all(feature="notes-fixture",debug_assertions))]
     pub(crate) fn notes_fixture_stopped(&mut self){if let Some(snapshot)=&mut self.snapshot{Arc::make_mut(snapshot).stopping=true;Arc::make_mut(snapshot).stopped=true;}}
+    #[cfg(all(feature="notes-fixture",debug_assertions))]
+    pub(crate) fn notes_control_transport()->(Self,Receiver<QueueCommand>,mpsc::Sender<UiReply>){
+        let(commands,receiver)=mpsc::sync_channel(8);let(evidence,_)=mpsc::sync_channel(1);let(sender,replies)=mpsc::channel();
+        let mut ui=Self::with_transport(commands,evidence,replies,Arc::new(Mutex::new(None)));
+        ui.snapshot=Some(Arc::new(crate::queue_fixture::snapshot(Vec::new())));(ui,receiver,sender)
+    }
     pub fn start() -> Self {
         let launch = ameow_next::control::launch_session(&std::env::args().collect::<Vec<_>>()).expect("validated launcher session").map(Arc::new);
         let exit_permit=Arc::new(ameow_next::notes::lifecycle::ExitPermit::default());
@@ -318,7 +325,7 @@ impl DownloadUi {
                         let event = match source { Some(source) => UiReply::Retry { source, reply }, None => UiReply::Reply(reply) };
                         let _ = sender.send(event);
                     }
-                    if control.take_lifecycle_exit() { let _ = sender.send(UiReply::ControlExitReady); }
+                    if let Some(ready) = control.take_lifecycle_exit() { let _ = sender.send(UiReply::ControlExitReady(ready)); }
                 }
                 #[cfg(target_os = "macos")]
                 if let Some(session) = &worker_launch { session.attest_download_owner(!disconnected); }
@@ -479,6 +486,7 @@ impl DownloadUi {
             queue_open: false,
             exit_open: false,
             exit_when_stopped: false,
+            control_exit: None,
             exit_issue: None,
             exit_intent: ExitIntent::default(),
             hidden: false,
@@ -1853,7 +1861,7 @@ impl Prototype {
         };
         for reply in ui.poll() {
             match reply {
-                UiReply::ControlExitReady => { ui.exit_when_stopped = true; },
+                UiReply::ControlExitReady(ready) => { ui.control_exit = Some(ready); ui.exit_when_stopped = true; },
                 UiReply::NativePreference(request) => {
                     request.process(|action| match action {
                         ameow_next::control::native_preferences::Action::Prepare(preference) => {
@@ -1955,7 +1963,8 @@ impl Prototype {
         let snapshot = ui.snapshot.clone();
         if let Some(snapshot) = snapshot {
             if ui.exit_when_stopped && snapshot.stopped {
-                self.quit_after_notes(cx);
+                if let Some(ready) = ui.control_exit { self.quit_after_control(ready, cx); }
+                else { self.quit_after_notes(cx); }
                 return;
             }
             ui.present(&mut self.model, &mut self.indicator, now);

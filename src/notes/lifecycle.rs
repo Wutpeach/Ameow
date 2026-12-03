@@ -60,6 +60,17 @@ impl ExitPermit {
         r.status = status;
         true
     }
+    pub fn consume_control(&self, request: ExitRequest) -> bool {
+        if request.kind != ExitKind::Control || request.status != ExitStatus::Granted {
+            return false;
+        }
+        let mut s = self.0.lock().unwrap();
+        if s.current != Some(request) {
+            return false;
+        }
+        s.current = None;
+        true
+    }
     pub fn cancel(&self, id: u64) {
         let mut s = self.0.lock().unwrap();
         if s.current.is_some_and(|r| r.id == id) {
@@ -70,6 +81,29 @@ impl ExitPermit {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn control_completion_consumes_only_the_same_current_granted_request_once() {
+        let gate = ExitPermit::default();
+        let request = gate.request(ExitKind::Control);
+        assert!(!gate.consume_control(request));
+        assert!(gate.reject(request.id));
+        assert!(!gate.consume_control(gate.current().unwrap()));
+        gate.cancel(request.id);
+        let retry = gate.request(ExitKind::Control);
+        assert!(gate.grant(retry.id));
+        let granted = gate.current().unwrap();
+        assert!(!gate.consume_control(ExitRequest {
+            id: request.id,
+            ..granted
+        }));
+        assert!(gate.consume_control(granted));
+        assert!(gate.current().is_none());
+        assert!(!gate.consume_control(granted));
+        let update = gate.request(ExitKind::Update { interactive: true });
+        assert!(gate.grant(update.id));
+        assert!(!gate.consume_control(gate.current().unwrap()));
+        assert!(gate.current().is_some());
+    }
     #[test]
     fn stale_save_permission_cannot_authorize_a_new_exit() {
         let gate = ExitPermit::default();

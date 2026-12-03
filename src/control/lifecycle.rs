@@ -91,6 +91,10 @@ fn write_receipt(root: &Path, receipt: &Receipt) -> Result<(), String> {
     Ok(())
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct ExitReady {
+    pub notes_request: Option<crate::notes::lifecycle::ExitRequest>,
+}
 #[derive(Default)]
 pub struct Lifecycle {
     root: Option<PathBuf>,
@@ -98,6 +102,7 @@ pub struct Lifecycle {
     isolated: bool,
     operation: Option<Receipt>,
     notified: bool,
+    notes_request: Option<crate::notes::lifecycle::ExitRequest>,
     notes_exit: Option<std::sync::Arc<crate::notes::lifecycle::ExitPermit>>,
 }
 impl Lifecycle {
@@ -263,6 +268,9 @@ impl Lifecycle {
             None => json!({"action":null,"phase":"idle","done":false,"success":null}),
         }
     }
+    pub fn exit_ready(&self) -> Option<ExitReady> {
+        self.notified.then_some(ExitReady { notes_request: self.notes_request })
+    }
     pub fn poll(&mut self, queue: &DownloadCoordinator) -> bool {
         if self
             .operation
@@ -299,6 +307,7 @@ impl Lifecycle {
                         gate.cancel(request.id);
                         return false;
                     }
+                    self.notes_request = Some(request);
                 }
             }
         }

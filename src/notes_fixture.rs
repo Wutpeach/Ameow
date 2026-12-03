@@ -2,6 +2,8 @@
 use super::*;
 #[path = "notes_fixture_boundaries.rs"]
 mod boundaries;
+#[path = "notes_fixture_cli_exit.rs"]
+mod cli_exit;
 #[path = "notes_fixture_exercise.rs"]
 mod exercise;
 pub(crate) fn run(args: &[String]) {
@@ -63,6 +65,11 @@ pub(crate) fn run(args: &[String]) {
         note.snapshot = e.state;
         note.revision = e.revision;
         store.save(&note).unwrap();
+    }
+    if let Some(case) = value("--notes-cli-exit-exercise") {
+        let Some(output) = capture else { std::process::exit(2); };
+        cli_exit::run(store, output, case);
+        return;
     }
     if let Some(case) = value("--notes-boundary-exercise") {
         let Some(output) = capture else {
