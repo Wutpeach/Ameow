@@ -753,7 +753,7 @@
       "material": "tokens::NeutralMaterial",
       "colors": "tokens::Palette",
       "controlRadius": "tokens::CONTROL_RADIUS",
-      "layout": "自绘紧凑顶栏＋正文＋固定高度Aa区域；查询浮层居中叠在正文上方",
+      "layout": "自绘紧凑顶栏＋正文＋固定高度T排版区域；查询浮层居中叠在正文上方",
       "lifecycle": "隐藏保留续写；停用成功flush后释放Notes资源；不依赖下载引擎",
       "evidence": "Windows整窗与原生矩形/style、受控事件与有限连续帧留证；Mac本轮未跑，真实输入和本人UX未审",
       "blockGap": 8,
@@ -775,16 +775,26 @@
       "footerHeight": 34,
       "nativeChrome": {
         "systemTitlebar": false,
-        "dragRegion": "title and blank middle only",
+        "dragRegion": "native WindowControlArea::Drag on title and middle blank only; Mac retains native move call",
         "close": "save and hide; host remains",
         "resizable": true,
-        "macVerification": "not run this round"
+        "macVerification": "not run this round",
+        "leftControls": [
+          "actions",
+          "search notes",
+          "new"
+        ],
+        "rightControls": [
+          "hide"
+        ],
+        "title": "centered on window; truncates before buttons"
       },
       "formatBar": {
         "initiallyExpanded": false,
         "sessionChoice": "retained across hide; fresh view/restart collapsed",
-        "viewport": "fixed height; Aa and tools replace each other",
-        "state": "derived from editor Snapshot"
+        "viewport": "fixed height; tools appear beside the same right toggle",
+        "state": "derived from editor Snapshot",
+        "toggle": "Type icon fixed at bottom right in both states; no X inside tool strip"
       },
       "queryOverlay": {
         "width": "min(viewportWidth - 32, 480)",

@@ -101,6 +101,8 @@ pub(super) fn run(store: Store, output: PathBuf, case: String) {
                         settle_overlap(&main, &commands, &store, &output, &case, cx).await;
                     } else if case == "b-neighbours" {
                         neighbours(&main, &commands, &store, &output, cx).await;
+                    } else if case == "chrome-host" {
+                        chrome_host(&main, &output, cx).await;
                     } else if case == "c-host" {
                         degraded_host(&main, &store, &output, cx).await;
                     } else {
@@ -551,4 +553,15 @@ async fn degraded_host(
         serde_json::json!({"case":"c-host","startupErrorRetained":true,"notesOpenedAndSaved":true,
         "scope":"real host callbacks; launcher stable/trial boundary is separately tested in Session"}),
     );
+}
+
+async fn chrome_host(main:&Entity<Prototype>,output:&std::path::Path,cx:&mut AsyncWindowContext) {
+    cx.update(|_,cx|main.update(cx,|m,cx|m.summon_notes(false,cx))).unwrap();
+    let(handle,view)=cx.update(|_,cx|note(main,cx)).unwrap();
+    handle.update(cx,|_,w,cx|{w.refresh();let _=w.draw(cx);super::capture_header(&view,w,cx,output);}).unwrap();
+    for _ in 0..130 {cx.background_executor().timer(Duration::from_millis(50)).await;handle.update(cx,|_,w,cx|{w.refresh();let _=w.draw(cx);}).unwrap();}
+    handle.update(cx,|_,w,cx|{
+        std::fs::write(output.join("ordinary-path-native.json"),serde_json::to_vec_pretty(&serde_json::json!({"native":native::snapshot(w),"hostAttached":view.read(cx).main.is_some(),"builder":"notes_window::window_options"})).unwrap()).unwrap();
+        w.render_to_image().unwrap().save(output.join("notes-native.png")).unwrap();
+    }).unwrap();
 }
