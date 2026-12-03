@@ -64,6 +64,137 @@ async fn saved(view: &Entity<RecordingWindow>, cx: &mut AsyncWindowContext) {
     panic!("recording selection did not settle");
 }
 
+async fn media(
+    view: &Entity<RecordingWindow>,
+    cx: &mut AsyncWindowContext,
+    output: &std::path::Path,
+    recovery: PathBuf,
+    cache: PathBuf,
+) -> serde_json::Value {
+    let preview_state = output.join("source-preview-state");
+    let (runtime, source) = cx
+        .background_executor()
+        .spawn(async move {
+            let recovery = std::fs::canonicalize(recovery).unwrap();
+            let entry = recording::recoverable_sources(recovery.parent().unwrap())
+                .unwrap()
+                .into_iter()
+                .find(|entry| entry.recovery_directory == recovery)
+                .expect("recoverable recording source");
+            let runtime = MediaRuntime::prepare(cache).expect("trusted media subset");
+            let mut source = entry.source.expect("finalized recorded source");
+            std::fs::create_dir_all(&preview_state).unwrap();
+            source.recovery_directory = preview_state;
+            (runtime, source)
+        })
+        .await;
+    let duration = source.duration;
+    let range = TimeRange {
+        start: duration.mul_f64(0.2),
+        end: duration.mul_f64(0.8),
+    };
+    let source_path = source.path.clone();
+    cx.update(|w, cx| {
+        view.update(cx, |v, cx| {
+            v.cancel_exit(cx);
+            v.runtime = Some(runtime);
+            v.show_source(source, None, cx);
+            v.compact = false;
+            if let Some(previous) = v.frame.take() {
+                let _ = w.drop_image(previous);
+            }
+            v.range = v.source.as_ref().map(RecordedSource::full_range);
+            v.gif = false;
+            v.position = Duration::ZERO;
+            v.output = output.join("exports");
+            v.start_playback(cx);
+            w.resize(size(px(780.), px(580.)));
+        })
+    })
+    .unwrap();
+    for _ in 0..100 {
+        tick(cx).await;
+        if cx
+            .update(|_, cx| view.read(cx).position > Duration::from_millis(120))
+            .unwrap()
+        {
+            break;
+        }
+    }
+    cx.update(|_, cx| {
+        view.update(cx, |v, cx| {
+            assert!(
+                v.position > Duration::from_millis(120),
+                "preview did not advance: {:?}",
+                v.notice
+            );
+            v.pause_playback(cx);
+            v.range = Some(range);
+            v.position = range.start;
+            v.frame_requested = None;
+            v.save_selection(cx);
+        })
+    })
+    .unwrap();
+    saved(view, cx).await;
+    for _ in 0..100 {
+        tick(cx).await;
+        if cx
+            .update(|_, cx| {
+                let v = view.read(cx);
+                v.audio_wait.is_none() && !v.frame_busy && v.frame.is_some()
+            })
+            .unwrap()
+        {
+            break;
+        }
+    }
+    cx.update(|w, cx| {
+        assert!(view.read(cx).frame.is_some());
+        raster(w, cx, output, "preview-recorded-source");
+    })
+    .unwrap();
+    let mut exports = Vec::new();
+    for gif in [false, true] {
+        let destination = output.join("exports").join(if gif {
+            "ui-selection.gif"
+        } else {
+            "ui-selection.mp4"
+        });
+        cx.update(|_, cx| {
+            view.update(cx, |v, cx| {
+                v.gif = gif;
+                v.notice = None;
+                v.export_to(destination.clone(), cx);
+            })
+        })
+        .unwrap();
+        let mut settled = false;
+        for _ in 0..2400 {
+            tick(cx).await;
+            if cx.update(|_, cx| !view.read(cx).exporting()).unwrap() {
+                settled = true;
+                break;
+            }
+        }
+        assert!(settled, "UI export did not settle");
+        let bytes = std::fs::metadata(&destination)
+            .unwrap_or_else(|e| panic!("UI export missing: {e}"))
+            .len();
+        cx.update(|_, cx| {
+            let v = view.read(cx);
+            assert!(v.notice.is_none(), "{:?}", v.notice);
+            assert_eq!(v.range, Some(range));
+        })
+        .unwrap();
+        assert!(bytes > 0);
+        exports.push(
+            serde_json::json!({"path":destination,"bytes":bytes,"format":if gif{"GIF"}else{"MP4"}}),
+        );
+    }
+    serde_json::json!({"source":source_path,"range":range,"preview":"native frame decode and production playback handlers","exports":exports})
+}
+
 pub(crate) fn run(args: &[String]) {
     let output = args
         .iter()
@@ -71,6 +202,19 @@ pub(crate) fn run(args: &[String]) {
         .and_then(|i| args.get(i + 1))
         .map(PathBuf::from)
         .expect("--recording-fixture <absolute-output-directory>");
+    let value = |flag: &str| {
+        args.iter()
+            .position(|v| v == flag)
+            .and_then(|i| args.get(i + 1))
+            .map(PathBuf::from)
+    };
+    let recovery = value("--recording-recovery");
+    let cache = value("--recording-runtime-root");
+    assert_eq!(
+        recovery.is_some(),
+        cache.is_some(),
+        "real-source preview needs recovery and runtime root"
+    );
     assert!(output.is_absolute());
     std::fs::create_dir_all(&output).unwrap();
     let night = args.iter().any(|v| v == "--dark");
@@ -146,10 +290,12 @@ pub(crate) fn run(args: &[String]) {
             cx.update(|_,cx|view.update(cx,|v,cx|{v.selection_failed=false;v.notice=None;v.persist_next_selection(cx);})).unwrap();
             saved(&view,cx).await;
             assert_eq!(std::fs::read(missing.join("selection.json")).ok().and_then(|b|serde_json::from_slice::<TimeRange>(&b).ok()),Some(selected));
+            let media_result = if let (Some(recovery), Some(cache)) = (recovery, cache) {Some(media(&view,cx,&output,recovery,cache).await)} else {None};
             cx.update(|w,cx| {
                 view.update(cx,|v,cx|assert!(v.prepare_exit(cx)));
                 #[cfg(windows)] assert_eq!(foreground,unsafe {windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow()}.0 as usize,"foreground changed");
                 let receipt=serde_json::json!({"mode":"hidden GPUI raster and controlled platform events","syntheticStates":true,"nativeCapture":"NOT VERIFIED by this fixture","physicalInput":"NOT VERIFIED","systemAudio":"NOT VERIFIED by this fixture","checks":["configure/recording/settling/MP4/GIF render","manual in/out handles through controlled pointer events","selection persists","save failure blocks exit and retry settles"],"selection":selected,"night":night,"english":english,"exe":std::env::current_exe().unwrap(),"buildCommit":option_env!("AMEOW_DEV_BUILD_COMMIT"),"buildSourceSha256":option_env!("AMEOW_DEV_BUILD_SOURCE_SHA256"),"quads":w.painted_quads().len()});
+                let mut receipt=receipt;receipt["recordedSourceUI"]=serde_json::to_value(media_result).unwrap();
                 std::fs::write(output.join("receipt.json"),serde_json::to_vec_pretty(&receipt).unwrap()).unwrap();
                 done.set(true);cx.quit();
             }).unwrap();
