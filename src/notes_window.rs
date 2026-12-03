@@ -1722,7 +1722,7 @@ impl Prototype {
                 gate.reject(request.id);
                 return;
             }
-            if !self.screen_tools_for_permit(request, cx) { return; }
+            if !self.screen_tools_ready_for_permit(request, cx) { return; }
             if self.notes_permit_pending != Some(request.id) {
                 self.notes_permit_pending = Some(request.id);
                 if let Some(view) = &self.notes_view {

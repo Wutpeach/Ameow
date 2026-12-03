@@ -892,7 +892,7 @@ impl Prototype {
         cx.notify();
     }
 
-    pub(super) fn screen_tools_for_permit(
+    pub(super) fn screen_tools_ready_for_permit(
         &mut self,
         request: ExitRequest,
         cx: &mut Context<Self>,
