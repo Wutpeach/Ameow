@@ -79,7 +79,7 @@ use std::{
 
 const MAX_WINDOWS: usize = 128;
 const MAX_ELEMENTS: usize = 4096;
-const MAX_WINDOW_ELEMENTS: usize = 768;
+const MAX_WINDOW_ELEMENTS: usize = 2048;
 const MAX_TREE_DEPTH: usize = 32;
 const UIA_BUDGET: Duration = Duration::from_millis(1400);
 const UIA_WAIT: Duration = Duration::from_millis(2000);
@@ -763,6 +763,13 @@ impl Drop for UiaBusyGuard {
     }
 }
 
+fn partial_window_warning(window_id: isize, visited: usize, total: usize, reason: &str) -> String {
+    format!(
+        "E_CAPTURE_ACCESSIBILITY_PARTIAL: hwnd={window_id} reason={reason} visited={visited} total={total} window_limit={MAX_WINDOW_ELEMENTS} global_limit={MAX_ELEMENTS} depth_limit={MAX_TREE_DEPTH} budget_ms={}",
+        UIA_BUDGET.as_millis()
+    )
+}
+
 fn accessible_candidates(
     mut snapshot: CandidateSnapshot,
     deadline: Instant,
@@ -804,11 +811,18 @@ fn accessible_candidates(
     let mut total = 0;
     for window in roots {
         if Instant::now() >= deadline || total >= MAX_ELEMENTS {
-            snapshot.warnings.push(
-                "E_CAPTURE_ACCESSIBILITY_BUDGET: remaining windows have window-only selection"
-                    .into(),
-            );
-            break;
+            let reason = if Instant::now() >= deadline {
+                "time"
+            } else {
+                "global_nodes"
+            };
+            snapshot.warnings.push(partial_window_warning(
+                window.window_id.unwrap_or_default(),
+                0,
+                total,
+                reason,
+            ));
+            continue;
         }
         let hwnd = HWND(window.window_id.unwrap_or_default() as *mut c_void);
         let root = match unsafe { automation.ElementFromHandleBuildCache(hwnd, &cache) } {
@@ -890,9 +904,20 @@ fn accessible_candidates(
             }
         }
         if truncated {
-            snapshot.warnings.push(format!(
-                "E_CAPTURE_ACCESSIBILITY_PARTIAL: {}: element, depth, or time budget reached",
-                window.label
+            let reason = if Instant::now() >= deadline {
+                "time"
+            } else if total >= MAX_ELEMENTS {
+                "global_nodes"
+            } else if visited >= MAX_WINDOW_ELEMENTS {
+                "window_nodes"
+            } else {
+                "depth_or_children"
+            };
+            snapshot.warnings.push(partial_window_warning(
+                window.window_id.unwrap_or_default(),
+                visited,
+                total,
+                reason,
             ));
         }
         if snapshot.candidates.len() == before {

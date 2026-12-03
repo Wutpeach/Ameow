@@ -1,5 +1,5 @@
 use super::{center, output};
-use crate::screen_capture::{PixelRect, freeze_candidates, window_bounds};
+use crate::screen_capture::{CandidateSnapshot, PixelRect, freeze_candidates, window_bounds};
 use ::windows::{
     Win32::{
         Foundation::{HWND, LPARAM, POINT, RECT},
@@ -29,7 +29,7 @@ use ::windows::{
 };
 use serde_json::{Value, json};
 use std::{
-    collections::{BTreeSet, VecDeque},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     ffi::c_void,
     fs,
     sync::mpsc,
@@ -275,6 +275,65 @@ fn inconclusive(reason: &'static str) -> Value {
     json!({"status":"inconclusive", "reason":reason})
 }
 
+fn partial_details(snapshot: &CandidateSnapshot, hwnd: isize) -> Option<Value> {
+    snapshot.warnings.iter().find_map(|warning| {
+        let details = warning.strip_prefix("E_CAPTURE_ACCESSIBILITY_PARTIAL: ")?;
+        let fields: BTreeMap<_, _> = details
+            .split_ascii_whitespace()
+            .filter_map(|field| field.split_once('='))
+            .collect();
+        if fields.get("hwnd")?.parse::<isize>().ok()? != hwnd {
+            return None;
+        }
+        let reason = match fields.get("reason").copied()? {
+            "time" => "time",
+            "global_nodes" => "global_nodes",
+            "window_nodes" => "window_nodes",
+            "depth_or_children" => "depth_or_children",
+            _ => return None,
+        };
+        let number = |key: &str| {
+            fields
+                .get(key)
+                .and_then(|value| value.parse::<usize>().ok())
+        };
+        Some(
+            json!({"reason":reason, "visited":number("visited"), "total":number("total"),
+            "window_limit":number("window_limit"), "global_limit":number("global_limit"),
+            "depth_limit":number("depth_limit"), "budget_ms":number("budget_ms")}),
+        )
+    })
+}
+
+fn candidate_status(
+    snapshot: &CandidateSnapshot,
+    hwnd: isize,
+    expected: PixelRect,
+    stable: bool,
+    unobscured: bool,
+) -> (bool, &'static str) {
+    let (x, y) = center(expected);
+    let candidates = snapshot.candidates_at(x, y);
+    let front_matches = candidates
+        .iter()
+        .any(|candidate| !candidate.is_element && candidate.window_id == Some(hwnd));
+    let matches = candidates.iter().any(|candidate| {
+        candidate.is_element && candidate.window_id == Some(hwnd) && candidate.bounds == expected
+    });
+    let status = if !stable {
+        "inconclusive_source_changed"
+    } else if !unobscured || !front_matches {
+        "inconclusive_occluded_or_front_changed"
+    } else if matches {
+        "matched"
+    } else if partial_details(snapshot, hwnd).is_some() {
+        "inconclusive_partial"
+    } else {
+        "missing_internal_candidate"
+    };
+    (matches, status)
+}
+
 fn run() -> Value {
     let mut filter = Filter::default();
     if let Ok(value) = std::env::var("AMEOW_CAPTURE_BROWSER_PID") {
@@ -351,7 +410,9 @@ fn run() -> Value {
         .collect();
     let mut matched = [0; 3];
     let mut failed = 0;
+    let mut partial_missing = 0;
     for (identity, observation) in observations {
+        let library_partial = partial_details(&snapshot, observation.browser.hwnd);
         let mut elements = Vec::new();
         for target in observation.targets {
             let Some(expected) = target.rect.intersection(observation.browser.bounds) else {
@@ -369,26 +430,19 @@ fn run() -> Value {
                 && !offscreen
                 && window_bounds(observation.browser.hwnd).ok() == Some(observation.browser.bounds);
             let unobscured = visible_root.0 as isize == observation.browser.hwnd;
-            let candidates = snapshot.candidates_at(x, y);
-            let front_matches = candidates
-                .iter()
-                .any(|c| !c.is_element && c.window_id == Some(observation.browser.hwnd));
-            let matches = candidates.iter().any(|c| {
-                c.is_element
-                    && c.window_id == Some(observation.browser.hwnd)
-                    && c.bounds == expected
-            });
-            let status = if !stable {
-                "inconclusive_source_changed"
-            } else if !unobscured || !front_matches {
-                "inconclusive_occluded_or_front_changed"
-            } else if matches {
-                matched[target.category] += 1;
-                "matched"
-            } else {
-                failed += 1;
-                "missing_internal_candidate"
-            };
+            let (matches, status) = candidate_status(
+                &snapshot,
+                observation.browser.hwnd,
+                expected,
+                stable,
+                unobscured,
+            );
+            match status {
+                "matched" => matched[target.category] += 1,
+                "inconclusive_partial" => partial_missing += 1,
+                "missing_internal_candidate" => failed += 1,
+                _ => {}
+            }
             let category = ["button", "input", "content"][target.category];
             elements.push(json!({"role":target.role, "category":category,
                 "document_ancestor":true, "document_depth":target.document_depth,
@@ -397,18 +451,73 @@ fn run() -> Value {
         }
         reports.push(json!({"window":identity, "document_nodes":observation.documents,
             "browser_chrome_nodes_excluded":observation.toolbar_nodes,
+            "snapshot_partial":library_partial.is_some(), "snapshot_limits":library_partial,
             "visited_nodes":observation.visited, "partial_tree":observation.partial, "elements":elements}));
     }
     let status = if failed > 0 {
         "fail"
+    } else if partial_missing > 0 {
+        "inconclusive_partial"
     } else if matched.iter().all(|count| *count > 0) {
         "pass"
     } else {
         "inconclusive"
     };
     json!({"status":status, "matched":{"button":matched[0],"input":matched[1],"content":matched[2]},
-        "missing_internal_candidates":failed, "snapshot_warning_codes":warning_codes, "windows":reports,
+        "missing_internal_candidates":failed, "unverified_partial_candidates":partial_missing, "snapshot_warning_codes":warning_codes, "windows":reports,
         "coverage":"observed stable unobscured Document descendants only; missing role categories remain inconclusive"})
+}
+
+#[test]
+fn incomplete_window_does_not_hide_a_complete_window_miss() {
+    use crate::screen_capture::CaptureCandidate;
+    let window = PixelRect {
+        x: 0,
+        y: 0,
+        width: 2560,
+        height: 1400,
+    };
+    let raw = PixelRect {
+        x: 2547,
+        y: 582,
+        width: 34,
+        height: 35,
+    };
+    let expected = raw.intersection(window).unwrap();
+    assert_eq!(expected.width, 13);
+    let mut snapshot = CandidateSnapshot {
+        candidates: vec![CaptureCandidate {
+            bounds: window,
+            label: String::new(),
+            window_id: Some(1),
+            is_element: false,
+        }],
+        warnings: vec![],
+    };
+    assert_eq!(
+        candidate_status(&snapshot, 1, expected, true, true).1,
+        "missing_internal_candidate"
+    );
+    snapshot.warnings.push("E_CAPTURE_ACCESSIBILITY_PARTIAL: hwnd=2 reason=window_nodes visited=2048 total=2048 window_limit=2048 global_limit=4096 depth_limit=32 budget_ms=1400".into());
+    assert_eq!(
+        candidate_status(&snapshot, 1, expected, true, true).1,
+        "missing_internal_candidate"
+    );
+    snapshot.warnings.push("E_CAPTURE_ACCESSIBILITY_PARTIAL: hwnd=1 reason=window_nodes visited=2048 total=4096 window_limit=2048 global_limit=4096 depth_limit=32 budget_ms=1400".into());
+    assert_eq!(
+        candidate_status(&snapshot, 1, expected, true, true).1,
+        "inconclusive_partial"
+    );
+    snapshot.candidates.push(CaptureCandidate {
+        bounds: expected,
+        label: String::new(),
+        window_id: Some(1),
+        is_element: true,
+    });
+    assert_eq!(
+        candidate_status(&snapshot, 1, expected, true, true),
+        (true, "matched")
+    );
 }
 
 /// Run explicitly against existing Chrome/Edge windows. A successful Rust test with
