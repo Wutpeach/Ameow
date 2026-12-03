@@ -92,33 +92,7 @@ fn real_windows_targets_loopback_and_source_loss() {
     let root = evidence_root("windows-native");
     let runtime = real_runtime();
     let wav = root.join("render-tone.wav");
-    if !wav.exists() {
-        runtime
-            .run(
-                "ffmpeg.exe",
-                vec![
-                    "-v".into(),
-                    "error".into(),
-                    "-n".into(),
-                    "-f".into(),
-                    "lavfi".into(),
-                    "-i".into(),
-                    "sine=frequency=523:sample_rate=48000".into(),
-                    "-t".into(),
-                    "2".into(),
-                    "-af".into(),
-                    "volume=0.08".into(),
-                    "-c:a".into(),
-                    "pcm_s16le".into(),
-                    wav.display().to_string(),
-                ],
-                &root,
-                &Control::default(),
-                1024,
-                Some(Duration::from_secs(20)),
-            )
-            .unwrap();
-    }
+    write_marker_wave(&wav);
     let script = root.join("owned-fixture.ps1");
     let close = root.join("close-fixture");
     if close.exists() {
@@ -151,12 +125,14 @@ $label.Font = New-Object Drawing.Font('Segoe UI',20)
 $label.Location = New-Object Drawing.Point(25,25)
 $f.Controls.Add($label)
 $player = New-Object Media.SoundPlayer($Tone)
-$player.PlayLooping()
 $clock = [Diagnostics.Stopwatch]::StartNew()
+$player.PlayLooping()
 $timer = New-Object Windows.Forms.Timer
-$timer.Interval = 100
+$timer.Interval = 20
 $timer.Add_Tick({
-  $label.Text = 'Native target ' + [Math]::Round($clock.Elapsed.TotalSeconds,1)
+  $phase = $clock.Elapsed.TotalSeconds % 2
+  if ($phase -lt 0.12) {$f.BackColor = [Drawing.Color]::White} else {$f.BackColor = [Drawing.Color]::FromArgb(22,92,162)}
+  $label.Text = 'Sync marker ' + [Math]::Round($clock.Elapsed.TotalSeconds,2)
   if ((Test-Path -LiteralPath $Close) -or $clock.Elapsed.TotalSeconds -gt 240) { $f.Close() }
 })
 $timer.Start()
@@ -232,6 +208,14 @@ $f.Dispose()
         if !capture_scope.split(',').any(|scope| scope == name) {
             continue;
         }
+        let display_marker = matches!(&target, RecordingTarget::Display(_)).then_some((
+            (i64::from(window.bounds.x) + i64::from(window.bounds.width / 2)
+                - i64::from(display.bounds.x))
+            .max(0) as u32,
+            (i64::from(window.bounds.y) + i64::from(window.bounds.height / 2)
+                - i64::from(display.bounds.y))
+            .max(0) as u32,
+        ));
         let session = RecordingSession::start(
             RecordingOptions {
                 target,
@@ -283,6 +267,7 @@ $f.Dispose()
         let source = settled.source.clone().unwrap();
         assert!(source.has_system_audio, "{settled:?}");
         assert_eq!(settled.system_audio, SystemAudioStatus::Captured);
+        measure_marker_timing(&runtime, &source, display_marker, &root, name);
         let preview = source
             .preview_frame(&runtime, source.duration / 2, 640)
             .unwrap();
@@ -426,6 +411,204 @@ $f.Dispose()
 struct OwnedFixture {
     child: std::process::Child,
     close: PathBuf,
+}
+
+fn write_marker_wave(path: &std::path::Path) {
+    use std::io::Write;
+    let rate = 48000u32;
+    let frames = rate * 2;
+    let bytes = frames * 4;
+    let mut wave = Vec::with_capacity(bytes as usize + 44);
+    wave.extend_from_slice(b"RIFF");
+    wave.extend_from_slice(&(bytes + 36).to_le_bytes());
+    wave.extend_from_slice(b"WAVEfmt ");
+    wave.extend_from_slice(&16u32.to_le_bytes());
+    wave.extend_from_slice(&1u16.to_le_bytes());
+    wave.extend_from_slice(&2u16.to_le_bytes());
+    wave.extend_from_slice(&rate.to_le_bytes());
+    wave.extend_from_slice(&(rate * 4).to_le_bytes());
+    wave.extend_from_slice(&4u16.to_le_bytes());
+    wave.extend_from_slice(&16u16.to_le_bytes());
+    wave.extend_from_slice(b"data");
+    wave.extend_from_slice(&bytes.to_le_bytes());
+    for frame in 0..frames {
+        let value = if frame < 5760 {
+            ((f64::from(frame) * 523. * std::f64::consts::TAU / f64::from(rate)).sin() * 200.)
+                as i16
+        } else {
+            0
+        };
+        wave.extend_from_slice(&value.to_le_bytes());
+        wave.extend_from_slice(&value.to_le_bytes());
+    }
+    let mut file = fs::File::create(path).unwrap();
+    file.write_all(&wave).unwrap();
+    file.sync_all().unwrap();
+}
+
+fn rising_edges(values: &[f64], step: f64, threshold: f64) -> Vec<f64> {
+    let mut edges = Vec::new();
+    let mut above = false;
+    for (index, value) in values.iter().enumerate() {
+        let next = *value >= threshold;
+        if next && !above {
+            edges.push(index as f64 * step);
+        }
+        above = next;
+    }
+    edges
+}
+
+fn measure_marker_timing(
+    runtime: &MediaRuntime,
+    source: &RecordedSource,
+    marker: Option<(u32, u32)>,
+    root: &std::path::Path,
+    name: &str,
+) {
+    let (x, y) = marker.unwrap_or((source.width / 2, source.height / 2));
+    let length = source.duration.min(Duration::from_secs(125));
+    let pixels = runtime
+        .run(
+            "ffmpeg.exe",
+            vec![
+                "-v".into(),
+                "error".into(),
+                "-nostdin".into(),
+                "-i".into(),
+                source.path.display().to_string(),
+                "-t".into(),
+                decimal_time(length),
+                "-vf".into(),
+                format!(
+                    "format=rgb24,crop=1:1:{}:{},fps=30",
+                    x.min(source.width - 1),
+                    y.min(source.height - 1)
+                ),
+                "-pix_fmt".into(),
+                "rgb24".into(),
+                "-threads".into(),
+                "2".into(),
+                "-f".into(),
+                "rawvideo".into(),
+                "pipe:1".into(),
+            ],
+            root,
+            &Control::default(),
+            64 * 1024,
+            Some(Duration::from_secs(30)),
+        )
+        .unwrap();
+    let brightness: Vec<f64> = pixels
+        .stdout
+        .chunks_exact(3)
+        .map(|pixel| pixel.iter().map(|&v| f64::from(v)).sum())
+        .collect();
+    let video_edges = rising_edges(&brightness, 1. / 30., 690.);
+    let audio = runtime
+        .run(
+            "ffmpeg.exe",
+            vec![
+                "-v".into(),
+                "error".into(),
+                "-nostdin".into(),
+                "-i".into(),
+                source.path.display().to_string(),
+                "-t".into(),
+                decimal_time(length),
+                "-vn".into(),
+                "-ac".into(),
+                "1".into(),
+                "-ar".into(),
+                "16000".into(),
+                "-c:a".into(),
+                "pcm_f32le".into(),
+                "-threads".into(),
+                "2".into(),
+                "-f".into(),
+                "f32le".into(),
+                "pipe:1".into(),
+            ],
+            root,
+            &Control::default(),
+            16 * 1024 * 1024,
+            Some(Duration::from_secs(30)),
+        )
+        .unwrap();
+    let samples: Vec<f64> = audio
+        .stdout
+        .chunks_exact(4)
+        .map(|sample| f64::from(f32::from_le_bytes(sample.try_into().unwrap())))
+        .collect();
+    let rms: Vec<f64> = samples
+        .chunks(80)
+        .map(|chunk| (chunk.iter().map(|v| v * v).sum::<f64>() / chunk.len() as f64).sqrt())
+        .collect();
+    let peak = rms.iter().copied().fold(0., f64::max);
+    let threshold = (peak * 0.3).max(0.0008);
+    let audio_edges = rising_edges(&rms, 0.005, threshold);
+    let mut used = std::collections::BTreeSet::new();
+    let mut pairs = Vec::new();
+    for &video in video_edges
+        .iter()
+        .filter(|&&t| t >= 0.25 && t <= length.as_secs_f64() - 0.2)
+    {
+        if let Some((index, &sound)) = audio_edges
+            .iter()
+            .enumerate()
+            .filter(|(index, t)| !used.contains(index) && (**t - video).abs() < 0.75)
+            .min_by(|a, b| ((a.1 - video).abs()).total_cmp(&(b.1 - video).abs()))
+        {
+            used.insert(index);
+            pairs.push((video, sound, (sound - video) * 1000.));
+        }
+    }
+    let mut csv =
+        String::from("video_marker_seconds,audio_envelope_seconds,audio_minus_video_ms\n");
+    for (video, audio, offset) in &pairs {
+        csv.push_str(&format!("{video:.6},{audio:.6},{offset:.3}\n"));
+    }
+    fs::write(root.join(format!("{name}-marker-timing.csv")), csv).unwrap();
+    let envelope = std::iter::once("seconds,rms".to_string())
+        .chain(
+            rms.iter()
+                .enumerate()
+                .map(|(index, value)| format!("{:.6},{value:.9}", index as f64 * 0.005)),
+        )
+        .collect::<Vec<_>>()
+        .join("\n");
+    fs::write(root.join(format!("{name}-audio-envelope.csv")), envelope).unwrap();
+    let markers = std::iter::once("seconds,rgb_sum".to_string())
+        .chain(
+            brightness
+                .iter()
+                .enumerate()
+                .map(|(index, value)| format!("{:.6},{value:.1}", index as f64 / 30.)),
+        )
+        .collect::<Vec<_>>()
+        .join("\n");
+    fs::write(root.join(format!("{name}-video-marker.csv")), markers).unwrap();
+    let observations = serde_json::json!({"kind":"recorded-fixture-end-to-end-marker-timing","source":source.path,"video_edges_seconds":video_edges,"audio_edges_seconds":audio_edges,"paired_events":pairs.len(),"audio_rms_threshold":threshold,"captured_video_fps":15,"video_analysis_fps":30,"audio_envelope_step_ms":5,"roi":{"x":x,"y":y},"automatic_conclusion":if pairs.is_empty(){"inconclusive: no isolated matching markers"}else{"timing observations only; not a capture-only synchronization pass"},"limitation":"WinForms timer painting, SoundPlayer asynchronous device startup/loop timing, native output latency and capture/encoding are combined. Fixture source delay is not independently calibrated. System mix may contain unrelated audio. Positive offset means recorded audio envelope follows recorded white flash. Video timing is quantized by 15fps acquisition; 30fps analysis does not improve native timing precision."});
+    write_json(
+        &root.join(format!("{name}-marker-timing.json")),
+        &observations,
+    )
+    .unwrap();
+    let job = ExportJob::start(
+        source.clone(),
+        ExportOptions {
+            range: TimeRange {
+                start: Duration::ZERO,
+                end: source.duration.min(Duration::from_secs(6)),
+            },
+            destination: root.join(format!("{name}-sync-review.mp4")),
+            format: ExportFormat::Mp4,
+        },
+        runtime.clone(),
+    )
+    .unwrap();
+    let result = job.wait();
+    assert_eq!(result.phase, ExportPhase::Complete, "{result:?}");
 }
 
 fn working_set(pid: u32) -> Option<u64> {
