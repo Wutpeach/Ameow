@@ -1,4 +1,3 @@
-//! Finite, offscreen driver of the product renderer. Inputs are synthetic, never OS input.
 use crate::{Assets, Options, Prototype, download_ui, full_toolbar, native, tokens};
 use gpui::{AppContext, Bounds, WindowBounds, WindowKind, WindowOptions, WindowBackgroundAppearance, point, px, size};
 use std::{borrow::Cow, io::Write, path::PathBuf, time::Duration};
