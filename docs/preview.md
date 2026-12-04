@@ -61,6 +61,32 @@ scene、theme、step、HWND、边界、实际 DPI、EXE SHA-256、时间和回�
 提交。新 Gallery 截图会临时将本轮目标呈现到中性背景上方，之后恢复原 TOPMOST 标志；
 JSON 明确标注此行为，所以它不能证明自然置顶。自然置顶/不抢焦点用专门原生检查。
 
+## Windows Full 工具条有限回放
+
+调试构建的 `app-update-fixture` 提供 Full 的离屏原生回放入口。先编译该 feature，
+再将 `AMEOW_FULL_TOOLBAR_FIXTURE` 设为尚不存在的任务绝对目录，运行
+`ameow.exe --shortcut-native-acceptance`。入口复用产品的 `Prototype`、材质、工具条、
+窗口形变和原生 region，不创建生产服务、托盘、快捷键或日常数据存储。
+普通构建不包含该入口。
+
+控制器原子替换输出目录的 `command.json`，例如
+`{"step":1,"action":"full"}`。递增 `step`，通过 `state.json` 确认消费。
+动作包括 `full`、`compact`、`hover`（`index` 或 null）、`wheel`（`delta`）、
+`press`／`drag`／`release`（`y`）、`key`（工具条方向键名称）、
+`pointer`（相对主体锚点的逻辑 `x`、`y`）、`theme`（`night`）、
+`language`（`english`）、`reduced`（`value`）、`scene`（现有场景 `name`）和 `quit`。
+`pointer` 只替换该实例线程中的指针读数，不移动系统指针。
+`key` 直接驱动工具条呈现状态，不代表系统键盘或 GPUI 输入派发验证。
+
+`states.jsonl` 记录同次采样的模型、绘制 bounds、原生 region、GPUI viewport 和磁吸位移。
+`render.jsonl` 与 `native.jsonl` 沿用现有绘制及原生提交记录。
+`previous_surface_paint` 保留原始绘制时间，应按其 `source_timestamp_us` 对齐，
+不能当作当前 render 或 GPU 呈现回执。所有时钟均不代证物理帧率。
+输出目录独立保留，正常退出写入 `returned.json`。
+
+回放窗口位于屏幕外，透明合成图像仍需真实原生捕获。仅有状态 ACK、模型日志或
+离屏 raster 不能证明桌面上的 alpha 渐隐、自然置顶、物理键鼠、跨屏和本人操作手感。
+
 ## 目录和维护
 
 scripts/preview-scenes.json 是名称、分类和说明的唯一目录，编译进程序。

@@ -43,8 +43,14 @@ pub(super) fn run(root: PathBuf) {
                                 step = next;
                                 let now = view.now();
                                 match command["action"].as_str() {
-                                    Some("full") => { view.model.keyboard(true, now); view.clamped_target = true; }
-                                    Some("compact") => { view.model.request_compact(now); view.clamped_target = false; }
+                                    Some("full") => {
+                                        native::fixture_pointer(Some([view.anchor[0] + 100., view.anchor[1] + 100.]));
+                                        view.model.keyboard(true, now); view.clamped_target = true;
+                                    }
+                                    Some("compact") => {
+                                        native::fixture_pointer(Some([-4000., -4000.]));
+                                        view.model.request_compact(now); view.clamped_target = false;
+                                    }
                                     Some("hover") => view.toolbar.hover(command["index"].as_u64().map(|i| i as usize), now, view.model.reduced),
                                     Some("wheel") => view.toolbar.wheel(command["delta"].as_f64().unwrap_or(44.) as f32, now, view.model.reduced),
                                     Some("press") => view.toolbar.press(command["y"].as_f64().unwrap_or(100.) as f32),
@@ -75,6 +81,7 @@ pub(super) fn run(root: PathBuf) {
                     let state = serde_json::json!({
                         "ms":now,"unix_us":std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_micros(),
                         "step":step,"pid":std::process::id(),"fullness":view.model.fullness,"target_full":view.model.target_full,
+                        "queue_open":view.downloads.as_ref().is_some_and(|ui|ui.queue_open),
                         "geometry":{"surface":view.model.geometry().surface,"native":view.model.geometry().native,"gutter":view.model.geometry().gutter,"radius":view.model.geometry().radius},
                         "visual_offset":view.visual_offset,"scales":(0..full_toolbar::ToolAction::ALL.len()).map(|i|view.toolbar.scale(i,now)).collect::<Vec<_>>(),
                         "viewport":[f32::from(window.viewport_size().width),f32::from(window.viewport_size().height)],
