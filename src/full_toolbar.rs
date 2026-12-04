@@ -3,11 +3,16 @@ use crate::ui_motion::Scalar;
 use unicode_segmentation::UnicodeSegmentation;
 
 pub const BUTTON: f32 = 28.;
+pub const HOVER_BUTTON: f32 = 36.;
 pub const PITCH: f32 = 34.;
+pub const DRAW_WIDTH: f32 = 46.;
+pub const DRAW_INSET: f32 = (DRAW_WIDTH - PITCH) * 0.5;
+pub const ROW_TOP: f32 = 4.;
+pub const ROW_CENTER: f32 = 16.;
+pub const END_PADDING: f32 = 2.;
 pub const VIEWPORT: f32 = 184.;
 pub const RIGHT_EXTENSION: f32 = 122.;
 pub const GAP: f32 = 12.;
-const VISIBLE: usize = 4;
 const QUIET_MS: u64 = 170;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -79,12 +84,15 @@ pub struct ToolbarPresentation {
     entries: Vec<Scalar>,
     hover_scale: Vec<Scalar>,
     pub hovered: Option<usize>,
+    pub pressed: Option<usize>,
     pub selected: usize,
     pub label: Option<usize>,
+    pub label_width: f32,
     label_parts: [Scalar; 4],
     leave_at: Option<u64>,
     pub index: usize,
     pub y: f32,
+    pub viewport: f32,
     target: f32,
     velocity: f32,
     last_tick: u64,
@@ -108,12 +116,15 @@ impl ToolbarPresentation {
             entries: vec![Scalar::default(); count],
             hover_scale: vec![Scalar::default(); count],
             hovered: None,
+            pressed: None,
             selected: 0,
             label: None,
+            label_width: 78.,
             label_parts: [Scalar::default(); 4],
             leave_at: None,
             index: 0,
             y: 0.,
+            viewport: VIEWPORT,
             target: 0.,
             velocity: 0.,
             last_tick: 0,
@@ -166,7 +177,7 @@ impl ToolbarPresentation {
         self.entries[i].sample(now)
     }
     pub fn scale(&self, i: usize, now: u64) -> f32 {
-        1. + 0.12 * self.hover_scale[i].sample(now)
+        1. + (HOVER_BUTTON / BUTTON - 1.) * self.hover_scale[i].sample(now)
     }
     pub fn label_alpha(&self, part: usize, now: u64) -> f32 {
         self.label_parts[part.min(3)].sample(now)
@@ -178,10 +189,35 @@ impl ToolbarPresentation {
         self.press.is_some_and(|p| p.dragging)
     }
     pub fn overflow(&self) -> bool {
-        self.entries.len() > VISIBLE
+        self.max_offset() > 0.
+    }
+    pub fn row_y(&self, index: usize) -> f32 {
+        ROW_TOP + index as f32 * PITCH + self.y
+    }
+    pub fn max_offset(&self) -> f32 {
+        let content = if self.entries.is_empty() { 0. } else {
+            ROW_TOP + (self.entries.len() - 1) as f32 * PITCH + ROW_CENTER + HOVER_BUTTON * 0.5 + END_PADDING
+        };
+        (content - self.viewport).max(0.)
+    }
+    pub fn set_viewport(&mut self, viewport: f32, reduced: bool) {
+        if self.viewport == viewport { return; }
+        self.viewport = viewport;
+        self.snap(self.index, reduced);
     }
     fn max_index(&self) -> usize {
-        self.entries.len().saturating_sub(VISIBLE)
+        (self.max_offset() / PITCH).ceil() as usize
+    }
+    fn offset_at(&self, index: usize) -> f32 {
+        (index as f32 * PITCH).min(self.max_offset())
+    }
+    pub fn hidden_above(&self) -> bool { self.y < -0.001 }
+    pub fn hidden_below(&self) -> bool { self.y > -self.max_offset() + 0.001 }
+    pub fn hit_span(&self, index: usize) -> Option<[f32; 2]> {
+        let row = self.row_y(index);
+        let top = row.max(if self.hidden_above() { 1. } else { 0. });
+        let bottom = (row + PITCH).min(if self.hidden_below() { self.viewport - 8. } else { self.viewport });
+        (bottom > top && self.mask_alpha(row + ROW_CENTER) > 0.05).then_some([top, bottom])
     }
     pub fn busy(&self) -> bool {
         self.press.is_some_and(|p| p.dragging)
@@ -197,8 +233,8 @@ impl ToolbarPresentation {
         let index = index.filter(|i| {
             self.open
                 && !self.busy()
-                && *i >= self.index
-                && *i < (self.index + VISIBLE).min(self.entries.len())
+                && *i < self.entries.len()
+                && self.hit_span(*i).is_some()
         });
         if self.hovered == index {
             return;
@@ -266,19 +302,19 @@ impl ToolbarPresentation {
                 .clamp(0, self.max_index() as isize) as usize;
             if next == self.index {
                 self.target = if reduced {
-                    -(self.index as f32) * PITCH
+                    -self.offset_at(self.index)
                 } else {
-                    self.resist(-(self.index as f32) * PITCH - delta.signum() * 30.)
+                    self.resist(-self.offset_at(self.index) - delta.signum() * 30.)
                 };
             } else {
                 self.snap(next, reduced);
             }
         } else if !reduced {
-            self.target = self.resist(-(self.index as f32) * PITCH - self.wheel_sum / 44. * 15.);
+            self.target = self.resist(-self.offset_at(self.index) - self.wheel_sum / 44. * 15.);
         }
     }
     fn resist(&self, y: f32) -> f32 {
-        let low = -(self.max_index() as f32) * PITCH;
+        let low = -self.max_offset();
         if y > 0. {
             12. * (1. - (-y / 50.).exp())
         } else if y < low {
@@ -289,7 +325,7 @@ impl ToolbarPresentation {
     }
     fn snap(&mut self, index: usize, reduced: bool) {
         self.index = index.min(self.max_index());
-        self.target = -(self.index as f32) * PITCH;
+        self.target = -self.offset_at(self.index);
         if reduced {
             self.y = self.target;
             self.velocity = 0.;
@@ -308,6 +344,12 @@ impl ToolbarPresentation {
             dragging: false,
         });
     }
+    pub fn press_item(&mut self, index: usize, y: f32, now: u64) {
+        if self.can_click(now) && self.hit_span(index).is_some() {
+            self.press(y);
+            self.pressed = Some(index);
+        }
+    }
     pub fn drag(&mut self, y: f32, now: u64, reduced: bool) {
         let Some(mut p) = self.press else {
             return;
@@ -315,6 +357,7 @@ impl ToolbarPresentation {
         let delta = y - p.start;
         if delta.abs() >= 6. && !p.dragging {
             p.dragging = true;
+            self.pressed = None;
             self.hover(None, now, reduced);
         }
         if p.dragging && !reduced {
@@ -325,6 +368,7 @@ impl ToolbarPresentation {
         self.press = Some(p);
     }
     pub fn release(&mut self, y: f32, now: u64, reduced: bool) {
+        self.pressed = None;
         let Some(p) = self.press.take() else {
             return;
         };
@@ -346,6 +390,7 @@ impl ToolbarPresentation {
         }
     }
     pub fn cancel(&mut self, now: u64, reduced: bool) {
+        self.pressed = None;
         if let Some(p) = self.press.take() {
             if p.dragging {
                 self.blocked_until = now + 320;
@@ -356,13 +401,14 @@ impl ToolbarPresentation {
         self.snap(self.index, reduced);
     }
     pub fn keyboard(&mut self, key: &str, now: u64, reduced: bool) -> bool {
+        let page = (self.viewport / PITCH).floor().max(1.) as usize;
         let next = match key {
             "up" => self.selected.saturating_sub(1),
             "down" => (self.selected + 1).min(self.entries.len().saturating_sub(1)),
             "home" => 0,
             "end" => self.entries.len().saturating_sub(1),
-            "pageup" => self.selected.saturating_sub(VISIBLE),
-            "pagedown" => (self.selected + VISIBLE).min(self.entries.len().saturating_sub(1)),
+            "pageup" => self.selected.saturating_sub(page),
+            "pagedown" => (self.selected + page).min(self.entries.len().saturating_sub(1)),
             "escape" => {
                 self.cancel(now, reduced);
                 self.hover(None, now, reduced);
@@ -371,10 +417,14 @@ impl ToolbarPresentation {
             _ => return false,
         };
         self.cancel(now, reduced);
-        if next < self.index {
-            self.snap(next, reduced);
-        } else if next >= self.index + VISIBLE {
-            self.snap(next + 1 - VISIBLE, reduced);
+        let center = self.row_y(next) + ROW_CENTER;
+        let top = if self.hidden_above() { 8. } else { 0. };
+        let bottom = if self.hidden_below() { self.viewport - 44. } else { self.viewport };
+        if center - HOVER_BUTTON * 0.5 < top {
+            self.snap(next.saturating_sub(1), reduced);
+        } else if center + HOVER_BUTTON * 0.5 > bottom {
+            let offset = ROW_TOP + next as f32 * PITCH + ROW_CENTER + HOVER_BUTTON * 0.5 + 44. - self.viewport;
+            self.snap((offset.max(0.) / PITCH).ceil() as usize, reduced);
         }
         self.selected = next;
         self.hover(Some(next), now, reduced);
@@ -433,22 +483,14 @@ impl ToolbarPresentation {
             || self.velocity.abs() >= 5.
             || (self.y - self.target).abs() >= 0.35
     }
-    #[cfg(test)]
     pub fn mask_alpha(&self, y: f32) -> f32 {
-        if !self.overflow() {
-            return 1.;
-        }
-        if self.y < -1. && y < 5. {
-            return (y / 5.).clamp(0., 1.);
-        }
-        if self.y <= -(self.max_index() as f32) * PITCH + 1. || y <= 140. {
-            1.
-        } else if y <= 150. {
-            1. - (y - 140.) * 0.065
-        } else {
-            (0.35 * (176. - y) / 26.).clamp(0., 0.35)
-        }
+        if y < 0. || y > self.viewport { return 0.; }
+        if self.hidden_above() && y < 8. { return (y / 8.).clamp(0., 1.); }
+        if !self.hidden_below() || y <= self.viewport - 44. { 1. }
+        else if y <= self.viewport - 34. { 1. - (y - (self.viewport - 44.)) * 0.065 }
+        else { (0.35 * (self.viewport - 8. - y) / 26.).clamp(0., 0.35) }
     }
+
 }
 
 #[cfg(test)]
@@ -498,7 +540,8 @@ mod tests {
         assert_eq!(p.index, 1);
         p.tick(301, true);
         p.wheel(44., 302, true);
-        assert_eq!(p.index, 2);
+        assert_eq!(p.index, 1);
+        assert_eq!(p.y, -26.);
         assert_eq!(p.mask_alpha(176.), 1.);
         p.snap(0, true);
         assert_eq!(p.mask_alpha(140.), 1.);
@@ -509,9 +552,11 @@ mod tests {
     fn drag_slop_threshold_cancellation_and_click_suppression() {
         let mut p = ToolbarPresentation::new(6);
         p.show(true, 0, false);
-        p.press(100.);
+        p.press_item(0, 100., 99);
+        assert_eq!(p.pressed, Some(0));
         p.drag(95., 100, false);
         p.release(95., 110, false);
+        assert_eq!(p.pressed, None);
         assert_eq!(p.index, 0);
         p.press(100.);
         p.drag(82., 120, false);
@@ -537,5 +582,38 @@ mod tests {
         assert!(!p.animating(200));
         assert!(!p.overflow());
         assert_eq!(p.mask_alpha(176.), 1.);
+    }
+    #[test]
+    fn content_end_is_reachable_without_an_extra_empty_pitch() {
+        for count in [4, 5, 6, 7, 10] {
+            let mut p = ToolbarPresentation::new(count);
+            p.show(true, 0, true);
+            p.keyboard("end", 100, true);
+            let bottom = p.row_y(count - 1) + ROW_CENTER + HOVER_BUTTON * 0.5;
+            if count >= 6 {
+                assert!((p.viewport - bottom - END_PADDING).abs() < 0.001);
+            } else { assert_eq!(p.y, 0.); }
+            assert!(p.hit_span(count - 1).is_some());
+            assert!(!p.hidden_below());
+            assert_eq!(p.mask_alpha(bottom), 1.);
+            p.keyboard("home", 200, true);
+            assert_eq!(p.y, 0.);
+        }
+    }
+    #[test]
+    fn hover_grows_only_the_target_and_reverses_from_its_visible_size() {
+        let mut p = ToolbarPresentation::default();
+        p.show(true, 0, false);
+        p.hover(Some(0), 300, false);
+        assert_eq!(p.scale(0, 300), 1.);
+        assert!(p.label_alpha(0, 301) > 0.);
+        let size = p.scale(0, 340);
+        p.hover(Some(1), 340, false);
+        assert_eq!(p.scale(0, 340), size);
+        assert_eq!(p.scale(2, 500), 1.);
+        assert!((BUTTON * p.scale(1, 500) - 36.).abs() < 0.001);
+        p.hover(Some(0), 380, false);
+        p.tick(700, false);
+        assert!(!p.animating(700));
     }
 }
