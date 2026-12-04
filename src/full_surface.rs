@@ -570,7 +570,8 @@ impl Prototype {
     }
 }
 pub fn toolbar_origin(g: Geometry, offset: [f32; 2]) -> [f32; 2] {
-    [g.gutter + g.surface + full_toolbar::GAP + offset[0], g.gutter + 8. + offset[1]]
+    [g.gutter + g.surface + full_toolbar::VISIBLE_GAP + (full_toolbar::BUTTON - full_toolbar::PITCH) * 0.5 + offset[0],
+        g.gutter + full_toolbar::BUTTON * 0.5 - full_toolbar::ROW_TOP - full_toolbar::ROW_CENTER + offset[1]]
 }
 pub fn owned_hit(g: Geometry, toolbar: &full_toolbar::ToolbarPresentation, now: u64, offset: [f32; 2], local: [f32; 2]) -> bool {
     let [x, y] = local;
@@ -581,7 +582,7 @@ pub fn native_input_rects(g: Geometry, toolbar: &full_toolbar::ToolbarPresentati
     if toolbar.visible(now) {
         let [left, top] = toolbar_origin(g, offset);
         let viewport = (g.surface - 16.).clamp(1., full_toolbar::VIEWPORT);
-        rects.push([left - full_toolbar::GAP, top, left + full_toolbar::PITCH + full_toolbar::DRAW_INSET, top + viewport]);
+        rects.push([g.gutter + g.surface + offset[0], top, left + full_toolbar::PITCH + full_toolbar::DRAW_INSET, top + viewport]);
         if let Some(index) = toolbar.label.filter(|i| toolbar.hit_span(*i, now).is_some()) {
             let y = top + toolbar.row_y(index);
             rects.push([left + full_toolbar::PITCH - 6., y, left + 37. + toolbar.label_width, y + full_toolbar::PITCH]);
@@ -652,9 +653,9 @@ mod tests {
         toolbar.show(true, 0, false);
         toolbar.hover(Some(1), 300, false);
         let p = Palette::new(false);
-        let hover = ToolbarFrame::sample(&toolbar, 500, false, [true; 7], None);
-        toolbar.press_item(1, 54., 500);
-        let down = ToolbarFrame::sample(&toolbar, 600, false, [true; 7], None);
+        let hover = ToolbarFrame::sample(&toolbar, 700, false, [true; 7], None);
+        toolbar.press_item(1, 54., 700);
+        let down = ToolbarFrame::sample(&toolbar, 800, false, [true; 7], None);
         assert!(hover != down);
         let prepared = art.prepare(p, 1., &renderer);
         let normal = hover.pixels(prepared, &toolbar, p);
@@ -673,8 +674,8 @@ mod tests {
         let reduced_pixels = reduced.pixels(prepared, &toolbar, p);
         assert_eq!(span(&reduced_pixels), normal_span);
         assert_ne!(reduced_pixels.data(), normal.data());
-        toolbar.release(54., 600, false);
-        let released = ToolbarFrame::sample(&toolbar, 750, false, [true; 7], None);
+        toolbar.release(54., 800, false);
+        let released = ToolbarFrame::sample(&toolbar, 950, false, [true; 7], None);
         assert!(released == hover);
     }
     #[test]
@@ -745,5 +746,30 @@ mod tests {
         toolbar.show(false, 200, true);
         assert!(!owned_hit(g, &toolbar, 400, [0., 0.], [239., 40.]));
         assert!(owned_hit(Geometry::at(0.), &toolbar, 400, [0., 0.], [40., 40.]));
+    }
+    #[test]
+    fn visible_first_disc_is_top_aligned_with_eight_pixels_of_clear_gap() {
+        use full_toolbar::{BUTTON, HOVER_BUTTON, PITCH, ROW_TOP, ROW_CENTER};
+        let g = Geometry::at(1.);
+        for offset in [[-6., -6.], [0., 0.], [6., 6.]] {
+            let [left, top] = toolbar_origin(g, offset);
+            let center = [left + PITCH * 0.5, top + ROW_TOP + ROW_CENTER];
+            assert_eq!(center[1] - BUTTON * 0.5, g.gutter + offset[1]);
+            assert_eq!(center[0] - BUTTON * 0.5 - (g.gutter + g.surface + offset[0]), 8.);
+            assert_eq!(center[1] - HOVER_BUTTON * 0.5, g.gutter + offset[1] - 4.);
+            assert!(top >= 0. && center[1] - HOVER_BUTTON * 0.5 >= 0.);
+            let mut toolbar = full_toolbar::ToolbarPresentation::default();
+            toolbar.show(true, 0, true);
+            toolbar.hover(Some(0), 100, true);
+            for scale in [1., 1.25, 1.5, 2.] {
+                let edge = [(center[0] + 4.) * scale, (center[1] - 13.) * scale];
+                assert!(owned_hit(g, &toolbar, 200, offset, edge.map(|v|v / scale)));
+            }
+            let origin = toolbar_origin(g, offset);
+            toolbar.keyboard("end", 200, true);
+            assert_eq!(toolbar_origin(g, offset), origin);
+            assert_eq!(toolbar.y, -60.);
+            assert!((toolbar.viewport - (toolbar.row_y(6) + ROW_CENTER + HOVER_BUTTON * 0.5) - 2.).abs() < 0.001);
+        }
     }
 }
