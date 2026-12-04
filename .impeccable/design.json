@@ -623,6 +623,7 @@
           "{colors.full-film-dark-middle}",
           "{colors.full-film-dark-end}"
         ],
+        "texture": "stable 200px film per theme/stage/DPI; current bounds and GPU corner radii; no geometry-keyed SVG raster",
         "nativeCarrier": 228,
         "nativeRightExtension": 122,
         "ring": "original semantic indicator",
@@ -642,6 +643,7 @@
         ],
         "overflow": "actual content/viewport; seven actions end at -60px with 2px bottom inset",
         "drawWidth": 46,
+        "renderer": "stable icons/shadow per theme and DPI; tiny-skia transforms/compositing/alpha per changing frame; reuse last image at rest",
         "hoverDiameter": 36,
         "iconSize": [14, 16],
         "magneticOffset": "same visual_offset and existing 6px spring as Full; scroll and hover stay local",

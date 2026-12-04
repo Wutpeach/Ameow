@@ -43,7 +43,8 @@ impl BoundsRegistry {
 
 #[derive(Default)]
 pub struct Material {
-    cache: Option<(bool, Stage, f32, f32, Arc<RenderImage>)>,
+    pub svg_preparations: u64,
+    cache: Option<(bool, Stage, f32, Arc<RenderImage>)>,
 }
 impl Material {
     pub fn image(
@@ -51,27 +52,27 @@ impl Material {
         p: Palette,
         stage: Stage,
         scale: f32,
-        radius: f32,
         window: &mut Window,
         cx: &App,
     ) -> Arc<RenderImage> {
-        if let Some((night, s, dpi, r, image)) = &self.cache {
-            if *night == p.night && *s == stage && *dpi == scale && *r == radius {
+        if let Some((night, s, dpi, image)) = &self.cache {
+            if *night == p.night && *s == stage && *dpi == scale {
                 return image.clone();
             }
         }
         let image = cx
             .svg_renderer()
-            .render_single_frame(material_svg(p, stage, radius).as_bytes(), scale)
+            .render_single_frame(material_svg(p, stage).as_bytes(), scale)
             .expect("Full material SVG");
-        if let Some((_, _, _, _, previous)) = self.cache.take() {
+        self.svg_preparations += 1;
+        if let Some((_, _, _, previous)) = self.cache.take() {
             let _ = window.drop_image(previous);
         }
-        self.cache = Some((p.night, stage, scale, radius, image.clone()));
+        self.cache = Some((p.night, stage, scale, image.clone()));
         image
     }
 }
-fn material_svg(p: Palette, stage: Stage, radius: f32) -> String {
+fn material_svg(p: Palette, stage: Stage) -> String {
     let (top, middle, bottom, rim, rim_bottom, sheen) = if p.night {
         ("#303236", "#2c2e32", "#282a2e", ".14", ".075", ".025")
     } else {
@@ -94,74 +95,133 @@ fn material_svg(p: Palette, stage: Stage, radius: f32) -> String {
 <defs><linearGradient id="film" x2="0" y2="1"><stop stop-color="{top}"/><stop offset=".47" stop-color="{middle}"/><stop offset="1" stop-color="{bottom}"/></linearGradient>
 <linearGradient id="rim" x2="0" y2="1"><stop stop-color="white" stop-opacity="{rim}"/><stop offset="1" stop-color="white" stop-opacity="{rim_bottom}"/></linearGradient>
 <linearGradient id="sheen" x2="0" y2="1"><stop stop-color="white" stop-opacity="{sheen}"/><stop offset=".65" stop-color="white" stop-opacity="0"/></linearGradient>
-<radialGradient id="source"><stop stop-color="{source}" stop-opacity="{source_alpha}"/><stop offset=".48" stop-color="{source}" stop-opacity="{}"/><stop offset="1" stop-color="{source}" stop-opacity="0"/></radialGradient><clipPath id="clip"><rect width="200" height="200" rx="{radius}"/></clipPath></defs>
-<g clip-path="url(#clip)"><rect width="200" height="200" fill="url(#film)"/><ellipse cx="100" cy="124" rx="92" ry="76" fill="url(#source)"/><rect width="200" height="200" fill="url(#sheen)"/></g><rect x=".5" y=".5" width="199" height="199" rx="{}" fill="none" stroke="url(#rim)"/></svg>"##,
-        source_alpha * 0.42, (radius - 0.5).max(0.)
+<radialGradient id="source"><stop stop-color="{source}" stop-opacity="{source_alpha}"/><stop offset=".48" stop-color="{source}" stop-opacity="{}"/><stop offset="1" stop-color="{source}" stop-opacity="0"/></radialGradient><clipPath id="clip"><rect width="200" height="200" rx="20"/></clipPath></defs>
+<g clip-path="url(#clip)"><rect width="200" height="200" fill="url(#film)"/><ellipse cx="100" cy="124" rx="92" ry="76" fill="url(#source)"/><rect width="200" height="200" fill="url(#sheen)"/></g><rect x=".5" y=".5" width="199" height="199" rx="19.5" fill="none" stroke="url(#rim)"/></svg>"##,
+        source_alpha * 0.42
     )
 }
 
 #[derive(Default)]
 pub struct ToolbarArt {
-    cache: Option<(String, f32, Arc<RenderImage>)>,
+    pub svg_preparations: u64,
+    pub composed_frames: u64,
+    prepared: Option<PreparedTools>,
+    cache: Option<(ToolbarFrame, bool, f32, Arc<RenderImage>)>,
+}
+struct PreparedTools {
+    night: bool,
+    scale: f32,
+    icons: Vec<tiny_skia::Pixmap>,
+    shadow: tiny_skia::Pixmap,
+}
+#[derive(PartialEq)]
+struct ToolbarFrame {
+    alpha: [f32; ToolAction::ALL.len()],
+    hover: [f32; ToolAction::ALL.len()],
+    enabled: [bool; ToolAction::ALL.len()],
+    hovered: Option<usize>,
+    pressed: Option<usize>,
+    focused: Option<usize>,
+    reduced: bool,
+    y: f32,
+    height: f32,
+    above: bool,
+    below: bool,
+}
+impl ToolbarFrame {
+    fn sample(toolbar: &full_toolbar::ToolbarPresentation, now: u64, reduced: bool,
+        enabled: [bool; ToolAction::ALL.len()], focused: Option<usize>) -> Self {
+        Self {
+            alpha: std::array::from_fn(|i| toolbar.entry(i, now)),
+            hover: std::array::from_fn(|i| toolbar.scale(i, now)), enabled,
+            hovered: toolbar.hovered, pressed: toolbar.pressed, focused, reduced,
+            y: toolbar.y, height: toolbar.viewport, above: toolbar.hidden_above(), below: toolbar.hidden_below(),
+        }
+    }
+    fn pixels(&self, prepared: &PreparedTools, toolbar: &full_toolbar::ToolbarPresentation, p: Palette) -> tiny_skia::Pixmap {
+        use tiny_skia::{FillRule, PathBuilder, Pixmap, PixmapPaint, Stroke, Transform};
+        use full_toolbar::{BUTTON, DRAW_WIDTH, HOVER_BUTTON, ROW_CENTER};
+        let scale = prepared.scale;
+        let mut pixels = Pixmap::new((DRAW_WIDTH * scale).ceil() as u32, (self.height * scale).ceil() as u32).expect("toolbar carrier");
+        let material = crate::tokens::NeutralMaterial::new(p.night);
+        let paint = |color: Hsla| {
+            let c: Rgba = color.into();
+            let mut paint = tiny_skia::Paint::default();
+            paint.set_color_rgba8((c.r * 255.).round() as u8, (c.g * 255.).round() as u8, (c.b * 255.).round() as u8, (c.a * 255.).round() as u8);
+            paint
+        };
+        let mut layer = Pixmap::new((DRAW_WIDTH * scale).ceil() as u32, (DRAW_WIDTH * scale).ceil() as u32).expect("toolbar item");
+        for i in 0..ToolAction::ALL.len() {
+            let alpha = self.alpha[i];
+            let row_center = toolbar.row_y(i) + ROW_CENTER + if self.reduced { 0. } else { (1. - alpha) * 4. };
+            if alpha <= 0.001 || row_center + DRAW_WIDTH * 0.5 < 0. || row_center - DRAW_WIDTH * 0.5 > self.height { continue; }
+            layer.fill(tiny_skia::Color::TRANSPARENT);
+            let diameter = BUTTON * self.hover[i];
+            let icon = 14. + 2. * ((self.hover[i] - 1.) / (HOVER_BUTTON / BUTTON - 1.)).clamp(0., 1.);
+            let center = DRAW_WIDTH * scale * 0.5;
+            let shadow = &prepared.shadow;
+            let factor = diameter / HOVER_BUTTON * DRAW_WIDTH * scale / (shadow.width() - 4) as f32;
+            layer.draw_pixmap(0, 0, shadow.as_ref(), &PixmapPaint { quality: tiny_skia::FilterQuality::Bilinear, ..Default::default() },
+                Transform::from_row(factor, 0., 0., factor, center - shadow.width() as f32 * factor * 0.5, center + 2. * scale - shadow.height() as f32 * factor * 0.5), None);
+            let target = self.hovered == Some(i);
+            let pressed = self.enabled[i] && self.pressed == Some(i);
+            let fill = p.surface.blend(if pressed { p.neutral.opacity(0.14) } else if target { material.control_hover() } else { material.control_fill() });
+            let edge = p.surface.blend(if target { p.neutral.opacity(0.26) } else { material.control_edge() });
+            let circle = PathBuilder::from_circle(center, center, (diameter * 0.5 - 0.5) * scale).expect("tool disc");
+            layer.fill_path(&circle, &paint(fill.opacity(if self.enabled[i] { 1. } else { 0.96 })), FillRule::Winding, Transform::identity(), None);
+            layer.stroke_path(&circle, &paint(edge), &Stroke { width: scale, ..Default::default() }, Transform::identity(), None);
+            let source = &prepared.icons[i];
+            let factor = icon * scale / (source.width() - 4) as f32;
+            layer.draw_pixmap(0, 0, source.as_ref(), &PixmapPaint { opacity: if self.enabled[i] { 1. } else { 0.58 }, quality: tiny_skia::FilterQuality::Bilinear, ..Default::default() },
+                Transform::from_row(factor, 0., 0., factor, center - source.width() as f32 * factor * 0.5, center - source.height() as f32 * factor * 0.5), None);
+            if self.focused == Some(i) {
+                let focus = PathBuilder::from_circle(center, center + scale, 16.5 * scale).expect("tool focus");
+                layer.stroke_path(&focus, &paint(p.neutral.opacity(0.7)), &Stroke { width: scale, ..Default::default() }, Transform::identity(), None);
+            }
+            pixels.draw_pixmap(0, 0, layer.as_ref(), &PixmapPaint { opacity: alpha, quality: tiny_skia::FilterQuality::Bilinear, ..Default::default() },
+                Transform::from_translate(0., (row_center - DRAW_WIDTH * 0.5) * scale), None);
+        }
+        let stride = pixels.width() as usize * 4;
+        for (y, row) in pixels.data_mut().chunks_exact_mut(stride).enumerate() {
+            let alpha = (toolbar.mask_alpha((y as f32 + 0.5) / scale) * 255.).round() as u16;
+            if alpha != 255 { for channel in row { *channel = ((*channel as u16 * alpha + 127) / 255) as u8; } }
+        }
+        pixels
+    }
 }
 impl ToolbarArt {
-    fn image(&mut self, source: String, window: &mut Window, cx: &App) -> Arc<RenderImage> {
-        let scale = window.scale_factor();
-        if let Some((svg, dpi, image)) = &self.cache {
-            if *svg == source && *dpi == scale { return image.clone(); }
+    fn prepare(&mut self, p: Palette, scale: f32, renderer: &SvgRenderer) -> &PreparedTools {
+        if !self.prepared.as_ref().is_some_and(|v| v.night == p.night && v.scale == scale) {
+            let c: Rgba = p.neutral.into();
+            let foreground = format!("#{:02x}{:02x}{:02x}", (c.r * 255.).round() as u8, (c.g * 255.).round() as u8, (c.b * 255.).round() as u8);
+            let icons = ToolAction::ALL.into_iter().map(|action| {
+                let source = crate::Assets.load(action.icon()).expect("toolbar asset").expect("embedded toolbar icon");
+                let source = std::str::from_utf8(&source).expect("toolbar SVG")
+                    .replace(r#"stroke="white""#, &format!(r#"stroke="{foreground}""#)).replace("currentColor", &foreground);
+                crate::mascot::prepared_pixels(&renderer.render_single_frame(source.as_bytes(), scale).expect("prepared tool icon"))
+            }).collect();
+            let source = format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="46" height="46"><defs><filter id="s" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="1.3"/></filter></defs><circle cx="23" cy="23" r="17" fill="black" fill-opacity="{}" filter="url(#s)"/></svg>"#, if p.night { 0.09 } else { 0.05 });
+            let shadow = crate::mascot::prepared_pixels(&renderer.render_single_frame(source.as_bytes(), scale).expect("prepared tool shadow"));
+            self.svg_preparations += ToolAction::ALL.len() as u64 + 1;
+            self.prepared = Some(PreparedTools { night: p.night, scale, icons, shadow });
         }
-        let image = cx.svg_renderer().render_single_frame(source.as_bytes(), scale).expect("Full toolbar pixels");
-        if let Some((_, _, previous)) = self.cache.take() { let _ = window.drop_image(previous); }
-        self.cache = Some((source, scale, image.clone()));
+        self.prepared.as_ref().unwrap()
+    }
+    fn image(&mut self, toolbar: &full_toolbar::ToolbarPresentation, p: Palette, now: u64, reduced: bool,
+        enabled: [bool; ToolAction::ALL.len()], focused: Option<usize>, window: &mut Window, cx: &App) -> Arc<RenderImage> {
+        let scale = window.scale_factor();
+        let frame = ToolbarFrame::sample(toolbar, now, reduced, enabled, focused);
+        if let Some((last, night, dpi, image)) = &self.cache {
+            if *last == frame && *night == p.night && *dpi == scale { return image.clone(); }
+        }
+        let pixels = frame.pixels(self.prepare(p, scale, &cx.svg_renderer()), toolbar, p);
+        self.composed_frames += 1;
+        let (width, height) = (pixels.width(), pixels.height());
+        let image = Arc::new(RenderImage::new(vec![image::Frame::new(image::RgbaImage::from_raw(width, height, crate::mascot::straight_bgra(pixels)).expect("toolbar pixels"))]));
+        if let Some((_, _, _, previous)) = self.cache.take() { let _ = window.drop_image(previous); }
+        self.cache = Some((frame, p.night, scale, image.clone()));
         image
     }
-}
-
-fn svg_color(color: Hsla) -> String {
-    let c: Rgba = color.into();
-    format!("#{:02x}{:02x}{:02x}", (c.r * 255.).round() as u8, (c.g * 255.).round() as u8, (c.b * 255.).round() as u8)
-}
-
-fn toolbar_svg(toolbar: &full_toolbar::ToolbarPresentation, p: Palette, now: u64, reduced: bool,
-    enabled: [bool; ToolAction::ALL.len()], focused: Option<usize>) -> String {
-    use full_toolbar::{BUTTON, DRAW_WIDTH, PITCH, ROW_CENTER};
-    let height = toolbar.viewport;
-    let material = crate::tokens::NeutralMaterial::new(p.night);
-    let foreground = svg_color(p.neutral);
-    let mut stops = String::new();
-    let mut positions = [0., 8_f32.min(height), (height - 44.).max(0.), (height - 34.).max(0.), (height - 8.).max(0.), height];
-    positions.sort_by(f32::total_cmp);
-    for y in positions {
-        stops.push_str(&format!(r#"<stop offset="{}" stop-color="white" stop-opacity="{}"/>"#, y / height, toolbar.mask_alpha(y)));
-    }
-    let mut source = format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="{DRAW_WIDTH}" height="{height}" viewBox="0 0 {DRAW_WIDTH} {height}"><defs><linearGradient id="fade" x1="0" y1="0" x2="0" y2="1">{stops}</linearGradient><mask id="mask" maskUnits="userSpaceOnUse" x="0" y="0" width="{DRAW_WIDTH}" height="{height}"><rect width="{DRAW_WIDTH}" height="{height}" fill="url(#fade)"/></mask><filter id="shadow" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="1.3"/></filter></defs><g mask="url(#mask)">"#);
-    for (i, action) in ToolAction::ALL.into_iter().enumerate() {
-        let alpha = toolbar.entry(i, now);
-        let hover = toolbar.scale(i, now);
-        let diameter = BUTTON * hover;
-        let icon = 14. + 2. * ((hover - 1.) / (full_toolbar::HOVER_BUTTON / BUTTON - 1.)).clamp(0., 1.);
-        let center = toolbar.row_y(i) + ROW_CENTER + if reduced { 0. } else { (1. - alpha) * 4. };
-        let target = toolbar.hovered == Some(i);
-        let pressed = enabled[i] && toolbar.pressed == Some(i);
-        let fill = svg_color(p.surface.blend(if pressed { p.neutral.opacity(0.14) } else if target { material.control_hover() } else { material.control_fill() }));
-        let edge = svg_color(p.surface.blend(if target { p.neutral.opacity(0.26) } else { material.control_edge() }));
-        source.push_str(&format!(r#"<g opacity="{alpha}"><circle cx="{}" cy="{}" r="{}" fill="black" fill-opacity="{}" filter="url(#shadow)"/><circle cx="{}" cy="{center}" r="{}" fill="{fill}" fill-opacity="{}" stroke="{edge}" stroke-width="1"/>"#,
-            DRAW_WIDTH * 0.5, center + 2., diameter * 0.5 - 1., if p.night { 0.09 } else { 0.05 },
-            DRAW_WIDTH * 0.5, diameter * 0.5 - 0.5, if enabled[i] { 1. } else { 0.96 }));
-        let asset = crate::Assets.load(action.icon()).expect("toolbar asset").expect("embedded toolbar icon");
-        let icon_svg = std::str::from_utf8(&asset).expect("toolbar SVG")
-            .replace(r#"stroke="white""#, &format!(r#"stroke="{foreground}""#))
-            .replace("currentColor", &foreground);
-        source.push_str(&format!(r#"<g opacity="{}" transform="translate({} {}) scale({})">{}</g>"#,
-            if enabled[i] { 1. } else { 0.58 }, (DRAW_WIDTH - icon) * 0.5, center - icon * 0.5, icon / 24., &icon_svg[icon_svg.find("<svg").expect("icon root")..]));
-        if focused == Some(i) {
-            source.push_str(&format!(r#"<rect x="{}" y="{}" width="{PITCH}" height="{PITCH}" rx="17" fill="none" stroke="{foreground}" stroke-opacity=".7"/>"#,
-                full_toolbar::DRAW_INSET, toolbar.row_y(i)));
-        }
-        source.push_str("</g>");
-    }
-    source.push_str("</g></svg>");
-    source
 }
 
 impl Prototype {
@@ -247,8 +307,7 @@ impl Prototype {
         let [left, top] = toolbar_origin(g, self.visual_offset);
         let enabled_actions = ToolAction::ALL.map(|action| self.toolbar_enabled(action) && !blocked);
         let focused = self.toolbar_focus.iter().position(|focus| focus.is_focused(window));
-        let source = toolbar_svg(&self.toolbar, p, now, reduced, enabled_actions, focused);
-        let image = self.toolbar_art.image(source, window, cx);
+        let image = self.toolbar_art.image(&self.toolbar, p, now, reduced, enabled_actions, focused, window, cx);
         let paint = canvas(|_, _, _| (), move |bounds, _, window, _| {
             let _ = window.paint_image(bounds, bounds, Corners::default(), image, 0, false);
         }).absolute().left(px(left - full_toolbar::DRAW_INSET)).top(px(top))
@@ -476,6 +535,8 @@ impl Prototype {
         serde_json::json!({
             "painted_bounds_local_xywh": self.full_bounds.0.borrow().clone(),
             "native_input_region": self.native.as_ref().map(crate::native::Native::input_region_snapshot),
+            "raster": {"material_svg_preparations": self.full_material.svg_preparations,
+                "toolbar_svg_preparations": self.toolbar_art.svg_preparations, "toolbar_composed_frames":self.toolbar_art.composed_frames},
             "body": screen((g.native-g.surface)*0.5 + self.visual_offset[0], (g.native-g.surface)*0.5 + self.visual_offset[1], g.surface, g.surface),
             "presented_geometry": {"surface":g.surface,"native":g.native,"gutter":g.gutter,"radius":g.radius}, "surface": "synth", "source_glow": 0.25,
             "stage": format!("{:?}", self.model.stage), "progress_target": self.model.progress.target, "preview": self.preview.is_some(),
@@ -531,10 +592,12 @@ mod tests {
         let mut toolbar = full_toolbar::ToolbarPresentation::default();
         toolbar.show(true, 0, true);
         for night in [false, true] {
-            let source = toolbar_svg(&toolbar, Palette::new(night), 100, true, [false; 7], None);
-            let image = renderer.render_single_frame(source.as_bytes(), 1.).unwrap();
-            let bytes = image.as_bytes(0).unwrap();
-            let width = image.size(0).width.0 as usize;
+            let mut art = ToolbarArt::default();
+            let prepared = art.prepare(Palette::new(night), 1., &renderer);
+            let frame = ToolbarFrame::sample(&toolbar, 100, true, [false; 7], None);
+            let image = frame.pixels(prepared, &toolbar, Palette::new(night));
+            let bytes = image.data();
+            let width = image.width() as usize;
             let factor = width / full_toolbar::DRAW_WIDTH as usize;
             let pixel = |x: usize, y: usize| &bytes[((y * factor) * width + x * factor) * 4..][..4];
             assert!(pixel(23, 156)[3] > 0 && pixel(23, 156)[3] < 100, "fade pixel {:?}; solid {:?}",pixel(23,156),pixel(23,88));
@@ -544,13 +607,33 @@ mod tests {
                 .any(|(x,y)| pixel(x,y)[..3].iter().zip(&disc[..3]).any(|(a,b)| a.abs_diff(*b) > 20)), "disabled Queue glyph must differ from its disc");
         }
         toolbar.keyboard("end", 200, true);
-        let source = toolbar_svg(&toolbar, Palette::new(false), 300, true, [true; 7], None);
-        let image = renderer.render_single_frame(source.as_bytes(), 1.).unwrap();
-        let bytes = image.as_bytes(0).unwrap();
-        let width = image.size(0).width.0 as usize;
+        let mut art = ToolbarArt::default();
+        let prepared = art.prepare(Palette::new(false), 1., &renderer);
+        let frame = ToolbarFrame::sample(&toolbar, 300, true, [true; 7], None);
+        let image = frame.pixels(prepared, &toolbar, Palette::new(false));
+        let bytes = image.data();
+        let width = image.width() as usize;
         let factor = width / full_toolbar::DRAW_WIDTH as usize;
         assert_eq!(bytes[((164 * factor) * width + 23 * factor) * 4 + 3], 255);
         assert!(toolbar.hit_span(0).is_none());
+    }
+    #[test]
+    fn toolbar_animation_keeps_svg_preparation_stable() {
+        let renderer = SvgRenderer::new(Arc::new(()));
+        let mut art = ToolbarArt::default();
+        let mut toolbar = full_toolbar::ToolbarPresentation::default();
+        toolbar.show(true, 0, false);
+        let p = Palette::new(false);
+        for now in (16..800).step_by(16) {
+            if now == 320 { toolbar.hover(Some(0), now, false); }
+            if now == 400 { toolbar.hover(Some(1), now, false); }
+            if now == 480 { toolbar.wheel(44., now, false); }
+            toolbar.tick(now, false);
+            let frame = ToolbarFrame::sample(&toolbar, now, false, [true; 7], None);
+            let pixels = frame.pixels(art.prepare(p, 1., &renderer), &toolbar, p);
+            assert!(pixels.data().chunks_exact(4).any(|p| p[3] != 0));
+        }
+        assert_eq!(art.svg_preparations, 8, "seven icons and one shadow, independent of animation frames");
     }
     #[test]
     fn moving_scrolled_name_and_bridge_have_the_same_local_origin() {
@@ -568,13 +651,13 @@ mod tests {
         }
     }
     #[test]
-    fn intermediate_material_has_the_current_surface_corner() {
+    fn stable_material_covers_each_intermediate_clip() {
         let renderer = SvgRenderer::new(Arc::new(()));
         for fullness in [0.4, 0.72, 0.8, 0.95, 1.] {
             let g = Geometry::at(fullness);
             for dpi in [1.,1.5,2.] {
-                let ratio = 200. * g.radius / g.surface;
-                let image = renderer.render_single_frame(material_svg(Palette::new(false), Stage::Idle, ratio).as_bytes(), g.surface / 200. * dpi).unwrap();
+                assert!(g.radius >= 20. * g.surface / 200.);
+                let image = renderer.render_single_frame(material_svg(Palette::new(false), Stage::Idle).as_bytes(), g.surface / 200. * dpi).unwrap();
                 let pixels = image.as_bytes(0).unwrap();
                 let width = image.size(0).width.0 as usize;
                 assert_eq!(pixels[3], 0);

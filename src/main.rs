@@ -1067,9 +1067,10 @@ impl Render for Prototype {
                     }
                 }),
             ).child(self.full_bounds.probe("body"));
-        let material_image = self.full_material.image(p, stage, window.scale_factor(), 200. * g.radius.min(g.surface * 0.5) / g.surface, window, cx);
+        let material_image = self.full_material.image(p, stage, window.scale_factor(), window, cx);
+        let material_radius = g.radius.min(g.surface * 0.5);
         let material = canvas(|_, _, _| (), move |bounds, _, window, _| {
-            let _ = window.paint_image(bounds, bounds, Corners::default(), material_image, 0, false);
+            let _ = window.paint_image(bounds, bounds, Corners::all(px(material_radius)), material_image, 0, false);
         }).absolute().left(px(surface_origin)).top(px(surface_origin)).size(px(g.surface)).opacity(alpha);
         let slot = div()
             .id("persistent-state-slot")
