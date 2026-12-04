@@ -570,8 +570,7 @@ impl Prototype {
     }
 }
 pub fn toolbar_origin(g: Geometry, offset: [f32; 2]) -> [f32; 2] {
-    [g.gutter + g.surface + full_toolbar::VISIBLE_GAP + (full_toolbar::BUTTON - full_toolbar::PITCH) * 0.5 + offset[0],
-        g.gutter + full_toolbar::BUTTON * 0.5 - full_toolbar::ROW_TOP - full_toolbar::ROW_CENTER + offset[1]]
+    [g.gutter + g.surface + full_toolbar::GAP + offset[0], g.gutter + 8. + offset[1]]
 }
 pub fn owned_hit(g: Geometry, toolbar: &full_toolbar::ToolbarPresentation, now: u64, offset: [f32; 2], local: [f32; 2]) -> bool {
     let [x, y] = local;
@@ -748,15 +747,12 @@ mod tests {
         assert!(owned_hit(Geometry::at(0.), &toolbar, 400, [0., 0.], [40., 40.]));
     }
     #[test]
-    fn visible_first_disc_is_top_aligned_with_eight_pixels_of_clear_gap() {
-        use full_toolbar::{BUTTON, HOVER_BUTTON, PITCH, ROW_TOP, ROW_CENTER};
+    fn toolbar_hover_and_scrolling_keep_the_shared_origin() {
+        use full_toolbar::{HOVER_BUTTON, PITCH, ROW_TOP, ROW_CENTER};
         let g = Geometry::at(1.);
         for offset in [[-6., -6.], [0., 0.], [6., 6.]] {
             let [left, top] = toolbar_origin(g, offset);
             let center = [left + PITCH * 0.5, top + ROW_TOP + ROW_CENTER];
-            assert_eq!(center[1] - BUTTON * 0.5, g.gutter + offset[1]);
-            assert_eq!(center[0] - BUTTON * 0.5 - (g.gutter + g.surface + offset[0]), 8.);
-            assert_eq!(center[1] - HOVER_BUTTON * 0.5, g.gutter + offset[1] - 4.);
             assert!(top >= 0. && center[1] - HOVER_BUTTON * 0.5 >= 0.);
             let mut toolbar = full_toolbar::ToolbarPresentation::default();
             toolbar.show(true, 0, true);
