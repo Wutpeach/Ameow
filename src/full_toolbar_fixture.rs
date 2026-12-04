@@ -51,6 +51,7 @@ pub(super) fn run(root: PathBuf) {
                                         view.model.request_compact(now); view.clamped_target = false;
                                     }
                                     Some("hover") => view.toolbar.hover(command["index"].as_u64().map(|i| i as usize), now, view.model.reduced),
+                                    Some("toolbar-replay") => view.toolbar = full_toolbar::ToolbarPresentation::default(),
                                     Some("wheel") => view.toolbar.wheel(command["delta"].as_f64().unwrap_or(44.) as f32, now, view.model.reduced),
                                     Some("press") => view.toolbar.press(command["y"].as_f64().unwrap_or(100.) as f32),
                                     Some("drag") => view.toolbar.drag(command["y"].as_f64().unwrap_or(50.) as f32, now, view.model.reduced),

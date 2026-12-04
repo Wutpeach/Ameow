@@ -117,6 +117,7 @@ struct PreparedTools {
 #[derive(PartialEq)]
 struct ToolbarFrame {
     alpha: [f32; ToolAction::ALL.len()],
+    travel: [f32; ToolAction::ALL.len()],
     hover: [f32; ToolAction::ALL.len()],
     enabled: [bool; ToolAction::ALL.len()],
     hovered: Option<usize>,
@@ -132,6 +133,7 @@ impl ToolbarFrame {
         enabled: [bool; ToolAction::ALL.len()], focused: Option<usize>) -> Self {
         Self {
             alpha: std::array::from_fn(|i| toolbar.entry(i, now)),
+            travel: std::array::from_fn(|i| if reduced { 0. } else { toolbar.entry_y(i, now) }),
             hover: std::array::from_fn(|i| toolbar.scale(i, now)), enabled,
             hovered: toolbar.hovered, press: std::array::from_fn(|i| toolbar.press_amount(i, now)), focused, reduced,
             y: toolbar.y, height: toolbar.viewport, edges: toolbar.edge_strengths(now),
@@ -139,9 +141,9 @@ impl ToolbarFrame {
     }
     fn pixels(&self, prepared: &PreparedTools, toolbar: &full_toolbar::ToolbarPresentation, p: Palette) -> tiny_skia::Pixmap {
         use tiny_skia::{FillRule, PathBuilder, Pixmap, PixmapPaint, Stroke, Transform};
-        use full_toolbar::{BUTTON, DRAW_WIDTH, HOVER_BUTTON, ROW_CENTER};
+        use full_toolbar::{BUTTON, DRAW_TOP, DRAW_WIDTH, HOVER_BUTTON, ROW_CENTER};
         let scale = prepared.scale;
-        let mut pixels = Pixmap::new((DRAW_WIDTH * scale).ceil() as u32, (self.height * scale).ceil() as u32).expect("toolbar carrier");
+        let mut pixels = Pixmap::new((DRAW_WIDTH * scale).ceil() as u32, ((self.height + DRAW_TOP) * scale).ceil() as u32).expect("toolbar carrier");
         let material = crate::tokens::NeutralMaterial::new(p.night);
         let paint = |color: Hsla| {
             let c: Rgba = color.into();
@@ -152,8 +154,9 @@ impl ToolbarFrame {
         let mut layer = Pixmap::new((DRAW_WIDTH * scale).ceil() as u32, (DRAW_WIDTH * scale).ceil() as u32).expect("toolbar item");
         for i in 0..ToolAction::ALL.len() {
             let alpha = self.alpha[i];
-            let row_center = toolbar.row_y(i) + ROW_CENTER + if self.reduced { 0. } else { (1. - alpha) * 4. };
-            if alpha <= 0.001 || row_center + DRAW_WIDTH * 0.5 < 0. || row_center - DRAW_WIDTH * 0.5 > self.height { continue; }
+            let rest_center = toolbar.row_y(i) + ROW_CENTER;
+            let row_center = rest_center + self.travel[i];
+            if alpha <= 0.001 || full_toolbar::viewport_mask(rest_center, self.height, self.edges) <= 0.05 { continue; }
             layer.fill(tiny_skia::Color::TRANSPARENT);
             let press = if self.enabled[i] { self.press[i] } else { 0. };
             let compression = if self.reduced { 1. } else { 1. - 0.08 * press };
@@ -179,13 +182,17 @@ impl ToolbarFrame {
                 let focus = PathBuilder::from_circle(center, center + scale, 16.5 * scale).expect("tool focus");
                 layer.stroke_path(&focus, &paint(p.neutral.opacity(0.7)), &Stroke { width: scale, ..Default::default() }, Transform::identity(), None);
             }
+            let stride = layer.width() as usize * 4;
+            for (y, row) in layer.data_mut().chunks_exact_mut(stride).enumerate() {
+                let rest_y = rest_center + (y as f32 + 0.5) / scale - DRAW_WIDTH * 0.5;
+                let mask = if i == 0 && self.y >= 0. && rest_y < 0. { 1. } else {
+                    full_toolbar::viewport_mask(rest_y, self.height, self.edges)
+                };
+                let mask = (mask * 255.).round() as u16;
+                if mask != 255 { for channel in row { *channel = ((*channel as u16 * mask + 127) / 255) as u8; } }
+            }
             pixels.draw_pixmap(0, 0, layer.as_ref(), &PixmapPaint { opacity: alpha, quality: tiny_skia::FilterQuality::Bilinear, ..Default::default() },
-                Transform::from_translate(0., (row_center - DRAW_WIDTH * 0.5) * scale), None);
-        }
-        let stride = pixels.width() as usize * 4;
-        for (y, row) in pixels.data_mut().chunks_exact_mut(stride).enumerate() {
-            let alpha = (full_toolbar::viewport_mask((y as f32 + 0.5) / scale, self.height, self.edges) * 255.).round() as u16;
-            if alpha != 255 { for channel in row { *channel = ((*channel as u16 * alpha + 127) / 255) as u8; } }
+                Transform::from_translate(0., (row_center + DRAW_TOP - DRAW_WIDTH * 0.5) * scale), None);
         }
         pixels
     }
@@ -311,15 +318,15 @@ impl Prototype {
         let image = self.toolbar_art.image(&self.toolbar, p, now, reduced, enabled_actions, focused, window, cx);
         let paint = canvas(|_, _, _| (), move |bounds, _, window, _| {
             let _ = window.paint_image(bounds, bounds, Corners::default(), image, 0, false);
-        }).absolute().left(px(left - full_toolbar::DRAW_INSET)).top(px(top))
-            .w(px(full_toolbar::DRAW_WIDTH)).h(px(self.toolbar.viewport));
+        }).absolute().left(px(left - full_toolbar::DRAW_INSET)).top(px(top - full_toolbar::DRAW_TOP))
+            .w(px(full_toolbar::DRAW_WIDTH)).h(px(self.toolbar.viewport + full_toolbar::DRAW_TOP));
         let mut track = div()
             .id("full-toolbar")
             .absolute()
             .left(px(left))
-            .top(px(top))
+            .top(px(top - full_toolbar::DRAW_TOP))
             .w(px(34.))
-            .h(px(self.toolbar.viewport))
+            .h(px(self.toolbar.viewport + full_toolbar::DRAW_TOP))
             .overflow_hidden()
             .on_hover(cx.listener(|this, inside, _, cx| {
                 if *inside {
@@ -366,7 +373,7 @@ impl Prototype {
                 .tab_index(index as isize)
                 .absolute()
                 .left_0()
-                .top(px(hit_top))
+                .top(px(hit_top + full_toolbar::DRAW_TOP))
                 .w(px(full_toolbar::PITCH))
                 .h(px(hit_bottom - hit_top))
                 .rounded_full()
@@ -422,7 +429,7 @@ impl Prototype {
             let action = ToolAction::ALL[index];
             let name = action.name(english);
             let parts = full_toolbar::name_parts(name);
-            let row_y = top + self.toolbar.row_y(index);
+            let row_y = top + self.toolbar.presented_row_y(index, now);
             let line = window.text_system().shape_line(name.into(), px(11.), &[TextRun {
                 len: name.len(), font: crate::tokens::desktop_ui_font(), color: p.primary_text(),
                 background_color: None, underline: None, strikethrough: None,
@@ -558,6 +565,7 @@ impl Prototype {
                 "buttons": ToolAction::ALL.into_iter().enumerate().map(|(i, a)| serde_json::json!({
                     "action": format!("{a:?}"), "enabled": self.toolbar_enabled(a), "alpha": self.toolbar.entry(i, now),
                     "bounds": screen(left, top + self.toolbar.row_y(i), full_toolbar::PITCH, full_toolbar::PITCH),
+                    "entry_y":self.toolbar.entry_y(i,now),"presented_row_y":self.toolbar.presented_row_y(i,now),
                     "hit_span":self.toolbar.hit_span(i,now),"scale":self.toolbar.scale(i,now), "press_amount":self.toolbar.press_amount(i,now)
                 })).collect::<Vec<_>>()},
             "menu": {"open": self.surface_menu.is_open(), "alpha": self.surface_menu.menu_alpha(now, self.model.reduced), "selected": self.surface_menu.selected,
@@ -581,9 +589,9 @@ pub fn native_input_rects(g: Geometry, toolbar: &full_toolbar::ToolbarPresentati
     if toolbar.visible(now) {
         let [left, top] = toolbar_origin(g, offset);
         let viewport = (g.surface - 16.).clamp(1., full_toolbar::VIEWPORT);
-        rects.push([g.gutter + g.surface + offset[0], top, left + full_toolbar::PITCH + full_toolbar::DRAW_INSET, top + viewport]);
+        rects.push([g.gutter + g.surface + offset[0], top - full_toolbar::DRAW_TOP, left + full_toolbar::PITCH + full_toolbar::DRAW_INSET, top + viewport]);
         if let Some(index) = toolbar.label.filter(|i| toolbar.hit_span(*i, now).is_some()) {
-            let y = top + toolbar.row_y(index);
+            let y = top + toolbar.presented_row_y(index, now);
             rects.push([left + full_toolbar::PITCH - 6., y, left + 37. + toolbar.label_width, y + full_toolbar::PITCH]);
         }
     }
@@ -593,6 +601,38 @@ pub fn native_input_rects(g: Geometry, toolbar: &full_toolbar::ToolbarPresentati
 mod tests {
     use super::*;
     use core::prelude::v1::test;
+    #[test]
+    fn entry_pixels_keep_the_first_disc_above_the_track_and_hidden_rows_out() {
+        let renderer = SvgRenderer::new(Arc::new(()));
+        let mut art = ToolbarArt::default();
+        let mut toolbar = full_toolbar::ToolbarPresentation::default();
+        toolbar.show(true, 0, false);
+        let p = Palette::new(false);
+        let frame = ToolbarFrame::sample(&toolbar, 90, false, [true; 7], None);
+        let image = frame.pixels(art.prepare(p, 1., &renderer), &toolbar, p);
+        let at = |x: usize, y: usize| image.data()[(y * image.width() as usize + x) * 4 + 3];
+        assert!(at(23, full_toolbar::DRAW_TOP as usize - 3) > 20);
+        let mut hidden = frame; hidden.alpha = [0.;7]; hidden.alpha[5] = 1.; hidden.travel[5] = -12.;
+        let image = hidden.pixels(art.prepare(p, 1., &renderer), &toolbar, p);
+        assert!(image.data().iter().all(|v| *v == 0));
+        assert_eq!(art.svg_preparations, 8);
+    }
+    #[test]
+    fn sliding_name_and_first_hit_share_the_visible_entry_origin() {
+        let mut toolbar = full_toolbar::ToolbarPresentation::default();
+        toolbar.show(true, 0, false);
+        toolbar.hover(Some(0), 90, false);
+        let now = 180;
+        for offset in [[-6.,-6.],[0.,0.],[6.,6.]] {
+            let g = Geometry::at(1.);
+            let [x,y] = toolbar_origin(g, offset);
+            let row = toolbar.presented_row_y(0, now);
+            let rects = native_input_rects(g, &toolbar, now, offset);
+            assert_eq!(rects.last().unwrap()[1], y + row);
+            assert!(owned_hit(g, &toolbar, now, offset, [x + 17.,y + row + 3.]));
+            assert!(owned_hit(g, &toolbar, now, offset, [x + 50.,y + row + 17.]));
+        }
+    }
     #[test]
     fn toolbar_pixels_fade_to_transparency_and_keep_disabled_icons() {
         let renderer = SvgRenderer::new(Arc::new(()));
@@ -606,7 +646,7 @@ mod tests {
             let bytes = image.data();
             let width = image.width() as usize;
             let factor = width / full_toolbar::DRAW_WIDTH as usize;
-            let pixel = |x: usize, y: usize| &bytes[((y * factor) * width + x * factor) * 4..][..4];
+            let pixel = |x: usize, y: usize| &bytes[(((y + full_toolbar::DRAW_TOP as usize) * factor) * width + x * factor) * 4..][..4];
             assert!(pixel(23, 156)[3] > 0 && pixel(23, 156)[3] < 100, "fade pixel {:?}; solid {:?}",pixel(23,156),pixel(23,88));
             assert_eq!(pixel(23, 178)[3], 0);
             let disc = pixel(23, 98);
@@ -621,7 +661,7 @@ mod tests {
         let bytes = image.data();
         let width = image.width() as usize;
         let factor = width / full_toolbar::DRAW_WIDTH as usize;
-        assert_eq!(bytes[((164 * factor) * width + 23 * factor) * 4 + 3], 255);
+        assert_eq!(bytes[(((164 + full_toolbar::DRAW_TOP as usize) * factor) * width + 23 * factor) * 4 + 3], 255);
         assert!(toolbar.hit_span(0, 300).is_none());
     }
     #[test]
@@ -659,7 +699,7 @@ mod tests {
         let prepared = art.prepare(p, 1., &renderer);
         let normal = hover.pixels(prepared, &toolbar, p);
         let pressed = down.pixels(prepared, &toolbar, p);
-        let at = |image: &tiny_skia::Pixmap, x: usize, y: usize| image.data()[(y * image.width() as usize + x) * 4 + 3];
+        let at = |image: &tiny_skia::Pixmap, x: usize, y: usize| image.data()[((y + full_toolbar::DRAW_TOP as usize) * image.width() as usize + x) * 4 + 3];
         let span = |image: &tiny_skia::Pixmap| {
             let xs: Vec<_> = (0..image.width() as usize).filter(|x| at(image, *x, 54) > 200).collect();
             (*xs.first().unwrap(), *xs.last().unwrap())
