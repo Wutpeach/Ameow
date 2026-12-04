@@ -25,6 +25,7 @@ pub(super) fn run(root: PathBuf) {
         }, move |window, cx| cx.new(|cx| {
             let mut view = Prototype::new(options, window, cx);
             view.anchor = [-3200., 200.];
+            view.native = Some(native::Native::attach(window, view.native_metrics.take()));
             view.downloads = Some(download_ui::DownloadUi::controlled_preview());
             view.downloads.as_mut().unwrap().set_preview_scene(&crate::preview::find("full.idle").unwrap());
             native::fixture_pointer(Some([-4000., -4000.]));
