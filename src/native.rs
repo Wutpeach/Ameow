@@ -28,8 +28,6 @@ use windows::{
 #[cfg(any(test, all(feature = "app-update-fixture", debug_assertions)))]
 use windows::Win32::Graphics::Gdi::{GetWindowRgn, GetRgnBox, PtInRegion};
 
-/// Fit presentation to the drawable already applied by Windows and observed by GPUI.
-/// The requested trajectory keeps advancing; native mutation stays outside Render.
 pub fn presented_geometry(requested: crate::model::Geometry, viewport: [f32; 2]) -> crate::model::Geometry {
     let available = viewport[0].min(viewport[1]);
     if requested.native.round() <= available { return requested; }

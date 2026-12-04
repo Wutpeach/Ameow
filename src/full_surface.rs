@@ -369,8 +369,9 @@ impl Prototype {
                 .h(px(hit_bottom - hit_top))
                 .rounded_full()
                 .when(enabled, |s| s.cursor_pointer())
-                .on_mouse_down(MouseButton::Left, cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                .on_mouse_down(MouseButton::Left, cx.listener(move |this, event: &MouseDownEvent, window, cx| {
                     if enabled && open {
+                        window.focus(&this.toolbar_focus[index], cx);
                         this.background_clicks.reset();
                         this.toolbar.press_item(index, event.position.y.into(), this.now());
                         cx.stop_propagation();
