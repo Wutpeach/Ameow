@@ -38,6 +38,11 @@ pub struct Native {
     latest_region: Rc<RefCell<Vec<[i32; 4]>>>,
 }
 
+#[cfg(any(test, all(feature = "app-update-fixture", debug_assertions)))]
+thread_local! { static FIXTURE_POINTER: Cell<Option<[f32; 2]>> = const { Cell::new(None) }; }
+#[cfg(any(test, all(feature = "app-update-fixture", debug_assertions)))]
+pub(crate) fn fixture_pointer(value: Option<[f32; 2]>) { FIXTURE_POINTER.set(value); }
+
 /// Opt-in CPU timing only. SetWindowPos includes synchronous GPUI resize callbacks;
 /// these records are not measurements of GPU present or monitor scanout.
 struct NativeResearch {
@@ -393,6 +398,8 @@ impl Native {
         [r.left as f32, r.top as f32, r.right as f32, r.bottom as f32]
     }
     pub fn cursor() -> [f32; 2] {
+        #[cfg(any(test, all(feature = "app-update-fixture", debug_assertions)))]
+        if let Some(pointer) = FIXTURE_POINTER.get() { return pointer; }
         let mut p = POINT::default();
         unsafe {
             GetCursorPos(&mut p).expect("cursor");
