@@ -16,6 +16,8 @@ pub const GAP: f32 = 12.;
 pub const ENTRY_FULLNESS: f32 = 0.92;
 pub const ENTRY_MS: u64 = 360;
 pub const ENTRY_STAGGER_MS: u64 = 40;
+pub const ENTRY_TRAVEL: f32 = 12.;
+pub const DRAW_TOP: f32 = 16.;
 const QUIET_MS: u64 = 170;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -86,22 +88,31 @@ struct Press {
 struct Entry {
     from: f32,
     target: f32,
+    y_from: f32,
+    y_target: f32,
     at: u64,
     duration: u64,
     gentle: bool,
 }
 impl Entry {
-    fn sample(&self, now: u64) -> f32 {
+    fn eased(&self, now: u64) -> f32 {
         let t = if self.duration == 0 { 1. } else {
             (now.saturating_sub(self.at) as f32 / self.duration as f32).clamp(0., 1.)
         };
-        let eased = if self.gentle { t * t * (3. - 2. * t) } else { 1. - (1. - t).powi(3) };
-        self.from + (self.target - self.from) * eased
+        if self.gentle { t * t * (3. - 2. * t) } else { 1. - (1. - t).powi(3) }
     }
-    fn set(&mut self, open: bool, now: u64, delay: u64, reduced: bool) {
+    fn sample(&self, now: u64) -> f32 {
+        self.from + (self.target - self.from) * self.eased(now)
+    }
+    fn y(&self, now: u64) -> f32 {
+        self.y_from + (self.y_target - self.y_from) * self.eased(now)
+    }
+    fn set(&mut self, open: bool, now: u64, delay: u64, reduced: bool, fresh: bool) {
         if !open && reduced { *self = Self::default(); return; }
         let target = if open { 1. } else { 0. };
         if self.target == target { return; }
+        self.y_from = if reduced { 0. } else if open && fresh { -ENTRY_TRAVEL } else { self.y(now) };
+        self.y_target = if reduced || open { 0. } else { 4. };
         self.from = self.sample(now);
         self.target = target;
         self.at = now + delay;
@@ -110,12 +121,14 @@ impl Entry {
     }
     fn retime(&mut self, now: u64, duration: u64) {
         self.from = self.sample(now);
+        self.y_from = 0.;
+        self.y_target = 0.;
         self.at = now;
         self.duration = duration;
         self.gentle = false;
     }
     fn moving(&self, now: u64) -> bool {
-        self.from != self.target && now < self.at.saturating_add(self.duration)
+        (self.from != self.target || self.y_from != self.y_target) && now < self.at.saturating_add(self.duration)
     }
 }
 pub struct ToolbarPresentation {
@@ -195,7 +208,7 @@ impl ToolbarPresentation {
             } else {
                 0
             };
-            value.set(open, now, delay, reduced);
+            value.set(open, now, delay, reduced, fresh);
         }
         if !open {
             self.cancel(now, reduced);
@@ -211,6 +224,12 @@ impl ToolbarPresentation {
     }
     pub fn entry(&self, i: usize, now: u64) -> f32 {
         self.entries[i].sample(now)
+    }
+    pub fn entry_y(&self, i: usize, now: u64) -> f32 {
+        if self.reduced { 0. } else { self.entries[i].y(now) }
+    }
+    pub fn presented_row_y(&self, i: usize, now: u64) -> f32 {
+        self.row_y(i) + self.entry_y(i, now)
     }
     pub fn scale(&self, i: usize, now: u64) -> f32 {
         1. + (HOVER_BUTTON / BUTTON - 1.) * self.hover_scale[i].sample(now)
@@ -267,10 +286,19 @@ impl ToolbarPresentation {
         })
     }
     pub fn hit_span(&self, index: usize, now: u64) -> Option<[f32; 2]> {
+        if self.entry(index, now) <= 0.05 { return None; }
         let row = self.row_y(index);
         let [above, below] = self.edge_strengths(now);
-        let top = row.max(above);
-        let bottom = (row + PITCH).min(self.viewport - 8. * below);
+        let travel = self.entry_y(index, now);
+        let mut top = row.max(above) + travel;
+        let mut bottom = (row + PITCH).min(self.viewport - 8. * below) + travel;
+        let center = self.presented_row_y(index, now) + ROW_CENTER;
+        if index > 0 && self.entry_y(index - 1, now) != travel && self.entry(index - 1, now) > 0.05 {
+            top = top.max((center + self.presented_row_y(index - 1, now) + ROW_CENTER) * 0.5);
+        }
+        if index + 1 < self.entries.len() && self.entry_y(index + 1, now) != travel && self.entry(index + 1, now) > 0.05 {
+            bottom = bottom.min((center + self.presented_row_y(index + 1, now) + ROW_CENTER) * 0.5);
+        }
         (bottom > top && self.mask_alpha(row + ROW_CENTER, now) > 0.05).then_some([top, bottom])
     }
     pub fn busy(&self) -> bool {
@@ -564,6 +592,57 @@ pub fn viewport_mask(y: f32, viewport: f32, [above, below]: [f32; 2]) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn entry_slides_down_from_each_endpoint_and_reverses_without_a_jump() {
+        let mut p = ToolbarPresentation::default();
+        p.show(true, 0, false);
+        assert_eq!(p.entry_y(0, 0), -12.);
+        assert!(p.entry(0, 90) > 0.1 && p.entry_y(0, 90) < -10.);
+        assert_eq!(p.entry(0, 180), 0.5);
+        assert_eq!(p.entry_y(0, 180), -6.);
+        let y = p.entry_y(0, 180);
+        let alpha = p.entry(0, 180);
+        p.show(false, 180, false);
+        assert_eq!(p.entry_y(0, 180), y);
+        assert_eq!(p.entry(0, 180), alpha);
+        let y = p.entry_y(0, 210);
+        let alpha = p.entry(0, 210);
+        p.show(true, 210, false);
+        assert_eq!(p.entry_y(0, 210), y);
+        assert_eq!(p.entry(0, 210), alpha);
+        p.tick(800, false);
+        assert_eq!(p.entry_y(0, 800), 0.);
+        assert!(!p.animating(800));
+        p.show(false, 800, false);
+        assert_eq!(p.entry_y(0, 900), 4.);
+        assert!(!p.visible(900));
+        p.show(true, 950, true);
+        for i in 0..7 { assert_eq!(p.entry_y(i, 980), 0.); }
+        p.show(false, 1000, true);
+        assert!(!p.visible(1000));
+    }
+    #[test]
+    fn sliding_hits_follow_visible_rows_without_overlapping_neighbors() {
+        let mut p = ToolbarPresentation::default();
+        p.show(true, 0, false);
+        assert!(p.hit_span(0, 0).is_none());
+        for now in (60..620).step_by(20) {
+            let first = p.hit_span(0, now).unwrap();
+            let visible_top = p.presented_row_y(0, now) + ROW_CENTER - BUTTON * 0.5;
+            assert!(first[0] <= visible_top && first[1] > visible_top);
+            for i in 0..6 {
+                if let (Some(a),Some(b)) = (p.hit_span(i, now),p.hit_span(i + 1, now)) {
+                    assert!(a[1] <= b[0]);
+                }
+            }
+            assert!(p.hit_span(5, now).is_none());
+        }
+        p.keyboard("end", 700, true); p.tick(770, true);
+        assert_eq!(p.y,-60.);
+        assert!(p.hit_span(6, 770).is_some());
+        p.keyboard("home", 800, true); p.tick(900, true);
+        assert_eq!(p.hit_span(0, 900), Some([ROW_TOP, ROW_TOP + PITCH]));
+    }
     #[test]
     fn full_reversal_preserves_each_visible_entry_and_does_not_replay_on_hover() {
         let mut p = ToolbarPresentation::default();
