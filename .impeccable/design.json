@@ -651,7 +651,10 @@
         "disabledAlpha": {"disc": 0.96, "icon": 0.58},
         "mask": {
           "topFade": [0, 8],
-          "production": "real alpha on discs, icons and focus; only the direction with hidden content",
+          "production": "real alpha on discs, icons and keyboard focus; continuous distance-based edge strength",
+          "fadeDistance": 34,
+          "fadeCurve": "smoothstep",
+          "reducedFadeMs": 65,
           "solidUntil": 140,
           "alphaAt150": 0.35,
           "zeroAt": 176,
@@ -735,7 +738,12 @@
         "pitch": "34px",
         "viewportHeight": "184px",
         "gap": "12px",
-        "nativeRightExtension": "122px"
+        "nativeRightExtension": "122px",
+        "pressInMs": 80,
+        "pressOutMs": 110,
+        "pressCompression": 0.08,
+        "reducedFeedbackMs": 65,
+        "focusIndicator": "keyboard-input-only"
       }
     },
     "nativeNotes": {

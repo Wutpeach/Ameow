@@ -83,6 +83,8 @@ pub struct ToolbarPresentation {
     open: bool,
     entries: Vec<Scalar>,
     hover_scale: Vec<Scalar>,
+    press_amount: Vec<Scalar>,
+    edge_fade: [Scalar; 2],
     pub hovered: Option<usize>,
     pub pressed: Option<usize>,
     pub selected: usize,
@@ -115,6 +117,8 @@ impl ToolbarPresentation {
             open: false,
             entries: vec![Scalar::default(); count],
             hover_scale: vec![Scalar::default(); count],
+            press_amount: vec![Scalar::default(); count],
+            edge_fade: [Scalar::default(); 2],
             hovered: None,
             pressed: None,
             selected: 0,
@@ -182,6 +186,16 @@ impl ToolbarPresentation {
     pub fn label_alpha(&self, part: usize, now: u64) -> f32 {
         self.label_parts[part.min(3)].sample(now)
     }
+    pub fn press_amount(&self, index: usize, now: u64) -> f32 {
+        self.press_amount[index].sample(now)
+    }
+    pub fn set_pressed(&mut self, index: Option<usize>, now: u64, reduced: bool) {
+        self.pressed = index;
+        for (i, value) in self.press_amount.iter_mut().enumerate() {
+            value.set(if index == Some(i) { 1. } else { 0. }, now,
+                if reduced { 65 } else if index.is_some() { 80 } else { 110 }, false);
+        }
+    }
     pub fn is_open(&self) -> bool {
         self.open
     }
@@ -211,13 +225,21 @@ impl ToolbarPresentation {
     fn offset_at(&self, index: usize) -> f32 {
         (index as f32 * PITCH).min(self.max_offset())
     }
-    pub fn hidden_above(&self) -> bool { self.y < -0.001 }
-    pub fn hidden_below(&self) -> bool { self.y > -self.max_offset() + 0.001 }
-    pub fn hit_span(&self, index: usize) -> Option<[f32; 2]> {
+    pub fn edge_strengths(&self, now: u64) -> [f32; 2] {
+        if self.reduced { self.edge_fade.map(|v| v.sample(now)) } else { self.edge_targets() }
+    }
+    fn edge_targets(&self) -> [f32; 2] {
+        [-self.y, self.max_offset() + self.y].map(|distance| {
+            let t = (distance / PITCH).clamp(0., 1.);
+            t * t * (3. - 2. * t)
+        })
+    }
+    pub fn hit_span(&self, index: usize, now: u64) -> Option<[f32; 2]> {
         let row = self.row_y(index);
-        let top = row.max(if self.hidden_above() { 1. } else { 0. });
-        let bottom = (row + PITCH).min(if self.hidden_below() { self.viewport - 8. } else { self.viewport });
-        (bottom > top && self.mask_alpha(row + ROW_CENTER) > 0.05).then_some([top, bottom])
+        let [above, below] = self.edge_strengths(now);
+        let top = row.max(above);
+        let bottom = (row + PITCH).min(self.viewport - 8. * below);
+        (bottom > top && self.mask_alpha(row + ROW_CENTER, now) > 0.05).then_some([top, bottom])
     }
     pub fn busy(&self) -> bool {
         self.press.is_some_and(|p| p.dragging)
@@ -234,7 +256,7 @@ impl ToolbarPresentation {
             self.open
                 && !self.busy()
                 && *i < self.entries.len()
-                && self.hit_span(*i).is_some()
+                && self.hit_span(*i, now).is_some()
         });
         if self.hovered == index {
             return;
@@ -271,6 +293,7 @@ impl ToolbarPresentation {
         }
     }
     pub fn leave(&mut self, now: u64) {
+        self.set_pressed(None, now, self.reduced);
         self.leave_at = Some(now + 90);
     }
     pub fn retain_hover(&mut self) {
@@ -345,9 +368,9 @@ impl ToolbarPresentation {
         });
     }
     pub fn press_item(&mut self, index: usize, y: f32, now: u64) {
-        if self.can_click(now) && self.hit_span(index).is_some() {
+        if self.can_click(now) && self.hit_span(index, now).is_some() {
             self.press(y);
-            self.pressed = Some(index);
+            self.set_pressed(Some(index), now, self.reduced);
         }
     }
     pub fn drag(&mut self, y: f32, now: u64, reduced: bool) {
@@ -357,7 +380,7 @@ impl ToolbarPresentation {
         let delta = y - p.start;
         if delta.abs() >= 6. && !p.dragging {
             p.dragging = true;
-            self.pressed = None;
+            self.set_pressed(None, now, reduced);
             self.hover(None, now, reduced);
         }
         if p.dragging && !reduced {
@@ -368,7 +391,7 @@ impl ToolbarPresentation {
         self.press = Some(p);
     }
     pub fn release(&mut self, y: f32, now: u64, reduced: bool) {
-        self.pressed = None;
+        self.set_pressed(None, now, reduced);
         let Some(p) = self.press.take() else {
             return;
         };
@@ -390,7 +413,7 @@ impl ToolbarPresentation {
         }
     }
     pub fn cancel(&mut self, now: u64, reduced: bool) {
-        self.pressed = None;
+        self.set_pressed(None, now, reduced);
         if let Some(p) = self.press.take() {
             if p.dragging {
                 self.blocked_until = now + 320;
@@ -418,8 +441,9 @@ impl ToolbarPresentation {
         };
         self.cancel(now, reduced);
         let center = self.row_y(next) + ROW_CENTER;
-        let top = if self.hidden_above() { 8. } else { 0. };
-        let bottom = if self.hidden_below() { self.viewport - 44. } else { self.viewport };
+        let [above, below] = self.edge_strengths(now);
+        let top = 8. * above;
+        let bottom = self.viewport - 44. * below;
         if center - HOVER_BUTTON * 0.5 < top {
             self.snap(next.saturating_sub(1), reduced);
         } else if center + HOVER_BUTTON * 0.5 > bottom {
@@ -432,6 +456,7 @@ impl ToolbarPresentation {
     }
     pub fn tick(&mut self, now: u64, reduced: bool) {
         if reduced && !self.reduced {
+            self.edge_fade = self.edge_strengths(now).map(Scalar::new);
             for value in &mut self.entries {
                 value.retime(now, 70);
             }
@@ -441,6 +466,7 @@ impl ToolbarPresentation {
             for (i, value) in self.hover_scale.iter_mut().enumerate() {
                 value.set(if self.hovered == Some(i) { 1. } else { 0. }, now, 0, true);
             }
+            for value in &mut self.press_amount { value.retime(now, 65); }
         }
         self.reduced = reduced;
         if self.leave_at.is_some_and(|at| now >= at) {
@@ -471,11 +497,17 @@ impl ToolbarPresentation {
         if self.hovered.is_none() && self.label_parts.iter().all(|v| v.sample(now) <= 0.001) {
             self.label = None;
         }
+        let targets = self.edge_targets();
+        for (edge, target) in self.edge_fade.iter_mut().zip(targets) {
+            edge.set(target, now, 65, !reduced);
+        }
     }
     pub fn animating(&self, now: u64) -> bool {
         self.entries
             .iter()
             .chain(&self.hover_scale)
+            .chain(&self.press_amount)
+            .chain(&self.edge_fade)
             .chain(&self.label_parts)
             .any(|v| v.moving(now))
             || self.leave_at.is_some()
@@ -483,14 +515,18 @@ impl ToolbarPresentation {
             || self.velocity.abs() >= 5.
             || (self.y - self.target).abs() >= 0.35
     }
-    pub fn mask_alpha(&self, y: f32) -> f32 {
-        if y < 0. || y > self.viewport { return 0.; }
-        if self.hidden_above() && y < 8. { return (y / 8.).clamp(0., 1.); }
-        if !self.hidden_below() || y <= self.viewport - 44. { 1. }
-        else if y <= self.viewport - 34. { 1. - (y - (self.viewport - 44.)) * 0.065 }
-        else { (0.35 * (self.viewport - 8. - y) / 26.).clamp(0., 0.35) }
+    pub fn mask_alpha(&self, y: f32, now: u64) -> f32 {
+        viewport_mask(y, self.viewport, self.edge_strengths(now))
     }
 
+}
+pub fn viewport_mask(y: f32, viewport: f32, [above, below]: [f32; 2]) -> f32 {
+    if y < 0. || y > viewport { return 0.; }
+    let top = (y / 8.).clamp(0., 1.);
+    let bottom = if y <= viewport - 44. { 1. }
+        else if y <= viewport - 34. { 1. - (y - (viewport - 44.)) * 0.065 }
+        else { (0.35 * (viewport - 8. - y) / 26.).clamp(0., 0.35) };
+    (1. - above * (1. - top)) * (1. - below * (1. - bottom))
 }
 
 #[cfg(test)]
@@ -542,11 +578,12 @@ mod tests {
         p.wheel(44., 302, true);
         assert_eq!(p.index, 1);
         assert_eq!(p.y, -26.);
-        assert_eq!(p.mask_alpha(176.), 1.);
+        assert_eq!(p.mask_alpha(176., 400), 1.);
         p.snap(0, true);
-        assert_eq!(p.mask_alpha(140.), 1.);
-        assert!((p.mask_alpha(150.) - 0.35).abs() < 0.001);
-        assert_eq!(p.mask_alpha(176.), 0.);
+        p.tick(401, true);
+        assert_eq!(p.mask_alpha(140., 500), 1.);
+        assert!((p.mask_alpha(150., 500) - (1. - p.edge_targets()[1] * 0.65)).abs() < 0.001);
+        assert_eq!(p.mask_alpha(176., 500), 1. - p.edge_targets()[1]);
     }
     #[test]
     fn drag_slop_threshold_cancellation_and_click_suppression() {
@@ -581,7 +618,7 @@ mod tests {
         p.tick(200, true);
         assert!(!p.animating(200));
         assert!(!p.overflow());
-        assert_eq!(p.mask_alpha(176.), 1.);
+        assert_eq!(p.mask_alpha(176., 200), 1.);
     }
     #[test]
     fn content_end_is_reachable_without_an_extra_empty_pitch() {
@@ -593,9 +630,9 @@ mod tests {
             if count >= 6 {
                 assert!((p.viewport - bottom - END_PADDING).abs() < 0.001);
             } else { assert_eq!(p.y, 0.); }
-            assert!(p.hit_span(count - 1).is_some());
-            assert!(!p.hidden_below());
-            assert_eq!(p.mask_alpha(bottom), 1.);
+            assert!(p.hit_span(count - 1, 200).is_some());
+            assert_eq!(p.y, -p.max_offset());
+            assert_eq!(p.mask_alpha(bottom, 200), 1.);
             p.keyboard("home", 200, true);
             assert_eq!(p.y, 0.);
         }
@@ -615,5 +652,74 @@ mod tests {
         p.hover(Some(0), 380, false);
         p.tick(700, false);
         assert!(!p.animating(700));
+    }
+    #[test]
+    fn press_release_retarget_and_cancel_continue_and_stop_without_blocking_actions() {
+        let mut p = ToolbarPresentation::new(4);
+        p.show(true, 0, false);
+        p.tick(300, false);
+        p.press_item(0, 100., 300);
+        let held = p.press_amount(0, 330);
+        assert!(held > 0. && held < 1.);
+        p.release(100., 330, false);
+        assert_eq!(p.press_amount(0, 330), held);
+        assert!(p.can_click(330));
+        let returning = p.press_amount(0, 350);
+        p.press_item(0, 100., 350);
+        assert_eq!(p.press_amount(0, 350), returning);
+        p.set_pressed(Some(1), 370, false);
+        assert!(p.press_amount(0, 370) > 0.);
+        assert_eq!(p.press_amount(1, 370), 0.);
+        p.leave(390);
+        assert_eq!(p.pressed, None);
+        p.tick(600, false);
+        assert_eq!(p.press_amount(0, 600), 0.);
+        assert_eq!(p.press_amount(1, 600), 0.);
+        assert!(!p.animating(600));
+    }
+    #[test]
+    fn masks_recede_before_both_endpoints_and_reverse_without_a_boundary_jump() {
+        let mut p = ToolbarPresentation::default();
+        p.show(true, 0, false);
+        let mut prior = 0.;
+        for remaining in (0..=34).rev() {
+            p.y = -p.max_offset() + remaining as f32;
+            let alpha = p.mask_alpha(176., 300);
+            assert!(alpha >= prior);
+            assert!(alpha - prior < 0.05);
+            prior = alpha;
+        }
+        assert_eq!(prior, 1.);
+        assert!(p.hit_span(6, 300).is_some());
+        assert!(p.hit_span(0, 300).is_none());
+        for remaining in [0.1, 1., 8., 17., 33., 34.] {
+            p.y = -p.max_offset() + remaining;
+            let bottom = p.mask_alpha(176., 300);
+            p.y = -remaining;
+            assert!((p.mask_alpha(0., 300) - bottom).abs() < 0.00001);
+        }
+        p.y = -p.max_offset() + 0.001;
+        assert!(p.mask_alpha(176., 300) > 0.999);
+        p.y = -p.max_offset() - 1.;
+        assert_eq!(p.mask_alpha(176., 300), 1.);
+    }
+    #[test]
+    fn reduced_masks_fade_after_a_snap_reverse_from_the_sample_and_stop() {
+        let mut p = ToolbarPresentation::default();
+        p.show(true, 0, false);
+        p.tick(300, true);
+        p.keyboard("end", 400, true);
+        p.tick(400, true);
+        let before = p.mask_alpha(176., 400);
+        let middle = p.mask_alpha(176., 425);
+        assert!(middle > before && middle < 1.);
+        p.keyboard("home", 425, true);
+        p.tick(425, true);
+        assert_eq!(p.mask_alpha(176., 425), middle);
+        assert!(p.mask_alpha(176., 450) < middle);
+        p.tick(600, true);
+        assert_eq!(p.mask_alpha(176., 600), 0.);
+        assert_eq!(p.mask_alpha(0., 600), 1.);
+        assert!(!p.animating(600));
     }
 }
