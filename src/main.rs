@@ -776,7 +776,6 @@ impl Prototype {
                 },
             );
         }
-        self.toolbar.show(self.model.target_full && self.model.fullness > 0.72, now, self.model.reduced);
         self.toolbar.tick(now, self.model.reduced);
         if now >= self.last_telemetry + 8 {
             self.last_telemetry = now;
@@ -872,12 +871,19 @@ impl Render for Prototype {
         let actual = self.native.as_ref().unwrap().bounds();
         let dpi = self.native.as_ref().unwrap().scale();
         let viewport = window.viewport_size();
-        let g = native::presented_geometry(g, [
+        let drawable = [
             f32::from(viewport.width).min((actual[2] - actual[0]) as f32 / dpi),
             f32::from(viewport.height).min((actual[3] - actual[1]) as f32 / dpi),
-        ]);
+        ];
+        let g = native::presented_geometry(g, drawable);
         self.presented_geometry = g;
         self.toolbar.set_viewport((g.surface - 16.).clamp(1., full_toolbar::VIEWPORT), self.model.reduced);
+        let full_ready = g.surface >= Geometry::at(full_toolbar::ENTRY_FULLNESS).surface;
+        let tools_open = self.model.target_full
+            && ((full_ready
+                && drawable[0] >= g.native + full_toolbar::RIGHT_EXTENSION - 1. / dpi)
+                || self.toolbar.visible(now));
+        self.toolbar.show(tools_open, now, self.model.reduced);
         let p = Palette::new(self.night);
         let native = self.native.as_ref().unwrap();
         let cursor = Native::cursor();
@@ -1358,7 +1364,7 @@ impl Render for Prototype {
             self.native.as_mut().unwrap().set_compact(!self.model.target_full && self.model.fullness < 0.02, cx);
             self.native.as_mut().unwrap().apply_extended(
                 self.anchor, requested.native - 2. * requested.gutter, requested.gutter,
-                if self.toolbar.visible(now) { full_toolbar::RIGHT_EXTENSION } else { 0. },
+                if (self.model.target_full && full_ready) || self.toolbar.visible(now) { full_toolbar::RIGHT_EXTENSION } else { 0. },
                 &full_surface::native_input_rects(requested, &self.toolbar, now, visual_offset), cx,
             ).expect("atomic native geometry");
         }

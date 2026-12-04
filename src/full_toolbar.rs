@@ -12,7 +12,10 @@ pub const ROW_CENTER: f32 = 16.;
 pub const END_PADDING: f32 = 2.;
 pub const VIEWPORT: f32 = 184.;
 pub const RIGHT_EXTENSION: f32 = 122.;
-pub const GAP: f32 = 12.;
+pub const VISIBLE_GAP: f32 = 8.;
+pub const ENTRY_FULLNESS: f32 = 0.92;
+pub const ENTRY_MS: u64 = 360;
+pub const ENTRY_STAGGER_MS: u64 = 40;
 const QUIET_MS: u64 = 170;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -79,9 +82,45 @@ struct Press {
     base_index: usize,
     dragging: bool,
 }
+#[derive(Clone, Copy, Default)]
+struct Entry {
+    from: f32,
+    target: f32,
+    at: u64,
+    duration: u64,
+    gentle: bool,
+}
+impl Entry {
+    fn sample(&self, now: u64) -> f32 {
+        let t = if self.duration == 0 { 1. } else {
+            (now.saturating_sub(self.at) as f32 / self.duration as f32).clamp(0., 1.)
+        };
+        let eased = if self.gentle { t * t * (3. - 2. * t) } else { 1. - (1. - t).powi(3) };
+        self.from + (self.target - self.from) * eased
+    }
+    fn set(&mut self, open: bool, now: u64, delay: u64, reduced: bool) {
+        if !open && reduced { *self = Self::default(); return; }
+        let target = if open { 1. } else { 0. };
+        if self.target == target { return; }
+        self.from = self.sample(now);
+        self.target = target;
+        self.at = now + delay;
+        self.duration = if reduced { 70 } else if open { ENTRY_MS } else { 100 };
+        self.gentle = open && !reduced;
+    }
+    fn retime(&mut self, now: u64, duration: u64) {
+        self.from = self.sample(now);
+        self.at = now;
+        self.duration = duration;
+        self.gentle = false;
+    }
+    fn moving(&self, now: u64) -> bool {
+        self.from != self.target && now < self.at.saturating_add(self.duration)
+    }
+}
 pub struct ToolbarPresentation {
     open: bool,
-    entries: Vec<Scalar>,
+    entries: Vec<Entry>,
     hover_scale: Vec<Scalar>,
     press_amount: Vec<Scalar>,
     edge_fade: [Scalar; 2],
@@ -115,7 +154,7 @@ impl ToolbarPresentation {
     pub fn new(count: usize) -> Self {
         Self {
             open: false,
-            entries: vec![Scalar::default(); count],
+            entries: vec![Entry::default(); count],
             hover_scale: vec![Scalar::default(); count],
             press_amount: vec![Scalar::default(); count],
             edge_fade: [Scalar::default(); 2],
@@ -152,26 +191,19 @@ impl ToolbarPresentation {
         self.open = open;
         for (i, value) in self.entries.iter_mut().enumerate() {
             let delay = if open && fresh && !reduced {
-                (i as u64 * 28).min(84)
+                i as u64 * ENTRY_STAGGER_MS
             } else {
                 0
             };
-            value.set(
-                if open { 1. } else { 0. },
-                now + delay,
-                if reduced {
-                    70
-                } else if open {
-                    240
-                } else {
-                    100
-                },
-                false,
-            );
+            value.set(open, now, delay, reduced);
         }
         if !open {
             self.cancel(now, reduced);
             self.hover(None, now, reduced);
+            if reduced {
+                self.label = None;
+                self.label_parts = [Scalar::default(); 4];
+            }
         }
     }
     pub fn visible(&self, now: u64) -> bool {
@@ -458,8 +490,9 @@ impl ToolbarPresentation {
         if reduced && !self.reduced {
             self.edge_fade = self.edge_strengths(now).map(Scalar::new);
             for value in &mut self.entries {
-                value.retime(now, 70);
+                if self.open { value.retime(now, 70); } else { *value = Entry::default(); }
             }
+            if !self.open { self.label = None; self.label_parts = [Scalar::default(); 4]; }
             for value in &mut self.label_parts {
                 value.retime(now, 65);
             }
@@ -503,9 +536,8 @@ impl ToolbarPresentation {
         }
     }
     pub fn animating(&self, now: u64) -> bool {
-        self.entries
-            .iter()
-            .chain(&self.hover_scale)
+        self.entries.iter().any(|v| v.moving(now))
+            || self.hover_scale.iter()
             .chain(&self.press_amount)
             .chain(&self.edge_fade)
             .chain(&self.label_parts)
@@ -543,9 +575,9 @@ mod tests {
         p.show(true, 160, false);
         assert_eq!(p.entry(2, 160), b);
         p.hover(Some(1), 200, false);
-        assert_eq!(p.entry(2, 400), 1.);
-        p.tick(500, false);
-        assert!(!p.animating(500));
+        assert_eq!(p.entry(2, 700), 1.);
+        p.tick(700, false);
+        assert!(!p.animating(700));
     }
     #[test]
     fn names_survive_unicode_and_same_target_reentry_without_splitting_sequences() {
@@ -721,5 +753,50 @@ mod tests {
         assert_eq!(p.mask_alpha(176., 600), 0.);
         assert_eq!(p.mask_alpha(0., 600), 1.);
         assert!(!p.animating(600));
+    }
+    #[test]
+    fn entrance_starts_gently_and_staggers_every_row_without_holding_interaction() {
+        let mut p = ToolbarPresentation::default();
+        p.show(true, 0, false);
+        assert_eq!(p.entry(0, 0), 0.);
+        assert!(p.entry(0, 90) > 0.1 && p.entry(0, 90) < 0.2);
+        assert_eq!(p.entry(4, 160), 0.);
+        assert_eq!(p.entry(5, 200), 0.);
+        assert_eq!(p.entry(6, 240), 0.);
+        for i in 0..5 { assert_eq!(p.entry(i, 520), 1.); }
+        assert!(p.can_click(90));
+        p.hover(Some(0), 610, false);
+        p.wheel(44., 620, false);
+        for i in 0..7 { assert_eq!(p.entry(i, 620), 1.); }
+    }
+    #[test]
+    fn entrance_reverses_from_each_sample_and_reduced_cancels_remaining_stagger() {
+        let mut p = ToolbarPresentation::default();
+        p.show(true, 0, false);
+        let opening: Vec<_> = (0..7).map(|i|p.entry(i, 250)).collect();
+        p.show(false, 250, false);
+        for i in 0..7 { assert_eq!(p.entry(i, 250), opening[i]); }
+        let closing: Vec<_> = (0..7).map(|i|p.entry(i, 285)).collect();
+        p.show(true, 285, false);
+        for i in 0..7 { assert_eq!(p.entry(i, 285), closing[i]); }
+        p.tick(300, true);
+        p.tick(370, true);
+        for i in 0..7 { assert_eq!(p.entry(i, 370), 1.); }
+        assert!(!p.animating(370));
+    }
+    #[test]
+    fn reduced_collapse_clears_tools_and_names_before_the_compact_terminal_pose() {
+        let mut p = ToolbarPresentation::default();
+        p.show(true, 0, true);
+        p.hover(Some(0), 100, true);
+        p.show(false, 200, true);
+        assert!(!p.visible(200));
+        assert_eq!(p.label, None);
+        for i in 0..7 { assert_eq!(p.entry(i, 200), 0.); }
+        p.show(true, 230, true);
+        assert_eq!(p.entry(0, 230), p.entry(6, 230));
+        p.show(false, 250, false);
+        p.tick(260, true);
+        assert!(!p.visible(260));
     }
 }
