@@ -120,13 +120,12 @@ struct ToolbarFrame {
     hover: [f32; ToolAction::ALL.len()],
     enabled: [bool; ToolAction::ALL.len()],
     hovered: Option<usize>,
-    pressed: Option<usize>,
+    press: [f32; ToolAction::ALL.len()],
     focused: Option<usize>,
     reduced: bool,
     y: f32,
     height: f32,
-    above: bool,
-    below: bool,
+    edges: [f32; 2],
 }
 impl ToolbarFrame {
     fn sample(toolbar: &full_toolbar::ToolbarPresentation, now: u64, reduced: bool,
@@ -134,8 +133,8 @@ impl ToolbarFrame {
         Self {
             alpha: std::array::from_fn(|i| toolbar.entry(i, now)),
             hover: std::array::from_fn(|i| toolbar.scale(i, now)), enabled,
-            hovered: toolbar.hovered, pressed: toolbar.pressed, focused, reduced,
-            y: toolbar.y, height: toolbar.viewport, above: toolbar.hidden_above(), below: toolbar.hidden_below(),
+            hovered: toolbar.hovered, press: std::array::from_fn(|i| toolbar.press_amount(i, now)), focused, reduced,
+            y: toolbar.y, height: toolbar.viewport, edges: toolbar.edge_strengths(now),
         }
     }
     fn pixels(&self, prepared: &PreparedTools, toolbar: &full_toolbar::ToolbarPresentation, p: Palette) -> tiny_skia::Pixmap {
@@ -156,16 +155,18 @@ impl ToolbarFrame {
             let row_center = toolbar.row_y(i) + ROW_CENTER + if self.reduced { 0. } else { (1. - alpha) * 4. };
             if alpha <= 0.001 || row_center + DRAW_WIDTH * 0.5 < 0. || row_center - DRAW_WIDTH * 0.5 > self.height { continue; }
             layer.fill(tiny_skia::Color::TRANSPARENT);
-            let diameter = BUTTON * self.hover[i];
-            let icon = 14. + 2. * ((self.hover[i] - 1.) / (HOVER_BUTTON / BUTTON - 1.)).clamp(0., 1.);
+            let press = if self.enabled[i] { self.press[i] } else { 0. };
+            let compression = if self.reduced { 1. } else { 1. - 0.08 * press };
+            let diameter = BUTTON * self.hover[i] * compression;
+            let icon = (14. + 2. * ((self.hover[i] - 1.) / (HOVER_BUTTON / BUTTON - 1.)).clamp(0., 1.)) * compression;
             let center = DRAW_WIDTH * scale * 0.5;
             let shadow = &prepared.shadow;
             let factor = diameter / HOVER_BUTTON * DRAW_WIDTH * scale / (shadow.width() - 4) as f32;
-            layer.draw_pixmap(0, 0, shadow.as_ref(), &PixmapPaint { quality: tiny_skia::FilterQuality::Bilinear, ..Default::default() },
-                Transform::from_row(factor, 0., 0., factor, center - shadow.width() as f32 * factor * 0.5, center + 2. * scale - shadow.height() as f32 * factor * 0.5), None);
+            layer.draw_pixmap(0, 0, shadow.as_ref(), &PixmapPaint { opacity: 1. - 0.5 * press, quality: tiny_skia::FilterQuality::Bilinear, ..Default::default() },
+                Transform::from_row(factor, 0., 0., factor, center - shadow.width() as f32 * factor * 0.5, center + (2. - press) * scale - shadow.height() as f32 * factor * 0.5), None);
             let target = self.hovered == Some(i);
-            let pressed = self.enabled[i] && self.pressed == Some(i);
-            let fill = p.surface.blend(if pressed { p.neutral.opacity(0.14) } else if target { material.control_hover() } else { material.control_fill() });
+            let fill = p.surface.blend(if target { material.control_hover() } else { material.control_fill() })
+                .blend(p.neutral.opacity(0.14 * press));
             let edge = p.surface.blend(if target { p.neutral.opacity(0.26) } else { material.control_edge() });
             let circle = PathBuilder::from_circle(center, center, (diameter * 0.5 - 0.5) * scale).expect("tool disc");
             layer.fill_path(&circle, &paint(fill.opacity(if self.enabled[i] { 1. } else { 0.96 })), FillRule::Winding, Transform::identity(), None);
@@ -183,7 +184,7 @@ impl ToolbarFrame {
         }
         let stride = pixels.width() as usize * 4;
         for (y, row) in pixels.data_mut().chunks_exact_mut(stride).enumerate() {
-            let alpha = (toolbar.mask_alpha((y as f32 + 0.5) / scale) * 255.).round() as u16;
+            let alpha = (full_toolbar::viewport_mask((y as f32 + 0.5) / scale, self.height, self.edges) * 255.).round() as u16;
             if alpha != 255 { for channel in row { *channel = ((*channel as u16 * alpha + 127) / 255) as u8; } }
         }
         pixels
@@ -306,7 +307,7 @@ impl Prototype {
         }
         let [left, top] = toolbar_origin(g, self.visual_offset);
         let enabled_actions = ToolAction::ALL.map(|action| self.toolbar_enabled(action) && !blocked);
-        let focused = self.toolbar_focus.iter().position(|focus| focus.is_focused(window));
+        let focused = self.toolbar_focus.iter().position(|focus| self.toolbar_keyboard && focus.is_focused(window));
         let image = self.toolbar_art.image(&self.toolbar, p, now, reduced, enabled_actions, focused, window, cx);
         let paint = canvas(|_, _, _| (), move |bounds, _, window, _| {
             let _ = window.paint_image(bounds, bounds, Corners::default(), image, 0, false);
@@ -329,6 +330,7 @@ impl Prototype {
                 cx.notify();
             }))
             .on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| {
+                this.toolbar_keyboard = false;
                 if !this.toolbar.overflow() || event.modifiers.control {
                     return;
                 }
@@ -353,7 +355,7 @@ impl Prototype {
             );
         for (index, action) in ToolAction::ALL.into_iter().enumerate() {
             let alpha = self.toolbar.entry(index, now);
-            let Some([hit_top, hit_bottom]) = self.toolbar.hit_span(index).filter(|_| alpha > 0.001) else { continue; };
+            let Some([hit_top, hit_bottom]) = self.toolbar.hit_span(index, now).filter(|_| alpha > 0.001) else { continue; };
             let enabled = enabled_actions[index];
             let name = action.name(english);
             let focus = self.toolbar_focus[index].clone();
@@ -382,12 +384,14 @@ impl Prototype {
                     if *inside {
                         this.toolbar
                             .hover(Some(index), this.now(), this.model.reduced);
+                    } else if this.toolbar.pressed == Some(index) {
+                        this.toolbar.set_pressed(None, this.now(), this.model.reduced);
                     }
                     cx.notify();
                 }))
                 .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
                     if enabled && open && matches!(event.keystroke.key.as_str(), "enter" | "space") {
-                        this.toolbar.pressed = Some(index);
+                        this.toolbar.set_pressed(Some(index), this.now(), this.model.reduced);
                         cx.notify();
                     }
                     if this
@@ -401,7 +405,7 @@ impl Prototype {
                 }))
                 .on_key_up(cx.listener(|this, event: &KeyUpEvent, _, cx| {
                     if matches!(event.keystroke.key.as_str(), "enter" | "space") {
-                        this.toolbar.pressed = None;
+                        this.toolbar.set_pressed(None, this.now(), this.model.reduced);
                         cx.notify();
                     }
                 }))
@@ -414,7 +418,7 @@ impl Prototype {
             track = track.child(button);
         }
         let mut result = div().absolute().size_full().child(paint).child(track);
-        if let Some(index) = self.toolbar.label.filter(|i| self.toolbar.hit_span(*i).is_some()) {
+        if let Some(index) = self.toolbar.label.filter(|i| self.toolbar.hit_span(*i, now).is_some()) {
             let action = ToolAction::ALL[index];
             let name = action.name(english);
             let parts = full_toolbar::name_parts(name);
@@ -545,14 +549,16 @@ impl Prototype {
                 "pressed":self.toolbar.pressed,"hover": self.toolbar.hovered, "label": self.toolbar.label.map(|i| ToolAction::ALL[i].name(self.language == crate::ui_text::Language::English)),
                 "index": self.toolbar.index, "scroll_y": self.toolbar.y, "overflow": self.toolbar.overflow(),
                 "viewport":self.toolbar.viewport,"max_offset":self.toolbar.max_offset(),
-                "mask_alpha": ([0.,8.,140.,150.,176.,184.].map(|y|self.toolbar.mask_alpha(y))),
+                "mask_alpha": ([0.,8.,140.,150.,176.,184.].map(|y|self.toolbar.mask_alpha(y, now))),
+                "edge_strengths":self.toolbar.edge_strengths(now), "keyboard_modality":self.toolbar_keyboard,
+                "focus_visible": self.toolbar_art.cache.as_ref().and_then(|(frame, _, _, _)| frame.focused),
                 "origin": screen(left,top,full_toolbar::DRAW_WIDTH,self.toolbar.viewport),
                 "busy": self.toolbar.busy(), "label_parts_alpha": (0..4).map(|i| self.toolbar.label_alpha(i, now)).collect::<Vec<_>>(),
                 "last_action": self.toolbar_last_action.map(|a| format!("{a:?}")), "action_count": self.toolbar_action_count,
                 "buttons": ToolAction::ALL.into_iter().enumerate().map(|(i, a)| serde_json::json!({
                     "action": format!("{a:?}"), "enabled": self.toolbar_enabled(a), "alpha": self.toolbar.entry(i, now),
                     "bounds": screen(left, top + self.toolbar.row_y(i), full_toolbar::PITCH, full_toolbar::PITCH),
-                    "hit_span":self.toolbar.hit_span(i),"scale":self.toolbar.scale(i,now)
+                    "hit_span":self.toolbar.hit_span(i,now),"scale":self.toolbar.scale(i,now), "press_amount":self.toolbar.press_amount(i,now)
                 })).collect::<Vec<_>>()},
             "menu": {"open": self.surface_menu.is_open(), "alpha": self.surface_menu.menu_alpha(now, self.model.reduced), "selected": self.surface_menu.selected,
                 "quality_plate": self.ui_motion.sampled("menu-quality-position"), "quality_requested": self.surface_menu.requested_quality.map(|q| format!("{q:?}"))},
@@ -576,7 +582,7 @@ pub fn native_input_rects(g: Geometry, toolbar: &full_toolbar::ToolbarPresentati
         let [left, top] = toolbar_origin(g, offset);
         let viewport = (g.surface - 16.).clamp(1., full_toolbar::VIEWPORT);
         rects.push([left - full_toolbar::GAP, top, left + full_toolbar::PITCH + full_toolbar::DRAW_INSET, top + viewport]);
-        if let Some(index) = toolbar.label.filter(|i| toolbar.hit_span(*i).is_some()) {
+        if let Some(index) = toolbar.label.filter(|i| toolbar.hit_span(*i, now).is_some()) {
             let y = top + toolbar.row_y(index);
             rects.push([left + full_toolbar::PITCH - 6., y, left + 37. + toolbar.label_width, y + full_toolbar::PITCH]);
         }
@@ -616,7 +622,7 @@ mod tests {
         let width = image.width() as usize;
         let factor = width / full_toolbar::DRAW_WIDTH as usize;
         assert_eq!(bytes[((164 * factor) * width + 23 * factor) * 4 + 3], 255);
-        assert!(toolbar.hit_span(0).is_none());
+        assert!(toolbar.hit_span(0, 300).is_none());
     }
     #[test]
     fn toolbar_animation_keeps_svg_preparation_stable() {
@@ -627,6 +633,8 @@ mod tests {
         let p = Palette::new(false);
         for now in (16..800).step_by(16) {
             if now == 320 { toolbar.hover(Some(0), now, false); }
+            if now == 352 { toolbar.press_item(0, 30., now); }
+            if now == 384 { toolbar.release(30., now, false); }
             if now == 400 { toolbar.hover(Some(1), now, false); }
             if now == 480 { toolbar.wheel(44., now, false); }
             toolbar.tick(now, false);
@@ -635,6 +643,54 @@ mod tests {
             assert!(pixels.data().chunks_exact(4).any(|p| p[3] != 0));
         }
         assert_eq!(art.svg_preparations, 8, "seven icons and one shadow, independent of animation frames");
+    }
+    #[test]
+    fn pressed_pixels_compress_at_the_same_center_and_reduced_keeps_color_feedback() {
+        let renderer = SvgRenderer::new(Arc::new(()));
+        let mut art = ToolbarArt::default();
+        let mut toolbar = full_toolbar::ToolbarPresentation::default();
+        toolbar.show(true, 0, false);
+        toolbar.hover(Some(1), 300, false);
+        let p = Palette::new(false);
+        let hover = ToolbarFrame::sample(&toolbar, 500, false, [true; 7], None);
+        toolbar.press_item(1, 54., 500);
+        let down = ToolbarFrame::sample(&toolbar, 600, false, [true; 7], None);
+        assert!(hover != down);
+        let prepared = art.prepare(p, 1., &renderer);
+        let normal = hover.pixels(prepared, &toolbar, p);
+        let pressed = down.pixels(prepared, &toolbar, p);
+        let at = |image: &tiny_skia::Pixmap, x: usize, y: usize| image.data()[(y * image.width() as usize + x) * 4 + 3];
+        let span = |image: &tiny_skia::Pixmap| {
+            let xs: Vec<_> = (0..image.width() as usize).filter(|x| at(image, *x, 54) > 200).collect();
+            (*xs.first().unwrap(), *xs.last().unwrap())
+        };
+        let normal_span = span(&normal);
+        let pressed_span = span(&pressed);
+        assert!(pressed_span.1 - pressed_span.0 + 2 <= normal_span.1 - normal_span.0);
+        assert_eq!(normal_span.0 + normal_span.1, pressed_span.0 + pressed_span.1);
+        assert!(at(&pressed, 23, 54) > 240);
+        let mut reduced = down; reduced.reduced = true;
+        let reduced_pixels = reduced.pixels(prepared, &toolbar, p);
+        assert_eq!(span(&reduced_pixels), normal_span);
+        assert_ne!(reduced_pixels.data(), normal.data());
+        toolbar.release(54., 600, false);
+        let released = ToolbarFrame::sample(&toolbar, 750, false, [true; 7], None);
+        assert!(released == hover);
+    }
+    #[test]
+    fn reduced_edge_animation_changes_the_cached_frame_at_fixed_scroll_geometry() {
+        let mut toolbar = full_toolbar::ToolbarPresentation::default();
+        toolbar.show(true, 0, false); toolbar.tick(300, true);
+        toolbar.keyboard("end", 400, true); toolbar.tick(400, true);
+        let first = ToolbarFrame::sample(&toolbar, 400, true, [true; 7], None);
+        let middle = ToolbarFrame::sample(&toolbar, 425, true, [true; 7], None);
+        assert_eq!(first.y, middle.y);
+        assert!(first != middle);
+        assert!(toolbar.animating(425));
+        toolbar.tick(600, true);
+        let settled = ToolbarFrame::sample(&toolbar, 600, true, [true; 7], None);
+        assert!(middle != settled);
+        assert!(!toolbar.animating(600));
     }
     #[test]
     fn moving_scrolled_name_and_bridge_have_the_same_local_origin() {

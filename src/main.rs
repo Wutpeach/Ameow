@@ -1255,10 +1255,14 @@ impl Render for Prototype {
                 this.toolbar.drag(event.position.y.into(), this.now(), this.model.reduced);
                 cx.notify();
             }))
-            .on_scroll(cx.listener(|this, _, _, _| {
+            .on_scroll(cx.listener(|this, _, _, cx| {
+                this.toolbar_keyboard = false;
                 if let Some(ui) = &this.downloads { ui.updates.user_interaction(); }
+                cx.notify();
             }))
             .capture_any_mouse_down(cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                this.toolbar_keyboard = false;
+                cx.notify();
                 if let Some(ui) = &this.downloads { ui.updates.user_interaction(); }
                 if this.surface_menu.is_open() && !this.full_bounds.contains("menu", event.position) {
                     this.close_menu(cx); window.focus(&this.focus, cx); cx.stop_propagation();
@@ -1277,6 +1281,7 @@ impl Render for Prototype {
             }))
             .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 this.toolbar_keyboard = true;
+                cx.notify();
                 if let Some(ui) = &this.downloads { ui.updates.user_interaction(); }
                 if (event.keystroke.key == "f10" && event.keystroke.modifiers.shift) || event.keystroke.key == "contextmenu" {
                     this.show_context_menu(cx);
