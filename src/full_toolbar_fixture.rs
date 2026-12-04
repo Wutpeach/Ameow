@@ -57,6 +57,11 @@ pub(super) fn run(root: PathBuf) {
                                     Some("drag") => view.toolbar.drag(command["y"].as_f64().unwrap_or(50.) as f32, now, view.model.reduced),
                                     Some("release") => view.toolbar.release(command["y"].as_f64().unwrap_or(50.) as f32, now, view.model.reduced),
                                     Some("key") => { view.toolbar.keyboard(command["key"].as_str().unwrap_or("home"), now, view.model.reduced); }
+                                    Some("focus") => {
+                                        if let Some(index) = command["index"].as_u64().map(|i|i as usize).filter(|i|*i < view.toolbar_focus.len()) {
+                                            window.focus(&view.toolbar_focus[index], cx);
+                                        }
+                                    }
                                     Some("theme") => view.night = command["night"].as_bool().unwrap_or(false),
                                     Some("language") => view.language = if command["english"].as_bool().unwrap_or(false) { crate::ui_text::Language::English } else { crate::ui_text::Language::Chinese },
                                     Some("reduced") => view.model.set_reduced(command["value"].as_bool().unwrap_or(false), now),
@@ -82,6 +87,7 @@ pub(super) fn run(root: PathBuf) {
                         "ms":now,"unix_us":std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_micros(),
                         "step":step,"pid":std::process::id(),"fullness":view.model.fullness,"target_full":view.model.target_full,
                         "queue_open":view.downloads.as_ref().is_some_and(|ui|ui.queue_open),
+                        "focused_tools":view.toolbar_focus.iter().map(|focus|focus.is_focused(window)).collect::<Vec<_>>(),
                         "geometry":{"surface":view.model.geometry().surface,"native":view.model.geometry().native,"gutter":view.model.geometry().gutter,"radius":view.model.geometry().radius},
                         "visual_offset":view.visual_offset,"scales":(0..full_toolbar::ToolAction::ALL.len()).map(|i|view.toolbar.scale(i,now)).collect::<Vec<_>>(),
                         "viewport":[f32::from(window.viewport_size().width),f32::from(window.viewport_size().height)],

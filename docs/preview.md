@@ -77,6 +77,7 @@ JSON 明确标注此行为，所以它不能证明自然置顶。自然置顶/�
 `language`（`english`）、`reduced`（`value`）、`scene`（现有场景 `name`）和 `quit`。
 `pointer` 只替换该实例线程中的指针读数，不移动系统指针。
 `key` 直接驱动工具条呈现状态，不代表系统键盘或 GPUI 输入派发验证。
+`focus`（`index`）直接设置该工具的 GPUI 焦点，用于观察焦点绘制；它不激活系统窗口。
 
 `states.jsonl` 记录同次采样的模型、绘制 bounds、原生 region、GPUI viewport 和磁吸位移。
 `render.jsonl` 与 `native.jsonl` 沿用现有绘制及原生提交记录。
