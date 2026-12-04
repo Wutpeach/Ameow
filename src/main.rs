@@ -319,6 +319,8 @@ struct Prototype {
     spring_hover: magnetic_spring::Hover,
     ui_motion: ui_motion::Motion,
     full_material: full_surface::Material,
+    toolbar_art: full_surface::ToolbarArt,
+    presented_geometry: Geometry,
     full_bounds: full_surface::BoundsRegistry,
     toolbar: full_toolbar::ToolbarPresentation,
     toolbar_focus: [FocusHandle; full_toolbar::ToolAction::ALL.len()],
@@ -415,6 +417,8 @@ impl Prototype {
         let mut this = Self {
             surface_menu: context_menu::Menu::default(),
             full_material: full_surface::Material::default(),
+            toolbar_art: full_surface::ToolbarArt::default(),
+            presented_geometry: Geometry::at(0.),
             full_bounds: full_surface::BoundsRegistry::default(),
             toolbar: full_toolbar::ToolbarPresentation::default(),
             toolbar_focus: std::array::from_fn(|_| cx.focus_handle()),
@@ -772,25 +776,8 @@ impl Prototype {
                 },
             );
         }
-        let g = self.model.geometry();
         self.toolbar.show(self.model.target_full && self.model.fullness > 0.72, now, self.model.reduced);
         self.toolbar.tick(now, self.model.reduced);
-        if !self.shortcut_positioning {
-            #[cfg(target_os = "macos")]
-            self.native.as_mut().unwrap().set_compact(!self.model.target_full && self.model.fullness < 0.02, cx);
-            self.native
-            .as_mut()
-            .unwrap()
-            .apply_extended(
-                self.anchor,
-                g.native - 2. * g.gutter,
-                g.gutter,
-                if self.toolbar.visible(now) { full_toolbar::RIGHT_EXTENSION } else { 0. },
-                &full_surface::native_input_rects(g, self.toolbar.visible(now), self.toolbar.label),
-                cx,
-            )
-                .expect("atomic native geometry");
-        }
         if now >= self.last_telemetry + 8 {
             self.last_telemetry = now;
             if let Some(log) = &mut self.telemetry {
@@ -866,6 +853,7 @@ impl Prototype {
 }
 impl Render for Prototype {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.full_bounds.clear();
         self.ui_motion.begin(self.model.reduced);
         let queue_presence = self.ui_motion.presence("full-queue", self.downloads.as_ref().is_some_and(|ui| ui.queue_open));
         let exit_presence = self.ui_motion.presence("full-exit", self.downloads.as_ref().is_some_and(|ui| ui.exit_open));
@@ -881,8 +869,15 @@ impl Render for Prototype {
         let cpu_advance_us = render_start.elapsed().as_micros();
         let now = self.now();
         let g = self.model.geometry();
-        #[cfg(target_os = "macos")]
-        let g = native::presented_geometry(g, [window.viewport_size().width.into(), window.viewport_size().height.into()]);
+        let actual = self.native.as_ref().unwrap().bounds();
+        let dpi = self.native.as_ref().unwrap().scale();
+        let viewport = window.viewport_size();
+        let g = native::presented_geometry(g, [
+            f32::from(viewport.width).min((actual[2] - actual[0]) as f32 / dpi),
+            f32::from(viewport.height).min((actual[3] - actual[1]) as f32 / dpi),
+        ]);
+        self.presented_geometry = g;
+        self.toolbar.set_viewport((g.surface - 16.).clamp(1., full_toolbar::VIEWPORT), self.model.reduced);
         let p = Palette::new(self.night);
         let native = self.native.as_ref().unwrap();
         let cursor = Native::cursor();
@@ -1073,9 +1068,10 @@ impl Render for Prototype {
                 }),
             ).child(self.full_bounds.probe("body"));
         let material_image = self.full_material.image(p, stage, window.scale_factor(), window, cx);
+        let material_radius = g.radius.min(g.surface * 0.5);
         let material = canvas(|_, _, _| (), move |bounds, _, window, _| {
-            let _ = window.paint_image(bounds, bounds, Corners::default(), material_image, 0, false);
-        }).absolute().left(px(g.gutter)).top(px(g.gutter)).size(px(200.)).opacity(alpha);
+            let _ = window.paint_image(bounds, bounds, Corners::all(px(material_radius)), material_image, 0, false);
+        }).absolute().left(px(surface_origin)).top(px(surface_origin)).size(px(g.surface)).opacity(alpha);
         let slot = div()
             .id("persistent-state-slot")
             .absolute()
@@ -1351,6 +1347,16 @@ impl Render for Prototype {
             .when(self.downloads.is_none() && self.model.locks.menu, |s| {
                 s.child(self.menu(cx))
             }).tooltip_root(&self.tooltips);
+        if !self.shortcut_positioning {
+            let requested = self.model.geometry();
+            #[cfg(target_os = "macos")]
+            self.native.as_mut().unwrap().set_compact(!self.model.target_full && self.model.fullness < 0.02, cx);
+            self.native.as_mut().unwrap().apply_extended(
+                self.anchor, requested.native - 2. * requested.gutter, requested.gutter,
+                if self.toolbar.visible(now) { full_toolbar::RIGHT_EXTENSION } else { 0. },
+                &full_surface::native_input_rects(requested, &self.toolbar, now, visual_offset), cx,
+            ).expect("atomic native geometry");
+        }
         if let Some(writer) = &mut self.measure {
             let native = self.native.as_ref().unwrap();
             let scale = native.scale();

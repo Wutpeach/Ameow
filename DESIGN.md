@@ -158,6 +158,7 @@ components:
     height: 36px
   full-toolbar:
     width: 34px
+    drawWidth: 46px
     height: 184px
     typography: '{typography.desktop-label}'
   notice-inline:
@@ -170,6 +171,9 @@ components:
     rounded: '{rounded.full}'
   full-toolbar-button:
     size: 28px
+    hoverSize: 36px
+    iconSize: 14px
+    hoverIconSize: 16px
     rounded: '{rounded.circle}'
     textColor: '{colors.neutral-light}'
   settings-window:
@@ -268,11 +272,15 @@ surface 承载窗口，badge 提供轻量底色，border 划分边界，neutral 
 
 ### 窗口与密度
 
-Compact 可见表面为 60px，圆角取 compact；Full 可见表面为 200px，圆角取 full。外侧 gutter 分别为 10px、14px，基础正方形 carrier 分别为 80px、228px。Full 工具条可见时，原生窗口向右增加 122px，容纳工具、名称和桥接命中区；主体仍为 200×200，Compact 的 carrier 与磁吸形变不变。表面尺寸、原生窗口边界与按钮点击范围是不同概念，不能互相替代。中间形变由 [model.rs](src/model.rs) 的 Geometry 管理，扩展和共同命中见 [full_surface.rs](src/full_surface.rs)。
+Compact 可见表面为 60px，圆角取 compact；Full 可见表面为 200px，圆角取 full。外侧 gutter 分别为 10px、14px，基础正方形 carrier 分别为 80px、228px。Full 工具条可见时，原生窗口向右增加 122px，容纳工具、名称和桥接命中区；主体仍为 200×200，Compact 的 carrier 与磁吸形变不变。表面尺寸、原生窗口边界与按钮点击范围是不同概念，不能互相替代。中间形变由 [model.rs](src/model.rs) 的 Geometry 管理；实际绘制按已应用原生窗口与 GPUI drawable 的较小视口呈现，材质复用稳定200px纹理，本帧 surface/radius 通过GPUI图像bounds和GPU圆角裁切呈现，原生尺寸继续按原曲线安全排队更新。动画几何不进入SVG准备缓存键。扩展和共同命中见 [full_surface.rs](src/full_surface.rs)。
 
 Full 默认使用批准的 synth 中性底膜、细轮廓和弱纵向反射，状态光源为 25%，原环笔画与语义色保留。浅色底膜为白／#fbfbfb／#f5f6f7，深色为 #303236／#2c2e32／#282a2e；实际透明度与低强度源分布由缓存原生绘制维护，不为环体添加更重高光。工具按钮保持中性。
 
-外置工具条仅随 Full 展开，提供粘贴下载、打开目录、下载队列、截图、录屏、浮动笔记和设置。按钮 28px、pitch 34px、viewport 184px、主体间距 12px；只有目标轻放大，按钮命中固定，名称在右侧居中。滚拖与边界逻辑保持有限，确有溢出才使用底部蒙版：140px 前全不透明、150px 为 .35、176px 为 0，滚到底撤下末端遮蔽。禁止为了展示滚动添加占位工具。
+外置工具条仅随 Full 展开，提供粘贴下载、打开目录、下载队列、截图、录屏、浮动笔记和设置。圆钮 28→36px、图标 14→16px，仅目标放大且中心固定；命中与 pitch 固定 34px，绘制层宽 46px。Full 终态 viewport 184px、主体间距 12px；展开途中视口不超过表面减上下各8px。
+
+名称在按钮右侧居中，以22px高、6px横内距、6px圆角、97%中性底片配成对浅深前景，独立于列表渐隐；禁用圆底96%、图标58%，命令仍禁用。图标与轻阴影只在主题或DPI变化时准备稳定像素，动画用既有tiny-skia小画布合成；圆底、图标及焦点在正式renderer一起alpha渐隐到底层桌面：仅对应方向仍有内容时开启，上端0→8px恢复，下端140px前全不透明、150px为.35、176px为0；到端撤下该端遮蔽，不可见项无点击。
+
+内容高度以最后中心加18px最大半径及2px正常底内距计算，末吸附允许小于34px，七项终点为-60px。滚拖阻力、阈值、吸附和短名称时序保留，快速换目标从当前外观接续；Reduced使用静态目标放大及既有短淡变。Full、工具圆钮、名称、渐隐和焦点每帧共用原visual_offset与6px spring，原生命中、GPUI命中及名称桥接同步；独立工具窗口不跟随。禁止占位工具、全条背景、桌面取色或箭头。
 
 设置页沿用原生桌面布局与 spacing 尺度，不凭网页经验添加未经确认的移动端断点。子页返回入口位于标题前或同一标题行，不在标题下另占一行。关于页先呈现更新操作，版本、GitHub、第三方许可置于页尾，明确的动作可用带可访问名称的图标表达。
 

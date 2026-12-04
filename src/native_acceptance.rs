@@ -2,6 +2,9 @@
 use super::{Assets, Options, Prototype, Native, download_ui, tokens};
 use gpui::{AppContext, Bounds, TitlebarOptions, WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions, point, px, size};
 use std::{borrow::Cow, io::Write, time::{Duration, Instant}};
+#[cfg(windows)]
+#[path = "full_toolbar_fixture.rs"]
+mod full_toolbar_fixture;
 
 #[test]
 #[ignore = "uses the desktop; requires explicit user agreement and a fresh task-owned directory"]
@@ -10,6 +13,11 @@ fn settings_and_tray() {
 }
 
 pub(super) fn run() {
+    #[cfg(windows)]
+    if let Some(root) = std::env::var_os("AMEOW_FULL_TOOLBAR_FIXTURE") {
+        full_toolbar_fixture::run(std::path::PathBuf::from(root));
+        return;
+    }
     let root = std::path::PathBuf::from(std::env::var_os("AMEOW_NATIVE_ACCEPTANCE_DIR").expect("task-owned directory"));
     let marker = root.join(".ameow-owned-native-acceptance");
     let reopen = std::env::var_os("AMEOW_NATIVE_ACCEPTANCE_REOPEN").is_some()

@@ -623,6 +623,7 @@
           "{colors.full-film-dark-middle}",
           "{colors.full-film-dark-end}"
         ],
+        "texture": "stable 200px film per theme/stage/DPI; current bounds and GPU corner radii; no geometry-keyed SVG raster",
         "nativeCarrier": 228,
         "nativeRightExtension": 122,
         "ring": "original semantic indicator",
@@ -635,16 +636,28 @@
           "Paste URL",
           "Open folder",
           "Downloads",
+          "Screenshot",
+          "Recording",
+          "Notes",
           "Settings"
         ],
-        "overflow": "none for current four actions",
+        "overflow": "actual content/viewport; seven actions end at -60px with 2px bottom inset",
+        "drawWidth": 46,
+        "renderer": "stable icons/shadow per theme and DPI; tiny-skia transforms/compositing/alpha per changing frame; reuse last image at rest",
+        "hoverDiameter": 36,
+        "iconSize": [14, 16],
+        "magneticOffset": "same visual_offset and existing 6px spring as Full; scroll and hover stay local",
+        "namePlate": "22px high, 6px horizontal inset/radius, 97% neutral surface with paired foreground; outside mask",
+        "disabledAlpha": {"disc": 0.96, "icon": 0.58},
         "mask": {
+          "topFade": [0, 8],
+          "production": "real alpha on discs, icons and focus; only the direction with hidden content",
           "solidUntil": 140,
           "alphaAt150": 0.35,
           "zeroAt": 176,
           "atBottom": "unmasked"
         },
-        "hitRegions": "body, bridge, toolbar and active name share ownership",
+        "hitRegions": "body, bridge, toolbar and scrolled active name share visual_offset and ownership; invisible items are not clickable",
         "geometrySource": "components.full-toolbar / components.full-toolbar-button"
       },
       "info": {
@@ -715,6 +728,10 @@
       },
       "full-toolbar": {
         "buttonSize": "28px",
+        "hoverButtonSize": "36px",
+        "iconSize": "14px",
+        "hoverIconSize": "16px",
+        "drawWidth": "46px",
         "pitch": "34px",
         "viewportHeight": "184px",
         "gap": "12px",
@@ -954,9 +971,9 @@
       "name": "Full工具入口",
       "kind": "custom",
       "refersTo": "full-toolbar-button",
-      "description": "已有设置动作的28px中性圆钮文档示意，固定34px命中与右侧名称；不代表新工具业务或原生动效验收。",
+      "description": "已有设置动作的28→36px中性圆钮、14→16px图标及局部名称底片文档示意，固定34px命中；不代表原生动效验收。",
       "html": "<div class=\"ds-tool-hit\"><button type=\"button\" class=\"ds-tool\" aria-label=\"设置\"><svg\n  xmlns=\"http://www.w3.org/2000/svg\"\n  width=\"24\"\n  height=\"24\"\n  viewBox=\"0 0 24 24\"\n  fill=\"none\"\n  stroke=\"currentColor\"\n  stroke-width=\"1.8\"\n  stroke-linecap=\"round\"\n  stroke-linejoin=\"round\"\n>\n  <path d=\"M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z\" />\n  <circle cx=\"12\" cy=\"12\" r=\"3\" />\n</svg></button><span class=\"ds-tool-name\" aria-hidden=\"true\">设置</span></div>",
-      "css": ".ds-tool-hit { position:relative; width:120px; height:34px; display:flex; align-items:center; } .ds-tool { display:flex; align-items:center; justify-content:center; margin:0 3px; width:28px; height:28px; border-radius:50%; border:1px solid rgba(87,101,123,.13); background:#fff; color:#62656b; cursor:pointer; } .ds-tool svg { width:14px; height:14px; } .ds-tool:hover { border-color:rgba(98,101,107,.26); background:#fafbfd; } .ds-tool:focus-visible { outline:1px solid #62656b; outline-offset:2px; } .ds-tool:active { background:#ecedef; } .ds-tool-name { margin-left:9px; font:400 11px/16px \"Segoe UI\",\"Microsoft YaHei UI\",sans-serif; opacity:0; } .ds-tool-hit:hover .ds-tool-name,.ds-tool-hit:focus-within .ds-tool-name { opacity:1; } @media(prefers-color-scheme:dark) { .ds-tool { background:#232427; border-color:rgba(231,235,241,.1); color:#a5a8ad; } .ds-tool:hover { background:#2b2d31; } .ds-tool:active { background:#2e3033; } .ds-tool-name { color:#e4e5e7; } }"
+      "css": ".ds-tool-hit { position:relative; width:120px; height:34px; display:flex; align-items:center; } .ds-tool { display:flex; align-items:center; justify-content:center; position:absolute; left:3px; top:2px; width:28px; height:28px; border-radius:50%; border:1px solid rgba(87,101,123,.13); background:#fff; color:#62656b; cursor:pointer; } .ds-tool svg { width:14px; height:14px; } .ds-tool:hover { left:-1px; top:-2px; width:36px; height:36px; border-color:rgba(98,101,107,.26); background:#fafbfd; } .ds-tool:hover svg { width:16px; height:16px; } .ds-tool:focus-visible { outline:1px solid #62656b; outline-offset:2px; } .ds-tool:active { background:#ecedef; } .ds-tool-name { position:absolute; left:37px; padding:3px 6px; border-radius:6px; background:rgba(255,255,255,.97); color:#27282a; font:400 11px/16px \"Segoe UI\",\"Microsoft YaHei UI\",sans-serif; opacity:0; } .ds-tool-hit:hover .ds-tool-name,.ds-tool-hit:focus-within .ds-tool-name { opacity:1; } @media(prefers-color-scheme:dark) { .ds-tool { background:#232427; border-color:rgba(231,235,241,.1); color:#a5a8ad; } .ds-tool:hover { background:#2b2d31; } .ds-tool:active { background:#2e3033; } .ds-tool-name { background:rgba(35,36,39,.97); color:#e4e5e7; } }"
     }
   ],
   "narrative": {

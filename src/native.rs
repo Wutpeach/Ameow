@@ -28,6 +28,14 @@ use windows::{
 #[cfg(any(test, all(feature = "app-update-fixture", debug_assertions)))]
 use windows::Win32::Graphics::Gdi::{GetWindowRgn, GetRgnBox, PtInRegion};
 
+pub fn presented_geometry(requested: crate::model::Geometry, viewport: [f32; 2]) -> crate::model::Geometry {
+    let available = viewport[0].min(viewport[1]);
+    if requested.native.round() <= available { return requested; }
+    let compact = crate::model::Geometry::at(0.).native;
+    let full = crate::model::Geometry::at(1.).native;
+    crate::model::Geometry::at(((available - compact) / (full - compact)).clamp(0., 1.))
+}
+
 pub struct Native {
     pub hwnd: HWND,
     last: Option<[i32; 4]>,
@@ -37,6 +45,11 @@ pub struct Native {
     last_region: Vec<[i32; 4]>,
     latest_region: Rc<RefCell<Vec<[i32; 4]>>>,
 }
+
+#[cfg(any(test, all(feature = "app-update-fixture", debug_assertions)))]
+thread_local! { static FIXTURE_POINTER: Cell<Option<[f32; 2]>> = const { Cell::new(None) }; }
+#[cfg(any(test, all(feature = "app-update-fixture", debug_assertions)))]
+pub(crate) fn fixture_pointer(value: Option<[f32; 2]>) { FIXTURE_POINTER.set(value); }
 
 /// Opt-in CPU timing only. SetWindowPos includes synchronous GPUI resize callbacks;
 /// these records are not measurements of GPU present or monitor scanout.
@@ -393,6 +406,8 @@ impl Native {
         [r.left as f32, r.top as f32, r.right as f32, r.bottom as f32]
     }
     pub fn cursor() -> [f32; 2] {
+        #[cfg(any(test, all(feature = "app-update-fixture", debug_assertions)))]
+        if let Some(pointer) = FIXTURE_POINTER.get() { return pointer; }
         let mut p = POINT::default();
         unsafe {
             GetCursorPos(&mut p).expect("cursor");
@@ -428,11 +443,28 @@ mod tests {
     use super::*;
     use windows::core::w;
     #[test]
+    fn growing_surface_fits_applied_viewport_and_shrinking_keeps_its_curve() {
+        for (fullness, applied) in [(0.7887446,168.), (0.9,197.), (1.,219.)] {
+            let requested = crate::model::Geometry::at(fullness);
+            let g = presented_geometry(requested, [applied + 122.,applied]);
+            assert!(g.native <= applied + 0.5);
+            assert!(g.gutter + g.surface < applied);
+            assert!(g.surface < requested.surface);
+        }
+        let mut shrinking = crate::model::Geometry::at(0.3);
+        shrinking.surface += 0.8;
+        let g = presented_geometry(shrinking, [350.,228.]);
+        assert_eq!((g.native,g.surface,g.radius), (shrinking.native,shrinking.surface,shrinking.radius));
+    }
+    #[test]
     fn native_region_excludes_added_blank_and_preserves_tools_names_bridge_and_compact_at_dpi() {
         let geometry = crate::model::Geometry::at(1.);
         for scale in [1., 1.25, 1.5, 2.] {
             for name in [None, Some(0), Some(3)] {
-                let rects = crate::full_surface::native_input_rects(geometry, true, name);
+                let mut toolbar = crate::full_toolbar::ToolbarPresentation::default();
+                toolbar.show(true, 0, true);
+                toolbar.label = name;
+                let rects = crate::full_surface::native_input_rects(geometry, &toolbar, 200, [0., 0.]);
                 let region = create_input_region(&device_region(&rects, scale)).unwrap();
                 let inside = |x: f32, y: f32| unsafe { PtInRegion(region.0, ((x + geometry.gutter) * scale).floor() as i32, ((y + geometry.gutter) * scale).floor() as i32).as_bool() };
                 assert!(!inside(290., 170.), "added blank must not be an OS region at scale {scale}");
@@ -441,7 +473,7 @@ mod tests {
                 assert_eq!(inside(290.,130.), name == Some(3));
             }
             let compact = crate::model::Geometry::at(0.);
-            let region = create_input_region(&device_region(&crate::full_surface::native_input_rects(compact, false, None), scale)).unwrap();
+            let region = create_input_region(&device_region(&crate::full_surface::native_input_rects(compact, &crate::full_toolbar::ToolbarPresentation::default(), 200, [0., 0.]), scale)).unwrap();
             assert!(unsafe {PtInRegion(region.0, (40. * scale) as i32, (40. * scale) as i32).as_bool()});
             assert!(!unsafe {PtInRegion(region.0, (81. * scale) as i32, (40. * scale) as i32).as_bool()});
         }
