@@ -123,6 +123,24 @@ fn rectangle(rect: RECT) -> Option<CaptureRect> {
         height,
     })
 }
+fn window_bounds(id: u64) -> Result<CaptureRect, String> {
+    let window = HWND(id as usize as *mut _);
+    let mut bounds = RECT::default();
+    let dwm = unsafe {
+        DwmGetWindowAttribute(
+            window,
+            DWMWA_EXTENDED_FRAME_BOUNDS,
+            &mut bounds as *mut _ as *mut _,
+            size_of::<RECT>() as u32,
+        )
+    };
+    if dwm.is_err() || rectangle(bounds).is_none() {
+        unsafe { GetWindowRect(window, &mut bounds) }
+            .map_err(|error| format!("Read selected window geometry: {error}"))?;
+    }
+    rectangle(bounds).ok_or_else(|| "The selected window has no recording geometry".into())
+}
+
 fn intersection(a: CaptureRect, b: CaptureRect) -> Option<CaptureRect> {
     let x = i64::from(a.x).max(i64::from(b.x));
     let y = i64::from(a.y).max(i64::from(b.y));
@@ -506,22 +524,19 @@ pub(super) fn capture(options: &RecordingOptions, sink: Arc<NativeSink>) -> Resu
             None
         }
     };
-    let pointer_bounds = match options.target {
-        RecordingTarget::Region(rect) => Some(rect),
-        _ => sources.first().and_then(|s| s.bounds).or_else(|| {
-            available_targets().ok().and_then(|t| match options.target {
-                RecordingTarget::Window(id) => {
-                    t.windows.into_iter().find(|w| w.id == id).map(|w| w.bounds)
-                }
-                _ => None,
-            })
-        }),
-    };
     let _pointer = if sink.controls.cursor || sink.controls.clicks {
+        let bounds = match options.target {
+            RecordingTarget::Region(rect) => rect,
+            RecordingTarget::Window(id) => window_bounds(id)?,
+            RecordingTarget::Display(_) => sources
+                .first()
+                .and_then(|source| source.bounds)
+                .ok_or("Pointer display geometry unavailable")?,
+        };
         Some(pointer::PointerOwner::start(
             sink.clone(),
             options.target.clone(),
-            pointer_bounds.ok_or("Pointer target geometry unavailable")?,
+            bounds,
         )?)
     } else {
         None

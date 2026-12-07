@@ -1,4 +1,4 @@
-use super::{CaptureRect, NativeSink, RecordingTarget, rectangle};
+use super::{CaptureRect, NativeSink, RecordingTarget, window_bounds};
 use std::{
     cell::RefCell,
     mem::size_of,
@@ -11,8 +11,7 @@ use std::{
     time::Duration,
 };
 use windows::Win32::{
-    Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM},
-    Graphics::Dwm::{DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute},
+    Foundation::{LPARAM, LRESULT, WPARAM},
     UI::{
         Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_MBUTTON, VK_RBUTTON},
         WindowsAndMessaging::{
@@ -36,17 +35,7 @@ thread_local! { static CONTEXT: RefCell<Option<PointerContext>> = const { RefCel
 impl PointerContext {
     fn sample(&self, x: i32, y: i32, shown: bool) -> Result<(), String> {
         let bounds = if let RecordingTarget::Window(id) = self.target {
-            let mut rect = RECT::default();
-            unsafe {
-                DwmGetWindowAttribute(
-                    HWND(id as usize as *mut _),
-                    DWMWA_EXTENDED_FRAME_BOUNDS,
-                    &mut rect as *mut _ as *mut _,
-                    size_of::<RECT>() as u32,
-                )
-            }
-            .map_err(|e| format!("Read pointer window bounds: {e}"))?;
-            rectangle(rect).ok_or("Invalid pointer window bounds")?
+            window_bounds(id)?
         } else {
             self.bounds
         };

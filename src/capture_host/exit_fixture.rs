@@ -733,6 +733,10 @@ pub(crate) fn run(args: &[String]) {
     .unwrap()
     .unwrap();
     std::fs::create_dir_all(root.join("output")).unwrap();
+    let mut preferences = Preferences::default();
+    preferences.screenshot_shortcut.chord = None;
+    preferences.stop_shortcut.chord = None;
+    preferences.persist(&root).unwrap();
     let case = value("--case").unwrap_or_else(|| "local".into());
     assert!(matches!(case.as_str(), "local" | "control" | "update"));
     let runtime = value("--recording-runtime-root").map(PathBuf::from);
