@@ -2760,7 +2760,7 @@ pub(super) fn notes_fixture_clear_shortcuts(window: &mut Window, cx: &mut App) -
         let settings = cx.new(|cx| SettingsWindow::new(main.clone(), projection, window, cx));
         settings.update(cx,|s,cx|{
             let target=if notes{ShortcutTarget::Notes}else{ShortcutTarget::Summon};
-            let event=|key:&str|KeyDownEvent{keystroke:Keystroke::parse(key).unwrap(),is_held:false,prefer_character_input:false};
+            let event=|key:&'static str|KeyDownEvent{keystroke:Keystroke::parse(key).unwrap(),is_held:false,prefer_character_input:false};
             s.begin_shortcut(target,window,cx);
             assert!(s.shortcut_key(&event("ctrl-alt-shift-j"),window,cx));
             assert!(s.shortcut_draft.is_some());
