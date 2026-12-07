@@ -89,6 +89,12 @@ pub(super) fn run() {
                     Ok(preferences)=>{view.desktop_preferences=preferences;view.desktop_preferences_root=Some(fixture_root.clone());view.desktop_preferences_error=None;},
                     Err(error)=>{view.desktop_preferences_error=Some(error);view.desktop_preferences_root=None;}
                 }
+                view.toolbar_actions=view.desktop_preferences.visible_tools().into_iter().map(crate::full_toolbar::ToolAction::from_tool).collect();
+                view.toolbar=crate::full_toolbar::ToolbarPresentation::new(view.toolbar_actions.len());
+                view.model.set_reduced(view.forced_reduced_motion || view.desktop_preferences.reduced_motion,view.now());
+                let notes_store=ameow_next::notes::Store::new(&fixture_root);
+                match notes_store.workspace() {Ok(workspace)=>view.notes_enabled=workspace.enabled,Err(error)=>{view.notes_enabled=false;view.notes_notice=Some(error);}}
+                view.notes_store=Some(notes_store);
                 view.screens=Some(crate::capture_host::ScreenTools::load(fixture_root));
             }
             view

@@ -2,7 +2,7 @@ use super::*;
 use serde_json::{Value, json};
 
 impl SettingsWindow {
-    pub(super) fn fixture_command(
+    pub(crate) fn fixture_command(
         &mut self,
         command: &Value,
         root: &Path,
@@ -98,6 +98,20 @@ impl SettingsWindow {
                     },
                     cx,
                 );
+            }
+            "notes-backup" => {
+                let parent = root.join("backups");
+                std::fs::create_dir_all(&parent).map_err(|error| error.to_string())?;
+                self.start_notes_archive(parent, false, cx);
+            }
+            "notes-restore" => {
+                let name = command["archive"]
+                    .as_str()
+                    .ok_or("Missing archive filename")?;
+                if name.contains(['/', '\\', ':']) || !name.ends_with(".zip") {
+                    return Err("Use one task-owned backup filename".into());
+                }
+                self.start_notes_archive(root.join("backups").join(name), true, cx);
             }
             "extension" => self.open_extension_popup(window, cx),
             "extension-step" => {

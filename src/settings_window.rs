@@ -212,9 +212,7 @@ impl Projection {
             desktop: main.desktop_preferences.clone(),
             desktop_error: main.desktop_preferences_error.clone(),
             desktop_writable: main.desktop_preferences_root.is_some(),
-            notes_root: main.desktop_preferences_root.clone().or_else(|| {
-                (main.production_preferences && main.preview.is_none()).then(||ameow_next::screen_tools::data_root(&std::env::args().collect::<Vec<_>>()).ok()).flatten()
-            }),
+            notes_root: main.notes_store.as_ref().and_then(|store| store.root.parent()).map(Path::to_path_buf),
             notes: None, notes_error: None,
             download: ui.and_then(|ui| ui.settings()).map(|s| s.download),
             screen: main.screens.as_ref().and_then(|s| s.preferences.clone()),
