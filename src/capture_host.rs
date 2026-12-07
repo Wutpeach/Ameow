@@ -768,6 +768,7 @@ impl Prototype {
                 RecordingEvent::Preferences(preferences) => {
                     if let Some(p) = m.screens.as_mut().and_then(|s| s.preferences.as_mut()) {
                         p.recording = *preferences;
+                        p.set_capture_enabled(p.capture_enabled());
                     }
                 }
             }
@@ -858,7 +859,7 @@ impl Prototype {
                 .view
                 .update(cx, |v, cx| v.set_stop_label(label, cx));
         }
-        if !next.screenshot_enabled {
+        if !next.capture_enabled() {
             s.capture = None;
             if let Some(editor) = &mut s.editor {
                 editor.settle(cx)?;
@@ -866,7 +867,7 @@ impl Prototype {
             s.editor = None;
             s.pins_restored = false;
         }
-        if !next.recording_enabled && s.recorder.is_some() {
+        if !next.capture_enabled() && s.recorder.is_some() {
             self.start_screen_settlement(cx);
         }
         cx.notify();
@@ -894,11 +895,11 @@ impl Prototype {
             return Err("E_SCREEN_SETTINGS_CHANGED: reload settings before saving".into());
         }
         let prepare_screenshot = previous.screenshot_shortcut != next.screenshot_shortcut
-            || previous.screenshot_enabled != next.screenshot_enabled;
+            || previous.capture_enabled() != next.capture_enabled();
         let prepare_stop = previous.stop_shortcut != next.stop_shortcut;
         let old_suspended = (s.screenshot.is_suspended(), s.stop.is_suspended());
         let active = s.recording_active;
-        let enabled = next.screenshot_enabled && s.shortcut_capture == ShortcutCapture::None;
+        let enabled = next.capture_enabled() && s.shortcut_capture == ShortcutCapture::None;
         let stop_enabled = active && s.shortcut_capture == ShortcutCapture::None;
         let prepare = (if prepare_screenshot {
             s.screenshot
@@ -950,7 +951,7 @@ impl Prototype {
         s.screenshot.observe(&next.screenshot_shortcut);
         s.stop.observe(&next.stop_shortcut);
         s.restore_shortcuts();
-        if !next.screenshot_enabled || !next.recording_enabled {
+        if !next.capture_enabled() {
             s.capture = None;
             s.restore_region_window(cx)?;
         }
@@ -964,12 +965,12 @@ impl Prototype {
                 .unwrap_or_default();
             recorder.view.update(cx, |v, cx| {
                 v.set_stop_label(label, cx);
-                if next.recording_enabled {
+                if next.capture_enabled() {
                     v.cancel_exit(cx);
                 }
             });
         }
-        if !next.screenshot_enabled {
+        if !next.capture_enabled() {
             s.capture = None;
             if let Some(editor) = &mut s.editor {
                 if let Err(error) = editor.settle(cx) {
@@ -980,7 +981,7 @@ impl Prototype {
                 }
             }
         }
-        if !next.recording_enabled && s.recorder.is_some() {
+        if !next.capture_enabled() && s.recorder.is_some() {
             if let Some(r) = &s.recorder {
                 r.view.update(cx, |v, cx| {
                     v.prepare_exit(cx);
@@ -1027,7 +1028,7 @@ impl Prototype {
         let restore_pins =
             s.preferences.as_ref().is_some_and(|p| p.capture_enabled()) && !s.pins_restored;
         let stop_disabled =
-            s.preferences.as_ref().is_some_and(|p| !p.recording_enabled) && s.recorder.is_some();
+            s.preferences.as_ref().is_some_and(|p| !p.capture_enabled()) && s.recorder.is_some();
         if restore_pins {
             let result = self.screen_output().and_then(|output| {
                 self.screens
@@ -1204,7 +1205,7 @@ impl Prototype {
                         s.settlement = None;
                         return true;
                     }
-                    let disabled = s.preferences.as_ref().is_some_and(|p| !p.recording_enabled);
+                    let disabled = s.preferences.as_ref().is_some_and(|p| !p.capture_enabled());
                     let missing = s.recorder.as_ref().is_some_and(|r| r.window_missing);
                     let quitting = s.exit == Exit::Waiting(ExitOwner::Local);
                     if !disabled && !missing && !quitting {

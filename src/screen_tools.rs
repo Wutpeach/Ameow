@@ -127,7 +127,9 @@ impl Preferences {
         std::fs::create_dir_all(root).map_err(|e| format!("E_SCREEN_SETTINGS_SAVE: {e}"))?;
         let mut file = tempfile::NamedTempFile::new_in(root)
             .map_err(|e| format!("E_SCREEN_SETTINGS_SAVE: {e}"))?;
-        let bytes = serde_json::to_vec_pretty(self).map_err(|e| e.to_string())?;
+        let mut persisted = self.clone();
+        persisted.set_capture_enabled(self.capture_enabled());
+        let bytes = serde_json::to_vec_pretty(&persisted).map_err(|e| e.to_string())?;
         file.write_all(&bytes)
             .and_then(|()| file.as_file().sync_all())
             .map_err(|e| format!("E_SCREEN_SETTINGS_SAVE: {e}"))?;
@@ -191,6 +193,36 @@ mod tests {
         assert_eq!(restored.recording.fps, 60);
         assert_eq!(restored.extra["future_radial"]["future"], "kept");
         assert_eq!(restored.extra["unknown"], serde_json::json!([1, 2]));
+    }
+    #[test]
+    fn unrelated_selection_save_keeps_mixed_legacy_capture_enabled() {
+        for (screenshot_enabled, recording_enabled) in [(false, true), (true, false)] {
+            let root = tempfile::tempdir().unwrap();
+            std::fs::write(root.path().join("screen-tools.json"), serde_json::json!({ "screenshot_enabled": screenshot_enabled, "recording_enabled": recording_enabled }).to_string()).unwrap();
+            let mut preferences = Preferences::load(root.path()).unwrap();
+            let shortcut = preferences.screenshot_shortcut.clone();
+            assert!(preferences.capture_enabled());
+            let selection = SelectionOptions {
+                pointer: false,
+                assist: true,
+                help: true,
+            };
+            preferences.set_selection_options(selection);
+            preferences.radial_menu = false;
+            preferences.persist(root.path()).unwrap();
+            let restored = Preferences::load(root.path()).unwrap();
+            assert!(
+                restored.capture_enabled(),
+                "an unrelated save must keep the shared capture entry available"
+            );
+            assert!(
+                restored.screenshot_enabled && restored.recording_enabled,
+                "new writes canonicalize both compatibility keys"
+            );
+            assert_eq!(restored.screenshot_shortcut, shortcut);
+            assert_eq!(restored.selection_options(), selection);
+            assert!(!restored.radial_menu);
+        }
     }
     #[test]
     fn disabled_shortcut_and_layout_survive_restart() {
