@@ -225,6 +225,7 @@ impl SettingsWindow {
         }
     }
     pub(super) fn extension_tick(&mut self, window: &mut Window) {
+        let previous_elapsed = self.extension_tutorial.elapsed;
         let visible = self.overlay == Some(Overlay::Extension)
             && self.components_visible
             && window.is_visible()
@@ -412,6 +413,7 @@ impl SettingsWindow {
                 .bg(material.well())
                 .child(
                     div()
+                        .id("extension-path-value")
                         .flex_1()
                         .min_w(px(0.))
                         .text_size(px(12.))

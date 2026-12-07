@@ -1691,7 +1691,7 @@ impl SettingsWindow {
                 .child(div().flex().items_center().gap(px(6.)).child("Ameow")
                     .child(div().text_size(px(12.)).text_color(p.neutral).child(ameow_next::app_update::BUILD_VERSION)))
                 .child(actions.flex_none()))
-            .when(v.update.phase != Phase::Idle, |s| s.child(div().text_size(px(12.)).text_color(p.neutral).child(crate::app_update_ui::headline(v,l))))
+            .when(v.update.phase != Phase::Unchecked, |s| s.child(div().text_size(px(12.)).text_color(p.neutral).child(crate::app_update_ui::headline(v,l))))
             .child(self.notice_bar("app-update-error", (!detail.is_empty() && (matches!(v.update.phase, Phase::Failed | Phase::RolledBack) || v.update.error.is_some()))
                 .then(|| (detail.clone(), true))))
             .child(self.notice_bar("app-update-check-error", crate::app_update_ui::check_feedback(v,l).map(|message| (message.into(),true))))

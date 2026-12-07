@@ -270,7 +270,6 @@ impl SettingsWindow {
                     return Err("closing".to_owned());
                 }
                 if target.screen() {
-                    // Restore the owner before its transaction, so prepare_for tests the real candidate registration.
                     main.screen_end_shortcut(cx);
                     let mut next = main
                         .screens

@@ -230,7 +230,7 @@ impl SettingsWindow {
             .notes_root
             .as_ref()
             .ok_or_else(|| "无法读取便签数据位置 / Notes data location unavailable".to_owned())
-            .and_then(|root| ameow_next::notes::Store::new(root).preferences());
+            .and_then(|root| ameow_next::notes::store::Store::new(root).preferences());
         match result {
             Ok(p) => {
                 self.projection.notes = Some(p);
@@ -256,7 +256,7 @@ impl SettingsWindow {
             .as_ref()
             .ok_or_else(|| "Notes data location unavailable".to_owned())
             .and_then(|root| {
-                let store = ameow_next::notes::Store::new(root);
+                let store = ameow_next::notes::store::Store::new(root);
                 let mut next = store.preferences()?;
                 change(&mut next);
                 store.save_preferences(&next)?;
