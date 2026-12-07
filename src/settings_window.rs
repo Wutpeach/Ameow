@@ -834,9 +834,9 @@ impl SettingsWindow {
         div()
             .flex()
             .flex_col()
+            .child(self.notice_bar("desktop-read-error",self.projection.desktop_error.clone().map(|error|(error,true))))
             .child(group)
             .child(self.notice_bar("general_page", status))
-            .child(self.notice_bar("desktop-read-error",self.projection.desktop_error.clone().map(|error|(error,true))))
             .into_any_element()
     }
     fn set_preference_open(&mut self, index: usize, open: bool, window: &mut Window, cx: &mut Context<Self>) {

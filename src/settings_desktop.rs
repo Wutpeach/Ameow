@@ -128,7 +128,7 @@ impl SettingsWindow {
             .into_any_element()
     }
     pub(super) fn save_desktop(&mut self, next: Preferences, cx: &mut Context<Self>) {
-        if self.projection.preview {
+        if self.projection.preview || !self.projection.desktop_writable {
             return;
         }
         let result = self

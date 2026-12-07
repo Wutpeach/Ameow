@@ -83,6 +83,7 @@ impl SettingsWindow {
             .update(cx, |main, cx| main.reload_screen_preferences(cx))
             .unwrap_or_else(|error| Err(error.to_string()));
         self.notice = result.err().map(|error| (error, true));
+        self.scroll.set_offset(point(px(0.), px(0.)));
         cx.notify();
     }
     fn capture_recovery(&self, error: String, cx: &mut Context<Self>) -> Div {
