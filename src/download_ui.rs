@@ -733,6 +733,13 @@ impl DownloadUi {
         settings.encoding = encoding;
         self.request_settings(settings, now)
     }
+    pub fn request_download_preferences(&mut self, download: ameow_next::download::settings::DownloadPreferences, now: u64) -> bool {
+        if self.settings_pending { return false; }
+        if let Err(error) = download.validate() { self.settings_status = SettingsStatus::Failed(error); return false; }
+        let Some(mut settings) = self.settings() else { return false; };
+        settings.download = download;
+        self.request_settings(settings, now)
+    }
     pub fn request_shortcut(&mut self, shortcut: ameow_next::shortcut::ShortcutPreference, now: u64) -> bool {
         if self.settings_pending { return false; }
         let Some(mut settings) = self.settings() else { return false; };

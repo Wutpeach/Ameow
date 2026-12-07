@@ -60,8 +60,8 @@ impl ToolAction {
             Self::Folder => "icons/folder.svg",
             Self::Queue => "icons/list.svg",
             Self::Settings => "icons/settings.svg",
-            Self::Notes => "icons/pencil.svg",
-            Self::Screenshot => "icons/camera.svg",
+            Self::Notes => "icons/tool-notes.svg",
+            Self::Screenshot => "icons/tool-screenshot.svg",
             Self::Recording => "icons/video.svg",
         }
     }

@@ -94,7 +94,10 @@ impl AssetSource for Assets {
             // Preserve Ameow's existing aliases; other component icons use the official bundle.
             _ => match ring_glow::load(path) {
                 Some(bytes) => Some(Cow::Owned(bytes)),
-                None => return gpui_kit_assets::Assets.load(path),
+                None => {
+                    if let Some(bytes) = settings_window::SettingsAssets.load(path)? { return Ok(Some(bytes)); }
+                    return gpui_kit_assets::Assets.load(path);
+                }
             },
         })
     }
@@ -112,6 +115,7 @@ impl AssetSource for Assets {
             .filter(|path: &SharedString| path.starts_with(prefix))
             .collect();
         paths.extend(WrenchAsset.list(prefix)?);
+        paths.extend(settings_window::SettingsAssets.list(prefix)?);
         paths.extend(gpui_kit_assets::Assets.list(prefix)?);
         paths.sort();
         paths.dedup();

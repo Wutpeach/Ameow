@@ -197,7 +197,7 @@ if (-not $Install.ok) { throw $Install.error.message }
 & $Cli --json --instance-id $Install.instance_id --operation-id $Install.result.operation.id app wait --timeout 300
 ~~~
 
-`settings set` 修改持久偏好，先使用 `settings` 查看当前值；提交的 `--quality` 和 `--output` 仅影响对应任务。可用键包括 `quality`（highest/balanced/saver）、`output_dir`（已存在的绝对目录）、`theme`（system/light/dark）、`language`（system/chinese/english）、`tray_icon`（follow_appearance/ameow_blue/apricot）、`encoding`（auto/hardware/cpu，默认自动）、`shortcut`、`auto_update`、`notify_updates` 和 `login_startup`。应用更新偏好保存是异步的：观察 `settings` 的保存状态、错误和 operation；隔离实例不允许更改系统启动注册。
+`settings set` 修改持久偏好，先使用 `settings` 查看当前值；提交的 `--quality` 和 `--output` 仅影响对应任务。可用键包括 `quality`（highest/balanced/saver）、`output_dir`（已存在的绝对目录）、`theme`（system/light/dark）、`language`（system/chinese/english）、`tray_icon`（follow_appearance/ameow_blue/apricot）、`encoding`（auto/hardware/cpu，默认自动）、`shortcut`、`auto_update`、`notify_updates` 和 `login_startup`。下载预算可用 `concurrent_downloads`（1–6，默认3）、`connections_per_task`（1/2/4/8/16，默认4）、`bandwidth_limit_bytes_per_second`（整数 bytes/s，`null` 为不限）分别修改，或用 `download` JSON 对象同时保存三项。设置查询返回同一 `download` 对象。并发下调不杀死已运行任务，连接数用于下一次传输调用，合计限速作用于当前与未来下载；1 MB/s 等于 1,000,000 bytes/s。应用更新偏好保存是异步的：观察 `settings` 的保存状态、错误和 operation；隔离实例不允许更改系统启动注册。
 
 `owner.installed_version` 只在正规更新会话可确认已接受的安装记录时提供版本；开发实例为 `null`。安装等待会同时核对新的 owner、应用版本和该安装版本，连接断开不表示成功。
 

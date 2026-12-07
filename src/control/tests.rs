@@ -102,6 +102,37 @@ fn encoding_preference_uses_native_settings_ack_and_rejects_unknown_encoder() {
     assert_eq!(std::fs::read(root.path().join("defaults.json")).unwrap(), bytes);
 }
 #[test]
+fn download_preferences_use_the_saved_owner_and_reject_invalid_partial_edits() {
+    let root = tempfile::tempdir().unwrap();
+    let queue = DownloadCoordinator::update_test_queue(root.path());
+    let mut server = isolated_server();
+    server.attach_native_preferences(native_preferences::Handle::new(|request| { request.process(|_| Ok(())); Ok(()) }));
+    for (id, key, value) in [
+        ("network_concurrent", "concurrent_downloads", json!(2)),
+        ("network_connections", "connections_per_task", json!(8)),
+        ("network_rate", "bandwidth_limit_bytes_per_second", json!(1_000_000)),
+    ] {
+        let request = request("instance_current", id, Command::SetPreference { key: key.into(), value });
+        let reply = server.handle(&request, &queue, true).0;
+        assert!(reply.ok, "{reply:?}");
+    }
+    let expected = json!({"concurrent_downloads":2,"connections_per_task":8,"bandwidth_limit_bytes_per_second":1_000_000});
+    let read = request("instance_current", "network_read", Command::Settings {});
+    assert_eq!(server.handle(&read, &queue, true).0.result.unwrap()["download"], expected);
+    let path = root.path().join("defaults.json");
+    assert_eq!(serde_json::from_slice::<Value>(&std::fs::read(&path).unwrap()).unwrap()["download"], expected);
+    let before = std::fs::read(&path).unwrap();
+    for (id, key, value) in [
+        ("network_bad_concurrent", "concurrent_downloads", json!(0)),
+        ("network_bad_connections", "connections_per_task", json!(3)),
+        ("network_bad_rate", "bandwidth_limit_bytes_per_second", json!(0)),
+    ] {
+        let request = request("instance_current", id, Command::SetPreference { key: key.into(), value });
+        assert_eq!(error(server.handle(&request, &queue, true).0), "E_INVALID_REQUEST");
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+    }
+}
+#[test]
 fn clip_changes_conflict_with_the_original_request_receipt() {
     let root = tempfile::tempdir().unwrap();
     let queue = DownloadCoordinator::update_test_queue(root.path());

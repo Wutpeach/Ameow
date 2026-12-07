@@ -285,7 +285,7 @@ impl Prototype {
         if action == ToolAction::Settings { return true; }
         if action == ToolAction::Notes { return self.notes_enabled && self.notes_store.is_some(); }
         if matches!(action, ToolAction::Screenshot | ToolAction::Recording) {
-            return self.screens.as_ref().and_then(|state| state.preferences.as_ref()).is_some_and(|preferences| if action == ToolAction::Screenshot { preferences.screenshot_enabled } else { preferences.recording_enabled });
+            return self.screens.as_ref().and_then(|state| state.preferences.as_ref()).is_some_and(|preferences| preferences.capture_enabled());
         }
         let Some(ui) = &self.downloads else {
             return false;
