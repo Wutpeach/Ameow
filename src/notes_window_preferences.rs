@@ -122,14 +122,12 @@ impl NotesWindow {
         let size = size(window.viewport_size().width, px(desired));
         let view = cx.weak_entity();
         window.on_next_frame(move |window, cx| {
-            let _ = view.update(cx, |v, cx| {
-                if v.reading.auto_height
-                    && v.panel == Panel::Editor
-                    && !v.current.editor.composing()
-                {
-                    native::resize_quiet(window, size, cx);
-                }
+            let resize = view.update(cx, |v, _| {
+                v.reading.auto_height && v.panel == Panel::Editor && !v.current.editor.composing()
             });
+            if matches!(resize, Ok(true)) {
+                native::resize_quiet(window, size, cx);
+            }
         });
     }
     fn apply_reading_preferences(
