@@ -428,7 +428,7 @@ impl Render for RadialSettings {
                 .hover(|s| s.bg(m.well()))
                 .on_mouse_down(
                     MouseButton::Left,
-                    cx.listener(move |v, e, w, cx| v.begin(item, None, e.position, w, cx)),
+                    cx.listener(move |v, e: &MouseDownEvent, w, cx| v.begin(item, None, e.position, w, cx)),
                 )
                 .child(img(self.icons[item.index()][usize::from(selected)].clone()).size(px(15.)))
                 .child(item.label(chinese));
@@ -509,7 +509,7 @@ impl Render for RadialSettings {
                     )
                     .on_mouse_down(
                         MouseButton::Left,
-                        cx.listener(move |v, e, w, cx| {
+                        cx.listener(move |v, e: &MouseDownEvent, w, cx| {
                             v.begin(item, Some(slot), e.position, w, cx)
                         }),
                     );
