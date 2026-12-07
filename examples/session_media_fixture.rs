@@ -41,7 +41,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some("hardware") => ameow_next::download::encoding::EncodingPreference::Hardware,
         _ => return Err("invalid encoding preference".into()),
     };
-    let settings = Settings { encoding,
+    let settings = Settings { download: Default::default(), encoding,
         quality,
         output_dir: PathBuf::from(value("--output").ok_or("--output required")?),
         theme: Default::default(), language: Default::default(), tray_icon: Default::default(), notes_shortcut: ameow_next::shortcut::ShortcutPreference::notes_default(), shortcut: Default::default(),
