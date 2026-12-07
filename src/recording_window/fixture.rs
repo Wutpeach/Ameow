@@ -97,11 +97,27 @@ pub(crate) fn exit_export(view: &Entity<RecordingWindow>, path: PathBuf, cx: &mu
     view.update(cx, |v, cx| v.export_to(path, cx));
 }
 
+#[cfg(windows)]
+fn assert_passive() {
+    use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
+    let mut owner = 0;
+    unsafe {
+        GetWindowThreadProcessId(GetForegroundWindow(), Some(&mut owner));
+    }
+    assert_ne!(
+        owner,
+        std::process::id(),
+        "the hidden recording fixture became foreground"
+    );
+}
+
 async fn tick(cx: &mut AsyncWindowContext) {
     cx.background_executor()
         .timer(Duration::from_millis(60))
         .await;
     cx.update(|w, cx| {
+        #[cfg(windows)]
+        assert_passive();
         w.refresh();
         let _ = w.draw(cx);
     })
@@ -181,6 +197,12 @@ async fn media(
             let runtime = MediaRuntime::prepare(cache).expect("trusted media subset");
             let mut source = entry.source.expect("finalized recorded source");
             std::fs::create_dir_all(&preview_state).unwrap();
+            for file in ["tracks.json", "pointer.jsonl", "session.json"] {
+                let input = source.recovery_directory.join(file);
+                if input.exists() {
+                    std::fs::copy(input, preview_state.join(file)).unwrap();
+                }
+            }
             source.recovery_directory = preview_state;
             (runtime, source)
         })
@@ -332,9 +354,6 @@ pub(crate) fn run(args: &[String]) {
     };
     let result = Rc::new(Cell::new(false));
     let done = result.clone();
-    #[cfg(windows)]
-    let foreground =
-        unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() }.0 as usize;
     gpui_platform::application().with_assets(crate::Assets).run(move |cx: &mut App| {
         #[cfg(target_os = "macos")] cx.set_activation_policy(ActivationPolicy::Accessory);
         gpui_component::init(cx);
@@ -347,17 +366,49 @@ pub(crate) fn run(args: &[String]) {
         }, |w, cx| cx.new(|cx| RecordingWindow::new(root.clone(), root.clone(), language, night, "Ctrl+Alt+Shift+R".into(), false, w, cx))).unwrap();
         let view = handle.entity(cx).unwrap();
         handle.update(cx, |v, w, cx| {
+            #[cfg(windows)] unsafe {
+                use windows::Win32::UI::WindowsAndMessaging::{GetWindowLongPtrW,SetWindowLongPtrW,GWL_EXSTYLE,WS_EX_NOACTIVATE,WS_EX_TOOLWINDOW};
+                let hwnd = native_handle(w).unwrap();
+                let style = GetWindowLongPtrW(hwnd,GWL_EXSTYLE);
+                SetWindowLongPtrW(hwnd,GWL_EXSTYLE,style | WS_EX_NOACTIVATE.0 as isize | WS_EX_TOOLWINDOW.0 as isize);
+            }
             v.targets = Some(RecordingTargets { displays: vec![CaptureTarget { id: 101, label: "Display 1".into(), bounds: CaptureRect {x:0,y:0,width:2560,height:1440} }], windows: vec![CaptureTarget { id:202,label:"Owned teaching fixture".into(),bounds:CaptureRect{x:40,y:60,width:640,height:360} }] });
             v.target = Some(RecordingTarget::Display(101));
-            w.resize(size(px(540.),px(480.)));
+            w.resize(size(px(540.),px(560.)));
             w.refresh();cx.notify();
         }).unwrap();
         handle.update(cx, |_, w, cx| {w.spawn(cx, async move |cx| {
             for _ in 0..3 { tick(cx).await; }
-            cx.update(|w,cx|raster(w,cx,&output,"configure")).unwrap();
+            cx.update(|w,cx| {
+                view.update(cx, |v,cx| {
+                    let confirmed = v.preferences;
+                    let confirmed_audio = v.audio;
+                    let mut candidate = confirmed;
+                    candidate.cursor = !candidate.cursor;
+                    candidate.system_audio = !candidate.system_audio;
+                    candidate.fps = 60;
+                    std::fs::write(root.join("screen-tools.json"), b"{invalid").unwrap();
+                    v.save_preferences(candidate,cx);
+                    assert_eq!(v.preferences, confirmed);
+                    assert_eq!(v.audio, confirmed_audio);
+                    assert!(v.notice.is_some());
+                    std::fs::remove_file(root.join("screen-tools.json")).unwrap();
+                    v.save_preferences(candidate,cx);
+                    assert_eq!(v.preferences, candidate);
+                    assert_eq!(v.audio, candidate.system_audio);
+                    v.save_preferences(confirmed,cx);
+                });
+                exclude_control_from_capture(w).unwrap();
+                #[cfg(windows)] {
+                    let mut affinity = 0;
+                    unsafe { windows::Win32::UI::WindowsAndMessaging::GetWindowDisplayAffinity(native_handle(w).unwrap(), &mut affinity) }.unwrap();
+                    assert_eq!(affinity, windows::Win32::UI::WindowsAndMessaging::WDA_EXCLUDEFROMCAPTURE.0);
+                }
+                raster(w,cx,&output,"configure");
+            }).unwrap();
             cx.update(|w,cx| {
                 view.update(cx, |v,cx| {v.page=Page::Recording;v.compact=true;v.snapshot=Some(RecordingSnapshot {phase:RecordingPhase::Recording,elapsed:Duration::from_secs(3723),system_audio:SystemAudioStatus::Capturing,source:None,recovery_directory:root.clone(),error:None});cx.notify();});
-                w.resize(size(px(360.),px(132.)));
+                w.resize(size(px(440.),px(132.)));
             }).unwrap();
             tick(cx).await;
             cx.update(|w,cx|raster(w,cx,&output,"recording")).unwrap();
@@ -399,9 +450,9 @@ pub(crate) fn run(args: &[String]) {
             assert_eq!(std::fs::read(missing.join("selection.json")).ok().and_then(|b|serde_json::from_slice::<TimeRange>(&b).ok()),Some(selected));
             let media_result = if let (Some(recovery), Some(cache)) = (recovery, cache) {Some(media(&view,cx,&output,recovery,cache).await)} else {None};
             cx.update(|w,cx| {
-                view.update(cx,|v,cx|assert!(v.prepare_exit(cx)));
-                #[cfg(windows)] assert_eq!(foreground,unsafe {windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow()}.0 as usize,"foreground changed");
-                let receipt=serde_json::json!({"mode":"hidden GPUI raster and controlled platform events","syntheticStates":true,"nativeCapture":"NOT VERIFIED by this fixture","physicalInput":"NOT VERIFIED","systemAudio":"NOT VERIFIED by this fixture","checks":["configure/recording/settling/MP4/GIF render","manual in/out handles through controlled pointer events","selection persists","save failure blocks exit and retry settles"],"selection":selected,"night":night,"english":english,"exe":std::env::current_exe().unwrap(),"buildCommit":option_env!("AMEOW_DEV_BUILD_COMMIT"),"buildSourceSha256":option_env!("AMEOW_DEV_BUILD_SOURCE_SHA256"),"quads":w.painted_quads().len()});
+                view.update(cx,|v,cx| { assert!(v.prepare_exit(cx)); assert!(v.prepared_preview.is_none()); });
+                #[cfg(windows)] assert_passive();
+                let receipt=serde_json::json!({"mode":"hidden GPUI raster and controlled platform events","syntheticStates":true,"foregroundPolicy":"offscreen no-activate owned window; fixture PID checked each tick; external foreground identity is not assumed stable","nativeCapture":"NOT VERIFIED by this fixture","physicalInput":"NOT VERIFIED","systemAudio":"NOT VERIFIED by this fixture","checks":["configure/recording/settling/MP4/GIF render","manual in/out handles through controlled pointer events","selection persists","save failure blocks exit and retry settles"],"selection":selected,"night":night,"english":english,"exe":std::env::current_exe().unwrap(),"buildCommit":option_env!("AMEOW_DEV_BUILD_COMMIT"),"buildSourceSha256":option_env!("AMEOW_DEV_BUILD_SOURCE_SHA256"),"quads":w.painted_quads().len()});
                 let mut receipt=receipt;receipt["recordedSourceUI"]=serde_json::to_value(media_result).unwrap();
                 std::fs::write(output.join("receipt.json"),serde_json::to_vec_pretty(&receipt).unwrap()).unwrap();
                 done.set(true);cx.quit();
@@ -409,4 +460,13 @@ pub(crate) fn run(args: &[String]) {
         }).detach();}).unwrap();
     });
     assert!(result.get(), "fixture did not finish");
+}
+
+#[cfg(feature = "notes-fixture")]
+pub(crate) fn exit_notify_capture_released(view: &Entity<RecordingWindow>, cx: &mut App) {
+    view.update(cx, |v, cx| {
+        v.page = Page::Configure;
+        cx.emit(RecordingEvent::Active(false));
+        cx.emit(RecordingEvent::CaptureStateChanged);
+    });
 }

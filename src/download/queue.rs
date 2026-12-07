@@ -111,6 +111,47 @@ mod preparation_fixture;
 mod tests {
     use super::*;
     #[test]
+    fn download_preferences_control_fifo_admission_and_preserve_owners_when_lowered() -> Result<(), String> {
+        let root = tempfile::tempdir().unwrap();
+        let backend = fake_backend(root.path());
+        let preferences = super::super::settings::DownloadPreferences { concurrent_downloads: 6,
+            connections_per_task: 8, bandwidth_limit_bytes_per_second: Some(500_000) };
+        let saved = backend.save_download_preferences(preferences)?;
+        assert_eq!(saved.download, preferences);
+        let jobs = (1..=6).map(|n| backend.submit(format!("https://youtu.be/{n:011}"))).collect::<Result<Vec<_>, _>>()?;
+        {
+            let mut model = lock(&backend.shared.model);
+            for job in &jobs { assert_eq!(model.launch(), Some(*job)); }
+            assert_eq!(model.launch(), None);
+        }
+        backend.save_download_preferences(super::super::settings::DownloadPreferences { concurrent_downloads: 1, ..preferences })?;
+        let next = backend.submit("https://youtu.be/00000000007".into())?;
+        let mut model = lock(&backend.shared.model);
+        assert_eq!(model.active(), 6);
+        assert_eq!(model.launch(), None, "lowering never cancels active owners or starts more");
+        for job in jobs { model.records.get_mut(&job).unwrap().view.slot_owned = false; }
+        assert_eq!(model.launch(), Some(next));
+        assert_eq!(Settings::load(&backend.shared.settings_path, saved)?.download.concurrent_downloads, 1);
+        Ok(())
+    }
+    #[test]
+    fn invalid_download_preferences_do_not_publish_or_replace_saved_settings() -> Result<(), String> {
+        let root = tempfile::tempdir().unwrap();
+        let backend = fake_backend(root.path());
+        let saved = backend.save_download_preferences(Default::default())?;
+        let before = fs::read(&backend.shared.settings_path).unwrap();
+        for invalid in [
+            super::super::settings::DownloadPreferences { concurrent_downloads: 0, ..Default::default() },
+            super::super::settings::DownloadPreferences { connections_per_task: 3, ..Default::default() },
+            super::super::settings::DownloadPreferences { bandwidth_limit_bytes_per_second: Some(0), ..Default::default() },
+        ] {
+            assert!(backend.save_download_preferences(invalid).is_err());
+            assert_eq!(backend.snapshot().settings, saved);
+            assert_eq!(fs::read(&backend.shared.settings_path).unwrap(), before);
+        }
+        Ok(())
+    }
+    #[test]
     fn encoding_is_frozen_on_acceptance_and_preference_save_uses_existing_owner() -> Result<(), String> {
         use crate::download::encoding::EncodingPreference;
         let root = tempfile::tempdir().unwrap();
@@ -1494,7 +1535,7 @@ mod tests {
         })
     }
     fn defaults(root: &std::path::Path) -> Settings {
-        Settings { encoding: Default::default(),
+        Settings { download: Default::default(), encoding: Default::default(),
             quality: Quality::Balanced,
             output_dir: root.into(), theme: Default::default(), language: Default::default(), tray_icon: Default::default(), notes_shortcut: crate::shortcut::ShortcutPreference::notes_default(), shortcut: Default::default(),
         }
@@ -1556,7 +1597,7 @@ mod tests {
         let model = Model::new(defaults(root));
         let snapshot = model.snapshot();
         DownloadCoordinator {
-            shared: Arc::new(Shared {
+            shared: Arc::new(Shared { bandwidth: crate::download::bandwidth::Bandwidth::new(None),
                 model: Mutex::new(model),
                 published: Mutex::new(Arc::new(snapshot)),
                 manager: Arc::new(RuntimeManager::new(root.into())),
@@ -1992,12 +2033,12 @@ mod tests {
             .and_then(|_| fs::create_dir(&out_b))
             .map_err(|e| e.to_string())?;
         let backend = fake_backend(root.path());
-        let a = backend.save_settings(Settings { encoding: Default::default(),
+        let a = backend.save_settings(Settings { download: Default::default(), encoding: Default::default(),
             quality: Quality::Saver,
             output_dir: out_a, theme: Default::default(), language: Default::default(), tray_icon: Default::default(), notes_shortcut: crate::shortcut::ShortcutPreference::notes_default(), shortcut: Default::default(),
         })?;
         let job = backend.submit("https://youtu.be/jNQXAC9IVRw".into())?;
-        let b = backend.save_settings(Settings { encoding: Default::default(),
+        let b = backend.save_settings(Settings { download: Default::default(), encoding: Default::default(),
             quality: Quality::Highest,
             output_dir: out_b, theme: Default::default(), language: Default::default(), tray_icon: Default::default(), notes_shortcut: crate::shortcut::ShortcutPreference::notes_default(), shortcut: Default::default(),
         })?;
@@ -2052,7 +2093,7 @@ mod tests {
         let override_dir = root.path().join("override");
         fs::create_dir(&default_dir).and_then(|_| fs::create_dir(&override_dir)).map_err(|e| e.to_string())?;
         let backend = fake_backend(root.path());
-        let defaults = backend.save_settings(Settings { encoding: Default::default(),
+        let defaults = backend.save_settings(Settings { download: Default::default(), encoding: Default::default(),
             quality: Quality::Balanced, output_dir: default_dir,
             theme: Default::default(), language: Default::default(), tray_icon: Default::default(), notes_shortcut: crate::shortcut::ShortcutPreference::notes_default(), shortcut: Default::default(),
         })?;
@@ -2122,7 +2163,7 @@ mod tests {
             );
             backend.shared.publish(&model);
         }
-        backend.save_settings(Settings { encoding: Default::default(),
+        backend.save_settings(Settings { download: Default::default(), encoding: Default::default(),
             quality: Quality::Saver,
             output_dir: root.path().into(), theme: Default::default(), language: Default::default(), tray_icon: Default::default(), notes_shortcut: crate::shortcut::ShortcutPreference::notes_default(), shortcut: Default::default(),
         })?;
@@ -2819,7 +2860,7 @@ mod tests {
         })?;
         let destination = output.path().join("queued-destination");
         fs::create_dir(&destination).map_err(|e| e.to_string())?;
-        let frozen = backend.save_settings(Settings { encoding: Default::default(),
+        let frozen = backend.save_settings(Settings { download: Default::default(), encoding: Default::default(),
             quality: Quality::Saver,
             output_dir: destination.clone(), theme: Default::default(), language: Default::default(), tray_icon: Default::default(), notes_shortcut: crate::shortcut::ShortcutPreference::notes_default(), shortcut: Default::default(),
         })?;
@@ -3362,7 +3403,7 @@ impl Model {
         self.event(job, "logical-terminal");
     }
     fn launch_available(&mut self, shared: &Shared, prepared: Option<&Arc<RuntimeLease>>) -> Option<u64> {
-        if self.stopping || self.preparation_held || self.preparation_owner_lost || self.active() >= MAX_SLOTS { return None; }
+        if self.stopping || self.preparation_held || self.preparation_owner_lost || self.active() >= usize::from(self.settings.download.concurrent_downloads) { return None; }
         for job in &self.ready {
             if let Some(record) = self.records.get(job) {
                 let required = record_requirements(&shared.services, record);
@@ -3385,7 +3426,7 @@ impl Model {
         self.launch()
     }
     fn launch(&mut self) -> Option<u64> {
-        if self.stopping || self.preparation_owner_lost || self.active() >= MAX_SLOTS {
+        if self.stopping || self.preparation_owner_lost || self.active() >= usize::from(self.settings.download.concurrent_downloads) {
             return None;
         }
         while let Some(job) = self.ready.pop_front() {
@@ -3494,6 +3535,7 @@ fn dispatch_millis() -> u64 {
     ORIGIN.get_or_init(std::time::Instant::now).elapsed().as_millis().min((u64::MAX - 1) as u128) as u64 + 1
 }
 struct Shared {
+    bandwidth: Arc<super::bandwidth::Bandwidth>,
     model: Mutex<Model>,
     published: Mutex<Arc<QueueSnapshot>>,
     manager: Arc<super::runtime::RuntimeManager>,
@@ -3565,6 +3607,7 @@ impl DownloadCoordinator {
         model.restore_preferences(&super::preferences::path(&settings_path));
         let published = Mutex::new(Arc::new(model.snapshot()));
         let shared = Arc::new(Shared {
+            bandwidth: super::bandwidth::Bandwidth::new(model.settings.download.bandwidth_limit_bytes_per_second),
             model: Mutex::new(model),
             published,
             manager: services.runtime.clone(),
@@ -3595,12 +3638,12 @@ impl DownloadCoordinator {
     }
     #[cfg(all(feature = "notes-fixture", debug_assertions))]
     pub fn notes_fixture_queue(root: &std::path::Path) -> Self {
-        let mut model = Model::new(Settings { output_dir: root.join("output"), quality: Quality::Balanced,
+        let mut model = Model::new(Settings { download: Default::default(), output_dir: root.join("output"), quality: Quality::Balanced,
             encoding: Default::default(), theme: Default::default(), language: Default::default(),
             tray_icon: Default::default(), shortcut: Default::default(), notes_shortcut: crate::shortcut::ShortcutPreference::notes_default() });
         model.preparation_requested = false;
         let snapshot = model.snapshot();
-        Self { shared: Arc::new(Shared {
+        Self { shared: Arc::new(Shared { bandwidth: crate::download::bandwidth::Bandwidth::new(None),
             model: Mutex::new(model), published: Mutex::new(Arc::new(snapshot)),
             manager: Arc::new(super::runtime::RuntimeManager::new(root.into())), available: Mutex::new(Vec::new()),
             services: super::composition::services(root.into()), settings_path: root.join("fixture-settings.json"),
@@ -3695,6 +3738,9 @@ impl DownloadCoordinator {
     }
     pub fn save_settings(&self, settings: Settings) -> Result<Settings, String> {
         let _ordered = lock(&self.shared.command_gate);
+        self.save_settings_ordered(settings)
+    }
+    fn save_settings_ordered(&self, settings: Settings) -> Result<Settings, String> {
         let preferences_only = {
             let model = lock(&self.shared.model);
             if model.stopping || model.app_update_draining {
@@ -3707,7 +3753,8 @@ impl DownloadCoordinator {
                     || settings.tray_icon != model.settings.tray_icon
                     || settings.encoding != model.settings.encoding
                     || settings.shortcut != model.settings.shortcut
-                    || settings.notes_shortcut != model.settings.notes_shortcut)
+                    || settings.notes_shortcut != model.settings.notes_shortcut
+                    || settings.download != model.settings.download)
         };
         let saved = if preferences_only {
             settings.persist_preferences(&self.shared.settings_path)?
@@ -3715,10 +3762,17 @@ impl DownloadCoordinator {
             settings.persist(&self.shared.settings_path)?
         };
         let mut model = lock(&self.shared.model);
+        self.shared.bandwidth.set_limit(saved.download.bandwidth_limit_bytes_per_second);
         model.settings = saved.clone();
         model.revision += 1;
         self.shared.publish(&model);
         Ok(saved)
+    }
+    pub fn save_download_preferences(&self, preferences: super::settings::DownloadPreferences) -> Result<Settings, String> {
+        let _ordered = lock(&self.shared.command_gate);
+        let mut settings = lock(&self.shared.model).settings.clone();
+        settings.download = preferences;
+        self.save_settings_ordered(settings)
     }
     pub fn cancel(&self, job: u64) -> bool {
         self.cancel_outcome(job) == CancelOutcome::Accepted
@@ -4964,6 +5018,7 @@ fn dispatch(shared: Arc<Shared>) {
                 let admit = Arc::new(move |proof: &IdentityAttestation| {
                     admit_identity(&gate_shared, job, proof)
                 });
+                let connections_per_task = model.settings.download.connections_per_task;
                 let Some(record) = model.records.get_mut(&job) else {
                     break;
                 };
@@ -4974,6 +5029,8 @@ fn dispatch(shared: Arc<Shared>) {
                     job,
                     attempt as u64,
                     PreparedAttempt {
+                        bandwidth: shared.bandwidth.clone(),
+                        connections_per_task,
                         pending_backend: record.pending_backend.take(),
                         inspect_only: record.view.inspect_only,
                         lease: lease.clone(),

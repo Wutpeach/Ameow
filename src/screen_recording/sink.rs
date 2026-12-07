@@ -252,18 +252,30 @@ pub(super) struct NativeSink {
     pub directory: PathBuf,
     pub fps: u32,
     started: Instant,
+    clock: Arc<Mutex<super::clock::CaptureClock>>,
+    pub controls: RecordingControls,
+    pointer: Mutex<super::tracks::PointerWriter>,
     stop: Arc<AtomicBool>,
     pub latest: Mutex<Option<Arc<VideoFrame>>>,
     state: Arc<Mutex<RecordingSnapshot>>,
     audio: Mutex<Option<AudioState>>,
 }
 impl NativeSink {
+    #[cfg(test)]
     pub fn new(options: &RecordingOptions, directory: PathBuf) -> Result<Self, String> {
+        Self::with_controls(options, directory, RecordingControls::default())
+    }
+    pub fn with_controls(
+        options: &RecordingOptions,
+        directory: PathBuf,
+        controls: RecordingControls,
+    ) -> Result<Self, String> {
         let lease = SessionLease::acquire(&directory)?;
+        let pointer = super::tracks::PointerWriter::new(&directory, controls)?;
         write_json(
             &directory.join("session.json"),
             &serde_json::json!({
-                "schema":1, "target":options.target, "fps":options.fps, "system_audio":options.system_audio,
+                "schema":1, "target":options.target, "fps":options.fps, "system_audio":options.system_audio, "quality":controls.quality,
                 "destination":options.destination, "source_retained_until_explicit_discard":true
             }),
         )?;
@@ -272,6 +284,9 @@ impl NativeSink {
             directory: directory.clone(),
             fps: options.fps,
             started: Instant::now(),
+            clock: Arc::new(Mutex::new(super::clock::CaptureClock::default())),
+            controls,
+            pointer: Mutex::new(pointer),
             stop: Arc::new(AtomicBool::new(false)),
             latest: Mutex::new(None),
             audio: Mutex::new(None),
@@ -290,7 +305,56 @@ impl NativeSink {
         })
     }
     pub fn elapsed(&self) -> Duration {
-        self.started.elapsed()
+        lock(&self.clock).elapsed(self.started.elapsed())
+    }
+    pub fn paused(&self) -> bool {
+        lock(&self.clock).paused()
+    }
+    pub fn pause(&self) {
+        let mut state = lock(&self.state);
+        if state.phase == RecordingPhase::Recording {
+            lock(&self.clock).pause(self.started.elapsed());
+            state.phase = RecordingPhase::Paused;
+        }
+    }
+    pub fn resume(&self) {
+        let mut state = lock(&self.state);
+        if state.phase == RecordingPhase::Paused {
+            lock(&self.clock).resume(self.started.elapsed());
+            state.phase = RecordingPhase::Recording;
+        }
+    }
+    pub fn submit_pointer(&self, x: i32, y: i32, visible: bool, buttons: u8) -> Result<(), String> {
+        lock(&self.pointer).submit(
+            super::tracks::PointerSample {
+                at: self.elapsed(),
+                x,
+                y,
+                visible,
+                buttons,
+                pressed: 0,
+            },
+            !self.paused() && !self.is_stopping(),
+        )
+    }
+    #[cfg(target_os = "macos")]
+    pub fn submit_cursor(&self, x: i32, y: i32, visible: bool) -> Result<(), String> {
+        let mut pointer = lock(&self.pointer);
+        let buttons = pointer.buttons();
+        pointer.submit(
+            super::tracks::PointerSample {
+                at: self.elapsed(),
+                x,
+                y,
+                visible,
+                buttons,
+                pressed: 0,
+            },
+            !self.paused() && !self.is_stopping(),
+        )
+    }
+    pub fn flush_pointer(&self) -> Result<(), String> {
+        lock(&self.pointer).finish()
     }
     pub fn timestamp_from_host(&self, sample_host: Duration, now_host: Duration) -> Duration {
         let elapsed = self.elapsed();
@@ -308,7 +372,7 @@ impl NativeSink {
         let mut state = lock(&self.state);
         if matches!(
             state.phase,
-            RecordingPhase::Starting | RecordingPhase::Recording
+            RecordingPhase::Starting | RecordingPhase::Recording | RecordingPhase::Paused
         ) {
             state.elapsed = self.elapsed();
             state.phase = RecordingPhase::Stopping;
@@ -318,13 +382,16 @@ impl NativeSink {
         let mut snapshot = lock(&self.state).clone();
         if matches!(
             snapshot.phase,
-            RecordingPhase::Starting | RecordingPhase::Recording
+            RecordingPhase::Starting | RecordingPhase::Recording | RecordingPhase::Paused
         ) {
             snapshot.elapsed = self.elapsed();
         }
         snapshot
     }
     pub fn submit_video(&self, width: u32, height: u32, bgra: Vec<u8>) -> Result<(), String> {
+        if self.paused() || self.is_stopping() {
+            return Ok(());
+        }
         let length = (width as usize)
             .checked_mul(height as usize)
             .and_then(|n| n.checked_mul(4))
@@ -368,6 +435,7 @@ impl NativeSink {
         let stop = self.stop.clone();
         let shared = self.state.clone();
         let started = self.started;
+        let clock = self.clock.clone();
         let owner = thread::Builder::new()
             .name("recording-pcm-writer".into())
             .spawn(move || {
@@ -393,10 +461,12 @@ impl NativeSink {
                     state.error.get_or_insert(error.clone());
                     if matches!(
                         state.phase,
-                        RecordingPhase::Starting | RecordingPhase::Recording
+                        RecordingPhase::Starting
+                            | RecordingPhase::Recording
+                            | RecordingPhase::Paused
                     ) {
                         state.phase = RecordingPhase::Stopping;
-                        state.elapsed = started.elapsed();
+                        state.elapsed = lock(&clock).elapsed(started.elapsed());
                     }
                 }
                 result
@@ -413,6 +483,9 @@ impl NativeSink {
         Ok(())
     }
     pub fn submit_audio(&self, first_sample_at: Duration, bytes: &[u8]) -> Result<(), String> {
+        if self.paused() || self.is_stopping() {
+            return Ok(());
+        }
         let audio = lock(&self.audio);
         let audio = audio.as_ref().ok_or("Audio format not configured")?;
         let alignment = usize::from(audio.format.channels) * audio.format.sample_format.bytes();

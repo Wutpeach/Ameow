@@ -1,6 +1,6 @@
 use gpui::{App, Bounds, Pixels, Window};
 
-pub(super) fn place(
+pub(crate) fn place(
     window: &mut Window,
     bounds: Bounds<Pixels>,
     cx: &mut App,

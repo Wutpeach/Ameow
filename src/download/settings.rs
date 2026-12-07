@@ -34,8 +34,37 @@ pub enum TrayIconPreference {
     Apricot,
 }
 
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct DownloadPreferences {
+    pub concurrent_downloads: u8,
+    pub connections_per_task: u8,
+    pub bandwidth_limit_bytes_per_second: Option<u64>,
+}
+impl Default for DownloadPreferences {
+    fn default() -> Self {
+        Self { concurrent_downloads: 3, connections_per_task: 4, bandwidth_limit_bytes_per_second: None }
+    }
+}
+impl DownloadPreferences {
+    pub fn validate(&self) -> Result<(), String> {
+        if !(1..=6).contains(&self.concurrent_downloads) {
+            return Err("E_SETTINGS_SAVE: Concurrent downloads must be between 1 and 6".into());
+        }
+        if ![1, 2, 4, 8, 16].contains(&self.connections_per_task) {
+            return Err("E_SETTINGS_SAVE: Connections per task must be 1, 2, 4, 8 or 16".into());
+        }
+        if self.bandwidth_limit_bytes_per_second.is_some_and(|rate| !(100_000..=10_000_000_000).contains(&rate)) {
+            return Err("E_SETTINGS_SAVE: Combined download rate must be 0.1 to 10000 MB/s or unlimited".into());
+        }
+        Ok(())
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Settings {
+    #[serde(default)]
+    pub download: DownloadPreferences,
     #[serde(default)]
     pub encoding: super::encoding::EncodingPreference,
     pub quality: Quality,
@@ -56,11 +85,34 @@ pub struct Settings {
 mod tests {
     use super::*;
     #[test]
+    fn download_preferences_default_and_preserve_unknown_fields_on_save() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("settings.json");
+        let defaults = Settings { download: Default::default(), encoding: Default::default(), quality: Quality::Balanced,
+            output_dir: root.path().into(), theme: Default::default(), language: Default::default(), tray_icon: Default::default(),
+            shortcut: Default::default(), notes_shortcut: crate::shortcut::ShortcutPreference::notes_default() };
+        let mut original = serde_json::to_value(&defaults).unwrap();
+        original.as_object_mut().unwrap().remove("download");
+        original["future"] = serde_json::json!({"nested":[1,2,"keep"]});
+        fs::write(&path, original.to_string()).unwrap();
+        let mut loaded = Settings::load(&path, defaults.clone()).unwrap();
+        assert_eq!(loaded.download, DownloadPreferences::default());
+        original["download"] = serde_json::json!({"future_transport": {"keep":true}});
+        fs::write(&path, original.to_string()).unwrap();
+        loaded.download = DownloadPreferences { concurrent_downloads: 5, connections_per_task: 16,
+            bandwidth_limit_bytes_per_second: Some(1_300_000) };
+        loaded.persist(&path).unwrap();
+        let value: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(value["future"], original["future"]);
+        assert_eq!(value["download"]["future_transport"], original["download"]["future_transport"]);
+        assert_eq!(Settings::load(&path, defaults).unwrap().download, loaded.download);
+    }
+    #[test]
     fn encoding_preferences_survive_reload_and_old_defaults_are_automatic() {
         use crate::download::encoding::EncodingPreference;
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("settings.json");
-        let defaults = Settings { encoding: EncodingPreference::Cpu, quality: Quality::Balanced, output_dir: root.path().into(),
+        let defaults = Settings { download: Default::default(), encoding: EncodingPreference::Cpu, quality: Quality::Balanced, output_dir: root.path().into(),
             theme: Default::default(), language: Default::default(), tray_icon: Default::default(), notes_shortcut: crate::shortcut::ShortcutPreference::notes_default(), shortcut: Default::default() };
         fs::write(&path, serde_json::json!({"quality":"Balanced","output_dir":root.path()}).to_string()).unwrap();
         assert_eq!(Settings::load(&path, defaults.clone()).unwrap().encoding, EncodingPreference::Auto);
@@ -73,7 +125,7 @@ mod tests {
     fn old_settings_default_preferences_and_new_preferences_round_trip() {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("settings.json");
-        let defaults = Settings { encoding: Default::default(), quality: Quality::Saver, output_dir: root.path().into(), theme: ThemePreference::Dark, language: LanguagePreference::English, tray_icon: TrayIconPreference::Apricot, notes_shortcut: crate::shortcut::ShortcutPreference::notes_default(), shortcut: Default::default() };
+        let defaults = Settings { download: Default::default(), encoding: Default::default(), quality: Quality::Saver, output_dir: root.path().into(), theme: ThemePreference::Dark, language: LanguagePreference::English, tray_icon: TrayIconPreference::Apricot, notes_shortcut: crate::shortcut::ShortcutPreference::notes_default(), shortcut: Default::default() };
         fs::write(&path, serde_json::json!({"quality": "Balanced", "output_dir": root.path()}).to_string()).unwrap();
         let old = Settings::load(&path, defaults).unwrap();
         assert_eq!(old.theme, ThemePreference::Light);
@@ -96,7 +148,7 @@ mod tests {
             (TrayIconPreference::AmeowBlue, "ameow_blue"),
             (TrayIconPreference::Apricot, "apricot"),
         ] {
-            let settings = Settings { encoding: Default::default(), quality: Quality::Balanced, output_dir: root.path().into(), theme: Default::default(), language: Default::default(), tray_icon, notes_shortcut: crate::shortcut::ShortcutPreference::notes_default(), shortcut: Default::default() };
+            let settings = Settings { download: Default::default(), encoding: Default::default(), quality: Quality::Balanced, output_dir: root.path().into(), theme: Default::default(), language: Default::default(), tray_icon, notes_shortcut: crate::shortcut::ShortcutPreference::notes_default(), shortcut: Default::default() };
             let saved = settings.persist(&path).unwrap();
             assert_eq!(Settings::load(&path, settings).unwrap(), saved);
             let json: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
@@ -109,7 +161,7 @@ mod tests {
         let output = root.path().join("output");
         fs::create_dir(&output).unwrap();
         let path = root.path().join("settings.json");
-        let first = Settings { encoding: Default::default(), quality: Quality::Balanced, output_dir: output , theme: Default::default(), language: Default::default(), tray_icon: Default::default(), notes_shortcut: crate::shortcut::ShortcutPreference::notes_default(), shortcut: Default::default()}.persist(&path).unwrap();
+        let first = Settings { download: Default::default(), encoding: Default::default(), quality: Quality::Balanced, output_dir: output , theme: Default::default(), language: Default::default(), tray_icon: Default::default(), notes_shortcut: crate::shortcut::ShortcutPreference::notes_default(), shortcut: Default::default()}.persist(&path).unwrap();
         let next = Settings { quality: Quality::Saver, ..first };
         let saved = next.persist(&path).unwrap();
         assert_eq!(saved.quality, Quality::Saver);
@@ -120,11 +172,11 @@ mod tests {
     fn directory_validation_keeps_acknowledged_defaults_and_removes_probe() {
         let root=tempfile::tempdir().unwrap();let output=root.path().join("output");fs::create_dir(&output).unwrap();
         let path=root.path().join("settings.json");
-        let saved=Settings{ encoding: Default::default(),quality:Quality::Balanced,output_dir:output.clone(), theme: Default::default(), language: Default::default(), tray_icon: Default::default(), notes_shortcut: crate::shortcut::ShortcutPreference::notes_default(), shortcut: Default::default()}.persist(&path).unwrap();
+        let saved=Settings{ download: Default::default(), encoding: Default::default(),quality:Quality::Balanced,output_dir:output.clone(), theme: Default::default(), language: Default::default(), tray_icon: Default::default(), notes_shortcut: crate::shortcut::ShortcutPreference::notes_default(), shortcut: Default::default()}.persist(&path).unwrap();
         assert_eq!(fs::read_dir(&output).unwrap().count(),0);
         let before=fs::read(&path).unwrap();let file=root.path().join("file.txt");fs::write(&file,b"ordinary").unwrap();
         for candidate in [file,root.path().join("missing")] {
-            assert!(Settings{ encoding: Default::default(),quality:Quality::Saver,output_dir:candidate, theme: Default::default(), language: Default::default(), tray_icon: Default::default(), notes_shortcut: crate::shortcut::ShortcutPreference::notes_default(), shortcut: Default::default()}.persist(&path).is_err());
+            assert!(Settings{ download: Default::default(), encoding: Default::default(),quality:Quality::Saver,output_dir:candidate, theme: Default::default(), language: Default::default(), tray_icon: Default::default(), notes_shortcut: crate::shortcut::ShortcutPreference::notes_default(), shortcut: Default::default()}.persist(&path).is_err());
             assert_eq!(fs::read(&path).unwrap(),before);
             assert_eq!(Settings::load(&path,saved.clone()).unwrap(),saved);
         }
@@ -134,7 +186,9 @@ mod tests {
 
 impl Settings {
     pub fn load(path: &Path, defaults: Self) -> Result<Self, String> {
-        Self::read_saved(path).map(|saved| saved.unwrap_or(defaults))
+        let settings = Self::read_saved(path)?.unwrap_or(defaults);
+        settings.download.validate().map_err(|_| "E_SETTINGS_READ: Invalid download preferences".to_owned())?;
+        Ok(settings)
     }
 
     fn read_saved(path: &Path) -> Result<Option<Self>, String> {
@@ -166,6 +220,7 @@ impl Settings {
             .map_err(|_| "E_SETTINGS_SAVE: Cannot write to output directory")?;
         probe.close().map_err(|_| "E_SETTINGS_SAVE: Cannot finish output directory check")?;
         let saved = Self {
+            download: self.download,
             encoding: self.encoding,
             quality: self.quality,
             output_dir,
@@ -179,6 +234,7 @@ impl Settings {
     }
 
     pub(super) fn persist_preferences(&self, path: &Path) -> Result<Self, String> {
+        self.download.validate()?;
         self.shortcut.validate().map_err(|_| "E_SETTINGS_SAVE: Invalid summon shortcut".to_owned())?;
         self.notes_shortcut.validate().map_err(|_| "E_SETTINGS_SAVE: Invalid Notes shortcut".to_owned())?;
         if self.shortcut.conflicts_with(&self.notes_shortcut) {
@@ -198,8 +254,19 @@ impl Settings {
             .map_err(|_| "E_SETTINGS_SAVE: Cannot create settings directory")?;
         let mut file = tempfile::NamedTempFile::new_in(parent)
             .map_err(|_| "E_SETTINGS_SAVE: Cannot stage saved defaults")?;
-        let bytes = serde_json::to_vec_pretty(self)
+        let mut value = match fs::read(path) {
+            Ok(bytes) if bytes.len() <= 16_384 => serde_json::from_slice::<serde_json::Value>(&bytes)
+                .map_err(|_| "E_SETTINGS_SAVE: Cannot preserve saved defaults")?,
+            Ok(_) => return Err("E_SETTINGS_SAVE: Saved defaults exceed size limit".into()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => serde_json::json!({}),
+            Err(_) => return Err("E_SETTINGS_SAVE: Cannot preserve saved defaults".into()),
+        };
+        if !value.is_object() { return Err("E_SETTINGS_SAVE: Cannot preserve saved defaults".into()); }
+        merge_preferences(&mut value, serde_json::to_value(self)
+            .map_err(|_| "E_SETTINGS_SAVE: Cannot encode defaults")?);
+        let bytes = serde_json::to_vec_pretty(&value)
             .map_err(|_| "E_SETTINGS_SAVE: Cannot encode defaults")?;
+        if bytes.len() > 16_384 { return Err("E_SETTINGS_SAVE: Saved defaults exceed size limit".into()); }
         file.write_all(&bytes)
             .and_then(|_| file.as_file().sync_all())
             .map_err(|_| "E_SETTINGS_SAVE: Cannot write saved defaults")?;
@@ -210,6 +277,17 @@ impl Settings {
     }
 }
 
+fn merge_preferences(saved: &mut serde_json::Value, current: serde_json::Value) {
+    match (saved, current) {
+        (serde_json::Value::Object(saved), serde_json::Value::Object(current)) => {
+            for (key, value) in current {
+                merge_preferences(saved.entry(key).or_insert(serde_json::Value::Null), value);
+            }
+        }
+        (saved, current) => *saved = current,
+    }
+}
+
 #[cfg(test)]
 mod shortcut_tests {
     use super::*;
@@ -217,7 +295,7 @@ mod shortcut_tests {
     fn missing_shortcut_uses_control_shift_f_but_saved_empty_survives_restart() {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("settings.json");
-        let defaults = Settings { encoding: Default::default(), quality: Quality::Balanced, output_dir: root.path().into(),
+        let defaults = Settings { download: Default::default(), encoding: Default::default(), quality: Quality::Balanced, output_dir: root.path().into(),
             theme: Default::default(), language: Default::default(), tray_icon: Default::default(), notes_shortcut: crate::shortcut::ShortcutPreference::notes_default(), shortcut: Default::default() };
         fs::write(&path, serde_json::json!({"quality":"Balanced","output_dir":root.path()}).to_string()).unwrap();
         let loaded = Settings::load(&path, defaults.clone()).unwrap();
@@ -242,7 +320,7 @@ mod shortcut_tests {
     fn notes_disabled_and_custom_choices_survive_restart_and_unrelated_saves() {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("settings.json");
-        let defaults = Settings { encoding: Default::default(), quality: Quality::Balanced, output_dir: root.path().into(),
+        let defaults = Settings { download: Default::default(), encoding: Default::default(), quality: Quality::Balanced, output_dir: root.path().into(),
             theme: Default::default(), language: Default::default(), tray_icon: Default::default(),
             shortcut: Default::default(), notes_shortcut: crate::shortcut::ShortcutPreference::notes_default() };
         let mut custom = crate::shortcut::ShortcutPreference::notes_default();
@@ -268,7 +346,7 @@ mod shortcut_tests {
     fn duplicate_or_invalid_notes_shortcuts_leave_saved_settings_unchanged() {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("settings.json");
-        let saved = Settings { encoding: Default::default(), quality: Quality::Balanced, output_dir: root.path().into(),
+        let saved = Settings { download: Default::default(), encoding: Default::default(), quality: Quality::Balanced, output_dir: root.path().into(),
             theme: Default::default(), language: Default::default(), tray_icon: Default::default(),
             shortcut: Default::default(), notes_shortcut: crate::shortcut::ShortcutPreference::notes_default() }
             .persist(&path).unwrap();
@@ -291,7 +369,7 @@ mod shortcut_tests {
     fn legacy_conflicting_shortcuts_do_not_block_unrelated_settings() {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("settings.json");
-        let defaults = Settings { encoding: Default::default(), quality: Quality::Balanced, output_dir: root.path().into(),
+        let defaults = Settings { download: Default::default(), encoding: Default::default(), quality: Quality::Balanced, output_dir: root.path().into(),
             theme: Default::default(), language: Default::default(), tray_icon: Default::default(),
             shortcut: Default::default(), notes_shortcut: crate::shortcut::ShortcutPreference::notes_default() };
         let original = crate::shortcut::ShortcutPreference::notes_default();

@@ -357,3 +357,12 @@ mod tests {
         assert_eq!(display.logical_to_physical(0., 50.), None);
     }
 }
+
+#[cfg(target_os = "macos")]
+pub(crate) fn visible_notes_window_ids() -> Result<Vec<u64>, String> {
+    macos::visible_notes_window_ids()
+}
+#[cfg(target_os = "macos")]
+pub(crate) fn window_logical_bounds(id: u64) -> Result<LogicalRect, String> {
+    macos::window_logical_bounds(id)
+}

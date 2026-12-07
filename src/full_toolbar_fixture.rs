@@ -51,7 +51,17 @@ pub(super) fn run(root: PathBuf) {
                                         view.model.request_compact(now); view.clamped_target = false;
                                     }
                                     Some("hover") => view.toolbar.hover(command["index"].as_u64().map(|i| i as usize), now, view.model.reduced),
-                                    Some("toolbar-replay") => view.toolbar = full_toolbar::ToolbarPresentation::default(),
+                                    Some("toolbar-replay") => view.toolbar = full_toolbar::ToolbarPresentation::new(view.toolbar_actions.len()),
+                                    Some("preferences") => {
+                                        let previous = view.production_preferences;
+                                        view.production_preferences = true;
+                                        view.desktop_preferences_root = Some(root.join("desktop-data"));
+                                        let result = serde_json::from_value(command["preferences"].clone())
+                                            .map_err(|error| error.to_string())
+                                            .and_then(|preferences| view.save_desktop_preferences(preferences, cx));
+                                        view.production_preferences = previous;
+                                        std::fs::write(root.join("preferences-result.json"), serde_json::to_vec(&result).unwrap()).unwrap();
+                                    }
                                     Some("wheel") => view.toolbar.wheel(command["delta"].as_f64().unwrap_or(44.) as f32, now, view.model.reduced),
                                     Some("press") => view.toolbar.press(command["y"].as_f64().unwrap_or(100.) as f32),
                                     Some("drag") => view.toolbar.drag(command["y"].as_f64().unwrap_or(50.) as f32, now, view.model.reduced),
@@ -89,7 +99,7 @@ pub(super) fn run(root: PathBuf) {
                         "queue_open":view.downloads.as_ref().is_some_and(|ui|ui.queue_open),
                         "focused_tools":view.toolbar_focus.iter().map(|focus|focus.is_focused(window)).collect::<Vec<_>>(),
                         "geometry":{"surface":view.model.geometry().surface,"native":view.model.geometry().native,"gutter":view.model.geometry().gutter,"radius":view.model.geometry().radius},
-                        "visual_offset":view.visual_offset,"scales":(0..full_toolbar::ToolAction::ALL.len()).map(|i|view.toolbar.scale(i,now)).collect::<Vec<_>>(),
+                        "visual_offset":view.visual_offset,"scales":(0..view.toolbar_actions.len()).map(|i|view.toolbar.scale(i,now)).collect::<Vec<_>>(),
                         "viewport":[f32::from(window.viewport_size().width),f32::from(window.viewport_size().height)],
                         "full_ui":view.full_acceptance_snapshot()
                     });

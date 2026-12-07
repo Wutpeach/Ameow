@@ -98,7 +98,7 @@ fn legacy_data_and_output_are_rejected_without_changes() {
         }
         assert!(check_data_location(&native.join("settings.json")).is_ok());
         let settings_path = native.join("settings.json");
-        let settings = Settings { encoding: Default::default(),
+        let settings = Settings { download: Default::default(), encoding: Default::default(),
             quality: Quality::Balanced,
             output_dir: alias.clone(),
             theme: Default::default(),

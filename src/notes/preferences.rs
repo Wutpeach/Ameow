@@ -1,0 +1,191 @@
+use super::{
+    Result,
+    model::Envelope,
+    store::{Store, atomic_write},
+};
+use serde::{Deserialize, Serialize};
+use std::{collections::BTreeMap, fs};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ReadingFont {
+    #[default]
+    System,
+    Monospace,
+    Serif,
+}
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum LineSpacing {
+    Compact,
+    #[default]
+    Standard,
+    Relaxed,
+}
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Retention {
+    #[default]
+    Manual,
+    Days7,
+    Days30,
+    Days90,
+}
+impl Retention {
+    pub fn days(self) -> Option<u64> {
+        match self {
+            Self::Manual => None,
+            Self::Days7 => Some(7),
+            Self::Days30 => Some(30),
+            Self::Days90 => Some(90),
+        }
+    }
+    pub fn expired(self, note: &Envelope, at: u64) -> bool {
+        self.days()
+            .zip(note.deleted_at)
+            .is_some_and(|(days, deleted)| at.saturating_sub(deleted) >= days * 86_400_000)
+    }
+}
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SortOrder {
+    #[default]
+    Modified,
+    Created,
+    Title,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Preferences {
+    pub font_size: u8,
+    pub reading_font: ReadingFont,
+    pub line_spacing: LineSpacing,
+    pub translucent: bool,
+    pub auto_height: bool,
+    pub hide_during_capture: bool,
+    pub retention: Retention,
+    pub sort_order: SortOrder,
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, serde_json::Value>,
+}
+impl Default for Preferences {
+    fn default() -> Self {
+        Self {
+            font_size: 15,
+            reading_font: ReadingFont::System,
+            line_spacing: LineSpacing::Standard,
+            translucent: true,
+            auto_height: false,
+            hide_during_capture: true,
+            retention: Retention::Manual,
+            sort_order: SortOrder::Modified,
+            extra: BTreeMap::new(),
+        }
+    }
+}
+impl Preferences {
+    pub fn validate(&self) -> Result<()> {
+        if ![13, 15, 17, 19].contains(&self.font_size) {
+            return Err("Invalid Notes font size".into());
+        }
+        Ok(())
+    }
+    pub fn line_height(&self) -> f32 {
+        f32::from(self.font_size)
+            * match self.line_spacing {
+                LineSpacing::Compact => 1.3,
+                LineSpacing::Standard => 1.5,
+                LineSpacing::Relaxed => 1.8,
+            }
+    }
+}
+impl Store {
+    pub fn preferences(&self) -> Result<Preferences> {
+        let path = self.root.join("preferences.json");
+        match fs::read(&path) {
+            Ok(bytes) if bytes.len() <= 65_536 => {
+                let value: Preferences = serde_json::from_slice(&bytes)
+                    .map_err(|e| format!("读取便签偏好失败 / Read Notes preferences: {e}"))?;
+                value.validate()?;
+                Ok(value)
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Preferences::default()),
+            _ => Err(
+                "无法读取便签偏好，原文件已保留 / Cannot read Notes preferences; original retained"
+                    .into(),
+            ),
+        }
+    }
+    pub fn save_preferences(&self, value: &Preferences) -> Result<()> {
+        value.validate()?;
+        let mut value = value.clone();
+        for (key, extra) in self.preferences()?.extra {
+            value.extra.entry(key).or_insert(extra);
+        }
+        let bytes = serde_json::to_vec_pretty(&value).map_err(|e| e.to_string())?;
+        if bytes.len() > 65_536 {
+            return Err("Notes preferences exceed storage capacity".into());
+        }
+        atomic_write(&self.root.join("preferences.json"), &bytes)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn old_workspace_and_documents_keep_their_defaults_and_bytes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Store::new(tmp.path());
+        let note = Envelope::blank();
+        store.save(&note).unwrap();
+        let path = store.note_dir(&note.note_id).unwrap().join("note.json");
+        let before = fs::read(&path).unwrap();
+        let value = store.preferences().unwrap();
+        assert_eq!(value, Preferences::default());
+        assert!(!value.auto_height);
+        assert!(value.hide_during_capture);
+        assert_eq!(value.retention, Retention::Manual);
+        store
+            .save_preferences(&Preferences {
+                font_size: 19,
+                reading_font: ReadingFont::Serif,
+                line_spacing: LineSpacing::Relaxed,
+                ..value
+            })
+            .unwrap();
+        assert_eq!(store.preferences().unwrap().font_size, 19);
+        assert_eq!(fs::read(path).unwrap(), before);
+    }
+    #[test]
+    fn unknown_fields_survive_and_invalid_preferences_are_never_overwritten() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Store::new(tmp.path());
+        fs::create_dir_all(&store.root).unwrap();
+        let path = store.root.join("preferences.json");
+        fs::write(&path, br#"{"future":{"value":42}}"#).unwrap();
+        store
+            .save_preferences(&Preferences {
+                translucent: true,
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(store.preferences().unwrap().extra["future"]["value"], 42);
+        let invalid = br#"{"fontSize":200}"#;
+        fs::write(&path, invalid).unwrap();
+        assert!(store.save_preferences(&Preferences::default()).is_err());
+        assert_eq!(fs::read(path).unwrap(), invalid);
+    }
+    #[test]
+    fn retention_uses_delete_age_and_manual_never_expires() {
+        let mut note = Envelope::blank();
+        note.deleted_at = Some(1000);
+        let week = 7 * 86_400_000;
+        assert!(!Retention::Days7.expired(&note, 1000 + week - 1));
+        assert!(Retention::Days7.expired(&note, 1000 + week));
+        assert!(!Retention::Manual.expired(&note, u64::MAX));
+        note.deleted_at = None;
+        assert!(!Retention::Days7.expired(&note, u64::MAX));
+    }
+}

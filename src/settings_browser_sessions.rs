@@ -119,7 +119,7 @@ fn setup_error(code: &str, l: Language) -> &'static str {
 
 impl SettingsWindow {
     pub(super) fn open_browser_guide(&mut self, cx: &mut Context<Self>) {
-        self.page = Page::Components;
+        self.page = Page::UpdatesMaintenance;
         self.browser_ui.guide = 1; self.browser_ui.guide_focus_pending = true;
         self.browser_ui.selected = None; self.browser_ui.details = false;
         self.browser_ui.elapsed = Duration::ZERO; self.browser_ui.tick = None; self.browser_ui.copy_error = false;
@@ -148,7 +148,7 @@ impl SettingsWindow {
             let owner = cx.entity().downgrade();
             window.on_next_frame(move |window, cx| {
                 let _ = owner.update(cx, |this, cx| {
-                    if this.page == Page::Components && this.browser_ui.guide == 0 {
+                    if this.page == Page::UpdatesMaintenance && this.browser_ui.guide == 0 {
                         this.mark_components_seen(cx);
                         reveal.set(true); window.focus(&focus, cx);
                     }
@@ -161,14 +161,14 @@ impl SettingsWindow {
         let p = Palette::new(self.projection.night); let l = self.projection.language;
         let material = tokens::NeutralMaterial::new(p.night);
         let status = self.projection.queue.as_ref().map(|q| q.browser_sessions.clone()).unwrap_or_default();
-        let mut body = div().mt(px(16.)).border_t_1().border_color(material.control_edge()).pt(px(12.))
-            .child(div().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).child(l.text("浏览器会话", "Browser sessions")));
+        let mut body = div().child(self.group_separator())
+            .child(self.group_heading(l.text("站点授权", "Site permissions")));
         if status.error.is_some() {
             body = body.child(div().mt(px(12.)).child(inline_notice(p, l.text("会话暂不可用，请重试。", "Sessions are unavailable. Try again."), true)));
         } else if status.notice.as_ref().is_some_and(|s| s != "installed") {
             body = body.child(div().mt(px(12.)).child(inline_notice(p, l.text("操作未完成，请重试。", "The operation did not finish. Try again."), true)));
         }
-        let mut badges = div().mt(px(12.)).flex().flex_wrap().gap(px(10.));
+        let mut badges = div().flex().flex_wrap().gap(px(10.));
         for site in &status.sites {
             let (name, icon) = brand(&site.site); let name = name.to_owned();
             let id = site.grant_id.clone(); let key = format!("browser-site:{id}");
@@ -182,7 +182,7 @@ impl SettingsWindow {
             let state_icon = if error { "icons/circle-alert.svg" } else if site.cookie_count == 0 || site.last_result.is_none() { "icons/info.svg" } else { "icons/check.svg" };
             let focus_for_paint = focus.clone(); let focused_for_paint = focused.clone();
             let control = gpui_base::Button::new(SharedString::from(key)).track_focus(&focus).disabled(self.passive.get())
-                .accessibility_label(tip.clone()).w(px(100.)).min_h(px(90.)).flex().flex_col().items_center().gap(px(4.))
+                .accessibility_label(tip.clone()).w(px(88.)).min_h(px(80.)).py(px(6.)).px(px(8.)).flex().flex_col().items_center().gap(px(5.))
                 .border_1().border_color(transparent_black()).rounded(px(tokens::FIELD_RADIUS)).overflow_hidden()
                 .when(is_open, |s| s.bg(material.control_hover()))
                 .when(self.keyboard_focus, |s| s.focus(move |s| s.rounded(px(tokens::FIELD_RADIUS)).border_color(p.blue).bg(material.control_hover())))
@@ -198,15 +198,15 @@ impl SettingsWindow {
                     this.browser_ui.menu_focus_pending = this.browser_ui.selected.is_some() && this.keyboard_focus;
                     this.browser_ui.details = false; this.browser_ui.copy_error = false; cx.notify();
                 }))
-                .child(div().relative().size(px(60.)).rounded_full().border_2().border_color(if is_open { p.blue } else { transparent_black() }).p(px(2.))
-                    .child(div().size_full().rounded_full().bg(p.badge).flex().items_center().justify_center()
-                        .child(svg().path(icon).size(px(icon_size)).text_color(p.primary_text())))
-                    .child(div().absolute().right_0().bottom_0().size(px(20.)).rounded_full().border_2().border_color(p.surface).bg(badge_color)
-                        .flex().items_center().justify_center().child(svg().path(state_icon).size(px(12.)).text_color(p.surface))))
+                .child(div().relative().size(px(48.)).rounded_full().border_2().border_color(if is_open { p.blue } else { transparent_black() })
+                    .bg(p.badge).flex().items_center().justify_center()
+                    .child(svg().path(icon).size(px(icon_size.min(27.))).text_color(p.primary_text()))
+                    .child(div().absolute().right(px(-2.)).bottom(px(-2.)).size(px(16.)).rounded_full().border_2().border_color(p.surface).bg(badge_color)
+                        .flex().items_center().justify_center().child(svg().path(state_icon).size(px(10.)).text_color(p.surface))))
                 .child(div().w_full().text_center().text_size(px(13.)).truncate().child(name));
             let mut item = container.relative().flex_none().child(control);
             if keyboard_hint {
-                item = item.child(div().absolute().left_0().bottom(px(84.)).child(deferred(anchored().anchor(gpui::Anchor::BottomLeft)
+                item = item.child(div().absolute().left_0().bottom(px(76.)).child(deferred(anchored().anchor(gpui::Anchor::BottomLeft)
                     .snap_to_window_with_margin(Edges::all(px(12.))).child(div().max_w(px(260.)).p(px(8.)).rounded(px(tokens::FIELD_RADIUS))
                         .bg(p.surface).border_1().border_color(p.control_border()).text_size(px(12.)).child(break_long(&tip))))));
             }
@@ -231,7 +231,7 @@ impl SettingsWindow {
                 if menu_has_focus { window.focus(&this.focus, cx); }
                 cx.notify();
             }))
-            .child(self.button("browser-site-remove", div().flex().items_center().gap(px(7.)).child(svg().path("icons/trash-2.svg").size(px(14.))).child(l.text("移除", "Remove")), true, ButtonStyle::Menu, cx, move |this, window, cx| {
+            .child(self.button("browser-site-remove", div().flex().items_center().gap(px(7.)).child(svg().path("icons/trash.svg").size(px(14.))).child(l.text("移除", "Remove")), true, ButtonStyle::Menu, cx, move |this, window, cx| {
                 if this.projection.preview {
                     if let Some(snapshot) = this.projection.queue.as_mut() { std::sync::Arc::make_mut(snapshot).browser_sessions.sites.retain(|s| s.grant_id != grant); }
                 } else { this.session_command(ameow_next::download::queue::QueueCommand::RemoveBrowserSession { site: domain.clone(), grant_id: grant.clone() }, cx); }
@@ -250,7 +250,7 @@ impl SettingsWindow {
                 })));
             if self.browser_ui.copy_error { panel = panel.child(inline_notice(p, l.text("复制失败，请重试。", "Copy failed. Try again."), true)); }
         }
-        div().absolute().left_0().top(px(88.)).child(deferred(anchored().anchor(gpui::Anchor::TopLeft)
+        div().absolute().left_0().top(px(82.)).child(deferred(anchored().anchor(gpui::Anchor::TopLeft)
             .snap_to_window_with_margin(Edges::all(px(12.))).child(panel)))
     }
 
@@ -386,7 +386,7 @@ impl SettingsWindow {
         if !visible { self.browser_ui.advance_demo_clock(Instant::now(), false); }
     }
 }
-pub(super) fn guide_active(page: Page, step: u8) -> bool { page == Page::Components && step > 0 }
+pub(super) fn guide_active(page: Page, step: u8) -> bool { page == Page::UpdatesMaintenance && step > 0 }
 fn demo_should_run(guide: bool, reduced: bool, on_screen: bool, window_visible: bool) -> bool {
     guide && !reduced && on_screen && window_visible
 }
@@ -593,12 +593,12 @@ mod component_guide_navigation_tests {
     #[::core::prelude::v1::test]
     fn only_the_component_configuration_page_owns_the_demo() {
         for step in [1, 2] {
-            assert!(guide_active(Page::Components, step));
-            for page in [Page::Download, Page::About, Page::General] { assert!(!guide_active(page, step)); }
+            assert!(guide_active(Page::UpdatesMaintenance, step));
+            for page in [Page::General, Page::Shortcuts, Page::Features, Page::Download, Page::Capture, Page::Notes] { assert!(!guide_active(page, step)); }
         }
-        assert!(!guide_active(Page::Components, 0));
+        assert!(!guide_active(Page::UpdatesMaintenance, 0));
         assert!(!demo_should_run(guide_active(Page::Download, 2), false, true, true));
-        assert!(demo_should_run(guide_active(Page::Components, 2), false, true, true));
-        assert!(!demo_should_run(guide_active(Page::Components, 2), true, true, true));
+        assert!(demo_should_run(guide_active(Page::UpdatesMaintenance, 2), false, true, true));
+        assert!(!demo_should_run(guide_active(Page::UpdatesMaintenance, 2), true, true, true));
     }
 }

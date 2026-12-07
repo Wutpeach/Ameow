@@ -1,3 +1,5 @@
+#[path = "pointer_windows.rs"]
+mod pointer;
 use super::sink::{AudioFormat, AudioSampleFormat, NativeSink};
 use super::{CaptureRect, CaptureTarget, RecordingOptions, RecordingTarget, RecordingTargets};
 use std::{
@@ -121,6 +123,24 @@ fn rectangle(rect: RECT) -> Option<CaptureRect> {
         height,
     })
 }
+fn window_bounds(id: u64) -> Result<CaptureRect, String> {
+    let window = HWND(id as usize as *mut _);
+    let mut bounds = RECT::default();
+    let dwm = unsafe {
+        DwmGetWindowAttribute(
+            window,
+            DWMWA_EXTENDED_FRAME_BOUNDS,
+            &mut bounds as *mut _ as *mut _,
+            size_of::<RECT>() as u32,
+        )
+    };
+    if dwm.is_err() || rectangle(bounds).is_none() {
+        unsafe { GetWindowRect(window, &mut bounds) }
+            .map_err(|error| format!("Read selected window geometry: {error}"))?;
+    }
+    rectangle(bounds).ok_or_else(|| "The selected window has no recording geometry".into())
+}
+
 fn intersection(a: CaptureRect, b: CaptureRect) -> Option<CaptureRect> {
     let x = i64::from(a.x).max(i64::from(b.x));
     let y = i64::from(a.y).max(i64::from(b.y));
@@ -290,6 +310,12 @@ impl CaptureSource {
             staging: None,
             has_frame: false,
         };
+        source
+            .session
+            .SetIsCursorCaptureEnabled(false)
+            .map_err(|e| {
+                format!("Cannot capture a cursor-free base on this Windows version: {e}")
+            })?;
         // Keep the system capture border. Disabling it needs a separate user access grant.
         source
             .session
@@ -497,6 +523,23 @@ pub(super) fn capture(options: &RecordingOptions, sink: Arc<NativeSink>) -> Resu
             sources.push(CaptureSource::new(item, None, &device)?);
             None
         }
+    };
+    let _pointer = if sink.controls.cursor || sink.controls.clicks {
+        let bounds = match options.target {
+            RecordingTarget::Region(rect) => rect,
+            RecordingTarget::Window(id) => window_bounds(id)?,
+            RecordingTarget::Display(_) => sources
+                .first()
+                .and_then(|source| source.bounds)
+                .ok_or("Pointer display geometry unavailable")?,
+        };
+        Some(pointer::PointerOwner::start(
+            sink.clone(),
+            options.target.clone(),
+            bounds,
+        )?)
+    } else {
+        None
     };
     let _audio = options
         .system_audio

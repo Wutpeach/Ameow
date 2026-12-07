@@ -611,7 +611,7 @@ mod tests {
                 fs::create_dir(&work).unwrap();
                 fs::create_dir(work.join(format!("{label}-{fault}"))).unwrap();
                 let observations = crate::download::media_observation::Observations::default();
-                let context = ExecutionContext {
+                let context = ExecutionContext { bandwidth: None, connections_per_task: 4,
                     media_observations: &observations, authentication: None, workspace: &work,
                     lease: &lease, requirements: &requirements, control: &control,
                     observer: Arc::new(|_| {}), admission: Arc::new(|_| Ok(())), events: Arc::new(|_| {}),

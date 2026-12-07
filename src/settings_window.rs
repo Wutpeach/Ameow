@@ -39,10 +39,28 @@ mod components;
 mod notices;
 #[path = "settings_shortcut.rs"]
 mod shortcut_ui;
+use shortcut_ui::ShortcutTarget;
 #[path = "settings_appearance.rs"]
 mod appearance;
+#[path = "settings_desktop.rs"]
+mod desktop;
+#[path = "settings_maintenance.rs"]
+mod maintenance;
+#[path = "settings_preferences.rs"]
+mod preference_pages;
+use preference_pages::PreferenceKind;
+#[path = "settings_capture.rs"]
+mod capture_page_ui;
+#[path = "settings_radial.rs"]
+mod radial_ui;
+#[cfg(any(test, all(feature = "app-update-fixture", debug_assertions)))]
+#[path = "settings_fixture.rs"]
+mod fixture;
 
 actions!(ameow_settings, [TabForward, TabBackward]);
+#[path = "settings_icons.rs"]
+mod icon_assets;
+pub(super) use icon_assets::SettingsAssets;
 struct SettingsKeyBindings;
 impl Global for SettingsKeyBindings {}
 
@@ -142,6 +160,15 @@ fn download_location_label(path: Option<&Path>, error: Option<&str>, l: Language
 
 #[derive(Clone)]
 struct Projection {
+    desktop: ameow_next::desktop_preferences::Preferences,
+    desktop_error: Option<String>,
+    desktop_writable: bool,
+    notes_root: Option<PathBuf>,
+    notes: Option<ameow_next::notes::preferences::Preferences>,
+    notes_error: Option<String>,
+    download: Option<ameow_next::download::settings::DownloadPreferences>,
+    screen: Option<ameow_next::screen_tools::Preferences>,
+    screen_notice: Option<String>,
     app_update: ameow_next::app_update::service::View,
     preview: bool,
     path: Option<PathBuf>,
@@ -182,6 +209,14 @@ impl Projection {
     fn from_main(main: &Prototype) -> Self {
         let ui = main.downloads.as_ref();
         Self {
+            desktop: main.desktop_preferences.clone(),
+            desktop_error: main.desktop_preferences_error.clone(),
+            desktop_writable: main.desktop_preferences_root.is_some(),
+            notes_root: main.notes_store.as_ref().and_then(|store| store.root.parent()).map(Path::to_path_buf),
+            notes: None, notes_error: None,
+            download: ui.and_then(|ui| ui.settings()).map(|s| s.download),
+            screen: main.screens.as_ref().and_then(|s| s.preferences.clone()),
+            screen_notice: main.screen_shortcut_error().map(str::to_owned),
             app_update: ui.map(|u| u.updates.snapshot()).unwrap_or_default(),
             preview: main.preview.is_some(),
             path: ui.and_then(|ui| ui.settings()).map(|s| s.output_dir),
@@ -228,48 +263,19 @@ impl Projection {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Page {
     General,
+    Shortcuts,
+    Features,
     Download,
-    Components,
-    About,
+    Capture,
+    Notes,
+    UpdatesMaintenance,
 }
 impl Page {
-    const ALL: [Self; 4] = [Self::General, Self::Download, Self::Components, Self::About];
+    const ALL: [Self; 7] = [Self::General, Self::Shortcuts, Self::Features, Self::Download, Self::Capture, Self::Notes, Self::UpdatesMaintenance];
     fn id(self) -> &'static str {
-        match self { Self::General => "nav-general", Self::Download => "nav-download", Self::Components => "nav-components", Self::About => "nav-about" }
+        match self { Self::General => "nav-general", Self::Shortcuts => "nav-shortcuts", Self::Features => "nav-features", Self::Download => "nav-download", Self::Capture => "nav-capture", Self::Notes => "nav-notes", Self::UpdatesMaintenance => "nav-maintenance" }
     }
 }
-#[derive(Clone, Copy)]
-enum PreferenceKind { Theme, Language, TrayIcon, Encoding, Quality }
-impl PreferenceKind {
-    const ALL: [Self; 5] = [Self::Theme, Self::Language, Self::TrayIcon, Self::Encoding, Self::Quality];
-    fn id(self) -> &'static str {
-        match self { Self::Theme => "theme-menu", Self::Language => "language-menu", Self::TrayIcon => "tray-icon-menu", Self::Encoding => "encoding-menu", Self::Quality => "quality-menu" }
-    }
-    fn labels(self, l: Language) -> [&'static str; 3] {
-        match self {
-            Self::Theme => [l.text("跟随系统", "System"), l.text("浅色", "Light"), l.text("深色", "Dark")],
-            Self::Language => [l.text("跟随系统", "System"), "简体中文", "English"],
-            Self::TrayIcon => [l.text("跟随外观", "Follow appearance"), "Ameow Blue", "Apricot"],
-            Self::Encoding => [l.text("自动", "Automatic"), "GPU", "CPU"],
-            Self::Quality => [l.text("最高", "Highest"), l.text("均衡", "Balanced"), l.text("省流", "Saver")],
-        }
-    }
-    fn selected(self, projection: &Projection) -> Option<usize> {
-        if matches!(self, Self::Encoding) {
-            return projection.encoding.map(|value| match value { EncodingPreference::Auto => 0, EncodingPreference::Hardware => 1, EncodingPreference::Cpu => 2 });
-        }
-        if matches!(self, Self::Quality) {
-            return projection.quality.map(|value| match value { Quality::Highest => 0, Quality::Balanced => 1, Quality::Saver => 2 });
-        }
-        let (theme, language, icon) = projection.preferences?;
-        Some(match self {
-            Self::Theme => match theme { ThemePreference::System => 0, ThemePreference::Light => 1, ThemePreference::Dark => 2 },
-            Self::Language => match language { LanguagePreference::System => 0, LanguagePreference::Chinese => 1, LanguagePreference::English => 2 },
-            Self::TrayIcon => match icon { TrayIconPreference::FollowAppearance => 0, TrayIconPreference::AmeowBlue => 1, TrayIconPreference::Apricot => 2 },
-            Self::Encoding | Self::Quality => unreachable!(),
-        })
-    }
- }
 struct PreferenceSelect {
     kind: PreferenceKind, trigger: FocusHandle, menu: FocusHandle, open: bool, cursor: usize,
 }
@@ -280,7 +286,9 @@ enum ButtonStyle {
     Menu,
 }
 pub struct SettingsWindow {
-    shortcut_notes: bool,
+    shortcut_target: ShortcutTarget,
+    shortcut_reset_queue: Vec<ShortcutTarget>,
+    shortcut_reset_waiting: Option<(ShortcutTarget, ameow_next::shortcut::ShortcutPreference)>,
     shortcut_recording: bool,
     shortcut_draft: Option<ameow_next::shortcut::ShortcutChord>,
     shortcut_notice: Option<String>,
@@ -330,6 +338,18 @@ pub struct SettingsWindow {
     notices_copied: Option<bool>,
     copy_feedback: HashMap<&'static str, std::time::Instant>,
     browser_ui: browser_sessions_ui::BrowserUi,
+    toolbar_drag: Option<(ameow_next::desktop_preferences::Tool, Point<Pixels>)>,
+    overlay: Option<maintenance::Overlay>,
+    extension_tutorial: maintenance::ExtensionTutorial,
+    rate_input: Entity<gpui_component::input::InputState>,
+    rate_error: Option<String>,
+    notes_data_pending: bool,
+    notes_data_notice: Option<(String,bool)>,
+    radial_editor: Option<Entity<radial_ui::RadialSettings>>,
+    #[cfg(target_os="macos")]
+    capture_permissions: (bool,bool),
+    #[cfg(target_os="macos")]
+    capture_permission_notice: Option<String>,
 }
 impl SettingsWindow {
     #[cfg(any(test, all(feature = "app-update-fixture", debug_assertions)))]
@@ -348,9 +368,13 @@ impl SettingsWindow {
             "shortcut_notice":self.shortcut_notice,
             "shortcut_failed_save":self.projection.shortcut_failed_save,
             "shortcut_saving":self.projection.shortcut_pending,
+            "desktop":self.projection.desktop,"desktop_writable":self.projection.desktop_writable,"desktop_error":self.projection.desktop_error,
+            "download_preferences":self.projection.download,"notes_preferences":self.projection.notes,"notes_preferences_error":self.projection.notes_error,
+            "notes_data_pending":self.notes_data_pending,"notes_data_notice":self.notes_data_notice,
+            "screen_preferences":self.projection.screen,"shortcut_target":format!("{:?}",self.shortcut_target),
             "shortcut_saved":self.copy_feedback.contains_key("shortcut"),
             "shortcut_repair_focused":self.control_focus.borrow().get("shortcut-repair").is_some_and(|focus| focus.is_focused(window)),
-            "page": match self.page {Page::General=>"general",Page::Download=>"download",Page::Components=>"components",Page::About=>"about"},
+            "page": self.page.id().trim_start_matches("nav-"),
             "browser_sessions": self.projection.queue.as_ref().map(|q| &q.browser_sessions),
             "controls": self.acceptance_bounds.borrow().iter().map(|(id, bounds)| serde_json::json!({
                 "id": id, "bounds": [f32::from(bounds.origin.x), f32::from(bounds.origin.y), f32::from(bounds.size.width), f32::from(bounds.size.height)],
@@ -388,7 +412,8 @@ impl SettingsWindow {
         });
         let observer = cx.observe(&main, |this, main, cx| {
             if this.projection.preview { return; }
-            let next = Projection::from_main(main.read(cx));
+            let mut next = Projection::from_main(main.read(cx));
+            next.notes = this.projection.notes.clone(); next.notes_error = this.projection.notes_error.clone();
             let update_scheduled = next.app_update.update.phase == ameow_next::app_update::Phase::WaitingForTasks
                 && this.projection.app_update.update.phase != ameow_next::app_update::Phase::WaitingForTasks;
             if next.path != this.projection.path || next.status != this.projection.status {
@@ -399,6 +424,8 @@ impl SettingsWindow {
             let notes_shortcut_saved = !next.notes_shortcut_pending && next.notes_shortcut_error.is_none() && this.projection.notes_shortcut_pending;
             this.browser_setup_observe(&next);
             this.projection = next;
+            this.sync_radial_editor(cx);
+            this.advance_shortcut_defaults(cx);
             this.mark_components_seen(cx);
             if shortcut_saved { this.reset_copy_feedback_later("shortcut", cx); }
             if notes_shortcut_saved { this.reset_copy_feedback_later("notes-shortcut", cx); }
@@ -425,24 +452,22 @@ impl SettingsWindow {
             PreferenceSelect { kind, trigger, menu, open: false, cursor: kind.selected(&projection).unwrap_or(0) }
         }).collect();
         let mut control_focus = HashMap::new();
-        let shortcut_focus = cx.focus_handle().tab_index(0).tab_stop(true);
-        control_focus.insert("shortcut-record".to_owned(), shortcut_focus.clone());
-        let notes_shortcut_focus = cx.focus_handle().tab_index(0).tab_stop(true);
-        control_focus.insert("notes-shortcut-record".to_owned(), notes_shortcut_focus.clone());
-        let shortcut_subscriptions = vec![
-            cx.on_focus_out(&notes_shortcut_focus, window, |this, _, _, cx| { this.finish_shortcut(cx); }),
-            cx.on_focus_out(&shortcut_focus, window, |this, _, _, cx| {
-                this.finish_shortcut(cx);
-            }),
-            cx.observe_window_activation(window, |this, window, cx| {
-                if !window.is_window_active() { this.finish_shortcut(cx); }
-            }),
-            cx.on_release(|this, cx| {
-                let _ = this.main.update(cx, |main, cx| { main.resume_shortcuts(); cx.notify(); });
-            }),
-        ];
+        let mut shortcut_subscriptions = Vec::new();
+        for target in ShortcutTarget::ALL {
+            let recorder = cx.focus_handle().tab_index(0).tab_stop(true);
+            shortcut_subscriptions.push(cx.on_focus_out(&recorder, window, |this, _, _, cx| this.finish_shortcut(cx)));
+            control_focus.insert(target.record_id().to_owned(), recorder);
+        }
+        shortcut_subscriptions.push(cx.observe_window_activation(window, |this, window, cx| {
+            if !window.is_window_active() { this.finish_shortcut(cx); this.toolbar_drag = None; }
+            #[cfg(target_os="macos")]
+            if window.is_window_active() {this.refresh_capture_permissions();cx.notify();}
+        }));
+        shortcut_subscriptions.push(cx.on_release(|this, cx| {
+            let _ = this.main.update(cx, |main, cx| { main.screen_end_shortcut(cx); main.resume_shortcuts(); cx.notify(); });
+        }));
         let mut help_focus_subscriptions = Vec::new();
-        for id in ["download-read-help", "encoding-help", "update-auto-check-help", "update-auto-download-help", "update-idle-restart-help"] {
+        for id in ["download-read-help", "encoding-help", "reduced-motion-help", "update-automatic-help", "update-notifications-help", "concurrent-downloads-help", "connections-per-task-help", "download-rate-help", "notes-capture-help"] {
             let focus = cx.focus_handle().tab_index(0).tab_stop(true);
             help_focus_subscriptions.push(cx.on_focus_in(&focus, window, move |this, _, cx| {
                 if this.keyboard_focus { this.help_open = Some(id); cx.notify(); }
@@ -452,8 +477,11 @@ impl SettingsWindow {
             }));
             control_focus.insert(id.to_owned(), focus);
         }
+        let radial_editor=capture_page_ui::radial_editor(main.downgrade(),&projection,cx);
         let mut this = Self {
-            shortcut_notes: false,
+            shortcut_target: ShortcutTarget::Summon,
+            shortcut_reset_queue: Vec::new(),
+            shortcut_reset_waiting: None,
             shortcut_recording: false, shortcut_draft: None, shortcut_notice: None,
             _shortcut_subscriptions: shortcut_subscriptions,
             title_language: projection.language,
@@ -499,7 +527,20 @@ impl SettingsWindow {
             notices_copied: None,
             copy_feedback: HashMap::new(),
             browser_ui: browser_sessions_ui::BrowserUi::default(),
+            toolbar_drag: None,
+            overlay: None,
+            extension_tutorial: maintenance::ExtensionTutorial::default(),
+            rate_input: cx.new(|cx| gpui_component::input::InputState::new(window,cx)),
+            rate_error: None,
+            notes_data_pending: false,
+            notes_data_notice: None,
+            radial_editor,
+            #[cfg(target_os="macos")]
+            capture_permissions: ameow_next::screen_capture::permissions(),
+            #[cfg(target_os="macos")]
+            capture_permission_notice: None,
         };
+        this.reload_notes_preferences();
         this.refresh_health(true, cx);
         this.refresh_startup(None, cx);
         cx.spawn(async move |this, cx| {
@@ -515,8 +556,9 @@ impl SettingsWindow {
                         if ticks % 10 == 0 {
                             this.refresh_startup(None, cx);
                         }
+                        this.advance_shortcut_defaults(cx);
                         if this.components_unread() { cx.notify(); }
-                        if this.page == Page::Components {
+                        if this.page == Page::UpdatesMaintenance {
                             if let Ok(next) =
                                 this.main.update(cx, |main, _| Projection::from_main(main))
                             {
@@ -761,19 +803,17 @@ impl SettingsWindow {
             )),
             _ => None,
         };
-        let group = div()
-            .flex()
-            .flex_col()
-            .child(div().child(row(
-                l.text("开机启动", "Launch at login"),
-                switch.into_any_element(),
-            )).child(self.notice_bar("startup", startup_status)))
-            .child(row(
-                l.text("语言", "Language"),
-                self.preference_select(1, l.text("语言", "Language"), enabled, cx),
-            ))
+        let group = div().flex().flex_col()
+            .child(self.group_heading(l.text("使用习惯", "Behavior")))
+            .child(div().child(row(l.text("开机启动", "Launch at login"), switch.into_any_element()))
+                .child(self.notice_bar("startup", startup_status)))
+            .child(self.reduced_motion_row(cx))
+            .child(self.group_separator())
+            .child(self.group_heading(l.text("外观", "Appearance")))
             .child(self.appearance_choices(PreferenceKind::Theme, enabled, cx))
-            .child(self.appearance_choices(PreferenceKind::TrayIcon, enabled, cx));
+            .child(self.appearance_choices(PreferenceKind::TrayIcon, enabled, cx))
+            .child(self.group_separator())
+            .child(row(l.text("语言", "Language"), self.preference_select(1, l.text("语言", "Language"), enabled, cx)));
         let status = if let Some((message, danger)) = &self.notice {
             Some((settings_message(l, message), *danger))
         } else if let Some(error) = &self.projection.error {
@@ -794,13 +834,13 @@ impl SettingsWindow {
         div()
             .flex()
             .flex_col()
+            .child(self.notice_bar("desktop-read-error",self.projection.desktop_error.clone().map(|error|(error,true))))
             .child(group)
-            .child(self.shortcut_section(cx))
             .child(self.notice_bar("general_page", status))
             .into_any_element()
     }
     fn set_preference_open(&mut self, index: usize, open: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if open && (self.projection.pending || self.picker_pending || self.projection.preferences.is_none()) { return; }
+        if open && (self.projection.pending || self.picker_pending || self.selects[index].kind.selected(&self.projection).is_none()) { return; }
         for (other, select) in self.selects.iter_mut().enumerate() {
             if other != index { select.open = false; }
         }
@@ -815,6 +855,7 @@ impl SettingsWindow {
         let select = &self.selects[index];
         let (kind, cursor) = (select.kind, select.cursor);
         self.set_preference_open(index, false, window, cx);
+        if matches!(kind, PreferenceKind::RateLimit) && cursor == 5 { self.open_rate_limit(window,cx); return; }
         self.select_option(kind, cursor, cx);
         // Base Select focuses its content after Confirm; restore the trigger after that dispatch.
         let trigger = self.selects[index].trigger.clone();
@@ -829,8 +870,9 @@ impl SettingsWindow {
         let p = Palette::new(self.projection.night);
         let material = tokens::NeutralMaterial::new(p.night);
         let labels = select.kind.labels(self.projection.language);
+        let option_count = labels.len();
         let selected = select.kind.selected(&self.projection);
-        let value_label = selected.map_or(self.projection.language.text("不可用", "Unavailable"), |i| labels[i]);
+        let value_label = select.kind.value_label(&self.projection);
         let id = select.kind.id();
         let open = select.open && enabled;
         let presence = self.motion.presence(format!("select:{id}"), open);
@@ -844,13 +886,13 @@ impl SettingsWindow {
             .border_1().border_color(if open { p.blue } else { material.control_edge() }).bg(material.control_fill())
             .flex().items_center().justify_between().gap(px(8.)).text_size(px(12.))
             .text_color(if enabled { p.primary_text() } else { p.disabled_text() })
-            .child(value_label)
+            .child(value_label.clone())
             .child(svg().path("icons/chevron-down.svg").size(px(12.)).text_color(p.neutral))
             .when(enabled, |s| s.cursor_pointer().on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(cx.listener(move |this, _, window, cx| this.set_preference_open(index, !open, window, cx))));
         let mut root = gpui_base::Select::new(id).open(open).disabled(!enabled)
             .focus_handle(&select.trigger).content_focus_handle(&select.menu)
-            .accessibility_label(label).accessibility_value(value_label)
+            .accessibility_label(label).accessibility_value(value_label.clone())
             .w_full().relative()
             .on_open_change(move |open, window, cx| owner.update(cx, |this, cx| this.set_preference_open(index, open, window, cx)))
             .on_confirm(move |window, cx| confirm.update(cx, |this, cx| this.confirm_preference(index, window, cx)))
@@ -879,10 +921,10 @@ impl SettingsWindow {
                     if this.selects[index].open { this.set_preference_open(index, false, window, cx); }
                 }))
                 .on_action(cx.listener(move |this, _: &gpui_base::actions::SelectDown, _, cx| {
-                    if this.selects[index].open { this.selects[index].cursor = (this.selects[index].cursor + 1) % 3; cx.notify(); cx.stop_propagation(); }
+                    if this.selects[index].open { this.selects[index].cursor = (this.selects[index].cursor + 1) % option_count; cx.notify(); cx.stop_propagation(); }
                 }))
                 .on_action(cx.listener(move |this, _: &gpui_base::actions::SelectUp, _, cx| {
-                    if this.selects[index].open { this.selects[index].cursor = (this.selects[index].cursor + 2) % 3; cx.notify(); cx.stop_propagation(); }
+                    if this.selects[index].open { this.selects[index].cursor = (this.selects[index].cursor + option_count - 1) % option_count; cx.notify(); cx.stop_propagation(); }
                 }))
                 .child(div().absolute().left(px(4.)).right(px(4.)).top(px(4. + cursor_y)).h(px(31.)).rounded(px(tokens::MENU_ITEM_RADIUS)).bg(material.control_hover()));
             for (option, text) in labels.into_iter().enumerate() {
@@ -903,7 +945,8 @@ impl SettingsWindow {
         container.w(px(tokens::SETTINGS_CONTROL_WIDTH)).child(root).into_any_element()
     }
     fn select_option(&mut self, kind: PreferenceKind, index: usize, cx: &mut Context<Self>) {
-        if index >= 3 || self.projection.pending || self.picker_pending { cx.notify(); return; }
+        if index >= kind.labels(self.projection.language).len() || self.projection.pending || self.picker_pending { cx.notify(); return; }
+        if self.select_additional_option(kind, index, cx) { return; }
         if matches!(kind, PreferenceKind::Quality) {
             let next = [Quality::Highest, Quality::Balanced, Quality::Saver][index];
             if self.projection.preview {
@@ -943,7 +986,7 @@ impl SettingsWindow {
                     PreferenceKind::Theme => ([ThemePreference::System, ThemePreference::Light, ThemePreference::Dark][index], language, icon),
                     PreferenceKind::Language => (theme, [LanguagePreference::System, LanguagePreference::Chinese, LanguagePreference::English][index], icon),
                     PreferenceKind::TrayIcon => (theme, language, [TrayIconPreference::FollowAppearance, TrayIconPreference::AmeowBlue, TrayIconPreference::Apricot][index]),
-                    PreferenceKind::Encoding | PreferenceKind::Quality => unreachable!(),
+                    _ => unreachable!(),
                 });
                 match kind {
                     PreferenceKind::Theme if index != 0 => self.projection.night = index == 2,
@@ -1102,6 +1145,7 @@ impl SettingsWindow {
     }
     fn move_focus(&mut self, backwards: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.keyboard_focus = true;
+        if self.overlay.is_some() { self.move_overlay_focus(backwards, window, cx); return; }
         if let Some(select) = self.selects.iter().find(|select| select.open) {
             let trigger = select.trigger.clone();
             for select in &mut self.selects { select.open = false; }
@@ -1230,8 +1274,11 @@ impl SettingsWindow {
         let icon = match page {
             Page::General => "icons/sliders-horizontal.svg",
             Page::Download => "icons/download.svg",
-            Page::Components => "icons/blocks.svg",
-            Page::About => "icons/info.svg",
+            Page::Shortcuts => "icons/keyboard.svg",
+            Page::Features => "icons/layout-grid.svg",
+            Page::Capture => "icons/tool-screenshot.svg",
+            Page::Notes => "icons/tool-notes.svg",
+            Page::UpdatesMaintenance => "icons/refresh-cw.svg",
         };
         let id = page.id();
         let (container, focus) = self.control_container(id, true, cx);
@@ -1262,20 +1309,21 @@ impl SettingsWindow {
                 .text_color(if selected { p.primary_text() } else { p.neutral }))
             .whitespace_nowrap()
             .child(div().relative().child(label)
-                .when(page == Page::Components && self.components_unread(), |s| s.child(div().absolute().right(px(-7.)).top(px(-1.)).child(component_dot(p, self.projection.language.text("有未查看的更新", "Unread update"), "component-navigation-unread")))))
+                .when(page == Page::UpdatesMaintenance && self.components_unread(), |s| s.child(div().absolute().right(px(-7.)).top(px(-1.)).child(component_dot(p, self.projection.language.text("有未查看的更新", "Unread update"), "component-navigation-unread")))))
             .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
                 let target = match event.keystroke.key.as_str() {
                     "enter" | "space" => Some(page),
-                    "up" | "left" => Some(Page::ALL[(page as usize + 3) % 4]),
-                    "down" | "right" => Some(Page::ALL[(page as usize + 1) % 4]),
-                    "home" => Some(Page::General), "end" => Some(Page::About), _ => None,
+                    "up" | "left" => Some(Page::ALL[(page as usize + Page::ALL.len() - 1) % Page::ALL.len()]),
+                    "down" | "right" => Some(Page::ALL[(page as usize + 1) % Page::ALL.len()]),
+                    "home" => Some(Page::General), "end" => Some(Page::UpdatesMaintenance), _ => None,
                 };
                 if let Some(page) = target {
                     for select in &mut this.selects { select.open = false; }
                     this.page = page;
+                    if page==Page::Notes {this.reload_notes_preferences();}
                     if let Some(focus) = this.control_focus.borrow().get(page.id()) { window.focus(focus, cx); }
                     this.browser_ui.guide = 0;
-                    if page == Page::Components { this.components_seen.clear(); this.mark_components_seen(cx); }
+                    if page == Page::UpdatesMaintenance { this.components_seen.clear(); this.mark_components_seen(cx); }
                     this.browser_ui.clear_menu();
                     this.finish_shortcut(cx);
                     this.notices_open = false;
@@ -1289,8 +1337,9 @@ impl SettingsWindow {
             .on_click(cx.listener(move |this, _, _, cx| {
                 for select in &mut this.selects { select.open = false; }
                 this.page = page;
+                if page==Page::Notes {this.reload_notes_preferences();}
                 this.browser_ui.guide = 0;
-                if page == Page::Components { this.components_seen.clear(); this.mark_components_seen(cx); }
+                if page == Page::UpdatesMaintenance { this.components_seen.clear(); this.mark_components_seen(cx); }
                 this.browser_ui.clear_menu();
                 this.finish_shortcut(cx);
                 this.notices_open = false;
@@ -1356,6 +1405,7 @@ impl SettingsWindow {
         div()
             .flex()
             .flex_col()
+            .child(self.group_heading(l.text("文件保存", "File saving")))
             .child(
                 div()
                     .pb(px(4.))
@@ -1371,7 +1421,7 @@ impl SettingsWindow {
                                 div()
                                     .flex_1()
                                     .text_size(px(13.))
-                                    .child(l.text("下载位置", "Download location")),
+                                    .child(l.text("素材保存目录", "Media folder")),
                             )
                             .child(self.icon_button(
                                 "open-folder",
@@ -1433,6 +1483,7 @@ impl SettingsWindow {
                         l.text("自动优先使用可用的 GPU。GPU 不可用或编码器失败时使用 CPU。",
                             "Automatic uses a usable GPU first. CPU is used when GPU encoding is unavailable or fails.").into(), cx)))
                 .child(self.preference_select(3, l.text("视频编码", "Video encoding"), enabled, cx)))
+            .child(self.download_network_section(cx))
             .child(self.browser_sessions_section(cx))
             .child(self.notice_bar("download_page", status))
             .child(self.notice_bar("download-health", self.health.as_ref()
@@ -1449,33 +1500,6 @@ impl SettingsWindow {
         if !accepted { self.notice = Some((self.projection.language.text("操作未受理，请重试", "Request was not accepted. Try again.").into(), true)); }
         cx.notify();
     }
-    fn about_page(&self, cx: &mut Context<Self>) -> AnyElement {
-
-        let p = Palette::new(self.projection.night);
-        let l = self.projection.language;
-        div()
-            .min_h_full()
-            .flex()
-            .flex_col()
-            .justify_between()
-            .gap(px(24.))
-            .child(self.app_update_section(cx))
-            .child(
-                div().flex_none().border_t_1().border_color(p.border).pt(px(12.))
-                    .flex().items_center().justify_between().gap(px(12.))
-                    .child(div().text_size(px(12.)).text_color(p.neutral)
-                        .child(format!("Ameow {}", ameow_next::app_update::BUILD_VERSION)))
-                    .child(div().flex().items_center().gap(px(4.))
-                        .child(self.icon_button("project-link", "icons/github.svg",
-                            "GitHub · Wutpeach/Ameow", true, cx, |this, _, cx| {
-                                if !this.projection.preview { cx.open_url("https://github.com/Wutpeach/Ameow"); }
-                            }))
-                        .child(self.icon_button("third-party-licenses", "icons/file-text.svg",
-                            l.text("第三方许可", "Third-party licenses"), true, cx,
-                            |this, window, cx| this.open_notices(window, cx)))),
-            )
-            .into_any_element()
-    }
     fn icon_button(
         &self,
         id: &'static str,
@@ -1489,17 +1513,21 @@ impl SettingsWindow {
         let material = tokens::NeutralMaterial::new(p.night);
         let enabled = enabled && !self.passive.get();
         let arrival = self.motion.change(format!("icon:{id}"), icon);
+        let toolbar_control=id.starts_with("toolbar-");
+        let shortcut_clear=id=="shortcut-clear"||id.ends_with("-shortcut-clear");
+        let width=if toolbar_control {22.} else if shortcut_clear||id=="close-settings" {24.} else {tokens::CONTROL_HEIGHT};
+        let height=if toolbar_control {30.} else if shortcut_clear {28.} else if id=="close-settings" {24.} else {tokens::CONTROL_HEIGHT};
         let (container, focus) = self.control_container(id, enabled, cx);
         let label = label.into();
         container.flex_none().child(
             gpui_base::Button::new(id).track_focus(&focus).disabled(!enabled).accessibility_label(label.clone())
-                .size(px(if id == "close-settings" { 24. } else { tokens::CONTROL_HEIGHT })).flex().items_center().justify_center().rounded(px(if id == "close-settings" { 9999. } else { 8. }))
+                .w(px(width)).h(px(height)).flex().items_center().justify_center().rounded(px(if id == "close-settings" { 9999. } else { 8. }))
                 .border_1().border_color(if id == "close-settings" { material.control_edge() } else { transparent_black() })
                 .bg(if id == "close-settings" { material.control_fill() } else { transparent_black() })
                 .text_color(if enabled { p.neutral } else { p.disabled_text() })
                 .when(id != "close-settings" && (id != "update-restart" || self.help_open != Some("update-restart-notice")), |s| s
                     .tooltip_above(&self.tooltips, move |_, cx| cx.new(|_| HelpTooltip { text: label.clone(), night: p.night }).into()))
-                .child(svg().path(icon).size(px(if id == "close-settings" { 13. } else { tokens::ICON_SIZE })).opacity(0.4 + 0.6 * arrival).text_color(if enabled { p.neutral } else { p.disabled_text() }))
+                .child(svg().path(icon).size(px(if toolbar_control||shortcut_clear {12.} else if id == "close-settings" {13.} else {tokens::ICON_SIZE})).opacity(0.4 + 0.6 * arrival).text_color(if enabled { p.neutral } else { p.disabled_text() }))
                 .when(enabled, |s| s.cursor_pointer()
                     .hover(move |s| s.bg(material.control_hover()).text_color(p.primary_text()))
                     .active(move |s| s.bg(p.border))
@@ -1655,19 +1683,18 @@ impl SettingsWindow {
                 |t, _, cx| t.update_action(Action::Check, cx),
             ));
         let detail = crate::app_update_ui::detail(v, l);
-        div().flex_none().pt(px(8.)).flex().flex_col()
-            .child(div().text_size(px(15.)).font_weight(FontWeight::MEDIUM).child(l.text("应用更新","Application updates")))
-            .child(div().mt(px(12.)).flex().flex_wrap().items_center().justify_between().gap(px(12.))
-                .child(div().flex_1().min_w(px(0.)).text_size(px(13.)).line_height(px(20.))
-                    .child(crate::app_update_ui::headline(v,l)))
+        div().flex_none().flex().flex_col()
+            .child(div().min_h(px(38.)).flex().items_center().justify_between().gap(px(12.))
+                .child(div().flex().items_center().gap(px(6.)).child("Ameow")
+                    .child(div().text_size(px(12.)).text_color(p.neutral).child(ameow_next::app_update::BUILD_VERSION)))
                 .child(actions.flex_none()))
+            .when(v.update.phase != Phase::Unchecked, |s| s.child(div().text_size(px(12.)).text_color(p.neutral).child(crate::app_update_ui::headline(v,l))))
             .child(self.notice_bar("app-update-error", (!detail.is_empty() && (matches!(v.update.phase, Phase::Failed | Phase::RolledBack) || v.update.error.is_some()))
                 .then(|| (detail.clone(), true))))
             .child(self.notice_bar("app-update-check-error", crate::app_update_ui::check_feedback(v,l).map(|message| (message.into(),true))))
             .when(!detail.is_empty() && !matches!(v.update.phase, Phase::Failed | Phase::RolledBack) && v.update.error.is_none(), |s|
                 s.child(div().mt(px(6.)).text_size(px(12.)).line_height(px(18.)).text_color(p.neutral).child(detail)))
-            .child(div().mt(px(20.)).border_t_1().border_color(p.border).pt(px(8.))
-                .child(self.update_switch(0,cx)).child(self.update_switch(1,cx)))
+
             .child(self.notice_bar("update-preferences", v.save_error.as_ref().map(|_|
                 (l.text("保存失败，请重试", "Could not save. Try again").into(), true))))
             .into_any_element()
@@ -1735,12 +1762,22 @@ impl Render for SettingsWindow {
         let arrival = self.motion.change("settings-page", format!("{}:{}", self.page as u8, self.notices_open));
         if arrival >= 0.999 { self.previous_page = None; }
         let build = |this: &Self, page: Page, notices: bool, cx: &mut Context<Self>| {
-            match page { Page::General => this.general_page(cx), Page::Download => this.download_page(cx),
-                _ if browser_sessions_ui::guide_active(page, this.browser_ui.guide) => this.browser_guide(cx), Page::Components => this.components_page(cx), Page::About if notices => this.notices_page(cx), Page::About => this.about_page(cx) }
+            match page {
+                Page::General => this.general_page(cx),
+                Page::Shortcuts => this.shortcut_section(cx),
+                Page::Features => this.features_page(cx),
+                Page::Download => this.download_page(cx),
+                Page::Capture => this.capture_page(cx),
+                Page::Notes => this.notes_page(cx),
+                Page::UpdatesMaintenance if notices => this.notices_page(cx),
+                Page::UpdatesMaintenance => this.maintenance_page(cx),
+            }
         };
         let forward = self.previous_page.is_none_or(|(page, notices)| (self.page as u8, self.notices_open) >= (page as u8, notices));
         let direction = if forward { 1. } else { -1. };
+        self.passive.set(self.overlay.is_some());
         let current = build(self, self.page, self.notices_open, cx);
+        self.passive.set(false);
         if let Some(kind) = self.preview_select.take() {
             let trigger = match kind {
                 PreferenceKind::Theme => self.control_focus.borrow().get("theme-light").cloned(),
@@ -1812,6 +1849,8 @@ impl Render for SettingsWindow {
             .line_height(px(20.))
             .on_mouse_move(cx.listener(|this, _, _, cx| this.update_interaction(cx)))
             .on_scroll(cx.listener(|this, _, _, cx| this.update_interaction(cx)))
+            .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| { if this.toolbar_drag.take().is_some() { cx.notify(); } }))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, _, cx| { if this.toolbar_drag.take().is_some() { cx.notify(); } }))
             .capture_any_mouse_down(cx.listener(|this, _, _, cx| {
                 this.update_interaction(cx);
                 if this.keyboard_focus {
@@ -1821,6 +1860,11 @@ impl Render for SettingsWindow {
             }))
             .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 this.update_interaction(cx);
+                if event.keystroke.key == "escape" && this.toolbar_drag.take().is_some() { cx.notify(); cx.stop_propagation(); return; }
+                if this.overlay.is_some() {
+                    this.extension_take_over();
+                    if event.keystroke.key == "escape" { this.close_settings_overlay(window,cx); cx.stop_propagation(); return; }
+                }
                 if this.shortcut_key(event, window, cx) { cx.stop_propagation(); return; }
                 if !this.keyboard_focus {
                     this.keyboard_focus = true;
@@ -1906,9 +1950,12 @@ impl Render for SettingsWindow {
                     })
                     .child(div().absolute().left(px(10.)).right(px(10.)).top(px(15. + nav_y + if cfg!(target_os = "macos") { 28. } else { 0. })).h(px(36.)).rounded(px(tokens::FIELD_RADIUS)).bg(material.selected_nav()))
                     .child(self.nav(Page::General, l.text("常规", "General"), cx))
-                    .child(self.nav(Page::Download, l.text("下载", "Download"), cx))
-                    .child(self.nav(Page::Components, l.text("组件与诊断", "Components"), cx))
-                    .child(self.nav(Page::About, l.text("关于", "About"), cx)),
+                    .child(self.nav(Page::Shortcuts, l.text("快捷键", "Shortcuts"), cx))
+                    .child(self.nav(Page::Features, l.text("功能与入口", "Features"), cx))
+                    .child(self.nav(Page::Download, l.text("下载", "Downloads"), cx))
+                    .child(self.nav(Page::Capture, l.text("截图与录屏", "Screen tools"), cx))
+                    .child(self.nav(Page::Notes, l.text("便签", "Notes"), cx))
+                    .child(self.nav(Page::UpdatesMaintenance, l.text("更新与维护", "Maintenance"), cx)),
             )
             .child(
                 div()
@@ -1919,7 +1966,7 @@ impl Render for SettingsWindow {
                     .flex_col()
                     .child(
                         div()
-                            .h(px(30.))
+                            .h(px(16.))
                             .flex_none()
                             .flex()
                             .items_center()
@@ -1946,7 +1993,7 @@ impl Render for SettingsWindow {
                             .min_w(px(0.))
                             .min_h(px(0.))
                             .px(px(22.))
-                            .pt(px(7.))
+                            .pt(px(0.))
                             .pb(px(12.))
                             .track_focus(&self.focus)
                             .when(!self.notices_open, |s| s.overflow_y_scroll())
@@ -1973,6 +2020,8 @@ impl Render for SettingsWindow {
                     let origin = bounds.origin + point(px(0.), (bounds.size.height - thumb) * progress);
                     window.paint_quad(fill(Bounds::new(origin, size(bounds.size.width, thumb)), p.neutral.opacity(0.4)));
                 }).size_full()));
+        let root = root.when_some(self.overlay, |root, _| root.child(self.settings_overlay(cx)));
+        self.extension_tick(window);
         self.browser_demo_tick(window);
         self.motion.finish(window);
         root.tooltip_root(&self.tooltips)
@@ -2176,7 +2225,8 @@ fn show(handle: WindowHandle<Root>, first: Option<Anchor>, cx: &mut App) {
                 window.focus(&view.focus, cx);
                 view.refresh_health(true, cx);
             });
-            (hwnd(window), view.read(cx).projection.preview)
+            let background_fixture = cfg!(any(test, all(feature="app-update-fixture",debug_assertions))) && std::env::var_os("AMEOW_SETTINGS_V34_FIXTURE").is_some();
+            (hwnd(window), view.read(cx).projection.preview || background_fixture)
         }) else {
             return;
         };
@@ -2194,7 +2244,8 @@ fn show(handle: WindowHandle<Root>, first: Option<Anchor>, cx: &mut App) {
                         let style = GetWindowLongPtrW(target, GWL_STYLE);
                         SetWindowLongPtrW(target, GWL_STYLE, style & !(WS_CAPTION.0 as isize));
                         let scale = (GetDpiForWindow(target) as f32 / 96.).max(1.);
-                        let r = side_bounds(a.main, a.work, scale);
+                        let mut r = side_bounds(a.main, a.work, scale);
+                        if cfg!(any(test,all(feature="app-update-fixture",debug_assertions))) && std::env::var_os("AMEOW_SETTINGS_V34_FIXTURE").is_some() { r[0] = -2000; r[1] = -1400; }
                         // A frame-only change can leave GPUI's old client viewport cached.
                         // Stage a resize while still hidden, then show only the final bounds.
                         let _ = SetWindowPos(
@@ -2275,13 +2326,27 @@ fn show(handle: WindowHandle<Root>, _first: Option<Anchor>, cx: &mut App) {
 }
 
 impl Prototype {
+    pub(crate) fn open_capture_settings(&mut self,cx:&mut Context<Self>){self.open_settings_page(Page::Capture,cx);}
+    pub(crate) fn open_shortcut_settings(&mut self,cx:&mut Context<Self>){self.open_settings_page(Page::Shortcuts,cx);}
+    fn open_settings_page(&mut self,page:Page,cx:&mut Context<Self>){
+        self.open_or_focus_settings(cx);
+        if let Some(handle)=self.settings_window {
+            let _=handle.update(cx,|root,window,cx|{
+                if let Ok(view)=root.view().clone().downcast::<SettingsWindow>(){
+                    view.update(cx,|view,cx|view.show_page(page,cx));
+                    let focus=view.read(cx).focus.clone();
+                    window.on_next_frame(move|window,cx|window.focus(&focus,cx));
+                }
+            });
+        }
+    }
     pub(super) fn open_component_settings(&mut self, cx: &mut Context<Self>) {
         self.open_or_focus_settings(cx);
         if let Some(handle) = self.settings_window {
             let _ = handle.update(cx, |root, _, cx| {
                 let view = root.view().clone().downcast::<SettingsWindow>().expect("settings content");
                 view.update(cx, |view, cx| {
-                    view.page = Page::Components;
+                    view.page = Page::UpdatesMaintenance;
                     view.browser_ui.guide = 0; view.browser_ui.guide_focus_pending = false;
                     view.mark_components_seen(cx);
                     view.notices_open = false;
@@ -2298,7 +2363,7 @@ impl Prototype {
             let _ = handle.update(cx, |root, _, cx| {
                 let view = root.view().clone().downcast::<SettingsWindow>().expect("settings content");
                 view.update(cx, |view, cx| {
-                    view.page = Page::About;
+                    view.page = Page::UpdatesMaintenance;
                     view.notices_open = false;
                     view.scroll.set_offset(point(px(0.), px(0.)));
                     if view.projection.app_update.update.phase == ameow_next::app_update::Phase::WaitingForTasks {
@@ -2436,7 +2501,8 @@ impl Prototype {
                 view.health = Some(Ok(()));
                 view.notice = None;
                 view.browser_ui = browser_sessions_ui::BrowserUi::default();
-                view.browser_ui.guide = u8::from(scene.state.starts_with("browser-connect"));
+                view.browser_ui.guide = 0;
+                if scene.state.starts_with("browser-connect") {view.preview_extension_popup(&scene.state);}
                 view.browser_ui.guide_focus_pending = view.browser_ui.guide > 0;
                 view.browser_ui.details = scene.state == "browser-session-long";
                 if scene.state == "browser-session-diagnostic"
@@ -2461,9 +2527,10 @@ impl Prototype {
                 view.component_downloader = if scene.state == "gallery-update" { ameow_next::download::contract::Downloader::GalleryDl } else { Default::default() };
                 view.component_menu_open = matches!(scene.state.as_str(), "version-menu" | "restore-menu");
                 view.page = match scene.surface.as_str() {
-                    _ if scene.state.starts_with("browser-connect") => Page::Components,
-                    _ if scene.state.starts_with("app-") || scene.state.starts_with("third-party-licenses") || scene.state == "about" => Page::About,
-                    "components" | "diagnostics" => Page::Components,
+                    _ if scene.state.starts_with("browser-connect") => Page::UpdatesMaintenance,
+                    _ if scene.state.starts_with("shortcut") => Page::Shortcuts,
+                    _ if scene.state.starts_with("app-") || scene.state.starts_with("third-party-licenses") || scene.state == "about" => Page::UpdatesMaintenance,
+                    "components" | "diagnostics" => Page::UpdatesMaintenance,
                     _ if scene.state.starts_with("shortcut-") || matches!(scene.state.as_str(), "general" | "theme-menu" | "language-menu" | "tray-menu" | "startup-enabled" | "startup-unavailable" | "startup-pending") => Page::General,
                     _ => Page::Download,
                 };
@@ -2566,6 +2633,7 @@ impl Prototype {
 
 #[cfg(test)]
 mod tests {
+    use core::prelude::v1::test;
     use super::{
         Language, directory_health, display_path, download_location_label, normalize_selection, path_preview,
         settings_message, side_bounds,
@@ -2690,14 +2758,33 @@ pub(super) fn notes_fixture_clear_shortcuts(window: &mut Window, cx: &mut App) -
         main.update(cx, |m, _| { m.downloads = Some(ui); m.shortcut_allowed = true; });
         let projection = Projection::from_main(main.read(cx));
         let settings = cx.new(|cx| SettingsWindow::new(main.clone(), projection, window, cx));
+        settings.update(cx,|s,cx|{
+            let target=if notes{ShortcutTarget::Notes}else{ShortcutTarget::Summon};
+            let event=|key:&'static str|KeyDownEvent{keystroke:Keystroke::parse(key).unwrap(),is_held:false,prefer_character_input:false};
+            s.begin_shortcut(target,window,cx);
+            assert!(s.shortcut_key(&event("ctrl-alt-shift-j"),window,cx));
+            assert!(s.shortcut_draft.is_some());
+            assert!(s.shortcut_key(&event("escape"),window,cx));
+            assert!(!s.shortcut_recording&&s.shortcut_draft.is_none());
+            assert!(commands.try_recv().is_err());
+            s.begin_shortcut(target,window,cx);
+            assert!(s.shortcut_key(&event(if notes{"ctrl-shift-f"}else{"ctrl-alt-shift-n"}),window,cx));
+            assert_eq!(s.shortcut_notice.as_deref(),Some("duplicate"));
+            assert!(s.shortcut_draft.is_none());
+            s.cancel_shortcut(cx);
+            s.begin_shortcut(target,window,cx);
+            assert!(s.shortcut_key(&event("tab"),window,cx));
+            assert!(!s.shortcut_recording);
+            assert!(commands.try_recv().is_err());
+        });
         settings.update(cx, |s, cx| {
             s.shortcut_recording = true;
-            s.shortcut_notes = notes;
+            s.shortcut_target = if notes { ShortcutTarget::Notes } else { ShortcutTarget::Summon };
             let mut chord = ameow_next::shortcut::ShortcutPreference::notes_default().chord.unwrap();
             chord.key = "j".into();
             chord.key_code = 0x4a;
             s.shortcut_draft = Some(chord);
-            s.clear_shortcut(notes, cx);
+            s.clear_shortcut(if notes { ShortcutTarget::Notes } else { ShortcutTarget::Summon }, cx);
             assert!(!s.shortcut_recording);
             assert!(s.shortcut_draft.is_none());
         });
@@ -2706,7 +2793,7 @@ pub(super) fn notes_fixture_clear_shortcuts(window: &mut Window, cx: &mut App) -
         assert!(if notes { saved.notes_shortcut.chord.is_none() } else { saved.shortcut.chord.is_none() });
         assert!(commands.try_recv().is_err(), "X must not first save its draft");
     }
-    serde_json::json!({"bothTools":true,"draftDiscarded":true,"saveMessagesPerTool":1,"savedChord":null,
+    serde_json::json!({"bothTools":true,"draftDiscarded":true,"escapeCancelsDraft":true,"crossToolConflictRejected":true,"tabWithoutDraftDoesNotSave":true,"saveMessagesPerTool":1,"savedChord":null,
         "method":"actual SettingsWindow clear handler and isolated command capture; no keyboard input"})
 }
 
@@ -2745,7 +2832,7 @@ pub(super) fn notes_fixture_draft_during_quit(main:Entity<Prototype>,case:&str,w
 
     let projection=Projection::from_main(main.read(cx));
     let settings=cx.new(|cx|SettingsWindow::new(main.clone(),projection,window,cx));
-    settings.update(cx,|s,cx|{s.begin_shortcut(target_notes,window,cx);s.shortcut_draft=candidate.chord.clone();});
+    settings.update(cx,|s,cx|{s.begin_shortcut(if target_notes { ShortcutTarget::Notes } else { ShortcutTarget::Summon },window,cx);s.shortcut_draft=candidate.chord.clone();});
     let gate=main.read(cx).downloads.as_ref().unwrap().exit_permit.clone();
     let external_id=if external{
         let r=gate.request(ameow_next::notes::lifecycle::ExitKind::Update{interactive:true});

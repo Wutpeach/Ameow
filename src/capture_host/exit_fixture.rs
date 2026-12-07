@@ -104,7 +104,139 @@ fn attach(d: &Drive, root: PathBuf, output: PathBuf, cx: &mut App) -> Entity<Rec
     view
 }
 
+#[cfg(windows)]
+async fn cancelled_snapshots(d: &mut Drive, cx: &mut AsyncWindowContext) {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use windows::Win32::{
+        Foundation::HWND,
+        UI::WindowsAndMessaging::{IsWindowVisible, SW_HIDE, SW_SHOWNOACTIVATE, ShowWindow},
+    };
+    for cause in ["disable", "cancelled-exit"] {
+        let recorder = cx
+            .update(|_, cx| {
+                attach(
+                    d,
+                    d.main
+                        .read(cx)
+                        .screens
+                        .as_ref()
+                        .unwrap()
+                        .root
+                        .join(format!("{cause}-recorder")),
+                    d.main
+                        .read(cx)
+                        .screens
+                        .as_ref()
+                        .unwrap()
+                        .root
+                        .join("output"),
+                    cx,
+                )
+            })
+            .unwrap();
+        cx.update(|_, cx| {
+            d.main.update(cx, |m, cx| {
+                let s = m.screens.as_mut().unwrap();
+                let mut preferences = s.preferences.clone().unwrap();
+                preferences.screenshot_shortcut.chord = None;
+                preferences.stop_shortcut.chord = None;
+                preferences.set_capture_enabled(true);
+                preferences.persist(&s.root).unwrap();
+                s.preferences = Some(preferences);
+                let handle = m.notes_window.unwrap();
+                let view = m.notes_view.clone().unwrap();
+                handle
+                    .update(cx, |_, window, cx| {
+                        let RawWindowHandle::Win32(native) =
+                            HasWindowHandle::window_handle(window).unwrap().as_raw()
+                        else {
+                            panic!("Windows fixture");
+                        };
+                        unsafe {
+                            let _ =
+                                ShowWindow(HWND(native.hwnd.get() as *mut _), SW_SHOWNOACTIVATE);
+                        }
+                        view.update(cx, |v, _| v.visible = true);
+                    })
+                    .unwrap();
+                m.start_screenshot(cx);
+                assert!(m.screens.as_ref().unwrap().capture.is_some());
+                assert!(!m.notes_view.as_ref().unwrap().read(cx).visible);
+                recording::exit_notify_capture_released(&recorder, cx);
+                if cause == "disable" {
+                    let mut next = m.screens.as_ref().unwrap().preferences.clone().unwrap();
+                    next.set_capture_enabled(false);
+                    m.save_screen_preferences(next, cx).unwrap();
+                } else {
+                    assert!(!m.screen_tools_before_stop(cx));
+                    m.cancel_screen_tools_exit(cx);
+                }
+            })
+        })
+        .unwrap();
+        cx.update(|_, cx| {
+            let main = d.main.read(cx);
+            if main.screens.as_ref().unwrap().capture.is_some() {
+                assert!(
+                    !main.notes_view.as_ref().unwrap().read(cx).visible,
+                    "recording release must retain the remaining snapshot mask"
+                );
+            }
+        })
+        .unwrap();
+        for _ in 0..20 {
+            tick(d, cx).await;
+            if cx
+                .update(|_, cx| d.main.read(cx).screens.as_ref().unwrap().capture.is_none())
+                .unwrap()
+            {
+                break;
+            }
+        }
+        cx.update(|_, cx| {
+            d.main.update(cx, |m, cx| {
+                assert!(m.screens.as_ref().unwrap().capture.is_none());
+                let handle = m.notes_window.unwrap();
+                let view = m.notes_view.clone().unwrap();
+                assert!(
+                    view.read(cx).visible,
+                    "cancelled screenshot must quietly restore Notes: {cause}"
+                );
+                handle
+                    .update(cx, |_, window, cx| {
+                        let RawWindowHandle::Win32(native) =
+                            HasWindowHandle::window_handle(window).unwrap().as_raw()
+                        else {
+                            panic!("Windows fixture");
+                        };
+                        let hwnd = HWND(native.hwnd.get() as *mut _);
+                        assert!(unsafe { IsWindowVisible(hwnd) }.as_bool());
+                        unsafe {
+                            let _ = ShowWindow(hwnd, SW_HIDE);
+                        }
+                        view.update(cx, |v, _| v.visible = false);
+                    })
+                    .unwrap();
+                m.summon_notes(false, cx);
+                assert!(
+                    view.read(cx).visible,
+                    "cancelled capture must stop blocking summon: {cause}"
+                );
+                view.update(cx, |v, _| v.visible = false);
+                let mut next = m.screens.as_ref().unwrap().preferences.clone().unwrap();
+                next.set_capture_enabled(true);
+                m.save_screen_preferences(next, cx).unwrap();
+                Prototype::close_screen_recorder(m.screens.as_mut().unwrap(), cx).unwrap();
+            })
+        })
+        .unwrap();
+        d.event("cancelledSnapshotRestoredNotes", serde_json::json!({"cause":cause,"cancelledOwnerSettled":true,"nativeVisibleRestored":true,"summonUnblocked":true,"noPixelsAcquired":true,"physicalInput":false}));
+    }
+}
+
 async fn local(d: &mut Drive, root: &std::path::Path, cx: &mut AsyncWindowContext) {
+    #[cfg(windows)]
+    cancelled_snapshots(d, cx).await;
     cx.update(|_, cx| {
         screenshot(d, root, cx);
         assert!(editable(d, cx));
@@ -601,6 +733,10 @@ pub(crate) fn run(args: &[String]) {
     .unwrap()
     .unwrap();
     std::fs::create_dir_all(root.join("output")).unwrap();
+    let mut preferences = Preferences::default();
+    preferences.screenshot_shortcut.chord = None;
+    preferences.stop_shortcut.chord = None;
+    preferences.persist(&root).unwrap();
     let case = value("--case").unwrap_or_else(|| "local".into());
     assert!(matches!(case.as_str(), "local" | "control" | "update"));
     let runtime = value("--recording-runtime-root").map(PathBuf::from);

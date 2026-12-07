@@ -17,6 +17,9 @@ pub(crate) mod fixture;
 pub enum RecordingEvent {
     Active(bool),
     SelectRegion,
+    Screenshot,
+    CaptureStateChanged,
+    Preferences(RecordingPreferences),
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Page {
@@ -45,6 +48,7 @@ struct SelectionUpdate {
     gif: bool,
     width: u32,
     fps: u32,
+    tracks: ExportTracks,
 }
 
 pub struct RecordingWindow {
@@ -59,6 +63,10 @@ pub struct RecordingWindow {
     recoveries: Vec<RecoverableRecording>,
     target: Option<RecordingTarget>,
     audio: bool,
+    preferences: RecordingPreferences,
+    countdown_remaining: u32,
+    tracks: ExportTracks,
+    prepared_preview: Option<Arc<PreparedPreview>>,
     session: Option<Arc<RecordingSession>>,
     preparation: Option<ameow_next::download::process_supervisor::Control>,
     runtime: Option<MediaRuntime>,
@@ -113,7 +121,7 @@ pub fn open(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
                     None,
-                    size(px(540.), px(480.)),
+                    size(px(540.), px(560.)),
                     cx,
                 ))),
                 titlebar: Some(TitlebarOptions {
@@ -140,10 +148,13 @@ pub fn open(
     handle
         .update(cx, |v, window, _| {
             if let Err(error) = exclude_control_from_capture(window) {
-                v.notice = Some(error);
+                v.notice = Some(error.clone());
+                window.remove_window();
+                return Err(error);
             }
+            Ok(())
         })
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| e.to_string())??;
     Ok((handle, view))
 }
 impl RecordingWindow {
@@ -200,6 +211,8 @@ impl RecordingWindow {
                 }
             }
         });
+        let saved = ameow_next::screen_tools::Preferences::load(&root);
+        let preferences = saved.as_ref().map(|p| p.recording).unwrap_or_default();
         let mut this = Self {
             root,
             output,
@@ -211,7 +224,11 @@ impl RecordingWindow {
             targets: None,
             recoveries: Vec::new(),
             target: None,
-            audio: true,
+            audio: preferences.system_audio,
+            preferences,
+            countdown_remaining: 0,
+            tracks: ExportTracks::default(),
+            prepared_preview: None,
             session: None,
             preparation: None,
             runtime: None,
@@ -239,7 +256,7 @@ impl RecordingWindow {
             export: None,
             export_start: ExportStart::Idle,
             export_notice: None,
-            notice: None,
+            notice: saved.err(),
             picker_pending: false,
             preserve_picker_export: false,
             picker_export_error: None,
@@ -255,6 +272,9 @@ impl RecordingWindow {
             this.load_targets(cx);
         }
         this
+    }
+    pub fn capturing(&self) -> bool {
+        self.active() || self.page == Page::Preparing
     }
     pub fn active(&self) -> bool {
         matches!(self.page, Page::Recording | Page::Settling)
@@ -313,6 +333,8 @@ impl RecordingWindow {
         cx.notify();
     }
     pub fn prepare_exit(&mut self, cx: &mut Context<Self>) -> bool {
+        self.prepared_preview = None;
+        self.frame_generation += 1;
         self.exiting = true;
         if self.picker_pending {
             self.preserve_picker_export = true;
@@ -333,6 +355,44 @@ impl RecordingWindow {
                 })
             })
         })
+    }
+    pub fn configure_region(
+        &mut self,
+        region: Option<ameow_next::screen_capture::PixelRect>,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        if self.capturing()
+            || self.exporting()
+            || self.picker_pending
+            || self.selection_next.is_some()
+            || self.selection_save.is_some()
+            || self.exiting
+        {
+            return Err(self
+                .language
+                .text(
+                    "请先完成当前录制或导出",
+                    "Finish the current recording or export first",
+                )
+                .into());
+        }
+        self.pause_playback(cx);
+        self.prepared_preview = None;
+        self.page = Page::Configure;
+        self.compact = false;
+        self.frame_generation += 1;
+        self.frame_requested = None;
+        if let Some(region) = region {
+            self.target = Some(RecordingTarget::Region(CaptureRect {
+                x: region.x,
+                y: region.y,
+                width: region.width,
+                height: region.height,
+            }));
+        }
+        self.notice = None;
+        cx.notify();
+        Ok(())
     }
     pub fn set_region(&mut self, region: CaptureRect, cx: &mut Context<Self>) {
         if self.page == Page::Configure {
@@ -464,8 +524,11 @@ impl RecordingWindow {
             target,
             destination: self.output.clone(),
             system_audio: self.audio,
-            fps: 30,
+            fps: self.preferences.fps,
         };
+        let controls = self.preferences.controls();
+        let countdown = self.preferences.countdown;
+        cx.emit(RecordingEvent::CaptureStateChanged);
         let root = self.root.clone();
         let control = ameow_next::download::process_supervisor::Control::default();
         self.preparation = Some(control.clone());
@@ -473,17 +536,45 @@ impl RecordingWindow {
         self.notice = None;
         self.stop_pending = false;
         self._work = Some(cx.spawn(async move |this, cx| {
-            let result = cx
+            let prepared = cx
                 .background_executor()
-                .spawn(async move {
-                    let runtime = MediaRuntime::prepare_with_control(root, &control)?;
-                    if control.is_cancelled() {
-                        return Err("Recording preparation cancelled".into());
-                    }
-                    let session = RecordingSession::start(options, runtime.clone())?;
-                    Ok::<_, String>((runtime, Arc::new(session)))
+                .spawn({
+                    let control = control.clone();
+                    async move { MediaRuntime::prepare_with_control(root, &control) }
                 })
                 .await;
+            let result = match prepared {
+                Err(error) => Err(error),
+                Ok(runtime) => {
+                    for remaining in (1..=countdown).rev() {
+                        if control.is_cancelled() {
+                            break;
+                        }
+                        let _ = this.update(cx, |v, cx| {
+                            v.countdown_remaining = remaining;
+                            cx.notify();
+                        });
+                        cx.background_executor().timer(Duration::from_secs(1)).await;
+                    }
+                    let _ = this.update(cx, |v, cx| {
+                        v.countdown_remaining = 0;
+                        cx.notify();
+                    });
+                    cx.background_executor()
+                        .spawn(async move {
+                            if control.is_cancelled() {
+                                return Err("Recording preparation cancelled".into());
+                            }
+                            let session = RecordingSession::start_with_controls(
+                                options,
+                                controls,
+                                runtime.clone(),
+                            )?;
+                            Ok::<_, String>((runtime, Arc::new(session)))
+                        })
+                        .await
+                }
+            };
             let _ = this.update(cx, |v, cx| {
                 v.preparation = None;
                 match result {
@@ -499,6 +590,7 @@ impl RecordingWindow {
                     Err(error) => {
                         v.notice = Some(error);
                         v.page = Page::Configure;
+                        cx.emit(RecordingEvent::CaptureStateChanged);
                     }
                 }
                 cx.notify();
@@ -543,7 +635,7 @@ impl RecordingWindow {
                         } else {
                             self.page = Page::Configure;
                             if let Some(w) = window.as_deref_mut() {
-                                w.resize(size(px(540.), px(480.)));
+                                w.resize(size(px(540.), px(560.)));
                             }
                         }
                     }
@@ -551,7 +643,7 @@ impl RecordingWindow {
                         if !self.compact
                             && let Some(w) = window.as_deref_mut()
                         {
-                            w.resize(size(px(360.), px(132.)));
+                            w.resize(size(px(440.), px(132.)));
                             self.compact = true;
                         }
                     }
@@ -636,6 +728,7 @@ impl RecordingWindow {
                 self.session = None;
                 self.runtime = None;
                 self.frame = None;
+                self.prepared_preview = None;
                 return false;
             }
         }
@@ -653,7 +746,10 @@ impl RecordingWindow {
             gif: bool,
             gif_width: u32,
             gif_fps: u32,
+            #[serde(default)]
+            tracks: Option<ExportTracks>,
         }
+        let mut saved_tracks = None;
         if let Ok(file) =
             std::fs::File::open(source.recovery_directory.join("preview-options.json"))
         {
@@ -668,8 +764,18 @@ impl RecordingWindow {
                 self.gif = options.gif;
                 self.gif_width = options.gif_width;
                 self.gif_fps = options.gif_fps;
+                saved_tracks = options.tracks;
             }
         }
+        self.prepared_preview = None;
+        let available = source.captured_tracks();
+        self.tracks = saved_tracks
+            .map(|t| ExportTracks {
+                system_audio: t.system_audio && available.system_audio,
+                cursor: t.cursor && available.cursor,
+                clicks: t.clicks && available.clicks,
+            })
+            .unwrap_or(available);
         self.range = Some(range);
         self.position = range.start;
         self.source = Some(source);
@@ -701,7 +807,7 @@ impl RecordingWindow {
             return;
         }
         self.play_pending = false;
-        if source.has_system_audio && !self.gif {
+        if self.tracks.system_audio && !self.gif {
             match AudioPreview::start(source, runtime, self.position, range.end) {
                 Ok(audio) => self.audio_preview = Some(Arc::new(audio)),
                 Err(error) => {
@@ -758,10 +864,19 @@ impl RecordingWindow {
         let generation = self.frame_generation;
         self.frame_requested = Some(self.position);
         self.frame_busy = true;
+        let tracks = self.tracks;
+        let prepared = self.prepared_preview.clone();
         cx.spawn_in(window, async move |this, cx| {
             let frame = cx
                 .background_executor()
-                .spawn(async move { source.preview_frame(&runtime, position, 1280) })
+                .spawn(async move {
+                    let prepared = match prepared {
+                        Some(prepared) => prepared,
+                        None => Arc::new(source.prepare_preview(tracks)?),
+                    };
+                    let frame = prepared.frame(&runtime, position, 1280)?;
+                    Ok::<_, String>((frame, prepared))
+                })
                 .await;
             let updated = this.update_in(cx, |v, window, cx| {
                 v.frame_busy = false;
@@ -769,7 +884,8 @@ impl RecordingWindow {
                     return;
                 }
                 match frame {
-                    Ok(mut frame) => {
+                    Ok((mut frame, prepared)) => {
+                        v.prepared_preview = Some(prepared);
                         for pixel in frame.rgba.chunks_exact_mut(4) {
                             pixel.swap(0, 2);
                         }
@@ -806,6 +922,7 @@ impl RecordingWindow {
             gif: self.gif,
             width: self.gif_width,
             fps: self.gif_fps,
+            tracks: self.tracks,
         });
         self.selection_failed = false;
         self.persist_next_selection(cx);
@@ -821,7 +938,7 @@ impl RecordingWindow {
             let retry = update.clone();
             let result = cx.background_executor().spawn(async move {
                 update.source.save_selection(update.range)?;
-                let value = serde_json::json!({"gif":update.gif, "gif_width":update.width, "gif_fps":update.fps});
+                let value = serde_json::json!({"gif":update.gif, "gif_width":update.width, "gif_fps":update.fps, "tracks":update.tracks});
                 let result = (|| -> std::io::Result<()> {
                     use std::io::Write;
                     let mut file = tempfile::NamedTempFile::new_in(&update.source.recovery_directory)?;
@@ -995,18 +1112,23 @@ impl RecordingWindow {
         } else {
             ExportFormat::Mp4
         };
+        let mut tracks = self.tracks;
+        if self.gif {
+            tracks.system_audio = false;
+        }
         self.export_start = ExportStart::Starting;
         self._work = Some(cx.spawn(async move |this, cx| {
             let mut result = Some(
                 cx.background_executor()
                     .spawn(async move {
-                        ExportJob::start(
+                        ExportJob::start_with_tracks(
                             source,
                             ExportOptions {
                                 range,
                                 destination,
                                 format,
                             },
+                            tracks,
                             runtime,
                         )
                         .map(Arc::new)
@@ -1084,6 +1206,137 @@ impl RecordingWindow {
                     .hover(move |s| s.bg(m.control_hover()))
                     .on_click(cx.listener(move |v, _, w, cx| action(v, w, cx)))
             })
+            .into_any_element()
+    }
+    fn save_preferences(&mut self, candidate: RecordingPreferences, cx: &mut Context<Self>) {
+        let result = (|| {
+            let mut all = ameow_next::screen_tools::Preferences::load(&self.root)?;
+            all.recording = candidate;
+            all.persist(&self.root)
+        })();
+        match result {
+            Ok(()) => {
+                self.preferences = candidate;
+                self.audio = candidate.system_audio;
+                self.notice = None;
+                cx.emit(RecordingEvent::Preferences(candidate));
+            }
+            Err(error) => self.notice = Some(error),
+        }
+    }
+    fn toggle_recording_pause(&mut self, cx: &mut Context<Self>) {
+        if let Some(session) = &self.session {
+            if session.snapshot().phase == RecordingPhase::Paused {
+                session.resume();
+            } else {
+                session.pause();
+            }
+            self.snapshot = Some(session.snapshot());
+            cx.notify();
+        }
+    }
+    fn preflight_controls(&self, enabled: bool, cx: &mut Context<Self>) -> AnyElement {
+        let l = self.language;
+        div()
+            .flex()
+            .flex_wrap()
+            .gap(px(6.))
+            .child(self.button(
+                "record-cursor",
+                format!(
+                    "{} · {}",
+                    l.text("鼠标", "Cursor"),
+                    if self.preferences.cursor {
+                        l.text("开", "On")
+                    } else {
+                        l.text("关", "Off")
+                    }
+                ),
+                enabled,
+                cx,
+                |v, _, cx| {
+                    let mut candidate = v.preferences;
+                    candidate.cursor = !v.preferences.cursor;
+                    v.save_preferences(candidate, cx);
+                    cx.notify();
+                },
+            ))
+            .child(self.button(
+                "record-clicks",
+                format!(
+                    "{} · {}",
+                    l.text("点击", "Clicks"),
+                    if self.preferences.clicks {
+                        l.text("开", "On")
+                    } else {
+                        l.text("关", "Off")
+                    }
+                ),
+                enabled,
+                cx,
+                |v, _, cx| {
+                    let mut candidate = v.preferences;
+                    candidate.clicks = !v.preferences.clicks;
+                    v.save_preferences(candidate, cx);
+                    cx.notify();
+                },
+            ))
+            .child(self.button(
+                "record-countdown",
+                format!(
+                    "{} · {} s",
+                    l.text("倒计时", "Countdown"),
+                    self.preferences.countdown
+                ),
+                enabled,
+                cx,
+                |v, _, cx| {
+                    let mut candidate = v.preferences;
+                    candidate.countdown = match v.preferences.countdown {
+                        0 => 3,
+                        3 => 5,
+                        _ => 0,
+                    };
+                    v.save_preferences(candidate, cx);
+                    cx.notify();
+                },
+            ))
+            .child(self.button(
+                "record-fps",
+                format!("{} fps", self.preferences.fps),
+                enabled,
+                cx,
+                |v, _, cx| {
+                    let mut candidate = v.preferences;
+                    candidate.fps = match v.preferences.fps {
+                        15 => 30,
+                        30 => 60,
+                        _ => 15,
+                    };
+                    v.save_preferences(candidate, cx);
+                    cx.notify();
+                },
+            ))
+            .child(self.button(
+                "record-quality",
+                match self.preferences.quality {
+                    RecordingQuality::Compact => l.text("精简", "Compact"),
+                    RecordingQuality::Standard => l.text("标准", "Standard"),
+                    RecordingQuality::High => l.text("高画质", "High quality"),
+                },
+                enabled,
+                cx,
+                |v, _, cx| {
+                    let mut candidate = v.preferences;
+                    candidate.quality = match v.preferences.quality {
+                        RecordingQuality::Compact => RecordingQuality::Standard,
+                        RecordingQuality::Standard => RecordingQuality::High,
+                        RecordingQuality::High => RecordingQuality::Compact,
+                    };
+                    v.save_preferences(candidate, cx);
+                    cx.notify();
+                },
+            ))
             .into_any_element()
     }
     fn configuration(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -1204,6 +1457,25 @@ impl RecordingWindow {
             )
             .child(
                 div()
+                    .flex()
+                    .gap(px(6.))
+                    .child(self.button(
+                        "capture-mode-screenshot",
+                        l.text("截图", "Screenshot"),
+                        enabled,
+                        cx,
+                        |_, _, cx| cx.emit(RecordingEvent::Screenshot),
+                    ))
+                    .child(self.button(
+                        "capture-mode-recording",
+                        l.text("录屏", "Recording"),
+                        false,
+                        cx,
+                        |_, _, _| {},
+                    )),
+            )
+            .child(
+                div()
                     .id("record-target-list")
                     .flex_1()
                     .min_h(px(100.))
@@ -1227,11 +1499,30 @@ impl RecordingWindow {
                         enabled,
                         cx,
                         |v, _, cx| {
-                            v.audio = !v.audio;
+                            let mut candidate = v.preferences;
+                            candidate.system_audio = !v.audio;
+                            v.save_preferences(candidate, cx);
                             cx.notify();
                         },
                     )),
             )
+            .child(self.preflight_controls(enabled, cx))
+            .when(cfg!(target_os = "macos") && self.preferences.clicks, |s| {
+                #[cfg(target_os = "macos")]
+                { return s.when(!recording::pointer_permission(), |s| s.child(self.button("record-mouse-access", l.text("允许捕获点击…", "Allow mouse event capture…"), enabled, cx, |v, _, cx| {
+                    if !recording::request_pointer_permission() { v.notice = Some(v.language.text("请在系统设置的输入监控中允许 Ameow，然后重试", "Allow Ameow in System Settings > Input Monitoring, then retry").into()); }
+                    cx.notify();
+                }))); }
+                #[cfg(not(target_os = "macos"))]
+                { s }
+            })
+            .when(self.countdown_remaining > 0, |s| {
+                s.child(format!(
+                    "{} {}",
+                    l.text("即将录制", "Starting in"),
+                    self.countdown_remaining
+                ))
+            })
             .child(
                 div()
                     .flex()
@@ -1349,6 +1640,12 @@ impl RecordingWindow {
             .is_none_or(|s| s.phase == RecordingPhase::Starting)
         {
             l.text("正在启动录制…", "Starting recording…")
+        } else if self
+            .snapshot
+            .as_ref()
+            .is_some_and(|s| s.phase == RecordingPhase::Paused)
+        {
+            l.text("录制已暂停", "Recording paused")
         } else {
             l.text("正在录制", "Recording")
         };
@@ -1387,6 +1684,23 @@ impl RecordingWindow {
                             .h(px(28.))
                             .window_control_area(WindowControlArea::Drag)
                             .child(format!("{status}  {}", time_label(elapsed))),
+                    )
+                    .child(
+                        self.button(
+                            "record-pause",
+                            if self
+                                .snapshot
+                                .as_ref()
+                                .is_some_and(|s| s.phase == RecordingPhase::Paused)
+                            {
+                                l.text("继续", "Resume")
+                            } else {
+                                l.text("暂停录制", "Pause recording")
+                            },
+                            self.page == Page::Recording,
+                            cx,
+                            |v, _, cx| v.toggle_recording_pause(cx),
+                        ),
                     )
                     .child(self.button(
                         "record-stop",
@@ -1559,6 +1873,73 @@ impl RecordingWindow {
             )
             .into_any_element()
     }
+    fn preview_tracks(&self, idle: bool, cx: &mut Context<Self>) -> AnyElement {
+        let available = self
+            .source
+            .as_ref()
+            .map(RecordedSource::captured_tracks)
+            .unwrap_or_default();
+        let l = self.language;
+        let mut row = div().flex().gap(px(6.)).flex_wrap();
+        for (id, zh, en, present, selected, which) in [
+            (
+                "record-output-audio",
+                "声音",
+                "Audio",
+                available.system_audio && !self.gif,
+                self.tracks.system_audio && !self.gif,
+                0,
+            ),
+            (
+                "record-output-cursor",
+                "鼠标",
+                "Cursor",
+                available.cursor,
+                self.tracks.cursor,
+                1,
+            ),
+            (
+                "record-output-clicks",
+                "点击",
+                "Clicks",
+                available.clicks,
+                self.tracks.clicks,
+                2,
+            ),
+        ] {
+            let state = if !present {
+                if which == 0 && self.gif {
+                    l.text("GIF 无声", "GIF is silent")
+                } else {
+                    l.text("未独立采集", "Not captured separately")
+                }
+            } else if selected {
+                l.text("保留", "Keep")
+            } else {
+                l.text("移除", "Remove")
+            };
+            row = row.child(self.button(
+                id,
+                format!("{} · {state}", l.text(zh, en)),
+                idle && present,
+                cx,
+                move |v, _, cx| {
+                    v.pause_playback(cx);
+                    match which {
+                        0 => v.tracks.system_audio = !v.tracks.system_audio,
+                        1 => v.tracks.cursor = !v.tracks.cursor,
+                        _ => v.tracks.clicks = !v.tracks.clicks,
+                    }
+                    v.frame_requested = None;
+                    v.frame_generation += 1;
+                    v.prepared_preview = None;
+                    v.save_selection(cx);
+                    cx.notify();
+                },
+            ));
+        }
+        row.into_any_element()
+    }
     fn preview(&self, cx: &mut Context<Self>) -> AnyElement {
         let l = self.language;
         let p = Palette::new(self.night);
@@ -1663,6 +2044,7 @@ impl RecordingWindow {
                     }),
             )
             .child(self.timeline(cx))
+            .child(self.preview_tracks(idle, cx))
             .child(toolbar)
             .when(self.gif, |s| {
                 s.child(

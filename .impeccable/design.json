@@ -9,12 +9,17 @@
         "diameter": 216, "trackWidth": 4, "toolSize": 44, "iconSize": 24, "labelHeight": 30, "labelFontSize": 14,
         "enterMs": 240, "exitMs": 110, "reducedMs": 65,
         "groups": ["箭头", "区域", "画笔", "文字", "序号"],
+        "fixedSlots": 8,
+        "defaultDirections": ["N", "E", "SE", "SW", "W"],
+        "actionLibrary": ["复制", "贴图", "贴图并复制", "保存", "另存为", "关闭截图"],
+        "settingsDiagramSize": 208,
+        "settingsEditor": "top annotation/action tabs and undo/default text; icon/name pills with placed check; gray plus empty slots; only selected placed item shows remove; no redundant count/title/footer name",
         "entry": "截图编辑局部Ctrl+Tab主动呼出，无自动弹出或点击呼出按钮",
         "material": "v10轻中性材质、无中心环、根部渐隐及激活方向轨道染色",
         "interaction": "原锚点越圈快划；图标、间隙、名称连续命中；右键和Esc逐层返回；P就近参数；表单和IME优先"
       },
-      "editor": "圆盘模式保留短结果条，完整工具条共用原图、对象、属性与undo；PIN保留原标注编辑与源像素",
-      "recording": "录前范围、系统声与目的地；可拖控制条和快捷停止；停止直接进入手动入出点预览，MP4和GIF共用来源与选段",
+      "editor": "圆盘短结果条含直接另存为，完整工具条共用原图、对象、属性与undo；属性默认自动记忆，不改旧对象；PIN保留原标注编辑与源像素",
+      "recording": "共同采集模式；录前范围、系统声、鼠标/点击、倒计时、帧率/画质；真实暂停继续与快捷停止；控制条默认排除；停止后手动入出点与实际可用轨道选择，MP4/GIF共用来源与选段",
       "material": "tokens::Palette、NeutralMaterial和desktop_ui_font",
       "verification": "源码配置和已确认方向，真实采集、权限、系统声、原生输入及本人UX按平台证据记录"
     },
@@ -30,6 +35,12 @@
         "CPU"
       ],
       "help": "就近信息按钮说明GPU不可用或编码器失败时使用CPU；后台检测不覆盖已保存选择"
+    },
+    "downloadNetworkControls": {
+      "layout": "38px行、192px右列、32px控件，与既有画质/编码菜单同密度",
+      "defaults": {"simultaneousTasks": 3, "connectionsPerTask": 4, "aggregateLimit": "unlimited"},
+      "rateInfo": "所有下载任务共用此速度上限，适用于 HTTP/HTTPS 下载；其他传输协议不受此限制。",
+      "source": "src/settings_preferences.rs and confirmed queue settings owner"
     },
     "progressSemantics": {
       "encoding": "实际编码才转橙；普通编码无可信比例，Full Transcoding／队列 Encoding，轨道保持中性空槽",
@@ -581,14 +592,20 @@
     ],
     "breakpoints": [],
     "desktopControls": {
-      "source": "Artifact 33, 2026-12-02 用户批准主线落地；实际值见 src/tokens.rs 和 src/settings_appearance.rs",
+      "source": "设置 v34 于 2026-12-07 通过；沿用 Artifact 33 的中性材质与控件，实际值见 src/tokens.rs 和 src/settings_window.rs",
       "settings": {
+        "navigation": ["常规", "快捷键", "功能与入口", "下载", "截图与录屏", "便签", "更新与维护"],
+        "sidebarWidth": 144,
+        "groupHeading": {"size": 14, "lineHeight": 21, "weight": 600},
+        "titlePolicy": "flat navigation, no repeated page title, brand header or outline",
         "rowMinHeight": 38,
         "contentInset": 22,
         "themeCardInset": 4,
         "menuInset": 4,
         "menuRowHeight": 31,
-        "geometrySource": "components.settings-window / components.settings-field"
+        "geometrySource": "components.settings-window / components.settings-field",
+        "radial": {"previewSize": 208, "runtimeSize": 216, "slots": 8, "slotOrder": ["N", "NE", "E", "SE", "S", "SW", "W", "NW"], "libraryItems": 11, "dragThreshold": 6, "commit": "on accepted release; cancel on empty/Esc/blur; one undo", "source": "src/settings_radial.rs / src/capture_editor/layout.rs"},
+        "maintenance": {"components": ["extension", "yt-dlp", "gallery-dl"], "extensionHelpSteps": 4, "source": "src/settings_maintenance.rs"}
       },
       "settingsFilm": {
         "light": [
@@ -609,7 +626,7 @@
       "roundingSource": "DESIGN.md rounded.field/menu/menu-item/settings/theme-card/theme-preview/settings-icon"
     },
     "fullDesktop": {
-      "source": "Artifact 33 approved 2026-12-02; src/full_surface.rs and src/full_toolbar.rs",
+      "source": "Artifact 33 material/motion retained; settings v34 tool pool approved 2026-12-07; src/full_surface.rs and src/full_toolbar.rs",
       "surface": {
         "mode": "synth",
         "sourceGlow": 0.25,
@@ -636,15 +653,13 @@
         "hitOriginTop": 8,
         "firstDiscAnchor": "resting 28px visible top is 14px below Full; hover remains 10px below",
         "actions": [
-          "Paste URL",
           "Open folder",
-          "Downloads",
           "Screenshot",
           "Recording",
           "Notes",
           "Settings"
         ],
-        "overflow": "actual content/viewport; seven actions end at -60px with 2px bottom inset",
+        "overflow": "five configurable entries, default all visible; one persisted order for rendering/hits/names/focus/native regions; empty pool has no external region; original content formula and 2px bottom inset retained",
         "drawWidth": 46,
         "drawTopInset": 16,
         "renderer": "stable icons/shadow per theme and DPI; tiny-skia transforms/compositing/alpha per changing frame; reuse last image at rest",
@@ -765,6 +780,8 @@
         "src/notes_chrome.rs",
         "src/notes_editor.rs",
         "src/notes_native.rs",
+        "src/notes_window_preferences.rs",
+        "src/notes/preferences.rs",
         "src/notes/model.rs",
         "src/tokens.rs"
       ],
@@ -780,7 +797,18 @@
       "bodyTypography": {
         "font": "tokens::DESKTOP_FONT",
         "size": 15,
-        "lineHeight": 22
+        "lineHeight": 22.5,
+        "readingSizes": [13, 15, 17, 19],
+        "readingFonts": ["system", "monospace", "serif"],
+        "lineSpacingFactors": [1.3, 1.5, 1.8]
+      },
+      "readingPreferences": {
+        "translucentDefault": true,
+        "contentHeightDefault": false,
+        "captureHiddenDefault": true,
+        "deletedRetentionDefault": "manual",
+        "sortingLocation": "note list",
+        "plainPasteLocation": "tool menu and Ctrl/Cmd+Shift+V"
       },
       "bodyPadding": {
         "horizontal": 20,

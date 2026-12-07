@@ -1,3 +1,5 @@
+#[path = "pointer_macos.rs"]
+mod pointer;
 use super::sink::{AudioFormat, AudioSampleFormat, NativeSink};
 use super::{CaptureRect, CaptureTarget, RecordingOptions, RecordingTarget, RecordingTargets};
 use block2::RcBlock;
@@ -88,6 +90,8 @@ unsafe extern "C" {
     fn CGPreflightScreenCaptureAccess() -> bool;
     fn CGRequestScreenCaptureAccess() -> bool;
     fn CGDisplayIsActive(display: u32) -> u32;
+    fn CGEventCreate(source: *const c_void) -> *const c_void;
+    fn CGEventGetLocation(event: *const c_void) -> NSPoint;
     fn CGWindowListCopyWindowInfo(options: u32, relative_window: u32) -> *const c_void;
 }
 #[link(name = "CoreFoundation", kind = "framework")]
@@ -232,8 +236,7 @@ fn require_permission() -> Result<(), String> {
     }
     Err("Screen Recording permission is required. Allow Ameow in System Settings > Privacy & Security > Screen Recording, then reopen Ameow if macOS requests it.".into())
 }
-fn shareable_content() -> Result<Retained<Object>, String> {
-    require_permission()?;
+fn shareable_content_request() -> mpsc::Receiver<ContentResult> {
     let (sender, receiver) = mpsc::sync_channel(1);
     let completion = RcBlock::new(move |content: *mut Object, error: *mut Object| {
         let result = if !error.is_null() {
@@ -251,6 +254,10 @@ fn shareable_content() -> Result<Retained<Object>, String> {
             completionHandler: &*completion];
     }
     receiver
+}
+fn shareable_content() -> Result<Retained<Object>, String> {
+    require_permission()?;
+    shareable_content_request()
         .recv_timeout(Duration::from_secs(30))
         .map_err(|_| {
             "Timed out enumerating ScreenCaptureKit content; permission may require reopening Ameow"
@@ -410,19 +417,40 @@ pub(super) fn available_targets() -> Result<RecordingTargets, String> {
     })
 }
 
-fn display_filter(display: &Object, content: &Object) -> Result<Retained<Object>, String> {
+fn display_filter(
+    display: &Object,
+    content: &Object,
+) -> Result<(Retained<Object>, Vec<u64>), String> {
     let excluded: Vec<_> = objects(content, "applications")
         .into_iter()
         .filter(|application| own_application(application))
         .collect();
     let excluded = NSArray::from_retained_slice(&excluded);
-    let empty = NSArray::<Object>::new();
+    let notes = crate::screen_capture::visible_notes_window_ids()?;
+    let included: Vec<_> = objects(content, "windows")
+        .into_iter()
+        .filter(|window| {
+            let id: u32 = unsafe { msg_send![&**window, windowID] };
+            notes.contains(&u64::from(id))
+        })
+        .collect();
+    let mut included_ids: Vec<u64> = included
+        .iter()
+        .map(|window| {
+            let id: u32 = unsafe { msg_send![&**window, windowID] };
+            u64::from(id)
+        })
+        .collect();
+    included_ids.sort_unstable();
+    let included = NSArray::from_retained_slice(&included);
     let allocated: Allocated<Object> = unsafe { msg_send![class!(SCContentFilter), alloc] };
     let filter: Option<Retained<Object>> = unsafe {
         msg_send![allocated,
-        initWithDisplay: display excludingApplications: &*excluded exceptingWindows: &*empty]
+        initWithDisplay: display excludingApplications: &*excluded exceptingWindows: &*included]
     };
-    filter.ok_or_else(|| "Cannot create ScreenCaptureKit display filter".into())
+    filter
+        .map(|filter| (filter, included_ids))
+        .ok_or_else(|| "Cannot create ScreenCaptureKit display filter".into())
 }
 fn video_configuration(
     width: u32,
@@ -440,7 +468,7 @@ fn video_configuration(
         let _: () = msg_send![&*configuration, setPixelFormat: BGRA];
         let _: () = msg_send![&*configuration, setMinimumFrameInterval: CMTime { value: 1, timescale: fps as i32, flags: 1, epoch: 0 }];
         let _: () = msg_send![&*configuration, setQueueDepth: 3isize];
-        let _: () = msg_send![&*configuration, setShowsCursor: Bool::YES];
+        let _: () = msg_send![&*configuration, setShowsCursor: Bool::NO];
         let _: () = msg_send![&*configuration, setCapturesAudio: Bool::NO];
         if let Some(source) = source {
             let _: () = msg_send![&*configuration, setSourceRect: source];
@@ -535,6 +563,24 @@ impl StreamOwner {
             .recv_timeout(Duration::from_secs(30))
             .map_err(|_| "ScreenCaptureKit start timed out".to_string())?
     }
+    fn update_filter(&self, filter: &Object) -> mpsc::Receiver<Result<(), String>> {
+        let (sender, receiver) = mpsc::sync_channel(1);
+        let completion = RcBlock::new(move |error: *mut Object| {
+            let result = if error.is_null() {
+                Ok(())
+            } else {
+                Err(native_error(
+                    error,
+                    "Cannot refresh visible Notes capture policy",
+                ))
+            };
+            let _ = sender.send(result);
+        });
+        unsafe {
+            let _: () = msg_send![&*self.stream, updateContentFilter: filter completionHandler: &*completion];
+        }
+        receiver
+    }
     fn stop(&mut self) -> Result<(), String> {
         if self.stopped {
             return Ok(());
@@ -585,6 +631,8 @@ pub(super) fn capture(options: &RecordingOptions, sink: Arc<NativeSink>) -> Resu
         }
         let displays = objects(&content, "displays");
         let selected_display;
+        let mut pointer_display = None;
+        let mut applied_notes = Vec::new();
         let (filter, width, height, source_rect) = match options.target.clone() {
             RecordingTarget::Window(id) => {
                 let window = objects(&content, "windows")
@@ -613,6 +661,7 @@ pub(super) fn capture(options: &RecordingOptions, sink: Arc<NativeSink>) -> Resu
                     .or_else(|| displays.first())
                     .ok_or("No active display is available")?;
                 let geometry = DisplayGeometry::get(display)?;
+                pointer_display = Some(u64::from(geometry.id));
                 selected_display = None;
                 let allocated: Allocated<Object> =
                     unsafe { msg_send![class!(SCContentFilter), alloc] };
@@ -635,12 +684,9 @@ pub(super) fn capture(options: &RecordingOptions, sink: Arc<NativeSink>) -> Resu
                     .ok_or("The selected display is no longer available")?;
                 let geometry = DisplayGeometry::get(display)?;
                 selected_display = Some(geometry.id);
-                (
-                    display_filter(display, &content)?,
-                    geometry.pixels.width,
-                    geometry.pixels.height,
-                    None,
-                )
+                let (filter, notes) = display_filter(display, &content)?;
+                applied_notes = notes;
+                (filter, geometry.pixels.width, geometry.pixels.height, None)
             }
             RecordingTarget::Region(region) => {
                 let matches: Vec<_> = displays
@@ -657,8 +703,10 @@ pub(super) fn capture(options: &RecordingOptions, sink: Arc<NativeSink>) -> Resu
                 }
                 let (display, geometry) = matches[0];
                 selected_display = Some(geometry.id);
+                let (filter, notes) = display_filter(display, &content)?;
+                applied_notes = notes;
                 (
-                    display_filter(display, &content)?,
+                    filter,
                     region.width,
                     region.height,
                     Some(geometry.source_rect(region)),
@@ -669,13 +717,26 @@ pub(super) fn capture(options: &RecordingOptions, sink: Arc<NativeSink>) -> Resu
             return Err("The selected capture target has unsupported dimensions".into());
         }
         let configuration = video_configuration(width, height, options.fps, source_rect)?;
+        let pointer_geometry = Arc::new(PointerGeometry {
+            target: options.target.clone(),
+            fallback_display: pointer_display,
+            mappings: crate::screen_capture::displays()?,
+        });
+        let _clicks = if sink.controls.clicks {
+            Some(pointer::ClickOwner::start(
+                sink.clone(),
+                pointer_geometry.clone(),
+            )?)
+        } else {
+            None
+        };
         let mut video = StreamOwner::new(&filter, &configuration, sink.clone(), false)?;
         let mut audio = if options.system_audio {
             let result = (|| {
                 let display = displays
                     .first()
                     .ok_or("No active display for system audio")?;
-                let filter = display_filter(display, &content)?;
+                let (filter, _) = display_filter(display, &content)?;
                 let configuration = video_configuration(64, 64, 1, None)?;
                 unsafe {
                     let _: () = msg_send![&*configuration, setCapturesAudio: Bool::YES];
@@ -697,9 +758,69 @@ pub(super) fn capture(options: &RecordingOptions, sink: Arc<NativeSink>) -> Resu
             None
         };
         let mut source_error = None;
+        let mut notes_ids = applied_notes;
+        let mut notes_update: Option<(std::time::Instant, mpsc::Receiver<ContentResult>)> = None;
+        let mut notes_install: Option<(
+            std::time::Instant,
+            Vec<u64>,
+            mpsc::Receiver<Result<(), String>>,
+        )> = None;
         let mut window_poll = 0u32;
         while !sink.is_stopping() {
             thread::sleep(Duration::from_millis(25));
+            if sink.is_stopping() {
+                break;
+            }
+            if let Some((started, ids, completion)) = &notes_install {
+                if started.elapsed() > Duration::from_secs(30) {
+                    return Err("Visible Notes filter installation timed out".into());
+                }
+                match completion.try_recv() {
+                    Ok(result) => {
+                        result?;
+                        notes_ids = ids.clone();
+                        notes_install = None;
+                    }
+                    Err(mpsc::TryRecvError::Empty) => {}
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        return Err("Visible Notes filter installation failed".into());
+                    }
+                }
+            }
+            if let Some((started, pending)) = &notes_update {
+                if started.elapsed() > Duration::from_secs(30) {
+                    return Err("Visible Notes capture policy refresh timed out".into());
+                }
+                match pending.try_recv() {
+                    Ok(ContentResult(result)) => {
+                        notes_update = None;
+                        let content = result?;
+                        if let Some(id) = selected_display {
+                            let display = objects(&content, "displays")
+                                .into_iter()
+                                .find(|display| {
+                                    let native_id: u32 =
+                                        unsafe { msg_send![&**display, displayID] };
+                                    native_id == id
+                                })
+                                .ok_or("The recorded display was disconnected")?;
+                            let (filter, included_ids) = display_filter(&display, &content)?;
+                            notes_install = Some((
+                                std::time::Instant::now(),
+                                included_ids,
+                                video.update_filter(&filter),
+                            ));
+                        }
+                    }
+                    Err(mpsc::TryRecvError::Empty) => {}
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        return Err("Visible Notes capture policy refresh failed".into());
+                    }
+                }
+            }
+            if sink.controls.cursor {
+                sample_pointer(&sink, &pointer_geometry)?;
+            }
             if audio.as_ref().is_some_and(|stream| {
                 stream
                     .receiver
@@ -714,6 +835,13 @@ pub(super) fn capture(options: &RecordingOptions, sink: Arc<NativeSink>) -> Resu
             window_poll += 1;
             if window_poll >= 40 {
                 window_poll = 0;
+                if selected_display.is_some()
+                    && notes_update.is_none()
+                    && notes_install.is_none()
+                    && notes_ids != crate::screen_capture::visible_notes_window_ids()?
+                {
+                    notes_update = Some((std::time::Instant::now(), shareable_content_request()));
+                }
                 if selected_display
                     .is_some_and(|display| unsafe { CGDisplayIsActive(display) } == 0)
                 {
@@ -1089,4 +1217,102 @@ mod coordinate_tests {
         );
         assert_eq!(mapping.physical_to_logical(x, y), Some((-1820., -100.)));
     }
+}
+
+struct PointerGeometry {
+    target: RecordingTarget,
+    fallback_display: Option<u64>,
+    mappings: Vec<crate::screen_capture::DisplayMapping>,
+}
+fn sample_pointer(sink: &NativeSink, geometry: &PointerGeometry) -> Result<(), String> {
+    let event = unsafe { CGEventCreate(ptr::null()) };
+    if event.is_null() {
+        return Err("Cannot read the native pointer track".into());
+    }
+    let location = unsafe { CGEventGetLocation(event) };
+    unsafe { CFRelease(event) };
+    sample_pointer_at(sink, geometry, location, None)
+}
+fn sample_pointer_at(
+    sink: &NativeSink,
+    geometry: &PointerGeometry,
+    location: NSPoint,
+    buttons: Option<u8>,
+) -> Result<(), String> {
+    let mappings = &geometry.mappings;
+    let mapping = mappings.iter().find(|m| {
+        location.x >= m.logical.x
+            && location.y >= m.logical.y
+            && location.x < m.logical.x + m.logical.width
+            && location.y < m.logical.y + m.logical.height
+    });
+    let Some(mapping) = mapping else {
+        return match buttons {
+            Some(buttons) => sink.submit_pointer(0, 0, false, buttons),
+            None => sink.submit_cursor(0, 0, false),
+        };
+    };
+    let x = f64::from(mapping.physical.x) + (location.x - mapping.logical.x) * mapping.scale_x;
+    let y = f64::from(mapping.physical.y) + (location.y - mapping.logical.y) * mapping.scale_y;
+    let bounds = match &geometry.target {
+        RecordingTarget::Region(r) => *r,
+        RecordingTarget::Display(id) => {
+            let display = mappings
+                .iter()
+                .find(|m| m.id == *id)
+                .ok_or("Pointer display unavailable")?;
+            CaptureRect {
+                x: display.physical.x,
+                y: display.physical.y,
+                width: display.physical.width,
+                height: display.physical.height,
+            }
+        }
+        RecordingTarget::Window(id) => {
+            let rect = crate::screen_capture::window_logical_bounds(*id)?;
+            let overlap = |m: &&crate::screen_capture::DisplayMapping| {
+                let w = (rect.x + rect.width).min(m.logical.x + m.logical.width)
+                    - rect.x.max(m.logical.x);
+                let h = (rect.y + rect.height).min(m.logical.y + m.logical.height)
+                    - rect.y.max(m.logical.y);
+                w.max(0.) * h.max(0.)
+            };
+            let display = mappings
+                .iter()
+                .filter(|m| overlap(m) > 0.)
+                .max_by(|a, b| overlap(a).total_cmp(&overlap(b)))
+                .or_else(|| {
+                    mappings
+                        .iter()
+                        .find(|m| Some(m.id) == geometry.fallback_display)
+                })
+                .or_else(|| mappings.first())
+                .ok_or("Pointer session display unavailable")?;
+            CaptureRect {
+                x: (f64::from(display.physical.x) + (rect.x - display.logical.x) * display.scale_x)
+                    .floor() as i32,
+                y: (f64::from(display.physical.y) + (rect.y - display.logical.y) * display.scale_y)
+                    .floor() as i32,
+                width: (rect.width * display.scale_x).round() as u32,
+                height: (rect.height * display.scale_y).round() as u32,
+            }
+        }
+    };
+    let x = x.round() as i32 - bounds.x;
+    let y = y.round() as i32 - bounds.y;
+    let visible = x >= 0
+        && y >= 0
+        && i64::from(x) < i64::from(bounds.width)
+        && i64::from(y) < i64::from(bounds.height);
+    match buttons {
+        Some(buttons) => sink.submit_pointer(x, y, visible, buttons),
+        None => sink.submit_cursor(x, y, visible),
+    }
+}
+
+pub(super) fn pointer_permission() -> bool {
+    pointer::permitted()
+}
+pub(super) fn request_pointer_permission() -> bool {
+    pointer::request_permission()
 }

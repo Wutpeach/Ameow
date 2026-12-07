@@ -94,7 +94,10 @@ impl AssetSource for Assets {
             // Preserve Ameow's existing aliases; other component icons use the official bundle.
             _ => match ring_glow::load(path) {
                 Some(bytes) => Some(Cow::Owned(bytes)),
-                None => return gpui_kit_assets::Assets.load(path),
+                None => {
+                    if let Some(bytes) = settings_window::SettingsAssets.load(path)? { return Ok(Some(bytes)); }
+                    return gpui_kit_assets::Assets.load(path);
+                }
             },
         })
     }
@@ -112,6 +115,7 @@ impl AssetSource for Assets {
             .filter(|path: &SharedString| path.starts_with(prefix))
             .collect();
         paths.extend(WrenchAsset.list(prefix)?);
+        paths.extend(settings_window::SettingsAssets.list(prefix)?);
         paths.extend(gpui_kit_assets::Assets.list(prefix)?);
         paths.sort();
         paths.dedup();
@@ -323,6 +327,11 @@ struct Prototype {
     presented_geometry: Geometry,
     full_bounds: full_surface::BoundsRegistry,
     toolbar: full_toolbar::ToolbarPresentation,
+    toolbar_actions: Vec<full_toolbar::ToolAction>,
+    desktop_preferences: ameow_next::desktop_preferences::Preferences,
+    desktop_preferences_error: Option<String>,
+    desktop_preferences_root: Option<std::path::PathBuf>,
+    forced_reduced_motion: bool,
     toolbar_focus: [FocusHandle; full_toolbar::ToolAction::ALL.len()],
     toolbar_last_action: Option<full_toolbar::ToolAction>,
     toolbar_action_count: u64,
@@ -349,7 +358,15 @@ impl Prototype {
                 this.close_menu(cx);
             }
         });
-        let mut model = Model::new(0, options.reduced);
+        let desktop_preferences_root = (!options.fixture).then(|| ameow_next::screen_tools::data_root(&std::env::args().collect::<Vec<_>>())).transpose();
+        let (desktop_preferences_root, desktop_preferences_error) = match desktop_preferences_root { Ok(root) => (root, None), Err(error) => (None, Some(error)) };
+        let loaded = desktop_preferences_root.as_deref().map(ameow_next::desktop_preferences::Preferences::load).transpose();
+        let (desktop_preferences, desktop_preferences_root, desktop_preferences_error) = match loaded {
+            Ok(value) => (value.unwrap_or_default(), desktop_preferences_root, desktop_preferences_error),
+            Err(error) => (Default::default(), None, Some(error)),
+        };
+        let toolbar_actions: Vec<_> = desktop_preferences.visible_tools().into_iter().map(full_toolbar::ToolAction::from_tool).collect();
+        let mut model = Model::new(0, options.reduced || desktop_preferences.reduced_motion);
         model.state(
             if options.demo {
                 Stage::Resolving
@@ -420,7 +437,12 @@ impl Prototype {
             toolbar_art: full_surface::ToolbarArt::default(),
             presented_geometry: Geometry::at(0.),
             full_bounds: full_surface::BoundsRegistry::default(),
-            toolbar: full_toolbar::ToolbarPresentation::default(),
+            toolbar: full_toolbar::ToolbarPresentation::new(toolbar_actions.len()),
+            toolbar_actions,
+            desktop_preferences,
+            desktop_preferences_error,
+            desktop_preferences_root,
+            forced_reduced_motion: std::env::args().any(|arg| arg == "--reduced"),
             toolbar_focus: std::array::from_fn(|_| cx.focus_handle()),
             toolbar_last_action: None,
             toolbar_action_count: 0,
@@ -535,6 +557,8 @@ impl Prototype {
         // Polling also notices OS changes while all windows are hidden.
         if now.saturating_sub(self.last_system_preferences_ms) >= 1000 {
             self.system_preferences = ui_text::SystemPreferences::read();
+            let reduced = self.forced_reduced_motion || self.desktop_preferences.reduced_motion || Native::reduced_motion();
+            if self.model.reduced != reduced { self.model.set_reduced(reduced, now); }
             self.last_system_preferences_ms = now;
         }
         if let Some(settings) = self.downloads.as_ref().and_then(|ui| ui.settings()) {
@@ -667,7 +691,7 @@ impl Prototype {
             } else {
                 native.work_area()
             };
-            if target.surface > 100. { work[2] -= full_toolbar::RIGHT_EXTENSION * scale; }
+            if target.surface > 100. && !self.toolbar_actions.is_empty() { work[2] -= full_toolbar::RIGHT_EXTENSION * scale; }
             self.anchor = model::reachable_anchor(
                 self.anchor,
                 Geometry {
@@ -879,7 +903,7 @@ impl Render for Prototype {
         self.presented_geometry = g;
         self.toolbar.set_viewport((g.surface - 16.).clamp(1., full_toolbar::VIEWPORT), self.model.reduced);
         let full_ready = g.surface >= Geometry::at(full_toolbar::ENTRY_FULLNESS).surface;
-        let tools_open = self.model.target_full
+        let tools_open = !self.toolbar_actions.is_empty() && self.model.target_full
             && ((full_ready
                 && drawable[0] >= g.native + full_toolbar::RIGHT_EXTENSION - 1. / dpi)
                 || self.toolbar.visible(now));
@@ -1364,7 +1388,7 @@ impl Render for Prototype {
             self.native.as_mut().unwrap().set_compact(!self.model.target_full && self.model.fullness < 0.02, cx);
             self.native.as_mut().unwrap().apply_extended(
                 self.anchor, requested.native - 2. * requested.gutter, requested.gutter,
-                if (self.model.target_full && full_ready) || self.toolbar.visible(now) { full_toolbar::RIGHT_EXTENSION } else { 0. },
+                if !self.toolbar_actions.is_empty() && ((self.model.target_full && full_ready) || self.toolbar.visible(now)) { full_toolbar::RIGHT_EXTENSION } else { 0. },
                 &full_surface::native_input_rects(requested, &self.toolbar, now, visual_offset), cx,
             ).expect("atomic native geometry");
         }

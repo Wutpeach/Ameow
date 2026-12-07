@@ -2,6 +2,164 @@ use super::*;
 use crate::download::{process_supervisor::Control, runtime::RuntimeManager};
 
 #[test]
+fn recording_pause_freezes_time_and_discards_input_until_resume() {
+    let root = tempfile::tempdir().unwrap();
+    let options = RecordingOptions {
+        target: RecordingTarget::Display(1),
+        destination: root.path().into(),
+        system_audio: true,
+        fps: 30,
+    };
+    let sink = sink::NativeSink::with_controls(
+        &options,
+        root.path().into(),
+        RecordingControls {
+            cursor: true,
+            clicks: true,
+            quality: RecordingQuality::Standard,
+        },
+    )
+    .unwrap();
+    sink.submit_video(4, 2, vec![1; 32]).unwrap();
+    sink.configure_audio(sink::AudioFormat {
+        sample_rate: 8000,
+        channels: 1,
+        sample_format: sink::AudioSampleFormat::I16,
+    })
+    .unwrap();
+    sink.pause();
+    let at = sink.snapshot().elapsed;
+    std::thread::sleep(Duration::from_millis(15));
+    sink.submit_video(4, 2, vec![9; 32]).unwrap();
+    sink.submit_audio(at, &[1, 0, 2, 0]).unwrap();
+    sink.submit_pointer(10, 10, true, 1).unwrap();
+    assert_eq!(sink.snapshot().phase, RecordingPhase::Paused);
+    assert_eq!(sink.snapshot().elapsed, at);
+    assert_eq!(lock(&sink.latest).as_ref().unwrap().bgra, vec![1; 32]);
+    sink.resume();
+    sink.submit_video(4, 2, vec![2; 32]).unwrap();
+    sink.submit_pointer(10, 10, true, 1).unwrap();
+    sink.flush_pointer().unwrap();
+    let events = fs::read_to_string(root.path().join("pointer.jsonl")).unwrap();
+    let sample: tracks::PointerSample = serde_json::from_str(events.trim()).unwrap();
+    assert_eq!(
+        sample.pressed, 0,
+        "a press while paused must not become an output click"
+    );
+    sink.flush_audio().unwrap();
+    assert_eq!(
+        fs::metadata(root.path().join("system-audio.pcm"))
+            .unwrap()
+            .len(),
+        0
+    );
+    assert_eq!(sink.snapshot().phase, RecordingPhase::Recording);
+    assert_eq!(lock(&sink.latest).as_ref().unwrap().bgra, vec![2; 32]);
+    sink.pause();
+    sink.request_stop();
+    assert_eq!(sink.snapshot().phase, RecordingPhase::Stopping);
+    sink.resume();
+    assert_eq!(sink.snapshot().phase, RecordingPhase::Stopping);
+}
+
+#[test]
+fn independent_pointer_and_click_tracks_trim_and_refuse_missing_tracks() {
+    let root = tempfile::tempdir().unwrap();
+    let mut writer = tracks::PointerWriter::new(
+        root.path(),
+        RecordingControls {
+            cursor: true,
+            clicks: true,
+            quality: RecordingQuality::Standard,
+        },
+    )
+    .unwrap();
+    for (millis, x, buttons) in [(0, 10, 0), (200, 20, 1), (300, 20, 0), (500, 40, 0)] {
+        writer
+            .submit(
+                tracks::PointerSample {
+                    at: Duration::from_millis(millis),
+                    x,
+                    y: 20,
+                    visible: true,
+                    buttons,
+                    pressed: 0,
+                },
+                true,
+            )
+            .unwrap();
+    }
+    writer.finish().unwrap();
+    let source = RecordedSource {
+        path: root.path().join("base.mp4"),
+        recovery_directory: root.path().into(),
+        duration: Duration::from_secs(1),
+        width: 100,
+        height: 100,
+        has_system_audio: false,
+    };
+    let range = TimeRange {
+        start: Duration::from_millis(100),
+        end: Duration::from_millis(600),
+    };
+    let clicks = tracks::overlay(
+        &source,
+        ExportTracks {
+            clicks: true,
+            ..Default::default()
+        },
+        range,
+    )
+    .unwrap()
+    .unwrap();
+    let text = fs::read_to_string(clicks.path()).unwrap();
+    assert!(text.contains("Dialogue: 0,0:00:00.10,0:00:00.45"));
+    assert!(!text.contains("Dialogue: 1,"));
+    let cursor = tracks::overlay(
+        &source,
+        ExportTracks {
+            cursor: true,
+            ..Default::default()
+        },
+        range,
+    )
+    .unwrap()
+    .unwrap();
+    let text = fs::read_to_string(cursor.path()).unwrap();
+    assert!(text.contains("Dialogue: 1,0:00:00.00,0:00:00.10"));
+    assert!(!text.contains("Dialogue: 0,"));
+    assert!(
+        tracks::overlay(&source, ExportTracks::default(), range)
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        tracks::overlay(
+            &source,
+            ExportTracks {
+                system_audio: true,
+                ..Default::default()
+            },
+            range
+        )
+        .is_err()
+    );
+    fs::remove_file(root.path().join("tracks.json")).unwrap();
+    assert!(!source.captured_tracks().cursor);
+    assert!(
+        tracks::overlay(
+            &source,
+            ExportTracks {
+                cursor: true,
+                ..Default::default()
+            },
+            range
+        )
+        .is_err()
+    );
+}
+
+#[test]
 fn handles_are_send_sync_and_stop_is_idempotent() {
     fn send_sync<T: Send + Sync>() {}
     send_sync::<RecordingSession>();
@@ -107,6 +265,258 @@ pub(super) fn real_runtime() -> MediaRuntime {
         .map(PathBuf::from)
         .unwrap_or_else(|| RuntimeManager::default_root().unwrap());
     MediaRuntime::prepare(cache).unwrap()
+}
+
+#[test]
+#[ignore = "uses trusted FFmpeg and retained isolated media evidence"]
+fn real_media_independent_output_tracks() {
+    let root = evidence_root("independent-tracks");
+    let runtime = real_runtime();
+    let base = root.join("clean-base.mkv");
+    runtime
+        .run(
+            "ffmpeg.exe",
+            [
+                "-v",
+                "error",
+                "-nostdin",
+                "-n",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=black:size=160x100:rate=10",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=660:sample_rate=48000",
+                "-t",
+                "1.2",
+                "-c:v",
+                "libx264",
+                "-preset",
+                "ultrafast",
+                "-threads",
+                "2",
+                "-c:a",
+                "aac",
+            ]
+            .into_iter()
+            .map(str::to_owned)
+            .chain([base.display().to_string()])
+            .collect(),
+            &root,
+            &Control::default(),
+            1024,
+            Some(Duration::from_secs(20)),
+        )
+        .unwrap();
+    let source = RecordedSource {
+        path: base.clone(),
+        recovery_directory: root.clone(),
+        duration: Duration::from_millis(1200),
+        width: 160,
+        height: 100,
+        has_system_audio: true,
+    };
+    let original = fs::read(&base).unwrap();
+    let mut pointer = tracks::PointerWriter::new(
+        &root,
+        RecordingControls {
+            cursor: true,
+            clicks: true,
+            quality: RecordingQuality::Standard,
+        },
+    )
+    .unwrap();
+    for (millis, buttons) in [(0, 0), (100, 1), (200, 0)] {
+        pointer
+            .submit(
+                tracks::PointerSample {
+                    at: Duration::from_millis(millis),
+                    x: 40,
+                    y: 35,
+                    visible: true,
+                    buttons,
+                    pressed: 0,
+                },
+                true,
+            )
+            .unwrap();
+    }
+    pointer.finish().unwrap();
+    let range = TimeRange {
+        start: Duration::from_millis(100),
+        end: Duration::from_millis(900),
+    };
+    let prepared = source
+        .prepare_preview(ExportTracks {
+            cursor: true,
+            clicks: true,
+            system_audio: false,
+        })
+        .unwrap();
+    let pointer_path = root.join("pointer.jsonl");
+    let retained_pointer = root.join("pointer-retained.jsonl");
+    fs::rename(&pointer_path, &retained_pointer).unwrap();
+    let a = prepared
+        .frame(&runtime, Duration::from_millis(200), 160)
+        .unwrap();
+    let b = prepared
+        .frame(&runtime, Duration::from_millis(800), 160)
+        .unwrap();
+    assert_ne!(
+        a.rgba, b.rgba,
+        "the prepared overlay reuses event data and retains time-dependent click visibility"
+    );
+    fs::rename(retained_pointer, pointer_path).unwrap();
+    let mut decoded = Vec::new();
+    for (name, selected) in [
+        ("none", ExportTracks::default()),
+        (
+            "audio",
+            ExportTracks {
+                system_audio: true,
+                ..Default::default()
+            },
+        ),
+        (
+            "cursor",
+            ExportTracks {
+                cursor: true,
+                ..Default::default()
+            },
+        ),
+        (
+            "clicks",
+            ExportTracks {
+                clicks: true,
+                ..Default::default()
+            },
+        ),
+        (
+            "cursor-clicks",
+            ExportTracks {
+                cursor: true,
+                clicks: true,
+                ..Default::default()
+            },
+        ),
+    ] {
+        for (extension, format) in [
+            ("mp4", ExportFormat::Mp4),
+            (
+                "gif",
+                ExportFormat::Gif {
+                    max_width: 160,
+                    fps: 10,
+                },
+            ),
+        ] {
+            let path = root.join(format!("{name}.{extension}"));
+            let job = ExportJob::start_with_tracks(
+                source.clone(),
+                ExportOptions {
+                    range,
+                    destination: path.clone(),
+                    format,
+                },
+                selected,
+                runtime.clone(),
+            )
+            .unwrap();
+            let result = job.wait();
+            assert_eq!(
+                result.phase,
+                ExportPhase::Complete,
+                "{name}.{extension}: {result:?}"
+            );
+            let (width, height, duration, audio) = media::probe(&runtime, &path).unwrap();
+            assert_eq!(audio, extension == "mp4" && selected.system_audio);
+            if audio {
+                let pcm = runtime
+                    .run(
+                        "ffmpeg.exe",
+                        vec![
+                            "-v".into(),
+                            "error".into(),
+                            "-nostdin".into(),
+                            "-i".into(),
+                            path.display().to_string(),
+                            "-vn".into(),
+                            "-ac".into(),
+                            "1".into(),
+                            "-ar".into(),
+                            "8000".into(),
+                            "-f".into(),
+                            "s16le".into(),
+                            "pipe:1".into(),
+                        ],
+                        &root,
+                        &Control::default(),
+                        32000,
+                        Some(Duration::from_secs(20)),
+                    )
+                    .unwrap();
+                let samples = pcm
+                    .stdout
+                    .chunks_exact(2)
+                    .map(|v| i16::from_le_bytes([v[0], v[1]]))
+                    .collect::<Vec<_>>();
+                assert!(
+                    samples.len() > 4000
+                        && samples.iter().any(|sample| sample.unsigned_abs() > 100),
+                    "selected audio must contain the actual generated tone"
+                );
+            }
+            assert!((duration.as_secs_f64() - 0.8).abs() < 0.15);
+            let output = RecordedSource {
+                path,
+                recovery_directory: root.clone(),
+                duration,
+                width,
+                height,
+                has_system_audio: audio,
+            };
+            let frame = output
+                .preview_frame_with_tracks(
+                    &runtime,
+                    Duration::from_millis(200),
+                    160,
+                    ExportTracks::default(),
+                )
+                .unwrap();
+            if extension == "mp4" {
+                decoded.push((name, frame.rgba));
+            }
+        }
+    }
+    let frame = |name: &str| &decoded.iter().find(|(key, _)| *key == name).unwrap().1;
+    assert_eq!(
+        frame("none"),
+        frame("audio"),
+        "audio selection must not change picture pixels"
+    );
+    assert_ne!(
+        frame("none"),
+        frame("cursor"),
+        "cursor data must create actual output pixels"
+    );
+    assert_ne!(
+        frame("none"),
+        frame("clicks"),
+        "click data must create actual output pixels"
+    );
+    assert_ne!(
+        frame("cursor"),
+        frame("cursor-clicks"),
+        "click selection is independent of cursor selection"
+    );
+    assert_eq!(
+        fs::read(&base).unwrap(),
+        original,
+        "output selection must preserve the clean source"
+    );
+    fs::write(root.join("evidence-kind.txt"), "Synthetic source and injected event records prove media composition only. Native capture and physical click input are separate evidence.\n").unwrap();
 }
 
 #[test]

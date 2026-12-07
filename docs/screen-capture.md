@@ -45,7 +45,11 @@ pub fn copy_image(image: &PixelImage) -> Result<(), String>;
 
 PIN 恢复材料包含原图、可编辑对象及仍打开状态，独立于下载输出目录。主动关闭移出恢复集合，宿主退出只保存仍打开状态。保存确认绑定实际版本，失败保留唯一内容与重试。缺屏恢复的位置应可找回。这里的恢复材料不是永久截图历史图库。
 
-宿主将偏好原子保存至工具数据根的 `screen-tools.json`，PIN 位于 `screenshots/pins/`。默认开启截图、录制和圆盘；截图全局键为 Ctrl+Alt+Shift+S，录制期间停止键为 Ctrl+Alt+Shift+R。两者可在截图与录屏设置中失焦或 Tab 保存、Esc 取消，X 清空；圆盘的 Ctrl+Tab 只在截图编辑局部生效。现有工具组合与专属组合双向核冲突。复制或保存只把完成的文档版本标为已处理，随后编辑重新触发退出保护。
+宿主将偏好原子保存至工具数据根的 `screen-tools.json`，PIN 位于 `screenshots/pins/`。截图与录屏共用启停，旧两个布尔值按 OR 读取并在成功保存时归一；开始采集全局键为 Ctrl+Alt+Shift+S，录制期间停止键为 Ctrl+Alt+Shift+R。所有键位集中在快捷键页，失焦或 Tab 保存、Esc 取消、X 清空，保留注册失败回退；圆盘的 Ctrl+Tab 只在截图编辑局部生效。现有工具组合与专属组合双向核冲突。复制或保存只把完成的文档版本标为已处理，随后编辑重新触发退出保护。
+
+`screen_tools::radial_layout::RadialLayout` 是设置与截图编辑器共用的八固定槽类型，序列从北顺时针，每槽可空；运行绘制、命中、越圈手势和局部键不得自行压缩空位。`screen_tools::SelectionOptions` 持有指针、定位辅助、帮助，`EditorOwner::set_selection_options` 通过宿主保存回调发布确认值；回调延后派发，避免保存后广播回同一编辑器时重入。`reactivate_screenshot` 返回 true 表示恢复现有文档，不再次取屏。工具内属性保存在 `capture-properties.json`，只影响后续对象；另存为直接使用现有无覆盖PNG输出。
+
+`screen-tools.json` 与标注默认值保存均先读取并校验现有文件，保留嵌套未知字段。最终编码大小在创建替换文件前受16KiB／64KiB边界约束，损坏或超限时保留原字节与确认状态。
 
 ## 录制库合同
 
@@ -76,7 +80,11 @@ pub struct RecordingOptions {
 | `RecordingSession::stop(&self)` | 非阻塞、可重复的停止请求，可来自控制条、快捷键或退出。 |
 | `RecordingSession::wait(&self) -> RecordingSnapshot` | 请求停止并等待结算，只能在后台调用。 |
 
-`RecordingPhase` 为 Starting、Recording、Stopping、Ready、Failed。`SystemAudioStatus` 为 Disabled、Starting、Capturing、Captured、Unavailable(String)。声音状态描述实际采集，不由开关或文件扩展名推导。`RecordingSnapshot` 包含 `phase`、`elapsed: Duration`、`system_audio`、`source: Option<RecordedSource>`、`recovery_directory: PathBuf` 与 `error: Option<String>`。
+`RecordingPhase` 为 Starting、Recording、Paused、Stopping、Ready、Failed。`SystemAudioStatus` 为 Disabled、Starting、Capturing、Captured、Unavailable(String)。声音状态描述实际采集，不由开关或文件扩展名推导。`RecordingSnapshot` 包含 `phase`、`elapsed: Duration`、`system_audio`、`source: Option<RecordedSource>`、`recovery_directory: PathBuf` 与 `error: Option<String>`。
+
+`RecordingSession::start_with_controls` 接收 `RecordingControls`，`pause`／`resume` 使用同一媒体时钟并跳过暂停期间的画面、声音与指针样本。Windows使用无指针WGC底图与被动鼠标事件监听，Mac使用ScreenCaptureKit底图和只读事件tap；Mac点击采集需要真实输入监控权限。`tracks.json` 记录实际可用轨道，`pointer.jsonl` 保存有时间戳的指针／点击事件。指针输出是按位置合成的统一箭头，不保证原生光标形状变化。
+
+`RecordedSource::captured_tracks` 提供真实轨道可用性，`ExportJob::start_with_tracks` 按 `ExportTracks` 输出；缺失轨道不能凭开关补回。`prepare_preview` 建立可复用 `PreparedPreview`，避免每帧重新扫描完整事件轨道；关闭预览释放缓存，进行中的解码仅持有自己的引用。截图、准备和录制共同持有便签采集隐藏，取消获取后仍等原生任务结算再恢复。Mac自身进程过滤器按实际可见便签及隐藏偏好选择，异步更新成功后才发布已安装集合。
 
 工程合同选择 Windows Graphics Capture 加 WASAPI render-endpoint loopback，macOS 选择 ScreenCaptureKit 屏幕与系统声。固定桌面裁切不能满足独占窗口目标，只有 AVFoundation 的路径不能证明系统声音。实现不采麦克风，不依赖 macOS 15 专属录制输出 API。各平台权限、最小化窗口和源变化仍需实测，不能由 API 选择推出支持结论。
 

@@ -43,7 +43,7 @@ fn native_safe_selection_preserves_separate_progress_without_private_metadata() 
         }
         let info = work.path().join("input.json");
         fs::write(&info, serde_json::to_vec(&metadata).unwrap()).map_err(|e| e.to_string())?;
-        let context = ExecutionContext {
+        let context = ExecutionContext { bandwidth: None, connections_per_task: 4,
             media_observations: &Default::default(), authentication: None,
             workspace: work.path(), lease: &lease, requirements: &requirements,
             control: &control, observer: Arc::new(|_| {}),

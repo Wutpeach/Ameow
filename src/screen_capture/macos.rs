@@ -330,10 +330,21 @@ fn screenshot(source: Source, width: u32, height: u32) -> Result<PixelImage, Str
                             let _: () = unsafe { msg_send![&*own_apps, addObject: &*app] };
                         }
                     }
-                    let empty: Retained<AnyObject> =
-                        unsafe { msg_send![AnyClass::get(c"NSArray").unwrap(), array] };
+                    let included: Retained<AnyObject> =
+                        unsafe { msg_send![AnyClass::get(c"NSMutableArray").unwrap(), array] };
+                    let notes = visible_notes_window_ids()?;
+                    let windows: Retained<AnyObject> = unsafe { msg_send![content, windows] };
+                    let count: usize = unsafe { msg_send![&*windows, count] };
+                    for index in 0..count {
+                        let window: Retained<AnyObject> =
+                            unsafe { msg_send![&*windows, objectAtIndex: index] };
+                        let id: u32 = unsafe { msg_send![&*window, windowID] };
+                        if notes.contains(&u64::from(id)) {
+                            let _: () = unsafe { msg_send![&*included, addObject: &*window] };
+                        }
+                    }
                     unsafe {
-                        msg_send![allocated, initWithDisplay: &*target, excludingApplications: &*own_apps, exceptingWindows: &*empty]
+                        msg_send![allocated, initWithDisplay: &*target, excludingApplications: &*own_apps, exceptingWindows: &*included]
                     }
                 }
             };
@@ -794,4 +805,45 @@ pub fn capture_window(window_id: isize) -> Result<PixelImage, String> {
     let width = (w.rect.size.width * m.scale_x).ceil() as u32;
     let height = (w.rect.size.height * m.scale_y).ceil() as u32;
     screenshot(Source::Window(w.id), width, height)
+}
+
+pub(super) fn visible_notes_window_ids() -> Result<Vec<u64>, String> {
+    let info = Owned::new(unsafe { CGWindowListCopyWindowInfo(1 | 16, 0) })
+        .ok_or("E_CAPTURE_NATIVE: window visibility unavailable")?;
+    let mut ids = Vec::new();
+    for index in 0..unsafe { CFArrayGetCount(info.0) } {
+        let window = unsafe { CFArrayGetValueAtIndex(info.0, index) };
+        if number(dict(window, c"kCGWindowOwnerPID")) == Some(i64::from(std::process::id()))
+            && text(dict(window, c"kCGWindowName")) == "Ameow · Notes"
+        {
+            if let Some(id) =
+                number(dict(window, c"kCGWindowNumber")).and_then(|id| u64::try_from(id).ok())
+            {
+                ids.push(id);
+            }
+        }
+    }
+    ids.sort_unstable();
+    Ok(ids)
+}
+pub(super) fn window_logical_bounds(id: u64) -> Result<LogicalRect, String> {
+    let id = u32::try_from(id).map_err(|_| "E_CAPTURE_SOURCE_LOST: invalid window ID")?;
+    let info = Owned::new(unsafe { CGWindowListCopyWindowInfo(1 << 3, id) })
+        .ok_or("E_CAPTURE_SOURCE_LOST: window unavailable")?;
+    if unsafe { CFArrayGetCount(info.0) } != 1 {
+        return Err("E_CAPTURE_SOURCE_LOST: window closed".into());
+    }
+    let window = unsafe { CFArrayGetValueAtIndex(info.0, 0) };
+    let mut bounds = Rect::default();
+    if !unsafe {
+        CGRectMakeWithDictionaryRepresentation(dict(window, c"kCGWindowBounds"), &mut bounds)
+    } {
+        return Err("E_CAPTURE_SOURCE_LOST: window geometry unavailable".into());
+    }
+    Ok(LogicalRect {
+        x: bounds.origin.x,
+        y: bounds.origin.y,
+        width: bounds.size.width,
+        height: bounds.size.height,
+    })
 }

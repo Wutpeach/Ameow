@@ -519,7 +519,7 @@ fn pinned_ffprobe_verifies_real_video_audio_and_rejects_wrong_plan() -> Result<(
             source: silent, expected: unknown.clone(), requirements: composition::requirements(),
         }),
         verifiers: Arc::new(VerifierRegistry::video("ffprobe.exe")),
-    }, destination.path().join("probe-settings.json"), Settings { encoding: Default::default(),
+    }, destination.path().join("probe-settings.json"), Settings { download: Default::default(), encoding: Default::default(),
         quality: Quality::Balanced, output_dir: destination.path().into(),
         theme: Default::default(), language: Default::default(), tray_icon: Default::default(), notes_shortcut: ameow_next::shortcut::ShortcutPreference::notes_default(), shortcut: Default::default(),
     })?;

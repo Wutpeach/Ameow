@@ -99,7 +99,7 @@ pub fn snapshot(jobs: Vec<JobSnapshot>) -> QueueSnapshot {
             .min_by_key(|j| j.start_order)
             .map(|j| j.job_id),
         jobs,
-        settings: Settings { encoding: Default::default(),
+        settings: Settings { download: Default::default(), encoding: Default::default(),
             quality: Quality::Balanced,
             output_dir: PathBuf::new(), theme: Default::default(), language: Default::default(), tray_icon: Default::default(), notes_shortcut: ameow_next::shortcut::ShortcutPreference::notes_default(), shortcut: Default::default(),
         },

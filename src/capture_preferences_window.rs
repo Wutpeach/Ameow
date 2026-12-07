@@ -445,10 +445,10 @@ impl Render for CapturePreferencesWindow {
             .w_full()
             .child(self.toggle_row(
                 "capture-enabled",
-                l.text("截图", "Screenshots"),
-                prefs.as_ref().is_some_and(|v| v.screenshot_enabled),
+                l.text("截图与录屏", "Screenshot and recording"),
+                prefs.as_ref().is_some_and(Preferences::capture_enabled),
                 enabled,
-                |p, v| p.screenshot_enabled = v,
+                |p, v| p.set_capture_enabled(v),
                 cx,
             ))
             .child(self.shortcut_row(ToolShortcut::Screenshot, prefs.as_ref(), cx))
@@ -461,14 +461,6 @@ impl Render for CapturePreferencesWindow {
                 cx,
             ))
             .child(div().h(px(1.)).my(px(8.)).bg(p.border))
-            .child(self.toggle_row(
-                "recording-enabled",
-                l.text("录屏", "Screen recording"),
-                prefs.as_ref().is_some_and(|v| v.recording_enabled),
-                enabled,
-                |p, v| p.recording_enabled = v,
-                cx,
-            ))
             .child(self.shortcut_row(ToolShortcut::Stop, prefs.as_ref(), cx))
             .child(div().text_size(px(12.)).text_color(p.neutral).child(l.text(
                 "停止快捷键仅在录制期间生效",

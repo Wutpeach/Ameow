@@ -57,7 +57,7 @@ fn both_native_adapters_share_the_frozen_jar_and_keep_anonymous_arguments() -> R
         &[("deno.exe", &["--version"]), ("ffmpeg.exe", &["-version"])],
         &[],
     );
-    let context = ExecutionContext {
+    let context = ExecutionContext { bandwidth: None, connections_per_task: 4,
         media_observations: &Default::default(),
         authentication: Some(&auth),
         workspace: work.path(),
@@ -78,7 +78,7 @@ fn both_native_adapters_share_the_frozen_jar_and_keep_anonymous_arguments() -> R
     };
     let observed = Arc::new(std::sync::Mutex::new(Vec::new()));
     let captured = observed.clone();
-    let protected = ExecutionContext { admission: Arc::new(move |proof| { captured.lock().unwrap().push(proof.identity.clone()); Ok(()) }), ..context };
+    let protected = ExecutionContext { bandwidth: None, connections_per_task: 4, admission: Arc::new(move |proof| { captured.lock().unwrap().push(proof.identity.clone()); Ok(()) }), ..context };
     let raw = yt_dlp::identity::proof(&request.accepted, &serde_json::json!({"title":"clip SYNTHETIC_V1 episode"}))?;
     protected.admit(&raw).map_err(|_| "admission failed")?;
     let public = protected.public_identity(&raw.identity)?;
@@ -124,7 +124,7 @@ fn both_native_adapters_share_the_frozen_jar_and_keep_anonymous_arguments() -> R
             .unwrap()
             .contains("SYNTHETIC")
     );
-    let anonymous = ExecutionContext {
+    let anonymous = ExecutionContext { bandwidth: None, connections_per_task: 4,
         authentication: None,
         ..context
     };

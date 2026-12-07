@@ -44,6 +44,8 @@ pub struct ManagedCommand {
     pub timeout: Option<Duration>,
 }
 pub struct ExecutionContext<'a> {
+    pub(crate) bandwidth: Option<(&'a Arc<super::bandwidth::Bandwidth>, u64)>,
+    pub(crate) connections_per_task: u8,
     pub(crate) media_observations: &'a super::media_observation::Observations,
     pub(crate) authentication: Option<&'a crate::browser_sessions::Attempt>,
     pub(crate) workspace: &'a Path,
@@ -140,7 +142,16 @@ impl ExecutionContext<'_> {
             }
         });
         let executable = self.tool(command.tool)?;
-        let args = command.args;
+        let mut args = command.args;
+        let _bandwidth_proxy = if let Some((bandwidth, task)) = self.bandwidth
+            && let Some(index) = args.iter().position(|arg| arg == "--proxy") {
+            let original = args.get(index + 1).ok_or("E_BANDWIDTH: Missing engine route")?;
+            let route = if original.is_empty() { super::network::Route::Direct }
+                else { super::network::Route::Proxy(original.clone()) };
+            let proxy = super::bandwidth::Proxy::start(bandwidth.clone(), task, route, self.control.clone())?;
+            args[index + 1] = proxy.url().to_owned();
+            Some(proxy)
+        } else { None };
         #[cfg(target_os = "macos")]
         let (executable, args, cancellation) = if command.tool == "yt-dlp.exe" || command.tool == "yt-dlp" {
             let python = self.tool(super::runtime::PYTHON_TOOL)?;

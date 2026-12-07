@@ -74,7 +74,7 @@ impl Harness {
         let work = tempfile::tempdir_in(self.root.path()).unwrap();
         if fail_resolve { fs::write(work.path().join("resolve-failure"), b"").unwrap(); }
         let control = process_supervisor::Control::default();
-        let context = ExecutionContext { media_observations: &Default::default(), authentication: None,
+        let context = ExecutionContext { bandwidth: None, connections_per_task: 4, media_observations: &Default::default(), authentication: None,
             workspace: work.path(), lease: &self.lease, requirements: &self.requirements, control: &control,
             observer: Arc::new(|_| {}), admission: Arc::new(|_| Ok(())), events: Arc::new(|_| {}) };
         let request = ExecutionRequest { accepted: Accepted::new(DownloadIntent {

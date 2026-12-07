@@ -224,7 +224,7 @@ impl Maintenance {
         }
         if !matches!(
             key,
-            "quality" | "output_dir" | "theme" | "language" | "tray_icon" | "shortcut" | "encoding"
+            "quality" | "output_dir" | "theme" | "language" | "tray_icon" | "shortcut" | "encoding" | "download" | "concurrent_downloads" | "connections_per_task" | "bandwidth_limit_bytes_per_second"
         ) {
             return Err(ControlError::new(
                 "E_INVALID_REQUEST",
@@ -260,6 +260,16 @@ impl Maintenance {
         let saved = (|| {
             let mut settings = queue.snapshot().settings;
             match key {
+                "download" => {
+                    settings.download = serde_json::from_value(value.clone()).map_err(|error| ControlError::new("E_INVALID_REQUEST", format!("Invalid download preferences: {error}")))?;
+                    settings.download.validate().map_err(|error| ControlError::new("E_INVALID_REQUEST", error))?;
+                }
+                "concurrent_downloads" | "connections_per_task" | "bandwidth_limit_bytes_per_second" => {
+                    let mut fields = serde_json::to_value(settings.download).map_err(|error| rejected(error.to_string()))?;
+                    fields[key] = value.clone();
+                    settings.download = serde_json::from_value(fields).map_err(|error| ControlError::new("E_INVALID_REQUEST", format!("Invalid download preference: {error}")))?;
+                    settings.download.validate().map_err(|error| ControlError::new("E_INVALID_REQUEST", error))?;
+                }
                 "quality" => {
                     settings.quality = match value.as_str() {
                         Some("highest" | "Highest") => crate::download::request::Quality::Highest,

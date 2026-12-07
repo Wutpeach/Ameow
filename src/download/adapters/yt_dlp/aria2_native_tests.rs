@@ -111,7 +111,7 @@ fn managed_aria_transfer_progress_merge_cancel_and_failure() -> Result<(), Strin
             .tempdir_in(&fixture).map_err(|e| e.to_string())?.keep();
         eprintln!("Managed aria {mode} workspace: {}", workspace.display());
         let control = Control::default();
-        let context = ExecutionContext { media_observations:&Default::default(), authentication:None,
+        let context = ExecutionContext { bandwidth: None, connections_per_task: 4, media_observations:&Default::default(), authentication:None,
             workspace:&workspace, lease:&lease, requirements:&requirements, control:&control,
             observer:Arc::new({
                 let path = workspace.join("process-observations.log");
@@ -142,7 +142,7 @@ fn managed_aria_transfer_progress_merge_cancel_and_failure() -> Result<(), Strin
         let route = if mode == "http-proxy" { network::Route::Proxy(format!("http://{}", server.address)) } else { network::Route::Direct };
         let mut args = engine_args(&context, &route, Quality::Highest)?;
         assert!(!args.iter().any(|arg| arg.starts_with("deno:")));
-        super::append_args(&mut args, context.optional_tool("aria2c.exe"), false);
+        super::append_args(&mut args, context.optional_tool("aria2c.exe"), false, context.connections_per_task);
         let _guards = bounded_http::prepare(&mut args, &workspace, None, &metadata)?;
         args.extend(["--cookies".into(), workspace.join("cookies.txt").display().to_string(),
             "--no-simulate".into(), "--no-write-info-json".into(), "--newline".into(), "--progress".into(),

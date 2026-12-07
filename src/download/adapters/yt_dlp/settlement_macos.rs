@@ -383,7 +383,7 @@ mod tests {
                         recorded_settlements.lock().unwrap().push(facts);
                     }
                 });
-                let context = ExecutionContext {
+                let context = ExecutionContext { bandwidth: None, connections_per_task: 4,
                                 media_observations: &Default::default(),
                     authentication: None,
                     workspace: &workspace, lease: &lease, requirements: &requirements,

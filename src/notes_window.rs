@@ -24,6 +24,8 @@ mod chrome;
 mod editor;
 #[path = "notes_native.rs"]
 mod native;
+#[path = "notes_window_preferences.rs"]
+mod note_preferences;
 #[cfg(all(feature = "notes-fixture", not(debug_assertions)))]
 compile_error!("Notes fixtures must never ship in release builds");
 #[cfg(all(feature = "notes-fixture", debug_assertions))]
@@ -67,9 +69,13 @@ enum FormatAction {
     ExportText,
     ExportMarkdown,
     Delete,
+    Paste,
+    PastePlain,
 }
 impl FormatAction {
-    const ALL: [Self; 16] = [
+    const ALL: [Self; 18] = [
+        Self::Paste,
+        Self::PastePlain,
         Self::Bold,
         Self::Italic,
         Self::Paragraph,
@@ -105,6 +111,8 @@ impl FormatAction {
             Self::ExportText => l.text("导出纯文本…", "Export text…"),
             Self::ExportMarkdown => l.text("导出 Markdown 与图片…", "Export Markdown with images…"),
             Self::Delete => l.text("移到最近删除", "Move to Recently deleted"),
+            Self::Paste => l.text("粘贴", "Paste"),
+            Self::PastePlain => l.text("粘贴为纯文本", "Paste as plain text"),
         }
     }
     fn shortcut(self) -> &'static str {
@@ -115,6 +123,10 @@ impl FormatAction {
             (Self::Italic, false) => "Ctrl+I",
             (Self::Link, true) => "⌘K",
             (Self::Link, false) => "Ctrl+K",
+            (Self::Paste, true) => "⌘V",
+            (Self::Paste, false) => "Ctrl+V",
+            (Self::PastePlain, true) => "⌘⇧V",
+            (Self::PastePlain, false) => "Ctrl+Shift+V",
             _ => "",
         }
     }
@@ -168,6 +180,7 @@ pub(super) enum Settle {
     Quit,
     Disable,
     Permit(ExitRequest),
+    Data,
 }
 impl Settle {
     fn recovery(self) -> bool {
@@ -185,6 +198,10 @@ pub(super) struct NotesWindow {
     main: Option<WeakEntity<Prototype>>,
     pub(super) store: Store,
     workspace: Workspace,
+    reading: notes::preferences::Preferences,
+    capture_restore: bool,
+    data_request: Option<note_preferences::DataRequest>,
+    retention_task: Option<Task<()>>,
     current: Session,
     others: HashMap<String, Session>,
     focus: FocusHandle,
@@ -321,7 +338,8 @@ impl NotesWindow {
     ) -> Self {
         window.set_window_title("Ameow · Notes");
         native::configure(window, night);
-        let (notes, errors) = store.list();
+        let (notes, mut errors) = store.list();
+        let reading = store.preferences().unwrap_or_else(|error| { errors.push(error); Default::default() });
         #[cfg(all(feature = "notes-fixture", debug_assertions))]
         if std::env::args().any(|a| a == "--notes-fixture") {
             let record = serde_json::json!({"native":native::snapshot(window),"hostAttached":main.is_some(),"builder":"notes_window::window_options"});
@@ -383,11 +401,15 @@ impl NotesWindow {
                 cx.notify();
             }),
         ];
-        Self {
+        let mut view = Self {
             handle: window.window_handle(),
             main,
             store,
             workspace,
+            reading,
+            capture_restore: false,
+            data_request: None,
+            retention_task: None,
             current,
             others,
             focus,
@@ -439,7 +461,9 @@ impl NotesWindow {
             task_probe_style: None,
             _subscriptions: subscriptions,
             visible: false,
-        }
+        };
+        view.start_retention(cx);
+        view
     }
     fn error_text(&self) -> Option<String> {
         self.message.clone().or_else(|| self.current.error.clone())
@@ -663,15 +687,20 @@ impl NotesWindow {
             .take()
             .or_else(|| self.all_sessions().find_map(|s| s.error.clone()));
         let h = self.handle;
-        if !activate {
+        if !activate || self.notes_capture_hidden(cx) {
             return;
         }
         #[cfg(all(feature = "notes-fixture", debug_assertions))]
         if self.hidden_fixture {
             return;
         }
+        let view = cx.weak_entity();
         cx.defer(move |cx| {
-            let _ = h.update(cx, |_, w, cx| native::show(w, cx));
+            let _ = h.update(cx, |_, w, cx| {
+                let _ = view.update(cx, |v,cx| {
+                    if !v.notes_capture_hidden(cx) { native::show(w,cx); }
+                });
+            });
         });
         self.visible = true;
     }
@@ -684,6 +713,10 @@ impl NotesWindow {
             return;
         }
         if let Some(action) = self.settle.take() {
+            if matches!(action, Settle::Data) {
+                self.run_data_request(cx);
+                return;
+            }
             if let Settle::Permit(request) = action {
                 let granted = self
                     .external_exit
@@ -717,6 +750,7 @@ impl NotesWindow {
                                 main.notes_view = None;
                             }
                             Settle::Permit(_) => unreachable!(),
+                            Settle::Data => unreachable!(),
                         }
                         cx.notify();
                     });
@@ -756,6 +790,9 @@ impl NotesWindow {
                         gate.reject(id);
                     }
                 }
+            }
+            Some(Settle::Data) => {
+                self.fail_data_request(cx);
             }
             None => {}
         }
@@ -1156,6 +1193,7 @@ impl NotesWindow {
             s.editor.set_locked(locked);
             if let Err(e) = r {
                 self.message = Some(e);
+                if matches!(self.settle, Some(Settle::Data)) { self.failed_settle(cx); }
             }
             self.imports -= 1;
         }
@@ -1211,6 +1249,7 @@ impl NotesWindow {
                             }
                             v.imports -= 1;
                             v.message = Some(e);
+                            if matches!(v.settle, Some(Settle::Data)) { v.failed_settle(cx); }
                         }
                     }
                     v.save_now(cx);
@@ -1489,6 +1528,16 @@ impl NotesWindow {
             return;
         }
         let result = match action {
+            FormatAction::Paste => {
+                let result = self.paste(window, cx);
+                self.changed("paste", result, window, cx);
+                return;
+            }
+            FormatAction::PastePlain => {
+                let result = self.paste_plain(cx);
+                self.changed("paste_plain", result, window, cx);
+                return;
+            }
             FormatAction::Link => {
                 self.panel(Panel::Link, window, cx);
                 return;
@@ -1625,15 +1674,17 @@ impl NotesWindow {
         let store = self.store.clone();
         let note = self.current.envelope.note_id.clone();
         let context = RenderContext::from_app(cx);
+        let font_size = f32::from(self.reading.font_size);
+        let line_height = self.reading.line_height();
         let text_style = context
             .style()
             .clone()
             .with_paragraph_gap(rems(0.))
-            .with_heading(|level| {
+            .with_heading(move |level| {
                 let mut style = StyleRefinement::default();
                 style.text = TextStyleRefinement {
-                    font_size: Some(px(if level == 1 { 20. } else { 17. }).into()),
-                    line_height: Some(px(26.).into()),
+                    font_size: Some(px(font_size + if level == 1 { 5. } else { 2. }).into()),
+                    line_height: Some(px(line_height + 4.).into()),
                     ..Default::default()
                 };
                 style.padding.top = Some(px(8.).into());
@@ -1642,7 +1693,7 @@ impl NotesWindow {
             });
         let context = context
             .with_style(text_style)
-            .with_body_font_size(px(15.))
+            .with_body_font_size(px(font_size))
             .on_link_click(|url, event, _, cx| {
                 let mods = event.modifiers();
                 if (if cfg!(target_os = "macos") {
@@ -1769,6 +1820,9 @@ impl NotesWindow {
         };
         div()
             .id("notes-body")
+            .font_family(self.reading_font())
+            .text_size(px(font_size))
+            .line_height(px(line_height))
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
@@ -1921,6 +1975,7 @@ pub(super) fn window_options(bounds: Bounds<Pixels>) -> WindowOptions {
         is_resizable: true,
         is_minimizable: false,
         window_min_size: Some(size(px(320.), px(280.))),
+        window_background: WindowBackgroundAppearance::Transparent,
         ..Default::default()
     }
 }
@@ -1978,6 +2033,7 @@ impl Prototype {
             }
         }
         if let Some(request) = request.filter(|r| r.status == ExitStatus::Requested) {
+            if self.notes_data_busy(cx) { gate.reject(request.id); return; }
             if self.notes_quit != QuitState::Open {
                 gate.reject(request.id);
                 return;
@@ -2026,6 +2082,7 @@ impl Prototype {
         true
     }
     pub(super) fn summon_notes(&mut self, toggle: bool, cx: &mut Context<Self>) {
+        if self.notes_capture_blocks_summon(cx) { return; }
         if self.notes_entries_closed() {
             return;
         }
@@ -2098,7 +2155,7 @@ impl Prototype {
             #[cfg(all(feature = "notes-fixture", debug_assertions))]
             view.update(cx, |v, _| v.hidden_fixture = !activate);
             editor = Some(view.clone());
-            cx.new(|cx| gpui_component::Root::new(view, window, cx))
+            cx.new(|cx| gpui_component::Root::new(view, window, cx).bg(transparent_black()))
         });
         match result {
             Ok(handle) => {
@@ -2255,6 +2312,11 @@ impl Prototype {
         self.resume_shortcuts();
     }
     pub(super) fn settle_notes_before_stop(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.notes_data_busy(cx) {
+            self.notes_notice = Some(self.language.text("便签数据操作完成后可退出", "Finish the Notes data operation before quitting").into());
+            cx.notify();
+            return false;
+        }
         match self.notes_quit {
             QuitState::Committed => return true,
             QuitState::Saving => return false,

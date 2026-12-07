@@ -82,7 +82,7 @@ fn native_compatible_outputs_use_production_verifier_and_processing_cancel_settl
     let control = Control::default();
     let settled = Arc::new(Mutex::new(Vec::new()));
     let observed = settled.clone();
-    let context = ExecutionContext { media_observations:&Default::default(), authentication:None, workspace:&workspace, lease:&lease, requirements:&requirements, control:&control,
+    let context = ExecutionContext { bandwidth: None, connections_per_task: 4, media_observations:&Default::default(), authentication:None, workspace:&workspace, lease:&lease, requirements:&requirements, control:&control,
         observer:Arc::new(move |event| if let ProcessObservation::Settled(facts) = event { lock_facts(&observed).push(facts); }),
         admission:Arc::new(|_| Ok(())), events:Arc::new(|_| {}) };
     let source = media_root.join("vp9.mkv");

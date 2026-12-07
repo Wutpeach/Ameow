@@ -200,7 +200,7 @@ fn encode_capture_inner(runtime: &MediaRuntime, sink: &Arc<NativeSink>) -> Resul
             "-preset",
             "ultrafast",
             "-crf",
-            "20",
+            sink.controls.quality.crf(),
             "-pix_fmt",
             "yuv420p",
             "-threads",
@@ -794,6 +794,26 @@ pub(super) fn preview_frame(
     at: Duration,
     max_width: u32,
 ) -> Result<PreviewFrame, String> {
+    preview_frame_with_tracks(source, runtime, at, max_width, source.captured_tracks())
+}
+pub(super) fn preview_frame_with_tracks(
+    source: &RecordedSource,
+    runtime: &MediaRuntime,
+    at: Duration,
+    max_width: u32,
+    tracks: ExportTracks,
+) -> Result<PreviewFrame, String> {
+    source
+        .prepare_preview(tracks)?
+        .frame(runtime, at, max_width)
+}
+pub(super) fn preview_frame_prepared(
+    source: &RecordedSource,
+    runtime: &MediaRuntime,
+    at: Duration,
+    max_width: u32,
+    overlay: Option<&tempfile::NamedTempFile>,
+) -> Result<PreviewFrame, String> {
     if at > source.duration || !(32..=1920).contains(&max_width) {
         return Err("Invalid preview time or width".into());
     }
@@ -806,6 +826,14 @@ pub(super) fn preview_frame(
         .filter(|n| *n <= 16 * 1024 * 1024)
         .ok_or("Preview frame exceeds bounded size")?;
     let at = at.min(source.duration.saturating_sub(Duration::from_millis(100)));
+    let filter = match overlay {
+        Some(file) => format!(
+            "setpts=PTS+{}/TB,{},scale={width}:{height}",
+            decimal_time(at),
+            super::tracks::filter(file)
+        ),
+        None => format!("scale={width}:{height}"),
+    };
     let output = runtime.run(
         "ffmpeg.exe",
         vec![
@@ -819,7 +847,7 @@ pub(super) fn preview_frame(
             "-frames:v".into(),
             "1".into(),
             "-vf".into(),
-            format!("scale={width}:{height}"),
+            filter,
             "-pix_fmt".into(),
             "rgba".into(),
             "-threads".into(),
@@ -933,9 +961,19 @@ fn publish_stage(
 impl ExportJob {
     pub fn start(
         source: RecordedSource,
-        mut options: ExportOptions,
+        options: ExportOptions,
         runtime: MediaRuntime,
     ) -> Result<Self, String> {
+        let tracks = source.captured_tracks();
+        Self::start_with_tracks(source, options, tracks, runtime)
+    }
+    pub fn start_with_tracks(
+        source: RecordedSource,
+        mut options: ExportOptions,
+        tracks: ExportTracks,
+        runtime: MediaRuntime,
+    ) -> Result<Self, String> {
+        super::tracks::validate(&source, tracks)?;
         validate_range(&source, options.range)?;
         if let ExportFormat::Gif { max_width, fps } = options.format {
             if !(64..=1920).contains(&max_width) || !(1..=30).contains(&fps) {
@@ -973,9 +1011,10 @@ impl ExportJob {
             .name("screen-recording-export".into())
             .spawn(move || {
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    export(
+                    export_with_tracks(
                         &source,
                         &options,
+                        tracks,
                         &runtime,
                         &shared_control,
                         &shared_authority,
@@ -1032,13 +1071,22 @@ impl Drop for ExportJob {
         self.wait();
     }
 }
-fn export(
+fn export_with_tracks(
     source: &RecordedSource,
     options: &ExportOptions,
+    tracks: ExportTracks,
     runtime: &MediaRuntime,
     control: &Control,
     authority: &ExportAuthority,
 ) -> Result<PathBuf, String> {
+    let quality = fs::read(source.recovery_directory.join("session.json"))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+        .and_then(|value| value.get("quality").cloned())
+        .and_then(|value| serde_json::from_value::<RecordingQuality>(value).ok())
+        .unwrap_or_default();
+    let overlay = super::tracks::overlay(source, tracks, options.range)?;
+    let overlay_filter = overlay.as_ref().map(super::tracks::filter);
     let parent = options
         .destination
         .parent()
@@ -1075,8 +1123,12 @@ fn export(
             .suffix(".png")
             .tempfile_in(parent)
             .map_err(|e| e.to_string())?;
+        let prefix = overlay_filter
+            .as_ref()
+            .map(|f| format!("{f},"))
+            .unwrap_or_default();
         let filter = format!(
-            "fps={fps},scale=w='min(iw,{max_width})':h=-1:flags=lanczos,palettegen=max_colors=192:stats_mode=diff"
+            "{prefix}fps={fps},scale=w='min(iw,{max_width})':h=-1:flags=lanczos,palettegen=max_colors=192:stats_mode=diff"
         );
         let palette_args = vec![
             "-v".into(),
@@ -1119,32 +1171,43 @@ fn export(
         decimal_time(options.range.end - options.range.start),
     ]);
     match options.format {
-        ExportFormat::Mp4 => args.extend(
-            [
-                "-map",
-                "0:v:0",
-                "-map",
-                "0:a?",
-                "-c:v",
-                "libx264",
-                "-preset",
-                "veryfast",
-                "-crf",
-                "20",
-                "-pix_fmt",
-                "yuv420p",
-                "-c:a",
-                "aac",
-                "-b:a",
-                "192k",
-                "-movflags",
-                "+faststart",
-            ]
-            .into_iter()
-            .map(str::to_owned),
-        ),
+        ExportFormat::Mp4 => {
+            if let Some(filter) = &overlay_filter {
+                args.extend(["-vf".into(), filter.clone()]);
+            }
+            args.extend(["-map".into(), "0:v:0".into()]);
+            if tracks.system_audio {
+                args.extend(["-map".into(), "0:a:0".into()]);
+            } else {
+                args.push("-an".into());
+            }
+            args.extend(
+                [
+                    "-c:v",
+                    "libx264",
+                    "-preset",
+                    "veryfast",
+                    "-crf",
+                    quality.crf(),
+                    "-pix_fmt",
+                    "yuv420p",
+                    "-c:a",
+                    "aac",
+                    "-b:a",
+                    "192k",
+                    "-movflags",
+                    "+faststart",
+                ]
+                .into_iter()
+                .map(str::to_owned),
+            );
+        }
         ExportFormat::Gif { max_width, fps } => {
-            args.extend(["-filter_complex".into(), format!("[0:v]fps={fps},scale=w='min(iw,{max_width})':h=-1:flags=lanczos[v];[v][1:v]paletteuse=dither=sierra2_4a"), "-an".into(), "-loop".into(), "0".into()]);
+            let prefix = overlay_filter
+                .as_ref()
+                .map(|f| format!("{f},"))
+                .unwrap_or_default();
+            args.extend(["-filter_complex".into(), format!("[0:v]{prefix}fps={fps},scale=w='min(iw,{max_width})':h=-1:flags=lanczos[v];[v][1:v]paletteuse=dither=sierra2_4a"), "-an".into(), "-loop".into(), "0".into()]);
         }
     }
     args.extend([
@@ -1171,7 +1234,7 @@ fn export(
     )?;
     drop(palette);
     let (_, _, _, audio) = probe(runtime, stage.path())?;
-    if matches!(options.format, ExportFormat::Mp4) && source.has_system_audio && !audio {
+    if matches!(options.format, ExportFormat::Mp4) && tracks.system_audio && !audio {
         return Err("MP4 export lost its system-audio stream".into());
     }
     publish_stage(stage, &options.destination, authority, |_| {})

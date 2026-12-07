@@ -32,6 +32,10 @@ pub enum ToolAction {
 }
 impl ToolAction {
     pub const ALL: [Self; 7] = [Self::Paste, Self::Folder, Self::Queue, Self::Screenshot, Self::Recording, Self::Notes, Self::Settings];
+    pub fn from_tool(tool: ameow_next::desktop_preferences::Tool) -> Self {
+        use ameow_next::desktop_preferences::Tool;
+        match tool { Tool::Folder => Self::Folder, Tool::Screenshot => Self::Screenshot, Tool::Recording => Self::Recording, Tool::Notes => Self::Notes, Tool::Settings => Self::Settings }
+    }
     pub fn name(self, english: bool) -> &'static str {
         match (self, english) {
             (Self::Paste, false) => "粘贴下载",
@@ -42,7 +46,7 @@ impl ToolAction {
             (Self::Queue, true) => "Downloads",
             (Self::Settings, false) => "设置",
             (Self::Settings, true) => "Settings",
-            (Self::Notes, false) => "浮动笔记",
+            (Self::Notes, false) => "便签",
             (Self::Notes, true) => "Notes",
             (Self::Screenshot, false) => "截图",
             (Self::Screenshot, true) => "Screenshot",
@@ -56,8 +60,8 @@ impl ToolAction {
             Self::Folder => "icons/folder.svg",
             Self::Queue => "icons/list.svg",
             Self::Settings => "icons/settings.svg",
-            Self::Notes => "icons/pencil.svg",
-            Self::Screenshot => "icons/camera.svg",
+            Self::Notes => "icons/tool-notes.svg",
+            Self::Screenshot => "icons/tool-screenshot.svg",
             Self::Recording => "icons/video.svg",
         }
     }
@@ -220,25 +224,25 @@ impl ToolbarPresentation {
         }
     }
     pub fn visible(&self, now: u64) -> bool {
-        self.open || self.entries.iter().any(|v| v.sample(now) > 0.001)
+        !self.entries.is_empty() && (self.open || self.entries.iter().any(|v| v.sample(now) > 0.001))
     }
     pub fn entry(&self, i: usize, now: u64) -> f32 {
-        self.entries[i].sample(now)
+        self.entries.get(i).map_or(0., |entry| entry.sample(now))
     }
     pub fn entry_y(&self, i: usize, now: u64) -> f32 {
-        if self.reduced { 0. } else { self.entries[i].y(now) }
+        if self.reduced { 0. } else { self.entries.get(i).map_or(0., |entry| entry.y(now)) }
     }
     pub fn presented_row_y(&self, i: usize, now: u64) -> f32 {
         self.row_y(i) + self.entry_y(i, now)
     }
     pub fn scale(&self, i: usize, now: u64) -> f32 {
-        1. + (HOVER_BUTTON / BUTTON - 1.) * self.hover_scale[i].sample(now)
+        1. + (HOVER_BUTTON / BUTTON - 1.) * self.hover_scale.get(i).map_or(0., |value| value.sample(now))
     }
     pub fn label_alpha(&self, part: usize, now: u64) -> f32 {
         self.label_parts[part.min(3)].sample(now)
     }
     pub fn press_amount(&self, index: usize, now: u64) -> f32 {
-        self.press_amount[index].sample(now)
+        self.press_amount.get(index).map_or(0., |value| value.sample(now))
     }
     pub fn set_pressed(&mut self, index: Option<usize>, now: u64, reduced: bool) {
         self.pressed = index;
@@ -484,6 +488,7 @@ impl ToolbarPresentation {
         self.snap(self.index, reduced);
     }
     pub fn keyboard(&mut self, key: &str, now: u64, reduced: bool) -> bool {
+        if self.entries.is_empty() { return false; }
         let page = (self.viewport / PITCH).floor().max(1.) as usize;
         let next = match key {
             "up" => self.selected.saturating_sub(1),
@@ -592,6 +597,15 @@ pub fn viewport_mask(y: f32, viewport: f32, [above, below]: [f32; 2]) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn empty_external_pool_has_no_visible_or_keyboard_target() {
+        let mut toolbar = ToolbarPresentation::new(0);
+        toolbar.show(true, 0, false);
+        assert!(!toolbar.visible(400));
+        assert!(!toolbar.keyboard("down", 400, false));
+        assert_eq!(toolbar.hit_span(0, 400), None);
+        assert_eq!(toolbar.max_offset(), 0.);
+    }
     #[test]
     fn entry_slides_down_from_each_endpoint_and_reverses_without_a_jump() {
         let mut p = ToolbarPresentation::default();

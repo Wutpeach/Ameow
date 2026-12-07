@@ -1,4 +1,5 @@
 mod audio_preview;
+mod clock;
 mod media;
 #[cfg(windows)]
 #[path = "windows.rs"]
@@ -6,16 +7,19 @@ mod platform;
 #[cfg(target_os = "macos")]
 #[path = "macos.rs"]
 mod platform;
+mod preferences;
 mod sink;
 #[cfg(test)]
 mod tests;
-#[cfg(all(test, windows))]
-mod tests_windows;
 #[cfg(all(test, target_os = "macos"))]
 mod tests_macos;
+#[cfg(all(test, windows))]
+mod tests_windows;
+mod tracks;
 
 pub use audio_preview::{AudioPreview, AudioPreviewPhase, AudioPreviewSnapshot};
 pub use media::{ExportJob, ExportSnapshot, MediaRuntime};
+pub use preferences::{ExportTracks, RecordingControls, RecordingPreferences, RecordingQuality};
 use serde::{Deserialize, Serialize};
 use std::{
     fs,
@@ -24,6 +28,7 @@ use std::{
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
+pub use tracks::PreparedPreview;
 
 /// Desktop pixel bounds, using screen_capture's display atlas on macOS.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -57,6 +62,14 @@ pub struct RecordingTargets {
     pub displays: Vec<CaptureTarget>,
     pub windows: Vec<CaptureTarget>,
 }
+#[cfg(target_os = "macos")]
+pub fn pointer_permission() -> bool {
+    platform::pointer_permission()
+}
+#[cfg(target_os = "macos")]
+pub fn request_pointer_permission() -> bool {
+    platform::request_pointer_permission()
+}
 pub fn available_targets() -> Result<RecordingTargets, String> {
     platform::available_targets()
 }
@@ -65,6 +78,7 @@ pub fn available_targets() -> Result<RecordingTargets, String> {
 pub enum RecordingPhase {
     Starting,
     Recording,
+    Paused,
     Stopping,
     Ready,
     Failed,
@@ -134,7 +148,14 @@ fn lock<T>(value: &Mutex<T>) -> MutexGuard<'_, T> {
     value.lock().unwrap_or_else(|e| e.into_inner())
 }
 impl RecordingSession {
-    pub fn start(mut options: RecordingOptions, runtime: MediaRuntime) -> Result<Self, String> {
+    pub fn start(options: RecordingOptions, runtime: MediaRuntime) -> Result<Self, String> {
+        Self::start_with_controls(options, RecordingControls::default(), runtime)
+    }
+    pub fn start_with_controls(
+        mut options: RecordingOptions,
+        controls: RecordingControls,
+        runtime: MediaRuntime,
+    ) -> Result<Self, String> {
         if !(1..=60).contains(&options.fps) {
             return Err("Recording frame rate must be between 1 and 60".into());
         }
@@ -157,7 +178,9 @@ impl RecordingSession {
             .tempdir_in(&options.destination)
             .map_err(|e| format!("Create recording recovery directory: {e}"))?
             .keep();
-        let sink = Arc::new(sink::NativeSink::new(&options, directory)?);
+        let sink = Arc::new(sink::NativeSink::with_controls(
+            &options, directory, controls,
+        )?);
         runtime.register_session(&sink.directory, &options.destination)?;
         let shared = sink.clone();
         let owner = thread::Builder::new()
@@ -179,6 +202,12 @@ impl RecordingSession {
     }
     pub fn snapshot(&self) -> RecordingSnapshot {
         self.sink.snapshot()
+    }
+    pub fn pause(&self) {
+        self.sink.pause();
+    }
+    pub fn resume(&self) {
+        self.sink.resume();
     }
     pub fn stop(&self) {
         self.sink.request_stop();
@@ -223,6 +252,9 @@ fn record(options: &RecordingOptions, runtime: &MediaRuntime, sink: &Arc<sink::N
         .join()
         .unwrap_or_else(|_| Err("Recording encoder panicked".into()));
     if let Err(error) = result {
+        sink.fail(error);
+    }
+    if let Err(error) = sink.flush_pointer() {
         sink.fail(error);
     }
     if let Err(error) = sink.flush_audio() {

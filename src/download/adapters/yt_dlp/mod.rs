@@ -3,7 +3,7 @@ pub mod diagnostics;
 pub mod identity;
 pub mod progress;
 pub mod selection;
-mod aria2;
+pub(crate) mod aria2;
 mod bounded_http;
 mod attempt_resolution;
 #[cfg(target_os = "macos")]
@@ -139,7 +139,7 @@ impl DownloaderAdapter for YtDlpAdapter {
                     .map_err(|e| e.to_string())?;
             }
             let mut args = engine_args(context, &route, accepted.intent.quality)?;
-            aria2::append_args(&mut args, context.optional_tool("aria2c.exe"), accepted.intent.clip.is_some());
+            aria2::append_args(&mut args, context.optional_tool("aria2c.exe"), accepted.intent.clip.is_some(), context.connections_per_task);
             generic_args(&mut args, accepted, false);
             let _managed_sources = bounded_http::prepare(&mut args, working, accepted.intent.clip, &metadata)?;
             for arg in &mut args {
@@ -722,7 +722,7 @@ use crate::download::{request::{self, Accepted, DownloadIntent}};
         let requirements = TrustedRuntimeRequirements::empty();
         let base = RuntimeManager::new(root.path().join("base")).prepare(&requirements, &control, Arc::new(|_| {}), |_| {})?;
         let make = |lease, quality| {
-            let context = ExecutionContext { media_observations: &Default::default(), authentication: None, workspace: root.path(), lease,
+            let context = ExecutionContext { bandwidth: None, connections_per_task: 4, media_observations: &Default::default(), authentication: None, workspace: root.path(), lease,
                 requirements: &requirements, control: &control, observer: Arc::new(|_| {}), admission: Arc::new(|_| Ok(())), events: Arc::new(|_| {}) };
             assert!(context.optional_tool("system-node.exe").is_err());
             engine_args(&context, &network::Route::Direct, quality)
@@ -755,7 +755,7 @@ use crate::download::{request::{self, Accepted, DownloadIntent}};
                 fs::create_dir(work.join(format!("{label}-{fault}"))).unwrap();
                 fs::write(work.join("final-object.txt"), b"AMEOW_FINAL=\"media.mkv\"\n").unwrap();
                 let observations = crate::download::media_observation::Observations::default();
-                let context = ExecutionContext {
+                let context = ExecutionContext { bandwidth: None, connections_per_task: 4,
                     media_observations: &observations, authentication: None, workspace: &work,
                     lease: &lease, requirements: &requirements, control: &control,
                     observer: Arc::new(|_| {}), admission: Arc::new(|_| Ok(())), events: Arc::new(|_| {}),

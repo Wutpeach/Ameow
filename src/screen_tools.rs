@@ -1,3 +1,5 @@
+#[path = "capture_editor/layout.rs"]
+pub mod radial_layout;
 use crate::shortcut::{ShortcutChord, ShortcutPlatform, ShortcutPreference};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -5,12 +7,36 @@ use std::{
     path::{Path, PathBuf},
 };
 
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct SelectionOptions {
+    pub pointer: bool,
+    pub assist: bool,
+    pub help: bool,
+}
+impl Default for SelectionOptions {
+    fn default() -> Self {
+        Self {
+            pointer: true,
+            assist: false,
+            help: false,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct Preferences {
     pub screenshot_enabled: bool,
     pub recording_enabled: bool,
     pub radial_menu: bool,
+    pub radial_layout: radial_layout::RadialLayout,
+    pub recording: crate::screen_recording::RecordingPreferences,
+    pub selection_pointer: bool,
+    pub selection_assist: bool,
+    pub selection_help: bool,
+    #[serde(flatten)]
+    pub extra: std::collections::BTreeMap<String, serde_json::Value>,
     pub screenshot_shortcut: ShortcutPreference,
     pub stop_shortcut: ShortcutPreference,
 }
@@ -38,12 +64,37 @@ impl Default for Preferences {
             screenshot_enabled: true,
             recording_enabled: true,
             radial_menu: true,
+            radial_layout: Default::default(),
+            recording: crate::screen_recording::RecordingPreferences::default(),
+            selection_pointer: true,
+            selection_assist: false,
+            selection_help: false,
+            extra: Default::default(),
             screenshot_shortcut: chord("s", 1),
             stop_shortcut: chord("r", 15),
         }
     }
 }
 impl Preferences {
+    pub fn selection_options(&self) -> SelectionOptions {
+        SelectionOptions {
+            pointer: self.selection_pointer,
+            assist: self.selection_assist,
+            help: self.selection_help,
+        }
+    }
+    pub fn set_selection_options(&mut self, options: SelectionOptions) {
+        self.selection_pointer = options.pointer;
+        self.selection_assist = options.assist;
+        self.selection_help = options.help;
+    }
+    pub fn capture_enabled(&self) -> bool {
+        self.screenshot_enabled || self.recording_enabled
+    }
+    pub fn set_capture_enabled(&mut self, enabled: bool) {
+        self.screenshot_enabled = enabled;
+        self.recording_enabled = enabled;
+    }
     pub fn load(root: &Path) -> Result<Self, String> {
         let path = root.join("screen-tools.json");
         match std::fs::read(&path) {
@@ -59,6 +110,7 @@ impl Preferences {
         }
     }
     pub fn validate(&self, other_shortcuts: &[ShortcutPreference]) -> Result<(), String> {
+        self.recording.validate()?;
         self.screenshot_shortcut.validate().map_err(str::to_owned)?;
         self.stop_shortcut.validate().map_err(str::to_owned)?;
         if self.screenshot_shortcut.conflicts_with(&self.stop_shortcut)
@@ -72,16 +124,56 @@ impl Preferences {
     }
     pub fn persist(&self, root: &Path) -> Result<(), String> {
         self.validate(&[])?;
+        let path = root.join("screen-tools.json");
+        let mut document = match std::fs::read(&path) {
+            Ok(bytes) if bytes.len() <= 16384 => {
+                let previous: Self = serde_json::from_slice(&bytes)
+                    .map_err(|e| format!("E_SCREEN_SETTINGS_READ: {e}"))?;
+                previous.validate(&[])?;
+                let value: serde_json::Value = serde_json::from_slice(&bytes)
+                    .map_err(|e| format!("E_SCREEN_SETTINGS_READ: {e}"))?;
+                if !value.is_object() {
+                    return Err("E_SCREEN_SETTINGS_READ: expected an object".into());
+                }
+                value
+            }
+            Ok(_) => return Err("E_SCREEN_SETTINGS_READ: preferences exceed 16 KiB".into()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => serde_json::json!({}),
+            Err(e) => return Err(format!("E_SCREEN_SETTINGS_READ: {e}")),
+        };
+        let mut persisted = self.clone();
+        persisted.set_capture_enabled(self.capture_enabled());
+        merge_preferences(
+            &mut document,
+            serde_json::to_value(&persisted).map_err(|e| e.to_string())?,
+        );
+        let bytes = serde_json::to_vec_pretty(&document).map_err(|e| e.to_string())?;
+        if bytes.len() > 16384 {
+            return Err("E_SCREEN_SETTINGS_SAVE: preferences exceed 16 KiB".into());
+        }
         std::fs::create_dir_all(root).map_err(|e| format!("E_SCREEN_SETTINGS_SAVE: {e}"))?;
         let mut file = tempfile::NamedTempFile::new_in(root)
             .map_err(|e| format!("E_SCREEN_SETTINGS_SAVE: {e}"))?;
-        let bytes = serde_json::to_vec_pretty(self).map_err(|e| e.to_string())?;
         file.write_all(&bytes)
             .and_then(|()| file.as_file().sync_all())
             .map_err(|e| format!("E_SCREEN_SETTINGS_SAVE: {e}"))?;
-        file.persist(root.join("screen-tools.json"))
+        file.persist(path)
             .map_err(|e| format!("E_SCREEN_SETTINGS_SAVE: {e}"))?;
         Ok(())
+    }
+}
+
+fn merge_preferences(existing: &mut serde_json::Value, current: serde_json::Value) {
+    if let (Some(existing), Some(current)) = (existing.as_object_mut(), current.as_object()) {
+        for (key, value) in current {
+            if let Some(previous) = existing.get_mut(key) {
+                merge_preferences(previous, value.clone());
+            } else {
+                existing.insert(key.clone(), value.clone());
+            }
+        }
+    } else {
+        *existing = current;
     }
 }
 
@@ -124,6 +216,99 @@ pub fn saved_output_directory(root: &Path, args: &[String]) -> Result<Option<Pat
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn legacy_enablement_and_unknown_fields_survive_recording_preferences() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("screen-tools.json"), r#"{"screenshot_enabled":false,"recording_enabled":true,"future_radial":{"future":"kept"},"unknown":[1,2]}"#).unwrap();
+        let mut preferences = Preferences::load(root.path()).unwrap();
+        assert!(preferences.capture_enabled());
+        preferences.recording.fps = 60;
+        preferences.recording.countdown = 5;
+        preferences.set_capture_enabled(false);
+        preferences.persist(root.path()).unwrap();
+        let restored = Preferences::load(root.path()).unwrap();
+        assert!(!restored.capture_enabled());
+        assert_eq!(restored.recording.fps, 60);
+        assert_eq!(restored.extra["future_radial"]["future"], "kept");
+        assert_eq!(restored.extra["unknown"], serde_json::json!([1, 2]));
+    }
+    #[test]
+    fn unrelated_selection_save_keeps_mixed_legacy_capture_enabled() {
+        for (screenshot_enabled, recording_enabled) in [(false, true), (true, false)] {
+            let root = tempfile::tempdir().unwrap();
+            std::fs::write(root.path().join("screen-tools.json"), serde_json::json!({ "screenshot_enabled": screenshot_enabled, "recording_enabled": recording_enabled }).to_string()).unwrap();
+            let mut preferences = Preferences::load(root.path()).unwrap();
+            let shortcut = preferences.screenshot_shortcut.clone();
+            assert!(preferences.capture_enabled());
+            let selection = SelectionOptions {
+                pointer: false,
+                assist: true,
+                help: true,
+            };
+            preferences.set_selection_options(selection);
+            preferences.radial_menu = false;
+            preferences.persist(root.path()).unwrap();
+            let restored = Preferences::load(root.path()).unwrap();
+            assert!(
+                restored.capture_enabled(),
+                "an unrelated save must keep the shared capture entry available"
+            );
+            assert!(
+                restored.screenshot_enabled && restored.recording_enabled,
+                "new writes canonicalize both compatibility keys"
+            );
+            assert_eq!(restored.screenshot_shortcut, shortcut);
+            assert_eq!(restored.selection_options(), selection);
+            assert!(!restored.radial_menu);
+        }
+    }
+    #[test]
+    fn unrelated_save_preserves_nested_future_fields_and_clear_replaces_chord() {
+        let root = tempfile::tempdir().unwrap();
+        let mut raw = serde_json::to_value(Preferences::default()).unwrap();
+        raw["recording"]["future_encoder"] = serde_json::json!({"tune":"kept"});
+        raw["screenshot_shortcut"]["future_gesture"] = serde_json::json!("kept");
+        raw["screenshot_shortcut"]["chord"]["future_keymap"] = serde_json::json!(9);
+        std::fs::write(
+            root.path().join("screen-tools.json"),
+            serde_json::to_vec(&raw).unwrap(),
+        )
+        .unwrap();
+        let mut preferences = Preferences::load(root.path()).unwrap();
+        preferences.selection_help = true;
+        preferences.persist(root.path()).unwrap();
+        let saved: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(root.path().join("screen-tools.json")).unwrap())
+                .unwrap();
+        assert_eq!(saved["recording"]["future_encoder"]["tune"], "kept");
+        assert_eq!(saved["screenshot_shortcut"]["future_gesture"], "kept");
+        assert_eq!(saved["screenshot_shortcut"]["chord"]["future_keymap"], 9);
+        preferences.screenshot_shortcut.chord = None;
+        preferences.persist(root.path()).unwrap();
+        let cleared: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(root.path().join("screen-tools.json")).unwrap())
+                .unwrap();
+        assert!(cleared["screenshot_shortcut"]["chord"].is_null());
+        assert_eq!(cleared["screenshot_shortcut"]["future_gesture"], "kept");
+    }
+    #[test]
+    fn expanded_preferences_reject_without_replacing_readable_original() {
+        let root = tempfile::tempdir().unwrap();
+        let bytes = serde_json::to_vec(&serde_json::json!({"future": "x".repeat(16000)})).unwrap();
+        assert!(bytes.len() <= 16384);
+        let path = root.path().join("screen-tools.json");
+        std::fs::write(&path, &bytes).unwrap();
+        let mut preferences = Preferences::load(root.path()).unwrap();
+        preferences.selection_assist = true;
+        assert!(
+            preferences
+                .persist(root.path())
+                .unwrap_err()
+                .contains("exceed 16 KiB")
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        assert!(!Preferences::load(root.path()).unwrap().selection_assist);
+    }
     #[test]
     fn disabled_shortcut_and_layout_survive_restart() {
         let root = tempfile::tempdir().unwrap();

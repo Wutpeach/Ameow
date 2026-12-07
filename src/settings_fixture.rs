@@ -1,0 +1,214 @@
+use super::*;
+use serde_json::{Value, json};
+
+impl SettingsWindow {
+    pub(crate) fn fixture_command(
+        &mut self,
+        command: &Value,
+        root: &Path,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<Value, String> {
+        match command["action"].as_str().ok_or("Missing action")? {
+            "page" => {
+                let page = match command["page"].as_str() {
+                    Some("general") => Page::General,
+                    Some("shortcuts") => Page::Shortcuts,
+                    Some("features") => Page::Features,
+                    Some("download") => Page::Download,
+                    Some("capture") => Page::Capture,
+                    Some("notes") => Page::Notes,
+                    Some("maintenance") => Page::UpdatesMaintenance,
+                    _ => return Err("Unknown page".into()),
+                };
+                self.finish_shortcut(cx);
+                self.page = page;
+                self.notices_open = false;
+                self.overlay = None;
+                self.help_open = None;
+                self.component_menu_open = false;
+                self.browser_ui.guide = 0;
+                for select in &mut self.selects {
+                    select.open = false;
+                }
+                if page == Page::Notes {
+                    self.reload_notes_preferences();
+                }
+                self.scroll.set_offset(point(px(0.), px(0.)));
+                cx.notify();
+            }
+            "scroll" => {
+                let y = command["y"].as_f64().ok_or("Missing y")? as f32;
+                self.scroll.set_offset(point(px(0.), px(-y.max(0.))));
+                cx.notify();
+            }
+            "select" => {
+                let id = command["id"].as_str().ok_or("Missing preference id")?;
+                let kind = PreferenceKind::ALL
+                    .into_iter()
+                    .find(|kind| kind.id() == id)
+                    .ok_or("Unknown preference id")?;
+                let index = command["index"].as_u64().ok_or("Missing option index")? as usize;
+                if index >= kind.labels(self.projection.language).len() {
+                    return Err("Invalid option index".into());
+                }
+                self.select_option(kind, index, cx);
+            }
+            "reduced" => {
+                let mut next = self.projection.desktop.clone();
+                next.reduced_motion = command["value"].as_bool().ok_or("Missing value")?;
+                self.save_desktop(next, cx);
+            }
+            "toolbar" => {
+                let tool = serde_json::from_value::<ameow_next::desktop_preferences::Tool>(
+                    command["tool"].clone(),
+                )
+                .map_err(|e| e.to_string())?;
+                let mut next = self.projection.desktop.clone();
+                if let Some(visible) = command["visible"].as_bool() {
+                    next.toolbar
+                        .iter_mut()
+                        .find(|entry| entry.tool == tool)
+                        .ok_or("Unknown toolbar tool")?
+                        .visible = visible;
+                }
+                if let Some(index) = command["index"].as_u64() {
+                    desktop::move_tool(&mut next, tool, index as usize);
+                }
+                self.save_desktop(next, cx);
+            }
+            "toolbar-defaults" => {
+                let mut next = self.projection.desktop.clone();
+                next.reset_toolbar();
+                self.save_desktop(next, cx);
+            }
+            "download" => {
+                let next =
+                    serde_json::from_value(command["value"].clone()).map_err(|e| e.to_string())?;
+                self.save_download_preferences(next, cx);
+            }
+            "notes" => {
+                let next: ameow_next::notes::preferences::Preferences =
+                    serde_json::from_value(command["value"].clone()).map_err(|e| e.to_string())?;
+                self.save_note_change(
+                    |current| {
+                        let extra = current.extra.clone();
+                        *current = next;
+                        current.extra.extend(extra);
+                    },
+                    cx,
+                );
+            }
+            "notes-backup" => {
+                let parent = root.join("backups");
+                std::fs::create_dir_all(&parent).map_err(|error| error.to_string())?;
+                self.start_notes_archive(parent, false, cx);
+            }
+            "notes-restore" => {
+                let name = command["archive"]
+                    .as_str()
+                    .ok_or("Missing archive filename")?;
+                if name.contains(['/', '\\', ':']) || !name.ends_with(".zip") {
+                    return Err("Use one task-owned backup filename".into());
+                }
+                self.start_notes_archive(root.join("backups").join(name), true, cx);
+            }
+            "reload-capture" => self.reload_capture_settings(cx),
+            "extension" => self.open_extension_popup(window, cx),
+            "extension-step" => {
+                let step = command["step_value"]
+                    .as_u64()
+                    .filter(|n| *n <= 4)
+                    .ok_or("Invalid tutorial step")?;
+                self.fixture_extension_step(step as u8);
+                cx.notify();
+            }
+            "extension-replay" => {
+                self.fixture_extension_replay();
+                cx.notify();
+            }
+            "close-overlay" => self.close_settings_overlay(window, cx),
+            "diagnostics" => {
+                self.overlay = Some(maintenance::Overlay::Diagnostics);
+                cx.notify();
+            }
+            "licenses" => self.open_notices(window, cx),
+            "rate" => {
+                let rate = command["bytes_per_second"]
+                    .as_u64()
+                    .ok_or("Missing limit")?;
+                let mut next = self
+                    .projection
+                    .download
+                    .ok_or("Download settings unavailable")?;
+                next.bandwidth_limit_bytes_per_second = Some(rate);
+                self.save_download_preferences(next, cx);
+            }
+            "shortcut" => {
+                let target = match command["target"].as_str() {
+                    Some("summon") => ShortcutTarget::Summon,
+                    Some("capture") => ShortcutTarget::Capture,
+                    Some("stop") => ShortcutTarget::StopRecording,
+                    Some("notes") => ShortcutTarget::Notes,
+                    _ => return Err("Unknown shortcut target".into()),
+                };
+                match command["operation"].as_str() {
+                    Some("begin") => self.begin_shortcut(target, window, cx),
+                    Some("clear") => self.clear_shortcut(target, cx),
+                    Some("cancel") => self.cancel_shortcut(cx),
+                    Some("finish") => self.finish_shortcut(cx),
+                    Some("key") => {
+                        let stroke = Keystroke::parse_with_os(
+                            command["keystroke"].as_str().ok_or("Missing keystroke")?,
+                            cx.platform_info().os,
+                        )
+                        .map_err(|e| e.to_string())?;
+                        let event = KeyDownEvent {
+                            keystroke: stroke,
+                            is_held: false,
+                            prefer_character_input: false,
+                        };
+                        self.shortcut_key(&event, window, cx);
+                    }
+                    _ => return Err("Unknown shortcut operation".into()),
+                }
+            }
+            "shortcut-clear-regression" => {
+                #[cfg(all(feature = "notes-fixture", windows))]
+                {
+                    return Ok(super::notes_fixture_clear_shortcuts(window, cx));
+                }
+                #[cfg(not(all(feature = "notes-fixture", windows)))]
+                {
+                    return Err(
+                        "Shortcut clear fixture requires the Windows notes-fixture build".into(),
+                    );
+                }
+            }
+            "capture" => {
+                #[cfg(windows)]
+                {
+                    let step = command["step"].as_u64().ok_or("Missing step")?;
+                    let path = root.join(format!("settings-{step}.png"));
+                    let receipt = root.join(format!("settings-{step}.capture.json"));
+                    if path.exists() || receipt.exists() {
+                        return Err("Capture output already exists".into());
+                    }
+                    let target = hwnd(window).0 as isize;
+                    cx.background_executor().spawn(async move{
+                        let result=ameow_next::screen_capture::capture_window(target).and_then(|image|{
+                            image::save_buffer(&path,&image.rgba,image.width,image.height,image::ColorType::Rgba8).map_err(|e|e.to_string())?;
+                            Ok(json!({"path":path,"width":image.width,"height":image.height,"method":"owned HWND Windows Graphics Capture"}))
+                        });
+                        let _=std::fs::write(receipt,serde_json::to_vec_pretty(&result).unwrap());
+                    }).detach();
+                    return Ok(json!({"capture_queued":true,"step":step}));
+                }
+                #[cfg(not(windows))]
+                return Err("Window capture fixture is Windows-only".into());
+            }
+            _ => return Err("Unknown settings action".into()),
+        }
+        Ok(json!({"accepted":true,"state":self.acceptance_snapshot(window,cx)}))
+    }
+}
