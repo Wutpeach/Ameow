@@ -424,7 +424,7 @@ impl SettingsWindow {
         div().child(self.group_separator()).child(self.group_heading(l.text("网络与并发","Network & concurrency")))
             .child(row(l.text("同时下载数","Concurrent downloads"),"concurrent-downloads-help",l.text("同时运行的任务上限。超出上限的任务会排队；降低上限不会中止运行中的任务。","Maximum active tasks; remaining tasks wait. Lowering the limit lets active tasks finish."),5,cx))
             .child(row(l.text("单任务连接数","Connections per task"),"connections-per-task-help",l.text("单个任务的连接或分片并发上限，新传输时生效。站点可能限制实际数量。","Maximum connections or parallel fragments per task, applied to new transfers. Sites may impose a lower limit."),6,cx))
-            .child(row(l.text("下载限速","Download speed limit"),"download-rate-help",l.text("约束正在进行与后续素材下载的合计速度，为其他应用保留带宽。","Limits the combined rate of active and future media downloads, leaving bandwidth for other apps."),7,cx))
+            .child(row(l.text("下载限速","Download speed limit"),"download-rate-help",l.text("所有下载任务共用此速度上限，适用于 HTTP/HTTPS 下载；其他传输协议不受此限制。","All tasks share this speed limit for HTTP/HTTPS downloads. Other transfer protocols are not limited."),7,cx))
     }
     pub(super) fn open_rate_limit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.rate_error = None;
