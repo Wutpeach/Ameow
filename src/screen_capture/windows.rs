@@ -537,7 +537,8 @@ fn capture_window_native(window_id: isize, deadline: Instant) -> Result<PixelIma
             .CreateCaptureSession(&item)
             .map_err(|e| format!("E_CAPTURE_WINDOW_SESSION: {e}"))?,
     );
-    let _ = session.0.SetIsCursorCaptureEnabled(false);
+    session.0.SetIsCursorCaptureEnabled(false)
+        .map_err(|e| format!("E_CAPTURE_WINDOW_CURSOR_EXCLUSION: {e}"))?;
     session
         .0
         .StartCapture()
