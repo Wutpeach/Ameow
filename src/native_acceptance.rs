@@ -85,6 +85,7 @@ pub(super) fn run() {
             view.production_preferences = true;
             view.shortcut_allowed = std::env::var_os("AMEOW_NATIVE_SHORTCUT").is_some();
             if settings_v34 {
+                if let Some(ui)=&mut view.downloads {ui.hidden=true;}
                 match ameow_next::desktop_preferences::Preferences::load(&fixture_root) {
                     Ok(preferences)=>{view.desktop_preferences=preferences;view.desktop_preferences_root=Some(fixture_root.clone());view.desktop_preferences_error=None;},
                     Err(error)=>{view.desktop_preferences_error=Some(error);view.desktop_preferences_root=None;}
