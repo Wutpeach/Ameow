@@ -116,6 +116,7 @@ struct PreparedTools {
 }
 #[derive(PartialEq)]
 struct ToolbarFrame {
+    actions: [usize; ToolAction::ALL.len()],
     alpha: [f32; ToolAction::ALL.len()],
     travel: [f32; ToolAction::ALL.len()],
     hover: [f32; ToolAction::ALL.len()],
@@ -132,6 +133,7 @@ impl ToolbarFrame {
     fn sample(toolbar: &full_toolbar::ToolbarPresentation, now: u64, reduced: bool,
         enabled: [bool; ToolAction::ALL.len()], focused: Option<usize>) -> Self {
         Self {
+            actions: std::array::from_fn(|i| i),
             alpha: std::array::from_fn(|i| toolbar.entry(i, now)),
             travel: std::array::from_fn(|i| if reduced { 0. } else { toolbar.entry_y(i, now) }),
             hover: std::array::from_fn(|i| toolbar.scale(i, now)), enabled,
@@ -174,7 +176,7 @@ impl ToolbarFrame {
             let circle = PathBuilder::from_circle(center, center, (diameter * 0.5 - 0.5) * scale).expect("tool disc");
             layer.fill_path(&circle, &paint(fill.opacity(if self.enabled[i] { 1. } else { 0.96 })), FillRule::Winding, Transform::identity(), None);
             layer.stroke_path(&circle, &paint(edge), &Stroke { width: scale, ..Default::default() }, Transform::identity(), None);
-            let source = &prepared.icons[i];
+            let source = &prepared.icons[self.actions[i]];
             let factor = icon * scale / (source.width() - 4) as f32;
             layer.draw_pixmap(0, 0, source.as_ref(), &PixmapPaint { opacity: if self.enabled[i] { 1. } else { 0.58 }, quality: tiny_skia::FilterQuality::Bilinear, ..Default::default() },
                 Transform::from_row(factor, 0., 0., factor, center - source.width() as f32 * factor * 0.5, center - source.height() as f32 * factor * 0.5), None);
@@ -216,9 +218,12 @@ impl ToolbarArt {
         self.prepared.as_ref().unwrap()
     }
     fn image(&mut self, toolbar: &full_toolbar::ToolbarPresentation, p: Palette, now: u64, reduced: bool,
-        enabled: [bool; ToolAction::ALL.len()], focused: Option<usize>, window: &mut Window, cx: &App) -> Arc<RenderImage> {
+        enabled: [bool; ToolAction::ALL.len()], actions: &[ToolAction], focused: Option<usize>, window: &mut Window, cx: &App) -> Arc<RenderImage> {
         let scale = window.scale_factor();
-        let frame = ToolbarFrame::sample(toolbar, now, reduced, enabled, focused);
+        let mut frame = ToolbarFrame::sample(toolbar, now, reduced, enabled, focused);
+        for (row, action) in actions.iter().enumerate() {
+            frame.actions[row] = ToolAction::ALL.iter().position(|candidate| candidate == action).expect("known toolbar action");
+        }
         if let Some((last, night, dpi, image)) = &self.cache {
             if *last == frame && *night == p.night && *dpi == scale { return image.clone(); }
         }
@@ -233,6 +238,24 @@ impl ToolbarArt {
 }
 
 impl Prototype {
+    pub(super) fn save_desktop_preferences(&mut self, next: ameow_next::desktop_preferences::Preferences, cx: &mut Context<Self>) -> Result<(), String> {
+        if !self.production_preferences { return Err("E_DESKTOP_SETTINGS_SAVE: preview cannot change preferences".into()); }
+        let result = self.desktop_preferences_root.as_deref().ok_or_else(|| "E_DESKTOP_SETTINGS_SAVE: data root unavailable".to_owned()).and_then(|root| next.persist(root));
+        if let Err(error) = result { self.desktop_preferences_error = Some(error.clone()); cx.notify(); return Err(error); }
+        let actions: Vec<_> = next.visible_tools().into_iter().map(ToolAction::from_tool).collect();
+        if self.toolbar_actions != actions {
+            self.toolbar_actions = actions;
+            self.toolbar = full_toolbar::ToolbarPresentation::new(self.toolbar_actions.len());
+            self.toolbar_focus = std::array::from_fn(|_| cx.focus_handle());
+            self.toolbar_keyboard = false;
+            self.full_bounds.clear();
+        }
+        self.model.set_reduced(self.forced_reduced_motion || next.reduced_motion || crate::native::Native::reduced_motion(), self.now());
+        self.desktop_preferences = next;
+        self.desktop_preferences_error = None;
+        cx.notify();
+        Ok(())
+    }
     pub(super) fn toolbar_action(&mut self, action: ToolAction, cx: &mut Context<Self>) {
         if !self.toolbar.can_click(self.now())
             || !self.toolbar_enabled(action)
@@ -258,8 +281,11 @@ impl Prototype {
         }
     }
     fn toolbar_enabled(&self, action: ToolAction) -> bool {
-        if action == ToolAction::Notes { return self.notes_store.is_some(); }
-        if matches!(action, ToolAction::Screenshot | ToolAction::Recording) { return self.screens.is_some(); }
+        if action == ToolAction::Settings { return true; }
+        if action == ToolAction::Notes { return self.notes_enabled && self.notes_store.is_some(); }
+        if matches!(action, ToolAction::Screenshot | ToolAction::Recording) {
+            return self.screens.as_ref().and_then(|state| state.preferences.as_ref()).is_some_and(|preferences| if action == ToolAction::Screenshot { preferences.screenshot_enabled } else { preferences.recording_enabled });
+        }
         let Some(ui) = &self.downloads else {
             return false;
         };
@@ -313,9 +339,9 @@ impl Prototype {
             self.toolbar.hover(None, now, reduced);
         }
         let [left, top] = toolbar_origin(g, self.visual_offset);
-        let enabled_actions = ToolAction::ALL.map(|action| self.toolbar_enabled(action) && !blocked);
+        let enabled_actions = std::array::from_fn(|i| self.toolbar_actions.get(i).is_some_and(|action| self.toolbar_enabled(*action) && !blocked));
         let focused = self.toolbar_focus.iter().position(|focus| self.toolbar_keyboard && focus.is_focused(window));
-        let image = self.toolbar_art.image(&self.toolbar, p, now, reduced, enabled_actions, focused, window, cx);
+        let image = self.toolbar_art.image(&self.toolbar, p, now, reduced, enabled_actions, &self.toolbar_actions, focused, window, cx);
         let paint = canvas(|_, _, _| (), move |bounds, _, window, _| {
             let _ = window.paint_image(bounds, bounds, Corners::default(), image, 0, false);
         }).absolute().left(px(left - full_toolbar::DRAW_INSET)).top(px(top - full_toolbar::DRAW_TOP))
@@ -360,7 +386,7 @@ impl Prototype {
                     cx.notify();
                 }),
             );
-        for (index, action) in ToolAction::ALL.into_iter().enumerate() {
+        for (index, action) in self.toolbar_actions.clone().into_iter().enumerate() {
             let alpha = self.toolbar.entry(index, now);
             let Some([hit_top, hit_bottom]) = self.toolbar.hit_span(index, now).filter(|_| alpha > 0.001) else { continue; };
             let enabled = enabled_actions[index];
@@ -426,7 +452,7 @@ impl Prototype {
         }
         let mut result = div().absolute().size_full().child(paint).child(track);
         if let Some(index) = self.toolbar.label.filter(|i| self.toolbar.hit_span(*i, now).is_some()) {
-            let action = ToolAction::ALL[index];
+            let action = self.toolbar_actions[index];
             let name = action.name(english);
             let parts = full_toolbar::name_parts(name);
             let row_y = top + self.toolbar.presented_row_y(index, now);
@@ -553,7 +579,7 @@ impl Prototype {
             "presented_geometry": {"surface":g.surface,"native":g.native,"gutter":g.gutter,"radius":g.radius}, "surface": "synth", "source_glow": 0.25,
             "stage": format!("{:?}", self.model.stage), "progress_target": self.model.progress.target, "preview": self.preview.is_some(),
             "toolbar": {"open": self.toolbar.is_open(), "visible": self.toolbar.visible(now),
-                "pressed":self.toolbar.pressed,"hover": self.toolbar.hovered, "label": self.toolbar.label.map(|i| ToolAction::ALL[i].name(self.language == crate::ui_text::Language::English)),
+                "pressed":self.toolbar.pressed,"hover": self.toolbar.hovered, "label": self.toolbar.label.and_then(|i| self.toolbar_actions.get(i)).map(|a| a.name(self.language == crate::ui_text::Language::English)),
                 "index": self.toolbar.index, "scroll_y": self.toolbar.y, "overflow": self.toolbar.overflow(),
                 "viewport":self.toolbar.viewport,"max_offset":self.toolbar.max_offset(),
                 "mask_alpha": ([0.,8.,140.,150.,176.,184.].map(|y|self.toolbar.mask_alpha(y, now))),
@@ -562,7 +588,7 @@ impl Prototype {
                 "origin": screen(left,top,full_toolbar::DRAW_WIDTH,self.toolbar.viewport),
                 "busy": self.toolbar.busy(), "label_parts_alpha": (0..4).map(|i| self.toolbar.label_alpha(i, now)).collect::<Vec<_>>(),
                 "last_action": self.toolbar_last_action.map(|a| format!("{a:?}")), "action_count": self.toolbar_action_count,
-                "buttons": ToolAction::ALL.into_iter().enumerate().map(|(i, a)| serde_json::json!({
+                "buttons": self.toolbar_actions.iter().copied().enumerate().map(|(i, a)| serde_json::json!({
                     "action": format!("{a:?}"), "enabled": self.toolbar_enabled(a), "alpha": self.toolbar.entry(i, now),
                     "bounds": screen(left, top + self.toolbar.row_y(i), full_toolbar::PITCH, full_toolbar::PITCH),
                     "entry_y":self.toolbar.entry_y(i,now),"presented_row_y":self.toolbar.presented_row_y(i,now),
@@ -601,6 +627,20 @@ pub fn native_input_rects(g: Geometry, toolbar: &full_toolbar::ToolbarPresentati
 mod tests {
     use super::*;
     use core::prelude::v1::test;
+    #[test]
+    fn hidden_pool_has_no_native_extension_and_five_entries_keep_original_motion() {
+        let g = Geometry::at(1.);
+        let mut empty = full_toolbar::ToolbarPresentation::new(0);
+        empty.show(true, 0, false);
+        assert_eq!(native_input_rects(g, &empty, 600, [0., 0.]), vec![[0., 0., g.native, g.native]]);
+        let mut five = full_toolbar::ToolbarPresentation::new(5);
+        five.show(true, 0, false);
+        assert!(five.entry(0, 180) > five.entry(4, 180));
+        assert_eq!(five.entry(4, 520), 1.);
+        assert_eq!(five.entry(5, 600), 0.);
+        assert_eq!(five.max_offset(), 0.);
+        assert!(!owned_hit(g, &empty, 600, [0., 0.], [g.native + 30., 50.]));
+    }
     #[test]
     fn entry_pixels_keep_the_first_disc_above_the_track_and_hidden_rows_out() {
         let renderer = SvgRenderer::new(Arc::new(()));
