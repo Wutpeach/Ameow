@@ -257,7 +257,8 @@ impl Prototype {
         Ok(())
     }
     pub(super) fn toolbar_action(&mut self, action: ToolAction, cx: &mut Context<Self>) {
-        if !self.toolbar.can_click(self.now())
+        if !self.toolbar_actions.contains(&action)
+            || !self.toolbar.can_click(self.now())
             || !self.toolbar_enabled(action)
             || self.surface_menu.is_open()
             || self

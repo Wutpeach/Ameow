@@ -78,6 +78,9 @@ JSON 明确标注此行为，所以它不能证明自然置顶。自然置顶/�
 `pointer` 只替换该实例线程中的指针读数，不移动系统指针。
 `key` 直接驱动工具条呈现状态，不代表系统键盘或 GPUI 输入派发验证。
 `focus`（`index`）直接设置该工具的 GPUI 焦点，用于观察焦点绘制；它不激活系统窗口。
+`preferences`（完整 `preferences` 对象）通过同一保存命令写入本次回放目录的
+`desktop-data/desktop-preferences.json`，可验证五项顺序、显隐及全部隐藏后的原生区域；
+`preferences-result.json` 保留真实保存结果。该动作只写任务目录，不能操作生产配置。
 
 `states.jsonl` 记录同次采样的模型、绘制 bounds、原生 region、GPUI viewport 和磁吸位移。
 `render.jsonl` 与 `native.jsonl` 沿用现有绘制及原生提交记录。

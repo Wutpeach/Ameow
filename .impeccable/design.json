@@ -581,8 +581,11 @@
     ],
     "breakpoints": [],
     "desktopControls": {
-      "source": "Artifact 33, 2026-12-02 用户批准主线落地；实际值见 src/tokens.rs 和 src/settings_appearance.rs",
+      "source": "设置 v34 于 2026-12-07 通过；沿用 Artifact 33 的中性材质与控件，实际值见 src/tokens.rs 和 src/settings_window.rs",
       "settings": {
+        "navigation": ["常规", "快捷键", "功能与入口", "下载", "截图与录屏", "便签", "更新与维护"],
+        "sidebarWidth": 144,
+        "titlePolicy": "flat navigation, no repeated page title, brand header or outline",
         "rowMinHeight": 38,
         "contentInset": 22,
         "themeCardInset": 4,
@@ -609,7 +612,7 @@
       "roundingSource": "DESIGN.md rounded.field/menu/menu-item/settings/theme-card/theme-preview/settings-icon"
     },
     "fullDesktop": {
-      "source": "Artifact 33 approved 2026-12-02; src/full_surface.rs and src/full_toolbar.rs",
+      "source": "Artifact 33 material/motion retained; settings v34 tool pool approved 2026-12-07; src/full_surface.rs and src/full_toolbar.rs",
       "surface": {
         "mode": "synth",
         "sourceGlow": 0.25,
@@ -636,15 +639,13 @@
         "hitOriginTop": 8,
         "firstDiscAnchor": "resting 28px visible top is 14px below Full; hover remains 10px below",
         "actions": [
-          "Paste URL",
           "Open folder",
-          "Downloads",
           "Screenshot",
           "Recording",
           "Notes",
           "Settings"
         ],
-        "overflow": "actual content/viewport; seven actions end at -60px with 2px bottom inset",
+        "overflow": "five configurable entries, default all visible; one persisted order for rendering/hits/names/focus/native regions; empty pool has no external region; original content formula and 2px bottom inset retained",
         "drawWidth": 46,
         "drawTopInset": 16,
         "renderer": "stable icons/shadow per theme and DPI; tiny-skia transforms/compositing/alpha per changing frame; reuse last image at rest",

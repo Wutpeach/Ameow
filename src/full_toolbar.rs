@@ -46,7 +46,7 @@ impl ToolAction {
             (Self::Queue, true) => "Downloads",
             (Self::Settings, false) => "设置",
             (Self::Settings, true) => "Settings",
-            (Self::Notes, false) => "浮动笔记",
+            (Self::Notes, false) => "便签",
             (Self::Notes, true) => "Notes",
             (Self::Screenshot, false) => "截图",
             (Self::Screenshot, true) => "Screenshot",
