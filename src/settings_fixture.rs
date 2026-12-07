@@ -158,8 +158,9 @@ impl SettingsWindow {
                     Some("cancel") => self.cancel_shortcut(cx),
                     Some("finish") => self.finish_shortcut(cx),
                     Some("key") => {
-                        let stroke = Keystroke::parse(
+                        let stroke = Keystroke::parse_with_os(
                             command["keystroke"].as_str().ok_or("Missing keystroke")?,
+                            cx.platform_info().os,
                         )
                         .map_err(|e| e.to_string())?;
                         let event = KeyDownEvent {
