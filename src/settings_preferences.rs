@@ -530,6 +530,7 @@ impl SettingsWindow {
 
 #[cfg(test)]
 mod tests {
+    use core::prelude::v1::test;
     use super::*;
     #[test]
     fn custom_limit_preserves_tenths_and_rejects_out_of_range_or_extra_precision() {

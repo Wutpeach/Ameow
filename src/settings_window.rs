@@ -2633,6 +2633,7 @@ impl Prototype {
 
 #[cfg(test)]
 mod tests {
+    use core::prelude::v1::test;
     use super::{
         Language, directory_health, display_path, download_location_label, normalize_selection, path_preview,
         settings_message, side_bounds,

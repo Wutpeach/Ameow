@@ -759,6 +759,7 @@ impl SettingsWindow {
 
 #[cfg(test)]
 mod tests {
+    use core::prelude::v1::test;
     use super::*;
     #[test]
     fn tutorial_has_four_ordered_steps_and_stops_at_completion() {

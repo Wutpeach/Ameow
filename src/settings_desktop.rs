@@ -477,6 +477,7 @@ impl SettingsWindow {
 
 #[cfg(test)]
 mod tests {
+    use core::prelude::v1::test;
     use super::*;
     #[test]
     fn toolbar_moves_preserve_visibility_and_reject_invalid_targets() {
