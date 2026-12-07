@@ -431,7 +431,7 @@ pub(crate) fn run(args: &[String]) {
             assert_eq!(std::fs::read(missing.join("selection.json")).ok().and_then(|b|serde_json::from_slice::<TimeRange>(&b).ok()),Some(selected));
             let media_result = if let (Some(recovery), Some(cache)) = (recovery, cache) {Some(media(&view,cx,&output,recovery,cache).await)} else {None};
             cx.update(|w,cx| {
-                view.update(cx,|v,cx|assert!(v.prepare_exit(cx)));
+                view.update(cx,|v,cx| { assert!(v.prepare_exit(cx)); assert!(v.prepared_preview.is_none()); });
                 #[cfg(windows)] assert_eq!(foreground,unsafe {windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow()}.0 as usize,"foreground changed");
                 let receipt=serde_json::json!({"mode":"hidden GPUI raster and controlled platform events","syntheticStates":true,"nativeCapture":"NOT VERIFIED by this fixture","physicalInput":"NOT VERIFIED","systemAudio":"NOT VERIFIED by this fixture","checks":["configure/recording/settling/MP4/GIF render","manual in/out handles through controlled pointer events","selection persists","save failure blocks exit and retry settles"],"selection":selected,"night":night,"english":english,"exe":std::env::current_exe().unwrap(),"buildCommit":option_env!("AMEOW_DEV_BUILD_COMMIT"),"buildSourceSha256":option_env!("AMEOW_DEV_BUILD_SOURCE_SHA256"),"quads":w.painted_quads().len()});
                 let mut receipt=receipt;receipt["recordedSourceUI"]=serde_json::to_value(media_result).unwrap();
@@ -441,4 +441,13 @@ pub(crate) fn run(args: &[String]) {
         }).detach();}).unwrap();
     });
     assert!(result.get(), "fixture did not finish");
+}
+
+#[cfg(feature = "notes-fixture")]
+pub(crate) fn exit_notify_capture_released(view: &Entity<RecordingWindow>, cx: &mut App) {
+    view.update(cx, |v, cx| {
+        v.page = Page::Configure;
+        cx.emit(RecordingEvent::Active(false));
+        cx.emit(RecordingEvent::CaptureStateChanged);
+    });
 }

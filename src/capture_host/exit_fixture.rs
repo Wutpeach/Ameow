@@ -112,6 +112,28 @@ async fn cancelled_snapshots(d: &mut Drive, cx: &mut AsyncWindowContext) {
         UI::WindowsAndMessaging::{IsWindowVisible, SW_HIDE, SW_SHOWNOACTIVATE, ShowWindow},
     };
     for cause in ["disable", "cancelled-exit"] {
+        let recorder = cx
+            .update(|_, cx| {
+                attach(
+                    d,
+                    d.main
+                        .read(cx)
+                        .screens
+                        .as_ref()
+                        .unwrap()
+                        .root
+                        .join(format!("{cause}-recorder")),
+                    d.main
+                        .read(cx)
+                        .screens
+                        .as_ref()
+                        .unwrap()
+                        .root
+                        .join("output"),
+                    cx,
+                )
+            })
+            .unwrap();
         cx.update(|_, cx| {
             d.main.update(cx, |m, cx| {
                 let s = m.screens.as_mut().unwrap();
@@ -140,6 +162,7 @@ async fn cancelled_snapshots(d: &mut Drive, cx: &mut AsyncWindowContext) {
                 m.start_screenshot(cx);
                 assert!(m.screens.as_ref().unwrap().capture.is_some());
                 assert!(!m.notes_view.as_ref().unwrap().read(cx).visible);
+                recording::exit_notify_capture_released(&recorder, cx);
                 if cause == "disable" {
                     let mut next = m.screens.as_ref().unwrap().preferences.clone().unwrap();
                     next.set_capture_enabled(false);
@@ -149,6 +172,16 @@ async fn cancelled_snapshots(d: &mut Drive, cx: &mut AsyncWindowContext) {
                     m.cancel_screen_tools_exit(cx);
                 }
             })
+        })
+        .unwrap();
+        cx.update(|_, cx| {
+            let main = d.main.read(cx);
+            if main.screens.as_ref().unwrap().capture.is_some() {
+                assert!(
+                    !main.notes_view.as_ref().unwrap().read(cx).visible,
+                    "recording release must retain the remaining snapshot mask"
+                );
+            }
         })
         .unwrap();
         for _ in 0..20 {
@@ -193,6 +226,7 @@ async fn cancelled_snapshots(d: &mut Drive, cx: &mut AsyncWindowContext) {
                 let mut next = m.screens.as_ref().unwrap().preferences.clone().unwrap();
                 next.set_capture_enabled(true);
                 m.save_screen_preferences(next, cx).unwrap();
+                Prototype::close_screen_recorder(m.screens.as_mut().unwrap(), cx).unwrap();
             })
         })
         .unwrap();

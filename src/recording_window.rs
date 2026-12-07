@@ -18,7 +18,7 @@ pub enum RecordingEvent {
     Active(bool),
     SelectRegion,
     Screenshot,
-    CaptureVisibility(bool),
+    CaptureStateChanged,
     Preferences(RecordingPreferences),
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -333,6 +333,8 @@ impl RecordingWindow {
         cx.notify();
     }
     pub fn prepare_exit(&mut self, cx: &mut Context<Self>) -> bool {
+        self.prepared_preview = None;
+        self.frame_generation += 1;
         self.exiting = true;
         if self.picker_pending {
             self.preserve_picker_export = true;
@@ -375,6 +377,7 @@ impl RecordingWindow {
                 .into());
         }
         self.pause_playback(cx);
+        self.prepared_preview = None;
         self.page = Page::Configure;
         self.compact = false;
         self.frame_generation += 1;
@@ -525,7 +528,7 @@ impl RecordingWindow {
         };
         let controls = self.preferences.controls();
         let countdown = self.preferences.countdown;
-        cx.emit(RecordingEvent::CaptureVisibility(true));
+        cx.emit(RecordingEvent::CaptureStateChanged);
         let root = self.root.clone();
         let control = ameow_next::download::process_supervisor::Control::default();
         self.preparation = Some(control.clone());
@@ -587,7 +590,7 @@ impl RecordingWindow {
                     Err(error) => {
                         v.notice = Some(error);
                         v.page = Page::Configure;
-                        cx.emit(RecordingEvent::CaptureVisibility(false));
+                        cx.emit(RecordingEvent::CaptureStateChanged);
                     }
                 }
                 cx.notify();
@@ -725,6 +728,7 @@ impl RecordingWindow {
                 self.session = None;
                 self.runtime = None;
                 self.frame = None;
+                self.prepared_preview = None;
                 return false;
             }
         }

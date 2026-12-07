@@ -785,7 +785,6 @@ impl Prototype {
         let events = cx.subscribe(&view, |m, _, event, cx| {
             match event {
                 RecordingEvent::Active(active) => {
-                    m.set_notes_capture_hidden(*active, cx);
                     if let Some(s) = &mut m.screens {
                         s.recording_active = *active;
                         if *active
@@ -797,11 +796,10 @@ impl Prototype {
                             s.stop.suspend();
                         }
                     }
+                    m.refresh_notes_capture_visibility(cx);
                 }
                 RecordingEvent::SelectRegion => m.capture_screen(true, cx),
-                RecordingEvent::CaptureVisibility(hidden) => {
-                    m.set_notes_capture_hidden(*hidden, cx)
-                }
+                RecordingEvent::CaptureStateChanged => m.refresh_notes_capture_visibility(cx),
                 RecordingEvent::Screenshot => m.start_screenshot(cx),
                 RecordingEvent::Preferences(preferences) => {
                     if let Some(p) = m.screens.as_mut().and_then(|s| s.preferences.as_mut()) {
@@ -1163,9 +1161,6 @@ impl Prototype {
         s.cancel_snapshot();
         s.restore_region_window(cx)?;
         s.pause_shortcuts();
-        if s.capture.is_some() {
-            return Ok(false);
-        }
         if let Some(r) = &s.recorder {
             let ready = r.view.update(cx, |v, cx| v.prepare_exit(cx));
             if let Some(error) = r.view.read(cx).exit_error() {
@@ -1174,6 +1169,9 @@ impl Prototype {
             if !ready {
                 return Ok(false);
             }
+        }
+        if s.capture.is_some() {
+            return Ok(false);
         }
         if let Some(editor) = &mut s.editor {
             editor.settle(cx)?;
