@@ -167,7 +167,7 @@ impl ScreenTools {
         if self
             .preferences
             .as_ref()
-            .is_some_and(|p| p.screenshot_enabled)
+            .is_some_and(|p| p.capture_enabled())
         {
             self.screenshot.resume();
         }
@@ -190,11 +190,22 @@ impl ScreenTools {
         night: bool,
         reduced: bool,
         restore: bool,
+        main: WeakEntity<Prototype>,
         cx: &mut App,
     ) -> Result<&mut EditorOwner, String> {
+        let main_for_options = main.clone();
         if self.editor.is_none() {
-            self.editor = Some(EditorOwner::new(self.root.join("screenshots"))?);
+            let mut editor = EditorOwner::new(self.root.join("screenshots"))?;
+            editor.set_recording_handler(
+                move |region, cx| {
+                    main.update(cx, |m, cx| m.open_recording_mode(region, true, cx))
+                        .map_err(|error| error.to_string())?
+                },
+                cx,
+            );
+            self.editor = Some(editor);
         }
+        self.sync_editor_options(main_for_options, cx);
         if restore && !self.pins_restored {
             let radial = self.preferences.as_ref().is_some_and(|p| p.radial_menu);
             self.editor
@@ -204,6 +215,41 @@ impl ScreenTools {
             self.pins_restored = true;
         }
         Ok(self.editor.as_mut().unwrap())
+    }
+
+    fn sync_editor_options(&mut self, main: WeakEntity<Prototype>, cx: &mut App) {
+        if let (Some(editor), Some(preferences)) = (&mut self.editor, &self.preferences) {
+            editor.set_radial(preferences.radial_menu, cx);
+            editor.set_radial_layout(preferences.radial_layout, cx);
+            editor.set_selection_options(
+                preferences.selection_options(),
+                move |options, cx| {
+                    main.update(cx, |m, cx| {
+                        let mut next = m
+                            .screens
+                            .as_ref()
+                            .and_then(|s| s.preferences.clone())
+                            .ok_or("E_SCREEN_SETTINGS_READ: preferences unavailable")?;
+                        next.set_selection_options(options);
+                        m.save_screen_preferences(next, cx)
+                    })
+                    .map_err(|error| error.to_string())?
+                },
+                cx,
+            );
+        }
+    }
+
+    fn hide_recorder(&self, cx: &mut App) -> Result<(), String> {
+        if let Some(recorder) = &self.recorder {
+            recorder
+                .window
+                .update(cx, |view, window, cx| {
+                    view.set_region_selection_visible(false, window, cx)
+                })
+                .map_err(|error| error.to_string())??;
+        }
+        Ok(())
     }
 
     fn restore_region_window(&mut self, cx: &mut App) -> Result<(), String> {
@@ -278,7 +324,7 @@ impl Prototype {
         if self
             .screens
             .as_ref()
-            .is_some_and(|s| s.preferences.as_ref().is_some_and(|p| p.screenshot_enabled))
+            .is_some_and(|s| s.preferences.as_ref().is_some_and(|p| p.capture_enabled()))
         {
             let result = self.screen_output().and_then(|output| {
                 self.screens
@@ -290,6 +336,7 @@ impl Prototype {
                         self.night,
                         self.model.reduced,
                         true,
+                        cx.weak_entity(),
                         cx,
                     )
                     .map(|_| ())
@@ -376,15 +423,50 @@ impl Prototype {
         if s.exit != Exit::Open || s.capture.is_some() || s.region_selection.is_some() {
             return;
         }
-        if !s.preferences.as_ref().is_some_and(|p| {
-            if region_only {
-                p.recording_enabled
-            } else {
-                p.screenshot_enabled
+        if !region_only
+            && s.recorder
+                .as_ref()
+                .is_some_and(|r| r.view.read(cx).capturing())
+        {
+            if let Some(recorder) = &s.recorder {
+                let _ = recorder
+                    .window
+                    .update(cx, |_, window, _| window.activate_window());
             }
-        }) {
+            self.screen_notice(
+                self.language
+                    .text("请先停止当前录制", "Stop the current recording first")
+                    .into(),
+                cx,
+            );
+            return;
+        }
+        if !s.preferences.as_ref().is_some_and(|p| p.capture_enabled()) {
             self.open_screen_preferences(cx);
             return;
+        }
+        if !region_only {
+            let reactivated = self
+                .screens
+                .as_mut()
+                .and_then(|s| s.editor.as_mut())
+                .map(|editor| editor.reactivate_screenshot(cx))
+                .unwrap_or(Ok(false));
+            match reactivated {
+                Ok(true) => {
+                    if let Some(s) = &self.screens {
+                        if let Err(error) = s.hide_recorder(cx) {
+                            self.screen_notice(error, cx);
+                        }
+                    }
+                    return;
+                }
+                Err(error) => {
+                    self.screen_notice(error, cx);
+                    return;
+                }
+                Ok(false) => {}
+            }
         }
         let output = match self.screen_output() {
             Ok(output) => output,
@@ -421,6 +503,7 @@ impl Prototype {
                 return;
             }
         }
+        self.set_notes_capture_hidden(true, cx);
         self.screens.as_mut().unwrap().capture = Some(cx.spawn(async move |this, cx| {
             cx.background_executor()
                 .timer(Duration::from_millis(32))
@@ -445,6 +528,12 @@ impl Prototype {
                 .await;
             let _ = this.update(cx, |m, cx| {
                 let main = cx.weak_entity();
+                if m.screens
+                    .as_ref()
+                    .is_some_and(|s| s.capture_serial == serial && !s.recording_active)
+                {
+                    m.set_notes_capture_hidden(false, cx);
+                }
                 let Some(s) = &mut m.screens else {
                     return;
                 };
@@ -472,6 +561,7 @@ impl Prototype {
                         m.night,
                         m.model.reduced,
                         !region_only,
+                        main.clone(),
                         cx,
                     )?;
                     if region_only {
@@ -502,6 +592,11 @@ impl Prototype {
                         )
                     }
                 });
+                if result.is_ok() && !region_only {
+                    if let Err(error) = s.hide_recorder(cx) {
+                        s.notice = Some(error);
+                    }
+                }
                 if let Err(error) = result {
                     let restored = if region_only {
                         s.restore_region_window(cx)
@@ -567,35 +662,60 @@ impl Prototype {
     }
 
     pub(super) fn open_screen_recording(&mut self, cx: &mut Context<Self>) {
-        let Some(s) = &mut self.screens else {
-            return;
-        };
-        if s.exit != Exit::Open {
-            return;
-        }
-        if !s.registrations_valid || !s.preferences.as_ref().is_some_and(|p| p.recording_enabled) {
+        if !self
+            .screens
+            .as_ref()
+            .and_then(|s| s.preferences.as_ref())
+            .is_some_and(Preferences::capture_enabled)
+        {
             self.open_screen_preferences(cx);
             return;
         }
+        if let Err(error) = self.open_recording_mode(None, false, cx) {
+            self.screen_notice(error, cx);
+        }
+    }
+
+    fn open_recording_mode(
+        &mut self,
+        region: Option<screen_capture::PixelRect>,
+        configure: bool,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let s = self.screens.as_mut().ok_or("E_SCREEN_HOST: unavailable")?;
+        if s.exit != Exit::Open {
+            return Err("E_SCREEN_HOST: capture is settling for exit".into());
+        }
+        if !s.registrations_valid
+            || !s
+                .preferences
+                .as_ref()
+                .is_some_and(Preferences::capture_enabled)
+        {
+            return Err(
+                "E_SCREEN_HOST: capture is disabled or shortcut registration needs recovery".into(),
+            );
+        }
         if let Some(r) = &s.recorder {
-            if r.window.update(cx, |_, w, _| w.activate_window()).is_ok() {
-                return;
+            if let Ok(result) = r.window.update(cx, |view, window, cx| {
+                if configure {
+                    view.configure_region(region, cx)?;
+                    window.resize(size(px(540.), px(560.)));
+                }
+                view.set_region_selection_visible(true, window, cx)?;
+                window.activate_window();
+                Ok::<(), String>(())
+            }) {
+                return result;
             }
             if !r.view.update(cx, |v, cx| v.prepare_exit(cx)) {
                 s.recorder.as_mut().unwrap().window_missing = true;
                 self.start_screen_settlement(cx);
-                self.screen_notice("E_SCREEN_RECORDING_WINDOW: waiting for recording settlement; source is retained".into(), cx);
-                return;
+                return Err("E_SCREEN_RECORDING_WINDOW: waiting for recording settlement; source is retained".into());
             }
         }
         s.recorder = None;
-        let output = match self.screen_output() {
-            Ok(p) => p,
-            Err(e) => {
-                self.screen_notice(e, cx);
-                return;
-            }
-        };
+        let output = self.screen_output()?;
         let s = self.screens.as_ref().unwrap();
         let stop_label = s
             .preferences
@@ -603,19 +723,19 @@ impl Prototype {
             .and_then(|p| p.stop_shortcut.chord.as_ref())
             .map(|c| c.label())
             .unwrap_or_default();
-        match recording_window::open(
+        let (window, view) = recording_window::open(
             s.root.clone(),
             output,
             self.language,
             self.night,
             stop_label,
             cx,
-        ) {
-            Ok((window, view)) => {
-                self.attach_screen_recorder(window, view, cx);
-            }
-            Err(error) => self.screen_notice(error, cx),
+        )?;
+        if configure {
+            view.update(cx, |v, cx| v.configure_region(region, cx))?;
         }
+        self.attach_screen_recorder(window, view, cx);
+        Ok(())
     }
 
     pub(super) fn attach_screen_recorder(
@@ -627,6 +747,7 @@ impl Prototype {
         let events = cx.subscribe(&view, |m, _, event, cx| {
             match event {
                 RecordingEvent::Active(active) => {
+                    m.set_notes_capture_hidden(*active, cx);
                     if let Some(s) = &mut m.screens {
                         s.recording_active = *active;
                         if *active
@@ -640,6 +761,15 @@ impl Prototype {
                     }
                 }
                 RecordingEvent::SelectRegion => m.capture_screen(true, cx),
+                RecordingEvent::CaptureVisibility(hidden) => {
+                    m.set_notes_capture_hidden(*hidden, cx)
+                }
+                RecordingEvent::Screenshot => m.start_screenshot(cx),
+                RecordingEvent::Preferences(preferences) => {
+                    if let Some(p) = m.screens.as_mut().and_then(|s| s.preferences.as_mut()) {
+                        p.recording = *preferences;
+                    }
+                }
             }
             if matches!(event, RecordingEvent::Active(true)) {
                 if let Some(error) = m.screens.as_ref().and_then(|s| s.stop.error.clone()) {
@@ -716,9 +846,7 @@ impl Prototype {
         s.registrations_valid = true;
         s.notice = None;
         s.sync_shortcuts();
-        if let Some(editor) = &mut s.editor {
-            editor.set_radial(next.radial_menu, cx);
-        }
+        s.sync_editor_options(cx.weak_entity(), cx);
         if let Some(recorder) = &s.recorder {
             let label = next
                 .stop_shortcut
@@ -747,9 +875,11 @@ impl Prototype {
 
     pub(super) fn save_screen_preferences(
         &mut self,
-        next: Preferences,
+        mut next: Preferences,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
+        let enabled = next.capture_enabled();
+        next.set_capture_enabled(enabled);
         next.validate(&self.screen_other_shortcuts()?)?;
         let s = self.screens.as_mut().ok_or("E_SCREEN_HOST: unavailable")?;
         if s.exit != Exit::Open || s.preferences.is_none() {
@@ -824,9 +954,7 @@ impl Prototype {
             s.capture = None;
             s.restore_region_window(cx)?;
         }
-        if let Some(editor) = &mut s.editor {
-            editor.set_radial(next.radial_menu, cx);
-        }
+        s.sync_editor_options(cx.weak_entity(), cx);
         if let Some(recorder) = &s.recorder {
             let label = next
                 .stop_shortcut
@@ -897,7 +1025,7 @@ impl Prototype {
         }
         s.restore_shortcuts();
         let restore_pins =
-            s.preferences.as_ref().is_some_and(|p| p.screenshot_enabled) && !s.pins_restored;
+            s.preferences.as_ref().is_some_and(|p| p.capture_enabled()) && !s.pins_restored;
         let stop_disabled =
             s.preferences.as_ref().is_some_and(|p| !p.recording_enabled) && s.recorder.is_some();
         if restore_pins {
@@ -911,6 +1039,7 @@ impl Prototype {
                         self.night,
                         self.model.reduced,
                         true,
+                        cx.weak_entity(),
                         cx,
                     )
                     .map(|_| ())

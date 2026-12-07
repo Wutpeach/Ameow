@@ -1,3 +1,5 @@
+#[path = "capture_editor/layout.rs"]
+pub mod radial_layout;
 use crate::shortcut::{ShortcutChord, ShortcutPlatform, ShortcutPreference};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -5,12 +7,36 @@ use std::{
     path::{Path, PathBuf},
 };
 
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct SelectionOptions {
+    pub pointer: bool,
+    pub assist: bool,
+    pub help: bool,
+}
+impl Default for SelectionOptions {
+    fn default() -> Self {
+        Self {
+            pointer: true,
+            assist: false,
+            help: false,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct Preferences {
     pub screenshot_enabled: bool,
     pub recording_enabled: bool,
     pub radial_menu: bool,
+    pub radial_layout: radial_layout::RadialLayout,
+    pub recording: crate::screen_recording::RecordingPreferences,
+    pub selection_pointer: bool,
+    pub selection_assist: bool,
+    pub selection_help: bool,
+    #[serde(flatten)]
+    pub extra: std::collections::BTreeMap<String, serde_json::Value>,
     pub screenshot_shortcut: ShortcutPreference,
     pub stop_shortcut: ShortcutPreference,
 }
@@ -38,12 +64,37 @@ impl Default for Preferences {
             screenshot_enabled: true,
             recording_enabled: true,
             radial_menu: true,
+            radial_layout: Default::default(),
+            recording: crate::screen_recording::RecordingPreferences::default(),
+            selection_pointer: true,
+            selection_assist: false,
+            selection_help: false,
+            extra: Default::default(),
             screenshot_shortcut: chord("s", 1),
             stop_shortcut: chord("r", 15),
         }
     }
 }
 impl Preferences {
+    pub fn selection_options(&self) -> SelectionOptions {
+        SelectionOptions {
+            pointer: self.selection_pointer,
+            assist: self.selection_assist,
+            help: self.selection_help,
+        }
+    }
+    pub fn set_selection_options(&mut self, options: SelectionOptions) {
+        self.selection_pointer = options.pointer;
+        self.selection_assist = options.assist;
+        self.selection_help = options.help;
+    }
+    pub fn capture_enabled(&self) -> bool {
+        self.screenshot_enabled || self.recording_enabled
+    }
+    pub fn set_capture_enabled(&mut self, enabled: bool) {
+        self.screenshot_enabled = enabled;
+        self.recording_enabled = enabled;
+    }
     pub fn load(root: &Path) -> Result<Self, String> {
         let path = root.join("screen-tools.json");
         match std::fs::read(&path) {
@@ -59,6 +110,7 @@ impl Preferences {
         }
     }
     pub fn validate(&self, other_shortcuts: &[ShortcutPreference]) -> Result<(), String> {
+        self.recording.validate()?;
         self.screenshot_shortcut.validate().map_err(str::to_owned)?;
         self.stop_shortcut.validate().map_err(str::to_owned)?;
         if self.screenshot_shortcut.conflicts_with(&self.stop_shortcut)
@@ -124,6 +176,22 @@ pub fn saved_output_directory(root: &Path, args: &[String]) -> Result<Option<Pat
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn legacy_enablement_and_unknown_fields_survive_recording_preferences() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("screen-tools.json"), r#"{"screenshot_enabled":false,"recording_enabled":true,"future_radial":{"future":"kept"},"unknown":[1,2]}"#).unwrap();
+        let mut preferences = Preferences::load(root.path()).unwrap();
+        assert!(preferences.capture_enabled());
+        preferences.recording.fps = 60;
+        preferences.recording.countdown = 5;
+        preferences.set_capture_enabled(false);
+        preferences.persist(root.path()).unwrap();
+        let restored = Preferences::load(root.path()).unwrap();
+        assert!(!restored.capture_enabled());
+        assert_eq!(restored.recording.fps, 60);
+        assert_eq!(restored.extra["future_radial"]["future"], "kept");
+        assert_eq!(restored.extra["unknown"], serde_json::json!([1, 2]));
+    }
     #[test]
     fn disabled_shortcut_and_layout_survive_restart() {
         let root = tempfile::tempdir().unwrap();

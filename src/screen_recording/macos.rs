@@ -1,3 +1,5 @@
+#[path = "pointer_macos.rs"]
+mod pointer;
 use super::sink::{AudioFormat, AudioSampleFormat, NativeSink};
 use super::{CaptureRect, CaptureTarget, RecordingOptions, RecordingTarget, RecordingTargets};
 use block2::RcBlock;
@@ -88,6 +90,8 @@ unsafe extern "C" {
     fn CGPreflightScreenCaptureAccess() -> bool;
     fn CGRequestScreenCaptureAccess() -> bool;
     fn CGDisplayIsActive(display: u32) -> u32;
+    fn CGEventCreate(source: *const c_void) -> *const c_void;
+    fn CGEventGetLocation(event: *const c_void) -> NSPoint;
     fn CGWindowListCopyWindowInfo(options: u32, relative_window: u32) -> *const c_void;
 }
 #[link(name = "CoreFoundation", kind = "framework")]
@@ -440,7 +444,7 @@ fn video_configuration(
         let _: () = msg_send![&*configuration, setPixelFormat: BGRA];
         let _: () = msg_send![&*configuration, setMinimumFrameInterval: CMTime { value: 1, timescale: fps as i32, flags: 1, epoch: 0 }];
         let _: () = msg_send![&*configuration, setQueueDepth: 3isize];
-        let _: () = msg_send![&*configuration, setShowsCursor: Bool::YES];
+        let _: () = msg_send![&*configuration, setShowsCursor: Bool::NO];
         let _: () = msg_send![&*configuration, setCapturesAudio: Bool::NO];
         if let Some(source) = source {
             let _: () = msg_send![&*configuration, setSourceRect: source];
@@ -669,6 +673,14 @@ pub(super) fn capture(options: &RecordingOptions, sink: Arc<NativeSink>) -> Resu
             return Err("The selected capture target has unsupported dimensions".into());
         }
         let configuration = video_configuration(width, height, options.fps, source_rect)?;
+        let _clicks = if sink.controls.clicks {
+            Some(pointer::ClickOwner::start(
+                sink.clone(),
+                options.target.clone(),
+            )?)
+        } else {
+            None
+        };
         let mut video = StreamOwner::new(&filter, &configuration, sink.clone(), false)?;
         let mut audio = if options.system_audio {
             let result = (|| {
@@ -700,6 +712,9 @@ pub(super) fn capture(options: &RecordingOptions, sink: Arc<NativeSink>) -> Resu
         let mut window_poll = 0u32;
         while !sink.is_stopping() {
             thread::sleep(Duration::from_millis(25));
+            if sink.controls.cursor {
+                sample_pointer(&sink, &options.target)?;
+            }
             if audio.as_ref().is_some_and(|stream| {
                 stream
                     .receiver
@@ -1089,4 +1104,76 @@ mod coordinate_tests {
         );
         assert_eq!(mapping.physical_to_logical(x, y), Some((-1820., -100.)));
     }
+}
+
+fn sample_pointer(sink: &NativeSink, target: &RecordingTarget) -> Result<(), String> {
+    let event = unsafe { CGEventCreate(ptr::null()) };
+    if event.is_null() {
+        return Err("Cannot read the native pointer track".into());
+    }
+    let location = unsafe { CGEventGetLocation(event) };
+    unsafe { CFRelease(event) };
+    sample_pointer_at(sink, target, location, None)
+}
+fn sample_pointer_at(
+    sink: &NativeSink,
+    target: &RecordingTarget,
+    location: NSPoint,
+    buttons: Option<u8>,
+) -> Result<(), String> {
+    let mappings = crate::screen_capture::displays()?;
+    let mapping = mappings.iter().find(|m| {
+        location.x >= m.logical.x
+            && location.y >= m.logical.y
+            && location.x < m.logical.x + m.logical.width
+            && location.y < m.logical.y + m.logical.height
+    });
+    let Some(mapping) = mapping else {
+        return match buttons {
+            Some(buttons) => sink.submit_pointer(0, 0, false, buttons),
+            None => sink.submit_cursor(0, 0, false),
+        };
+    };
+    let x = f64::from(mapping.physical.x) + (location.x - mapping.logical.x) * mapping.scale_x;
+    let y = f64::from(mapping.physical.y) + (location.y - mapping.logical.y) * mapping.scale_y;
+    let bounds = match target {
+        RecordingTarget::Region(r) => *r,
+        RecordingTarget::Display(id) => {
+            let display = mappings
+                .iter()
+                .find(|m| m.id == *id)
+                .ok_or("Pointer display unavailable")?;
+            CaptureRect {
+                x: display.physical.x,
+                y: display.physical.y,
+                width: display.physical.width,
+                height: display.physical.height,
+            }
+        }
+        RecordingTarget::Window(id) => {
+            available_targets()?
+                .windows
+                .into_iter()
+                .find(|w| w.id == *id)
+                .ok_or("Pointer window unavailable")?
+                .bounds
+        }
+    };
+    let x = x.round() as i32 - bounds.x;
+    let y = y.round() as i32 - bounds.y;
+    let visible = x >= 0
+        && y >= 0
+        && i64::from(x) < i64::from(bounds.width)
+        && i64::from(y) < i64::from(bounds.height);
+    match buttons {
+        Some(buttons) => sink.submit_pointer(x, y, visible, buttons),
+        None => sink.submit_cursor(x, y, visible),
+    }
+}
+
+pub(super) fn pointer_permission() -> bool {
+    pointer::permitted()
+}
+pub(super) fn request_pointer_permission() -> bool {
+    pointer::request_permission()
 }

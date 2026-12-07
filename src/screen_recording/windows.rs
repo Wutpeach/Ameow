@@ -1,3 +1,5 @@
+#[path = "pointer_windows.rs"]
+mod pointer;
 use super::sink::{AudioFormat, AudioSampleFormat, NativeSink};
 use super::{CaptureRect, CaptureTarget, RecordingOptions, RecordingTarget, RecordingTargets};
 use std::{
@@ -290,6 +292,12 @@ impl CaptureSource {
             staging: None,
             has_frame: false,
         };
+        source
+            .session
+            .SetIsCursorCaptureEnabled(false)
+            .map_err(|e| {
+                format!("Cannot capture a cursor-free base on this Windows version: {e}")
+            })?;
         // Keep the system capture border. Disabling it needs a separate user access grant.
         source
             .session
@@ -497,6 +505,26 @@ pub(super) fn capture(options: &RecordingOptions, sink: Arc<NativeSink>) -> Resu
             sources.push(CaptureSource::new(item, None, &device)?);
             None
         }
+    };
+    let pointer_bounds = match options.target {
+        RecordingTarget::Region(rect) => Some(rect),
+        _ => sources.first().and_then(|s| s.bounds).or_else(|| {
+            available_targets().ok().and_then(|t| match options.target {
+                RecordingTarget::Window(id) => {
+                    t.windows.into_iter().find(|w| w.id == id).map(|w| w.bounds)
+                }
+                _ => None,
+            })
+        }),
+    };
+    let _pointer = if sink.controls.cursor || sink.controls.clicks {
+        Some(pointer::PointerOwner::start(
+            sink.clone(),
+            options.target.clone(),
+            pointer_bounds.ok_or("Pointer target geometry unavailable")?,
+        )?)
+    } else {
+        None
     };
     let _audio = options
         .system_audio
