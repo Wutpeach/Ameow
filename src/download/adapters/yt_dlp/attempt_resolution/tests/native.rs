@@ -59,7 +59,7 @@ fn pinned_native_input_healthy_expired_and_cancel_settle_without_rust_retry() ->
         let cancel = control.clone();
         let settlements = Arc::new(Mutex::new(Vec::new()));
         let recorded = settlements.clone();
-        let context = ExecutionContext {
+        let context = ExecutionContext { bandwidth: None, connections_per_task: 4,
             media_observations: &Default::default(), authentication: None,
             workspace: workspace.path(), lease: &lease, requirements: &requirements,
             control: &control, observer: Arc::new(move |event| {

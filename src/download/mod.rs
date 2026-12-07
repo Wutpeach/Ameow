@@ -30,6 +30,7 @@ pub mod runtime_update;
 mod runtime_update_trust;
 mod release_signature;
 pub mod settings;
+mod bandwidth;
 pub mod encoding;
 pub mod preferences;
 #[cfg(test)]
@@ -336,6 +337,8 @@ impl PendingBackend {
     fn valid(&self) -> bool { self.authentication.as_ref().is_none_or(|auth| auth.valid()) }
 }
 struct PreparedAttempt {
+    bandwidth: Arc<bandwidth::Bandwidth>,
+    connections_per_task: u8,
     pending_backend: Option<PendingBackend>,
     inspect_only: bool,
     lease: Arc<RuntimeLease>,
@@ -603,6 +606,8 @@ fn execute(
         } else { crate::browser_sessions::Store::new(&manager.root).snapshot(&accepted.intent.url, working)? };
         if let Some(auth) = &authentication { authorization_watch = Some(auth.watch(control.clone())?); }
         let context = ExecutionContext {
+            bandwidth: Some((&prepared.bandwidth, job)),
+            connections_per_task: prepared.connections_per_task,
             media_observations: &media_observations,
             authentication: authentication.as_ref(),
             workspace: working,

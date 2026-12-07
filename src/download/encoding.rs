@@ -164,7 +164,7 @@ mod tests {
         let observations = Default::default();
         let settlements = Arc::new(Mutex::new(Vec::new()));
         let seen = settlements.clone();
-        let context = ExecutionContext { media_observations: &observations, authentication: None, workspace: &evidence, lease: &lease,
+        let context = ExecutionContext { bandwidth: None, connections_per_task: 4, media_observations: &observations, authentication: None, workspace: &evidence, lease: &lease,
             requirements: &requirements, control: &control, observer: Arc::new(move |event| {
                 if let ProcessObservation::Settled(facts) = event { super::super::lock(&seen).push(facts); }
             }), admission: Arc::new(|_| Ok(())), events: Arc::new(|_| {}) };

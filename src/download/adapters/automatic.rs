@@ -47,7 +47,7 @@ fn generic_batch(
     let settled = Arc::new(AtomicBool::new(false));
     let observed = settled.clone();
     let observer = context.observer.clone();
-    let first = ExecutionContext {
+    let first = ExecutionContext { bandwidth: context.bandwidth, connections_per_task: context.connections_per_task,
         media_observations: context.media_observations,
         authentication: context.authentication,
         workspace: &directory, lease: context.lease, requirements: context.requirements, control: context.control,
@@ -90,7 +90,7 @@ fn generic_batch(
             }
             // Only the second engine may produce results now; it cannot read primary records.
             context.emit(AdapterEvent::Engine(preferred.other()));
-            let second = ExecutionContext {
+            let second = ExecutionContext { bandwidth: context.bandwidth, connections_per_task: context.connections_per_task,
                 media_observations: context.media_observations, authentication: context.authentication,
                 workspace: context.workspace, lease: context.lease, requirements: &tools,
                 control: context.control, observer: context.observer.clone(), admission: context.admission.clone(), events: context.events.clone(),
@@ -216,14 +216,20 @@ mod tests {
     use crate::download::{adapter::IdentityAdmission, contract::{IdentityAttestation, ProducedArtifact, VerificationRequirements}, process_supervisor::{Control, SettlementFacts}, request::{Accepted, DownloadIntent, Identity, Quality, Site}, runtime::RuntimeManager};
     use std::sync::atomic::AtomicUsize;
 
-    struct Fixture { requirements: TrustedRuntimeRequirements, mode: u8, calls: AtomicUsize, diagnostic_fault: bool }
-    impl Fixture { fn new(mode: u8) -> Self { Self { requirements: TrustedRuntimeRequirements::empty(), mode, calls: AtomicUsize::new(0), diagnostic_fault: false } } }
+    struct Fixture { requirements: TrustedRuntimeRequirements, mode: u8, calls: AtomicUsize, diagnostic_fault: bool, budget: Option<Arc<crate::download::bandwidth::Bandwidth>> }
+    impl Fixture { fn new(mode: u8) -> Self { Self { requirements: TrustedRuntimeRequirements::empty(), mode, calls: AtomicUsize::new(0), diagnostic_fault: false, budget: None } } }
     impl DownloaderAdapter for Fixture {
         fn kind(&self) -> MediaKind { MediaKind::Data }
         fn requirements(&self) -> &TrustedRuntimeRequirements { &self.requirements }
         fn evidence_files(&self) -> &[(&str,u64)] { &[("resolve-stdout.log", 1024)] }
         fn execute(&self, _: &ExecutionRequest, _: &ExecutionContext<'_>) -> AdapterResult { unreachable!() }
         fn execute_batch(&self, _: &ExecutionRequest, context: &ExecutionContext<'_>) -> Result<ProducedBatch, Failure> {
+            if let Some(expected) = &self.budget {
+                let (actual, job) = context.bandwidth.expect("generic engines must retain the queue budget");
+                assert!(Arc::ptr_eq(expected, actual));
+                assert_eq!(job, 71);
+                assert_eq!(context.connections_per_task, 8);
+            }
             self.calls.fetch_add(1, Ordering::AcqRel);
             let identity = Identity { id: "fixture".into(), title: "Fixture".into(), site: Site::Generic, part: None };
             if self.mode == 1 {
@@ -260,9 +266,11 @@ mod tests {
         let event_control = control.clone();
         let admission: IdentityAdmission = Arc::new(move |_| if refuse_admission { Err("E_DUPLICATE: fixture".into()) } else { Ok(()) });
         let observations = Default::default();
-        let context = ExecutionContext { media_observations: &observations, authentication: None, workspace: &work, lease: &lease, requirements: &requirements, control: &control, observer: Arc::new(|_| {}), admission, events: Arc::new(move |event| { if cancel_on_fallback && matches!(event, AdapterEvent::Fallback) { event_control.cancel(); } captured.lock().unwrap().push(format!("{event:?}")); }) };
+        let budget = crate::download::bandwidth::Bandwidth::new(Some(100_000));
+        let context = ExecutionContext { bandwidth: Some((&budget,71)), connections_per_task: 8, media_observations: &observations, authentication: None, workspace: &work, lease: &lease, requirements: &requirements, control: &control, observer: Arc::new(|_| {}), admission, events: Arc::new(move |event| { if cancel_on_fallback && matches!(event, AdapterEvent::Fallback) { event_control.cancel(); } captured.lock().unwrap().push(format!("{event:?}")); }) };
         let request = ExecutionRequest { accepted: Accepted::new(DownloadIntent { encoding: Default::default(), clip: None, url: "https://example.com/work".into(), quality: Quality::Saver, output_dir: root.path().into() }).unwrap(), resume: None };
-        let mut primary = Fixture::new(first); let secondary = Fixture::new(second);
+        let mut primary = Fixture::new(first); let mut secondary = Fixture::new(second);
+        primary.budget = Some(budget.clone()); secondary.budget = Some(budget.clone());
         primary.diagnostic_fault = diagnostic_fault;
         let result = generic_batch(&request, &context, &primary, &secondary, preferred);
         if diagnostic_fault {
@@ -318,7 +326,7 @@ mod tests {
         let control = Control::default();
         let requirements = TrustedRuntimeRequirements::empty();
         let lease = RuntimeManager::new(root.path().join("runtime")).prepare(&requirements, &control, Arc::new(|_| {}), |_| {}).unwrap();
-        let context = ExecutionContext { media_observations: &Default::default(), authentication: None, workspace: root.path(), lease: &lease,
+        let context = ExecutionContext { bandwidth: None, connections_per_task: 4, media_observations: &Default::default(), authentication: None, workspace: root.path(), lease: &lease,
             requirements: &requirements, control: &control, observer: Arc::new(|_| {}), admission: Arc::new(|_| panic!("must not admit")), events: Arc::new(|_| {}) };
         let request = ExecutionRequest { accepted: Accepted::new(DownloadIntent { encoding: Default::default(), clip: None, url: "https://example.com/work".into(), quality: Quality::Saver, output_dir: root.path().into() }).unwrap(), resume: None };
         let primary = Fixture::new(0);
