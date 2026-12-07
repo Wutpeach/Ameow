@@ -44,6 +44,10 @@ impl Bandwidth {
             state.limit = limit;
             state.tokens = 0.0;
             state.updated = Instant::now();
+            if limit.is_none() {
+                state.tasks.clear();
+                state.waiting.clear();
+            }
         }
     }
     fn grant(&self, task: u64, connection: u64, bytes: usize) -> usize {

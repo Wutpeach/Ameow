@@ -410,6 +410,78 @@ fn cancellation_closes_idle_sockets_without_waiting_for_header_deadline() {
 }
 
 #[test]
+fn idle_connect_tunnel_does_not_block_peers_after_unlimited_then_limited() {
+    let idle_gate = Arc::new(AtomicBool::new(false));
+    let active_gate = Arc::new(AtomicBool::new(false));
+    let idle_server = Server::with_gate(64_000, Some(idle_gate));
+    let active_server = Server::with_gate(64_000, Some(active_gate.clone()));
+    let bandwidth = Bandwidth::new(Some(1));
+    let idle_proxy = Proxy::start(
+        bandwidth.clone(),
+        1,
+        Route::Proxy(format!("http://{}", idle_server.address)),
+        Control::default(),
+    )
+    .unwrap();
+    let active_proxy = Proxy::start(
+        bandwidth.clone(),
+        2,
+        Route::Proxy(format!("http://{}", active_server.address)),
+        Control::default(),
+    )
+    .unwrap();
+    let idle_count = Arc::new(AtomicUsize::new(0));
+    let active_count = Arc::new(AtomicUsize::new(0));
+    let idle = receive(&idle_proxy, &idle_server, true, idle_count.clone());
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while !lock(&bandwidth.state).waiting.contains_key(&1) && Instant::now() < deadline {
+        thread::sleep(POLL);
+    }
+    assert!(lock(&bandwidth.state).waiting.contains_key(&1));
+    let active = receive(&active_proxy, &active_server, true, active_count.clone());
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while !lock(&bandwidth.state).waiting.contains_key(&2) && Instant::now() < deadline {
+        thread::sleep(POLL);
+    }
+    assert!(lock(&bandwidth.state).waiting.contains_key(&2));
+
+    bandwidth.set_limit(None);
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while (idle_count.load(Ordering::Acquire) != 32_000
+        || active_count.load(Ordering::Acquire) != 32_000)
+        && Instant::now() < deadline
+    {
+        thread::sleep(POLL);
+    }
+    assert_eq!(idle_count.load(Ordering::Acquire), 32_000);
+    assert_eq!(active_count.load(Ordering::Acquire), 32_000);
+    assert!(
+        !idle.is_finished(),
+        "the old head remains open without more incoming bytes"
+    );
+
+    bandwidth.set_limit(Some(100_000));
+    active_gate.store(true, Ordering::Release);
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while !active.is_finished() && Instant::now() < deadline {
+        thread::sleep(POLL);
+    }
+    let completed_before_idle_closed = active.is_finished();
+    let idle_still_open = !idle.is_finished();
+    drop(active_proxy);
+    drop(idle_proxy);
+    let active_bytes = active.join().unwrap();
+    let idle_bytes = idle.join().unwrap();
+    assert!(
+        completed_before_idle_closed,
+        "a stale capped waiter must not block its peer after the cap returns"
+    );
+    assert!(idle_still_open);
+    assert_eq!(active_bytes, vec![0x5a; 64_000]);
+    assert_eq!(idle_bytes, vec![0x5a; 32_000]);
+}
+
+#[test]
 fn changing_limit_to_unlimited_affects_an_already_running_transfer() {
     let server = Server::start(600_000);
     let bandwidth = Bandwidth::new(Some(100_000));
