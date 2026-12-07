@@ -4,9 +4,9 @@ use ameow_next::desktop_preferences::{Preferences, Tool};
 fn tool_info(tool: Tool, l: Language) -> (&'static str, &'static str) {
     match tool {
         Tool::Folder => ("icons/folder.svg", l.text("目录", "Folder")),
-        Tool::Screenshot => ("icons/scan.svg", l.text("截图", "Screenshot")),
+        Tool::Screenshot => ("icons/tool-screenshot.svg", l.text("截图", "Screenshot")),
         Tool::Recording => ("icons/video.svg", l.text("录屏", "Recording")),
-        Tool::Notes => ("icons/sticky-note.svg", l.text("便签", "Notes")),
+        Tool::Notes => ("icons/tool-notes.svg", l.text("便签", "Notes")),
         Tool::Settings => ("icons/settings.svg", l.text("设置", "Settings")),
     }
 }
@@ -417,12 +417,12 @@ impl SettingsWindow {
                     .flex()
                     .gap(px(18.))
                     .child(feature(
-                        "icons/scan.svg",
+                        "icons/tool-screenshot.svg",
                         l.text("截图与录屏", "Screen capture"),
                         screen_switch,
                     ))
                     .child(feature(
-                        "icons/sticky-note.svg",
+                        "icons/tool-notes.svg",
                         l.text("便签", "Notes"),
                         notes_switch,
                     )),

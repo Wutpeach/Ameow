@@ -58,7 +58,9 @@ mod radial_ui;
 mod fixture;
 
 actions!(ameow_settings, [TabForward, TabBackward]);
-gpui_kit_assets::icon_assets!(pub(super) SettingsAssets, [Keyboard, LayoutGrid, Scan, StickyNote, GripVertical, MousePointer2, MoveUpRight, SquareDashed, PenTool, ListOrdered, Pin, Trash]);
+#[path = "settings_icons.rs"]
+mod icon_assets;
+pub(super) use icon_assets::SettingsAssets;
 struct SettingsKeyBindings;
 impl Global for SettingsKeyBindings {}
 
@@ -1279,8 +1281,8 @@ impl SettingsWindow {
             Page::Download => "icons/download.svg",
             Page::Shortcuts => "icons/keyboard.svg",
             Page::Features => "icons/layout-grid.svg",
-            Page::Capture => "icons/scan.svg",
-            Page::Notes => "icons/sticky-note.svg",
+            Page::Capture => "icons/tool-screenshot.svg",
+            Page::Notes => "icons/tool-notes.svg",
             Page::UpdatesMaintenance => "icons/refresh-cw.svg",
         };
         let id = page.id();
