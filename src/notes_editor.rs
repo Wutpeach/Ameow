@@ -96,7 +96,7 @@ impl NotesWindow {
             self.select(self.current.editor.state.selection.anchor, pos, window, cx);
         }
     }
-    fn paste(&mut self, window: &mut Window, cx: &mut Context<Self>) -> notes::Result<()> {
+    pub(super) fn paste(&mut self, window: &mut Window, cx: &mut Context<Self>) -> notes::Result<()> {
         if let Some(item) = cx.read_from_clipboard() {
             if let Some(metadata) = item.metadata().filter(|s| s.len() < 24 * 1024 * 1024) {
                 if let Ok(rich) = serde_json::from_str::<RichClipboard>(metadata) {
@@ -145,6 +145,7 @@ impl NotesWindow {
                                             }
                                             v.imports -= 1;
                                             v.message = Some(e);
+                                            if matches!(v.settle, Some(Settle::Data)) { v.failed_settle(cx); }
                                         }
                                     }
                                     v.save_now(cx);
@@ -370,6 +371,7 @@ impl NotesWindow {
                         Ok(())
                     }
                 }
+                "v" if mods.shift => self.paste_plain(cx),
                 "v" => self.paste(window, cx),
                 _ => {
                     handled = false;
@@ -465,7 +467,7 @@ impl Element for Surface {
             editor_host::collect_leaf_geometry(std::mem::take(&mut self.decorations), || {
                 child.prepaint(window, cx)
             });
-        let reveal = self.owner.update(cx, |view, _| {
+        let reveal = self.owner.update(cx, |view, cx| {
             view.layout = Some(CurrentLayout {
                 generation: self.generation,
                 viewport: window.viewport_size(),
@@ -473,6 +475,7 @@ impl Element for Surface {
                 leaves: self.leaves.clone(),
                 geometry,
             });
+            view.size_to_content(window, cx);
             let scrolled = if view.reveal_caret {
                 view.reveal_caret = false;
                 view.ensure_caret_visible(window)

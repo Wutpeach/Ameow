@@ -112,6 +112,7 @@ impl Command {
     fn group(self, l: Language) -> &'static str {
         match self {
             Self::New | Self::Browse | Self::Deleted => l.text("笔记", "Notes"),
+            Self::Format(FormatAction::Paste | FormatAction::PastePlain) => l.text("编辑", "Edit"),
             Self::Format(
                 FormatAction::ExportText | FormatAction::ExportMarkdown | FormatAction::Delete,
             ) => l.text("文件", "File"),
@@ -136,11 +137,12 @@ impl Command {
         }
     }
 }
-struct NoteRow {
-    id: String,
+pub(super) struct NoteRow {
+    pub(super) id: String,
     title: String,
     snippet: String,
     modified: u64,
+    created: u64,
     current: bool,
 }
 struct Formatting {
@@ -601,6 +603,15 @@ impl NotesWindow {
                     .border_color(material.control_edge())
                     .child(Input::new(&self.field).disabled(!open)),
             );
+        if matches!(panel, Panel::Browse | Panel::Deleted) {
+            let order = self.reading.sort_order;
+            let label = match order {
+                notes::preferences::SortOrder::Modified => l.text("排序：最近修改", "Sort: Last edited"),
+                notes::preferences::SortOrder::Created => l.text("排序：最近创建", "Sort: Newest created"),
+                notes::preferences::SortOrder::Title => l.text("排序：标题", "Sort: Title"),
+            };
+            card = card.child(self.menu_item("notes-sort", label.into(), cx, |v, _, cx| v.cycle_sort(cx)));
+        }
         if panel == Panel::Link {
             card = card.child(
                 div()
@@ -1016,7 +1027,7 @@ impl NotesWindow {
             })
             .collect()
     }
-    fn note_rows(&self, deleted: bool) -> Vec<NoteRow> {
+    pub(super) fn note_rows(&self, deleted: bool) -> Vec<NoteRow> {
         let query = self.query.trim().to_lowercase();
         let mut rows = self
             .all_sessions()
@@ -1027,10 +1038,18 @@ impl NotesWindow {
                 title: s.editor.state.doc.title(),
                 snippet: search_snippet(&s.editor.state.doc.plain(), &query),
                 modified: s.editor.modified_at,
+                created: s.envelope.created_at,
                 current: s.envelope.note_id == self.current.envelope.note_id,
             })
             .collect::<Vec<_>>();
-        rows.sort_by_key(|r| std::cmp::Reverse(r.modified));
+        rows.sort_by(|a,b| {
+            use notes::preferences::SortOrder;
+            match self.reading.sort_order {
+                SortOrder::Modified => b.modified.cmp(&a.modified),
+                SortOrder::Created => b.created.cmp(&a.created),
+                SortOrder::Title => a.title.to_lowercase().cmp(&b.title.to_lowercase()),
+            }.then_with(|| a.id.cmp(&b.id))
+        });
         rows
     }
     pub(super) fn query_count(&self) -> usize {
@@ -1684,7 +1703,7 @@ impl Render for NotesWindow {
             .rounded(px(12.))
             .border_1()
             .border_color(material.control_edge())
-            .bg(material.settings_film())
+            .bg(if self.reading.translucent { p.surface.opacity(0.88).into() } else { material.settings_film() })
             .font_family(tokens::DESKTOP_FONT)
             .text_color(p.primary_text())
             .text_size(px(15.))

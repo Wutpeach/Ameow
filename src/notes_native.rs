@@ -133,6 +133,16 @@ pub(super) fn hide(window: &Window) {
         w.orderOut(None);
     }
 }
+pub(super) fn restore_quiet(window: &Window) {
+    #[cfg(windows)]
+    unsafe {
+        use windows::Win32::UI::WindowsAndMessaging::*;
+        let _ = SetWindowPos(handle(window), Some(HWND_TOPMOST), 0,0,0,0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    }
+    #[cfg(target_os = "macos")]
+    if let Some(w) = crate::native::handle(window).window() { w.orderFront(None); }
+    let _ = window;
+}
 pub(super) fn active(window: &Window) -> bool {
     #[cfg(windows)]
     unsafe {
@@ -145,7 +155,6 @@ pub(super) fn active(window: &Window) -> bool {
             .is_some_and(|w| w.isKeyWindow())
     }
 }
-#[cfg(all(feature = "notes-fixture", debug_assertions))]
 pub(super) fn resize_quiet(window: &mut Window, size: Size<Pixels>, cx: &mut App) {
     #[cfg(windows)]
     unsafe {
