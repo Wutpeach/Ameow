@@ -2757,6 +2757,25 @@ pub(super) fn notes_fixture_clear_shortcuts(window: &mut Window, cx: &mut App) -
         main.update(cx, |m, _| { m.downloads = Some(ui); m.shortcut_allowed = true; });
         let projection = Projection::from_main(main.read(cx));
         let settings = cx.new(|cx| SettingsWindow::new(main.clone(), projection, window, cx));
+        settings.update(cx,|s,cx|{
+            let target=if notes{ShortcutTarget::Notes}else{ShortcutTarget::Summon};
+            let event=|key:&str|KeyDownEvent{keystroke:Keystroke::parse(key).unwrap(),is_held:false,prefer_character_input:false};
+            s.begin_shortcut(target,window,cx);
+            assert!(s.shortcut_key(&event("ctrl-alt-shift-j"),window,cx));
+            assert!(s.shortcut_draft.is_some());
+            assert!(s.shortcut_key(&event("escape"),window,cx));
+            assert!(!s.shortcut_recording&&s.shortcut_draft.is_none());
+            assert!(commands.try_recv().is_err());
+            s.begin_shortcut(target,window,cx);
+            assert!(s.shortcut_key(&event(if notes{"ctrl-shift-f"}else{"ctrl-alt-shift-n"}),window,cx));
+            assert_eq!(s.shortcut_notice.as_deref(),Some("duplicate"));
+            assert!(s.shortcut_draft.is_none());
+            s.cancel_shortcut(cx);
+            s.begin_shortcut(target,window,cx);
+            assert!(s.shortcut_key(&event("tab"),window,cx));
+            assert!(!s.shortcut_recording);
+            assert!(commands.try_recv().is_err());
+        });
         settings.update(cx, |s, cx| {
             s.shortcut_recording = true;
             s.shortcut_target = if notes { ShortcutTarget::Notes } else { ShortcutTarget::Summon };
@@ -2773,7 +2792,7 @@ pub(super) fn notes_fixture_clear_shortcuts(window: &mut Window, cx: &mut App) -
         assert!(if notes { saved.notes_shortcut.chord.is_none() } else { saved.shortcut.chord.is_none() });
         assert!(commands.try_recv().is_err(), "X must not first save its draft");
     }
-    serde_json::json!({"bothTools":true,"draftDiscarded":true,"saveMessagesPerTool":1,"savedChord":null,
+    serde_json::json!({"bothTools":true,"draftDiscarded":true,"escapeCancelsDraft":true,"crossToolConflictRejected":true,"tabWithoutDraftDoesNotSave":true,"saveMessagesPerTool":1,"savedChord":null,
         "method":"actual SettingsWindow clear handler and isolated command capture; no keyboard input"})
 }
 

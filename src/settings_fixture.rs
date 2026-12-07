@@ -172,6 +172,18 @@ impl SettingsWindow {
                     _ => return Err("Unknown shortcut operation".into()),
                 }
             }
+            "shortcut-clear-regression" => {
+                #[cfg(all(feature = "notes-fixture", windows))]
+                {
+                    return Ok(super::notes_fixture_clear_shortcuts(window, cx));
+                }
+                #[cfg(not(all(feature = "notes-fixture", windows)))]
+                {
+                    return Err(
+                        "Shortcut clear fixture requires the Windows notes-fixture build".into(),
+                    );
+                }
+            }
             "capture" => {
                 #[cfg(windows)]
                 {
