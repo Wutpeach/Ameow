@@ -401,6 +401,19 @@ impl SettingsWindow {
                     .enumerate()
                     .map(|(index, target)| self.shortcut_row(target, index > 0, cx)),
             )
+            .child(self.notice_bar(
+                "screen-shortcut-error",
+                self.projection.screen_notice.as_ref().map(|error| {
+                    (
+                        format!(
+                            "{} · {}",
+                            l.text("截图与录屏", "Screen capture"),
+                            crate::global_shortcut::error_text(error, l)
+                        ),
+                        true,
+                    )
+                }),
+            ))
             .child(div().mt(px(8.)).flex().justify_end().child(self.button(
                 "shortcut-defaults",
                 l.text("恢复默认", "Restore defaults"),

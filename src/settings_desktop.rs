@@ -195,7 +195,7 @@ impl SettingsWindow {
             .projection
             .screen
             .as_ref()
-            .is_some_and(|p| p.screenshot_enabled || p.recording_enabled);
+            .is_some_and(ameow_next::screen_tools::Preferences::capture_enabled);
         let screen_switch = self.settings_switch(
             "screen-tool-enable",
             l.text("启用截图与录屏", "Enable screen capture"),
@@ -205,8 +205,7 @@ impl SettingsWindow {
             move |this, cx| {
                 this.finish_shortcut(cx);
                 if let Some(mut next) = this.projection.screen.clone() {
-                    next.screenshot_enabled = !screen_on;
-                    next.recording_enabled = !screen_on;
+                    next.set_capture_enabled(!screen_on);
                     let result = this
                         .main
                         .update(cx, |main, cx| main.save_screen_preferences(next, cx))

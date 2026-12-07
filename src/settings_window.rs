@@ -218,7 +218,7 @@ impl Projection {
             notes: None, notes_error: None,
             download: ui.and_then(|ui| ui.settings()).map(|s| s.download),
             screen: main.screens.as_ref().and_then(|s| s.preferences.clone()),
-            screen_notice: main.screens.as_ref().and_then(|s| s.notice.clone()),
+            screen_notice: main.screen_shortcut_error().map(str::to_owned),
             app_update: ui.map(|u| u.updates.snapshot()).unwrap_or_default(),
             preview: main.preview.is_some(),
             path: ui.and_then(|ui| ui.settings()).map(|s| s.output_dir),
