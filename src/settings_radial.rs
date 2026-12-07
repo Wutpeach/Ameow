@@ -4,6 +4,8 @@ use crate::{
     ui_text::Language,
 };
 use gpui::{prelude::*, *};
+#[cfg(test)]
+use core::prelude::v1::test;
 use std::{cell::RefCell, rc::Rc, sync::Arc};
 
 type Save = Box<dyn Fn(RadialLayout, &mut App) -> Result<(), String>>;
