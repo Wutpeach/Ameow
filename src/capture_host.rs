@@ -237,13 +237,9 @@ impl ScreenTools {
         }
     }
 
-    fn cancel_snapshot(&mut self, cx: &mut Context<Prototype>) {
-        if self.capture.take().is_some() {
+    fn cancel_snapshot(&mut self) {
+        if self.capture.is_some() {
             self.capture_serial = self.capture_serial.wrapping_add(1);
-            let main = cx.weak_entity();
-            cx.defer(move |cx| {
-                let _ = main.update(cx, |main, cx| main.refresh_notes_capture_visibility(cx));
-            });
         }
     }
 
@@ -506,43 +502,83 @@ impl Prototype {
             }
         }
         self.set_notes_capture_hidden(true, cx);
+        #[cfg(all(
+            feature = "screen-tools-fixture",
+            feature = "notes-fixture",
+            debug_assertions
+        ))]
+        let fixture_quiet = self.screens.as_ref().is_some_and(|s| s.fixture_quiet);
         self.screens.as_mut().unwrap().capture = Some(cx.spawn(async move |this, cx| {
             cx.background_executor()
                 .timer(Duration::from_millis(32))
                 .await;
-            let snapshot = cx
-                .background_executor()
-                .spawn(async {
-                    #[cfg(target_os = "windows")]
-                    unsafe {
-                        windows::Win32::Graphics::Dwm::DwmFlush()
-                            .map_err(|error| format!("E_SCREEN_CAPTURE_COMPOSITOR: {error}"))?;
-                    }
-                    let snapshot = screen_capture::capture_desktop()?;
-                    let candidates = screen_capture::freeze_candidates().unwrap_or_else(|error| {
-                        screen_capture::CandidateSnapshot {
-                            candidates: vec![],
-                            warnings: vec![error],
-                        }
-                    });
-                    Ok((snapshot, candidates))
+            let current = this
+                .update(cx, |m, _| {
+                    m.screens
+                        .as_ref()
+                        .is_some_and(|s| s.capture_serial == serial)
                 })
-                .await;
+                .unwrap_or(false);
+            let snapshot = if current {
+                cx.background_executor()
+                    .spawn(async move {
+                        #[cfg(all(
+                            feature = "screen-tools-fixture",
+                            feature = "notes-fixture",
+                            debug_assertions
+                        ))]
+                        if fixture_quiet {
+                            return Ok((
+                                screen_capture::DesktopSnapshot {
+                                    bounds: screen_capture::PixelRect {
+                                        x: 0,
+                                        y: 0,
+                                        width: 64,
+                                        height: 64,
+                                    },
+                                    image: screen_capture::PixelImage::new(
+                                        64,
+                                        64,
+                                        vec![255; 64 * 64 * 4],
+                                    )?,
+                                },
+                                screen_capture::CandidateSnapshot {
+                                    candidates: vec![],
+                                    warnings: vec![],
+                                },
+                            ));
+                        }
+                        #[cfg(target_os = "windows")]
+                        unsafe {
+                            windows::Win32::Graphics::Dwm::DwmFlush()
+                                .map_err(|error| format!("E_SCREEN_CAPTURE_COMPOSITOR: {error}"))?;
+                        }
+                        let snapshot = screen_capture::capture_desktop()?;
+                        let candidates =
+                            screen_capture::freeze_candidates().unwrap_or_else(|error| {
+                                screen_capture::CandidateSnapshot {
+                                    candidates: vec![],
+                                    warnings: vec![error],
+                                }
+                            });
+                        Ok((snapshot, candidates))
+                    })
+                    .await
+            } else {
+                Err("E_SCREEN_CAPTURE_CANCELLED".into())
+            };
             let _ = this.update(cx, |m, cx| {
                 let main = cx.weak_entity();
-                if m.screens
-                    .as_ref()
-                    .is_some_and(|s| s.capture_serial == serial && !s.recording_active)
-                {
-                    m.set_notes_capture_hidden(false, cx);
-                }
                 let Some(s) = &mut m.screens else {
                     return;
                 };
-                if s.capture_serial != serial {
+                let current = s.capture_serial == serial;
+                s.capture = None;
+                m.refresh_notes_capture_visibility(cx);
+                if !current {
                     return;
                 }
-                s.capture = None;
+                let s = m.screens.as_mut().unwrap();
                 if s.exit != Exit::Open {
                     if s.region_selection
                         .as_ref()
@@ -862,7 +898,7 @@ impl Prototype {
                 .update(cx, |v, cx| v.set_stop_label(label, cx));
         }
         if !next.capture_enabled() {
-            s.cancel_snapshot(cx);
+            s.cancel_snapshot();
             if let Some(editor) = &mut s.editor {
                 editor.settle(cx)?;
             }
@@ -954,7 +990,7 @@ impl Prototype {
         s.stop.observe(&next.stop_shortcut);
         s.restore_shortcuts();
         if !next.capture_enabled() {
-            s.cancel_snapshot(cx);
+            s.cancel_snapshot();
             s.restore_region_window(cx)?;
         }
         s.sync_editor_options(cx.weak_entity(), cx);
@@ -973,7 +1009,7 @@ impl Prototype {
             });
         }
         if !next.capture_enabled() {
-            s.cancel_snapshot(cx);
+            s.cancel_snapshot();
             if let Some(editor) = &mut s.editor {
                 if let Err(error) = editor.settle(cx) {
                     s.notice = Some(error);
@@ -1124,9 +1160,12 @@ impl Prototype {
             return Ok(true);
         }
         s.exit = Exit::Waiting(owner);
-        s.cancel_snapshot(cx);
+        s.cancel_snapshot();
         s.restore_region_window(cx)?;
         s.pause_shortcuts();
+        if s.capture.is_some() {
+            return Ok(false);
+        }
         if let Some(r) = &s.recorder {
             let ready = r.view.update(cx, |v, cx| v.prepare_exit(cx));
             if let Some(error) = r.view.read(cx).exit_error() {
@@ -1199,6 +1238,9 @@ impl Prototype {
                     let Some(s) = &mut m.screens else {
                         return true;
                     };
+                    if s.capture.is_some() {
+                        return false;
+                    }
                     if matches!(
                         s.exit,
                         Exit::Waiting(ExitOwner::Permit { .. })

@@ -137,25 +137,29 @@ async fn cancelled_snapshots(d: &mut Drive, cx: &mut AsyncWindowContext) {
                         view.update(cx, |v, _| v.visible = true);
                     })
                     .unwrap();
-                m.set_notes_capture_hidden(true, cx);
+                m.start_screenshot(cx);
+                assert!(m.screens.as_ref().unwrap().capture.is_some());
                 assert!(!m.notes_view.as_ref().unwrap().read(cx).visible);
-                m.screens.as_mut().unwrap().capture = Some(cx.spawn(async move |_, cx| {
-                    cx.background_executor()
-                        .timer(Duration::from_secs(30))
-                        .await;
-                }));
                 if cause == "disable" {
                     let mut next = m.screens.as_ref().unwrap().preferences.clone().unwrap();
                     next.set_capture_enabled(false);
                     m.save_screen_preferences(next, cx).unwrap();
                 } else {
-                    assert!(m.screen_tools_before_stop(cx));
+                    assert!(!m.screen_tools_before_stop(cx));
                     m.cancel_screen_tools_exit(cx);
                 }
             })
         })
         .unwrap();
-        tick(d, cx).await;
+        for _ in 0..20 {
+            tick(d, cx).await;
+            if cx
+                .update(|_, cx| d.main.read(cx).screens.as_ref().unwrap().capture.is_none())
+                .unwrap()
+            {
+                break;
+            }
+        }
         cx.update(|_, cx| {
             d.main.update(cx, |m, cx| {
                 assert!(m.screens.as_ref().unwrap().capture.is_none());
@@ -192,7 +196,7 @@ async fn cancelled_snapshots(d: &mut Drive, cx: &mut AsyncWindowContext) {
             })
         })
         .unwrap();
-        d.event("cancelledSnapshotRestoredNotes", serde_json::json!({"cause":cause,"pendingOwnerDropped":true,"nativeVisibleRestored":true,"summonUnblocked":true,"noPixelsAcquired":true,"physicalInput":false}));
+        d.event("cancelledSnapshotRestoredNotes", serde_json::json!({"cause":cause,"cancelledOwnerSettled":true,"nativeVisibleRestored":true,"summonUnblocked":true,"noPixelsAcquired":true,"physicalInput":false}));
     }
 }
 
