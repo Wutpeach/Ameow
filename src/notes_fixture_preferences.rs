@@ -1,4 +1,3 @@
-//! Finite isolated native checks. Never reads or writes the system clipboard.
 use super::*;
 use notes::preferences::{LineSpacing, ReadingFont, Retention, SortOrder};
 use std::{cell::RefCell, rc::Rc};
@@ -88,7 +87,6 @@ pub(super) async fn run(
     })
     .unwrap();
     assert_eq!(std::fs::read(&old_file).unwrap(), old_bytes);
-    // Native temporary hiding and restoration use only this offscreen, no-activate window.
     let foreground = cx
         .update(|w, cx| {
             native::show_quiet(w);
@@ -144,7 +142,6 @@ pub(super) async fn run(
     prefs.hide_during_capture = true;
     store.save_preferences(&prefs).unwrap();
     main.update(cx, |m, cx| m.refresh_notes_preferences(cx).unwrap());
-    // Default fixed size remains fixed as content changes; explicit auto height uses real layout.
     cx.update(|w, cx| {
         view.update(cx, |v, cx| {
             v.visible = true;

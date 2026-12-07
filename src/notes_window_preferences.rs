@@ -58,7 +58,6 @@ impl NotesWindow {
         Ok(())
     }
     pub(super) fn paste_plain_text(&mut self, text: &str) -> notes::Result<()> {
-        // Plain paste deliberately ignores clipboard metadata and never runs input rules.
         let mut editor = model::Editor::new(&Envelope::blank())?;
         editor.replace(text)?;
         self.current.editor.insert_fragment(&editor.state.doc)

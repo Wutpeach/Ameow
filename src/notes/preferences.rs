@@ -120,7 +120,6 @@ impl Store {
     pub fn save_preferences(&self, value: &Preferences) -> Result<()> {
         value.validate()?;
         let mut value = value.clone();
-        // Settings callers may construct typed values without knowing a newer writer's fields.
         for (key, extra) in self.preferences()?.extra {
             value.extra.entry(key).or_insert(extra);
         }
