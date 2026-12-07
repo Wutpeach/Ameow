@@ -596,13 +596,16 @@
       "settings": {
         "navigation": ["常规", "快捷键", "功能与入口", "下载", "截图与录屏", "便签", "更新与维护"],
         "sidebarWidth": 144,
+        "groupHeading": {"size": 14, "lineHeight": 21, "weight": 600},
         "titlePolicy": "flat navigation, no repeated page title, brand header or outline",
         "rowMinHeight": 38,
         "contentInset": 22,
         "themeCardInset": 4,
         "menuInset": 4,
         "menuRowHeight": 31,
-        "geometrySource": "components.settings-window / components.settings-field"
+        "geometrySource": "components.settings-window / components.settings-field",
+        "radial": {"previewSize": 208, "runtimeSize": 216, "slots": 8, "slotOrder": ["N", "NE", "E", "SE", "S", "SW", "W", "NW"], "libraryItems": 11, "dragThreshold": 6, "commit": "on accepted release; cancel on empty/Esc/blur; one undo", "source": "src/settings_radial.rs / src/capture_editor/layout.rs"},
+        "maintenance": {"components": ["extension", "yt-dlp", "gallery-dl"], "extensionHelpSteps": 4, "source": "src/settings_maintenance.rs"}
       },
       "settingsFilm": {
         "light": [

@@ -2,12 +2,12 @@
 
 ### Requirement: 原生单任务连接策略
 
-单任务连接偏好 SHALL 在新的媒体执行调用中映射到 yt-dlp 原生 concurrent-fragments 与合资格 aria2 单文件 split/max-connection-per-server，同一文件列表并发保持一。gallery-dl 的串行下载、原生 HTTP 串行路径及 FFmpeg 区间输入 SHALL 保留实际原生能力，不制造站点承诺、额外媒体字段门槛或应用选流。现有 downloader 进程 SHALL 完成本次已采用的连接策略，下一次调用使用最新已确认设置。连接/分片上限不是整个应用 TCP socket 数量或必达数量。
+单任务连接偏好 SHALL 在每次任务取得媒体执行槽时冻结，并映射到 yt-dlp 原生 concurrent-fragments 与合资格 aria2 单文件 split/max-connection-per-server，同一文件列表并发保持一。gallery-dl 的串行下载、原生 HTTP 串行路径及 FFmpeg 区间输入 SHALL 保留实际原生能力，不制造站点承诺、额外媒体字段门槛或应用选流。同一次执行及其原生后备 SHALL 保持已冻结的连接策略，后续取得执行槽的任务或显式重试使用最新已确认设置。连接/分片上限不是整个应用 TCP socket 数量或必达数量。
 
 #### Scenario: 四连接改为八连接
 
 - **WHEN** 当前下载器执行仍在运行，连接偏好保存为八
-- **THEN** 当前进程保持原策略，后续执行采用原生八分片或八连接参数；不可用的加速组件仍沿原生路径。
+- **THEN** 当前执行及其后备保持原策略，后续取得执行槽的任务采用原生八分片或八连接参数；不可用的加速组件仍沿原生路径。
 
 ### Requirement: 真正共享的素材带宽预算
 
