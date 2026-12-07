@@ -3,7 +3,7 @@ use std::{cell::Cell, path::PathBuf, time::Duration};
 async fn frame(cx: &mut AsyncWindowContext) {
     cx.update(|w, cx| {
         w.refresh();
-        w.simulate_next_frame();
+        w.simulate_next_frame(cx);
         let _ = w.draw(cx);
     })
     .unwrap();
@@ -12,7 +12,7 @@ async fn frame(cx: &mut AsyncWindowContext) {
         .await;
     cx.update(|w, cx| {
         w.refresh();
-        w.simulate_next_frame();
+        w.simulate_next_frame(cx);
         let _ = w.draw(cx);
     })
     .unwrap();
@@ -46,6 +46,7 @@ fn radial_native_settings_transactions_and_surfaces() {
         let window=cx.open_window(WindowOptions{
             window_bounds:Some(WindowBounds::Windowed(Bounds::new(point(px(-20000.),px(-20000.)),size(px(390.),px(300.))))),show:false,focus:false,titlebar:None,..Default::default()
         },|w,cx|{
+            crate::capture_editor::native::place(w,Bounds::new(point(px(-20000.),px(-20000.)),size(px(390.),px(360.))),cx).unwrap();
             let editor=cx.new(|cx|RadialSettings::new(initial.radial_layout,Language::Chinese,false,move|layout,_|{
                 let mut preferences=Preferences::load(&save_root)?;
                 preferences.radial_layout=layout;
@@ -64,6 +65,7 @@ fn radial_native_settings_transactions_and_surfaces() {
             }).detach();
             w.spawn(cx,async move|cx|{
                 frame(cx).await;
+                cx.update(|w,_|{assert!((w.viewport_size().width.as_f32()-390.).abs()<1.);assert!((w.viewport_size().height.as_f32()-360.).abs()<1.);}).unwrap();
                 cx.update(|w,_|w.render_to_image().unwrap().save(root.join("annotation-light-zh.png")).unwrap()).unwrap();
                 cx.update(|w,cx|view.update(cx,|v,cx|{
                     let disk=||Preferences::load(&root).unwrap().radial_layout;

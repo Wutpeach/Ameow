@@ -19,7 +19,7 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 mod defaults;
-mod native;
+pub(crate) mod native;
 mod pointer;
 pub(crate) mod radial;
 use ameow_next::screen_tools::SelectionOptions;
