@@ -210,7 +210,7 @@ impl SettingsWindow {
     }
 
     pub(super) fn mark_components_seen(&mut self, cx: &mut Context<Self>) {
-        if self.projection.preview || !self.components_visible || self.page != Page::Components || self.browser_ui.guide > 0 { return; }
+        if self.projection.preview || !self.components_visible || self.page != Page::UpdatesMaintenance || self.browser_ui.guide > 0 { return; }
         for downloader in [Downloader::YtDlp, Downloader::GalleryDl] {
             let snapshot = self.projection.upstream.snapshot_for(downloader);
             if let Some(version) = upgrade_for(downloader, &snapshot, verified_version(self.projection.queue.as_deref(), downloader.label())) {
@@ -241,7 +241,7 @@ impl SettingsWindow {
         let extension = &self.projection.extension;
         let version = extension.available.as_ref().map(|identity| identity.version.as_str())
             .unwrap_or_default();
-        let mut row = div().flex().flex_col().border_b_1().border_color(p.border)
+        let row = div().flex().flex_col()
             .child(div().min_h(px(tokens::SETTINGS_ROW_HEIGHT)).flex().items_center().justify_between().gap(px(12.))
                 .child(div().flex().items_center().gap(px(6.)).text_size(px(13.))
                     .child(svg().path("icons/blocks.svg").size(px(14.)).text_color(p.neutral))
@@ -251,11 +251,7 @@ impl SettingsWindow {
                     .child(div().text_size(px(12.)).text_color(p.neutral).child(version.to_owned()))
                     .child(div().w(px(actions_width)).flex().justify_end().child(self.icon_button("component-extension-setup",
                         "icons/wrench.svg", l.text("配置扩展", "Set up extension"), true,
-                        cx, |this, _, cx| this.open_browser_guide(cx))))));
-        if extension.needs_reload {
-            row = row.child(div().pb(px(8.)).child(inline_notice(p,
-                l.text("请在浏览器扩展管理页重新加载 Ameow，再刷新正在使用的网页。", "Reload Ameow in your browser’s extension manager, then refresh the pages you are using."), false)));
-        }
+                        cx, |this, window, cx| this.open_extension_popup(window, cx))))));
         row.into_any_element()
     }
 
@@ -361,7 +357,7 @@ impl SettingsWindow {
                     l.text("检查更新", "Check updates"), self.can_check_upstream(), cx,
                     |this, window, cx| this.check_upstream(window, cx))))
             .child(self.extension_component(actions_width, cx));
-        let components = [("yt-dlp", "yt-dlp"), ("gallery-dl", "gallery-dl"), ("deno", "Deno"), ("ffmpeg", "FFmpeg / ffprobe")];
+        let components = [("yt-dlp", "yt-dlp"), ("gallery-dl", "gallery-dl")];
         for (index, (name, label)) in components.into_iter().enumerate() {
             let version = verified_version(snapshot, name).unwrap_or(l.text("不可用", "Unavailable"));
             let version_value = div().id(("component-version", index)).text_size(px(12.)).text_color(p.neutral)
@@ -407,7 +403,7 @@ impl SettingsWindow {
                 actions = actions.child(anchor);
             }
             let controls = div().flex_none().flex().items_center().gap(px(8.)).child(version_value).child(actions);
-            let mut section = div().flex().flex_col().border_b_1().border_color(p.border)
+            let mut section = div().flex().flex_col()
                 .child(div().min_h(px(tokens::SETTINGS_ROW_HEIGHT)).flex().items_center().justify_between().gap(px(12.))
                     .child(div().flex().items_center().gap(px(6.)).text_size(px(13.)).child(label)
                         .when(candidate.is_some(), |s| s.child(component_dot(p, l.text("有可用更新", "Update available"),
@@ -429,18 +425,10 @@ impl SettingsWindow {
             }
             content = content.child(section);
         }
-        #[cfg(target_os = "macos")]
-        if let Some(snapshot) = snapshot {
-            for (name, version) in snapshot.verified_runtime_versions.iter().filter(|(name, _)| !["yt-dlp", "gallery-dl", "deno", "ffmpeg"].contains(&name.as_str())) {
-                content = content.child(div().min_h(px(tokens::SETTINGS_ROW_HEIGHT)).flex().items_center().justify_between()
-                    .border_b_1().border_color(p.border).text_size(px(13.)).child(name.clone())
-                    .child(div().text_size(px(12.)).text_color(p.neutral).pr(px(actions_width + 8.)).child(version.clone())));
-            }
-        }
-        content.child(self.component_diagnostics(cx)).into_any_element()
+        content.into_any_element()
     }
 
-    fn component_diagnostics(&self, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn component_diagnostics(&self, cx: &mut Context<Self>) -> AnyElement {
         let l = self.projection.language;
         let p = Palette::new(self.projection.night);
         let snapshot = self.projection.queue.as_deref();
@@ -466,7 +454,7 @@ impl SettingsWindow {
             .any(|name| verified_version(snapshot, name).is_none());
         let copied = self.projection.preparation_status.as_ref()
             .is_some_and(|(message, danger)| !danger && message == "已复制组件诊断");
-        let mut diagnostic = div().pt(px(24.)).flex().flex_col().gap(px(8.))
+        let mut diagnostic = div().flex().flex_col().gap(px(8.))
             .child(div().flex().items_center().gap(px(8.))
             .child(div().flex_1().min_w(px(0.)).text_size(px(13.)).font_weight(FontWeight::MEDIUM)
                 .child(l.text("诊断信息", "Diagnostics")))
@@ -527,6 +515,12 @@ impl SettingsWindow {
                 .bg(if danger { p.red.opacity(if p.night { 0.12 } else { 0.07 }) } else { p.badge.opacity(0.55) })
                 .border_1().border_color(p.border)
                 .child(body));
+        }
+        if let Some(snapshot) = snapshot {
+            for (name, version) in &snapshot.verified_runtime_versions {
+                diagnostic = diagnostic.child(div().min_h(px(30.)).flex().items_center().justify_between().gap(px(8.))
+                    .child(name.clone()).child(div().text_size(px(12.)).text_color(p.neutral).child(version.clone())));
+            }
         }
         diagnostic = diagnostic.child(self.notice_bar("component-diagnostics-error",
             self.projection.preparation_status.as_ref().filter(|(_, danger)| *danger)

@@ -57,13 +57,21 @@ pub(super) fn run() {
     options.fixture = true;
     options.unknown_downloading = true; // Install the normal poll before injecting the real settings transport.
     options.tray_fixture = true;
-    options.exit_after_ms = Some(420_000);
+    let settings_v34 = std::env::var_os("AMEOW_SETTINGS_V34_FIXTURE").is_some();
+    options.exit_after_ms = Some(if settings_v34 {120_000} else {420_000});
+    if settings_v34 && !root.join("screen-tools.json").exists() {
+        let mut screen=ameow_next::screen_tools::Preferences::default();
+        screen.screenshot_enabled=false;screen.recording_enabled=false;
+        screen.screenshot_shortcut.chord=None;screen.stop_shortcut.chord=None;
+        screen.persist(&root).unwrap();
+    }
     let completion_root = root.clone();
     gpui_platform::application().with_assets(Assets).run(move |cx| {
         #[cfg(target_os = "macos")]
         cx.set_activation_policy(gpui::ActivationPolicy::Accessory);
         gpui_component::init(cx);
         cx.text_system().add_fonts(tokens::LATIN_FONT_BYTES.into_iter().map(Cow::Borrowed).collect()).unwrap();
+        let fixture_root = root.clone();
         let handle = cx.open_window(WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds::new(point(px(504.),px(304.)),size(px(80.),px(80.))))),
             titlebar: Some(TitlebarOptions { title: Some("Ameow".into()), ..Default::default() }),
@@ -76,12 +84,20 @@ pub(super) fn run() {
             view.unknown_downloading = false;
             view.production_preferences = true;
             view.shortcut_allowed = std::env::var_os("AMEOW_NATIVE_SHORTCUT").is_some();
+            if settings_v34 {
+                match ameow_next::desktop_preferences::Preferences::load(&fixture_root) {
+                    Ok(preferences)=>{view.desktop_preferences=preferences;view.desktop_preferences_root=Some(fixture_root.clone());view.desktop_preferences_error=None;},
+                    Err(error)=>{view.desktop_preferences_error=Some(error);view.desktop_preferences_root=None;}
+                }
+                view.screens=Some(crate::capture_host::ScreenTools::load(fixture_root));
+            }
             view
         })).unwrap();
         cx.spawn(async move |cx| {
             let mut opened = false;
             let pointer_summon = std::env::var_os("AMEOW_NATIVE_POINTER_SUMMON").is_some();
             let mut pointer_step = 0;
+            let mut settings_step = 0;
             let started = Instant::now();
             let mut previous = String::new();
             let mut history = std::fs::File::create(root.join("states.jsonl")).unwrap();
@@ -110,6 +126,23 @@ pub(super) fn run() {
                                         Some("info") => { if let Some(ui) = &mut view.downloads { ui.preparation_hovered = command["open"].as_bool().unwrap_or(true); } cx.notify(); },
                                         _ => {},
                                     }
+                                }
+                            }
+                        }
+                    }
+                    if settings_v34 {
+                        if let Ok(bytes)=std::fs::read(root.join("settings-command.json")) {
+                            if let Ok(command)=serde_json::from_slice::<serde_json::Value>(&bytes) {
+                                if let Some(step)=command["step"].as_u64().filter(|step|*step>settings_step) {
+                                    settings_step=step;
+                                    let result=view.settings_window.ok_or_else(||"Settings window is not ready".to_owned()).and_then(|handle| {
+                                        handle.update(cx,|root_view,window,cx| {
+                                            let settings=root_view.view().clone().downcast::<super::settings_window::SettingsWindow>().map_err(|_|"Unexpected settings root".to_owned())?;
+                                            settings.update(cx,|settings,cx| settings.fixture_command(&command,&root,window,cx))
+                                        }).map_err(|error|error.to_string()).and_then(|result|result)
+                                    });
+                                    let receipt=serde_json::json!({"step":step,"result":result});
+                                    let _=std::fs::write(root.join("settings-receipt.json"),receipt.to_string());
                                 }
                             }
                         }

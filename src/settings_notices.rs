@@ -34,7 +34,7 @@ impl SettingsWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if self.page != Page::About || !self.notices_open {
+        if self.page != Page::UpdatesMaintenance || !self.notices_open {
             return false;
         }
         if key == "escape" {

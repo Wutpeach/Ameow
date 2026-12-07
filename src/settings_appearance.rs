@@ -129,8 +129,8 @@ impl SettingsWindow {
             }
             choices = choices.child(container.flex_1().min_w(px(0.)).child(control));
         }
-        div().mt(px(if theme { 4. } else { 12. })).flex().flex_col().gap(px(7.))
-            .child(div().text_size(px(13.)).child(if theme { l.text("主题", "Theme") } else { l.text("托盘图标", "Tray icon") }))
+        div().mt(px(if theme { 0. } else { 8. })).flex().flex_col().gap(px(7.))
+            .when(!theme, |s| s.child(div().text_size(px(13.)).child(l.text("托盘图标", "Tray icon"))))
             .child(choices).into_any_element()
     }
 }
