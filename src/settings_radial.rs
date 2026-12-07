@@ -306,7 +306,7 @@ impl RadialSettings {
             .items_center()
             .rounded(px(5.))
             .text_size(px(11.))
-            .text_color(p.secondary_text())
+            .text_color(p.neutral)
             .border_1()
             .border_color(transparent_black())
             .focus(|s| s.border_color(p.blue))
@@ -365,7 +365,7 @@ impl Render for RadialSettings {
                     .text_color(if selected {
                         p.primary_text()
                     } else {
-                        p.secondary_text()
+                        p.neutral
                     })
                     .border_1()
                     .border_color(transparent_black())
@@ -419,7 +419,7 @@ impl Render for RadialSettings {
                 .border_color(if selected { p.blue } else { m.control_edge() })
                 .focus(|s| s.border_color(p.blue))
                 .bg(if selected {
-                    p.blue.opacity(0.08)
+                    p.blue.opacity(0.08).into()
                 } else {
                     m.settings_film()
                 })
@@ -437,7 +437,7 @@ impl Render for RadialSettings {
                     svg()
                         .path("icons/check.svg")
                         .size(px(11.))
-                        .text_color(p.secondary_text()),
+                        .text_color(p.neutral),
                 );
             }
             library = library.child(chip);
@@ -519,7 +519,7 @@ impl Render for RadialSettings {
                         svg()
                             .path("icons/plus.svg")
                             .size(px(15.))
-                            .text_color(p.secondary_text()),
+                            .text_color(p.neutral),
                     )
                     .on_mouse_down(
                         MouseButton::Left,
@@ -563,7 +563,7 @@ impl Render for RadialSettings {
                         .flex()
                         .items_center()
                         .text_size(px(11.))
-                        .text_color(p.secondary_text())
+                        .text_color(p.neutral)
                         .child(label),
                 );
             }
@@ -595,13 +595,10 @@ impl Render for RadialSettings {
                     cx.notify();
                 }),
             )
-            .on_mouse_down_out(
-                MouseButton::Left,
-                cx.listener(|v, _, _, cx| {
-                    v.cancel();
-                    cx.notify();
-                }),
-            )
+            .on_mouse_down_out(cx.listener(|v, _, _, cx| {
+                v.cancel();
+                cx.notify();
+            }))
             .child(header)
             .child(
                 div()
