@@ -10,6 +10,18 @@ pub(super) struct PointerStamp {
     white: Vec<u8>,
 }
 impl PointerStamp {
+    #[cfg(all(feature = "screen-tools-fixture", debug_assertions))]
+    pub(super) fn generated_fixture(x: i32, y: i32) -> Self {
+        let pixels = [12, 34, 56, 0].repeat(4);
+        Self {
+            x,
+            y,
+            width: 2,
+            height: 2,
+            black: pixels.clone(),
+            white: pixels,
+        }
+    }
     pub fn paint(&self, image: &mut ImageData, desktop: PixelRect) {
         for y in 0..self.height {
             for x in 0..self.width {

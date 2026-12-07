@@ -226,6 +226,21 @@ pub(crate) fn run(output: PathBuf) {
                 assert_eq!(v.message.as_deref(),Some("fixture refused recording request"));
                 v.menu=None;v.recording_handler=None;v.message=None;
             })).unwrap();
+            let option_root=output.clone();
+            cx.update(|w,cx|view.update(cx,|v,cx|{
+                v.selection_handler=Some(Rc::new(move|options,_|{let mut p=ameow_next::screen_tools::Preferences::load(&option_root)?;p.set_selection_options(options);p.persist(&option_root)}));
+                v.pointer=[350.,300.];v.pointer_stamp=Some(Arc::new(pointer::PointerStamp::generated_fixture(100,100)));
+                let before=v.doc.source.clone();let rendered=v.render_pixels(true).unwrap();let index=(100*rendered.width as usize+100)*4;assert_eq!(&rendered.rgba[index..index+3],&[12,34,56]);assert_eq!(v.doc.source,before);
+                v.action(Action::Assist,w,cx);assert!(!v.selection_controls.assist);assert!(v.selection_saving);
+            })).unwrap();frame(cx).await;
+            cx.update(|w,cx|view.update(cx,|v,cx|{assert!(v.selection_controls.assist);assert!(ameow_next::screen_tools::Preferences::load(&output).unwrap().selection_assist);assert_eq!(v.magnifier_cache.as_ref().unwrap().0,[350,300]);v.action(Action::Help,w,cx);})).unwrap();frame(cx).await;
+            #[cfg(windows)] {
+            let locked=cx.update(|w,cx|{use std::os::windows::fs::OpenOptionsExt;let lock=std::fs::OpenOptions::new().read(true).share_mode(0).open(output.join("screen-tools.json")).unwrap();view.update(cx,|v,cx|v.action(Action::Pointer,w,cx));lock}).unwrap();frame(cx).await;
+            cx.update(|_,cx|view.update(cx,|v,_|{assert!(v.selection_controls.pointer);assert!(v.message.as_ref().is_some_and(|m|m.contains("E_SCREEN_SETTINGS_READ")));})).unwrap();drop(locked);
+            }
+            cx.update(|w,cx|view.update(cx,|v,cx|v.action(Action::Pointer,w,cx))).unwrap();frame(cx).await;
+            cx.update(|w,cx|view.update(cx,|v,_|{assert!(!v.selection_controls.pointer);assert!(!ameow_next::screen_tools::Preferences::load(&output).unwrap().selection_pointer);let clean=v.render_pixels(true).unwrap();let original=v.doc.render_full().unwrap();assert_eq!(clean,original);})).unwrap();
+            cx.update(|w,_|screenshot(w,&output.join("07-selection-controls.png"))).unwrap();
             cx.update(|w,cx|view.update(cx,|v,cx|{v.action(Action::Pin,w,cx);assert!(v.pin.is_some());})).unwrap();
             for _ in 0..60{
                 frame(cx).await;
@@ -243,7 +258,7 @@ pub(crate) fn run(output: PathBuf) {
                         "actualSystemPointer":false,"actualPhysicalKeyboardIME":false,"platform":std::env::consts::OS,"night":night,"perDisplayOverlay":"NOT VERIFIED",
                         "objects":v.doc.objects.len(),"nativeChineseText":true,"compositionShortcutPriority":true,
                         "sourcePixelsPreserved":true,"pngNoClobber":true,"openPinObjectsRestored":true,
-                        "closedPinExcluded":true,"pinId":v.pin,"userUX":"NOT VERIFIED"
+                        "closedPinExcluded":true,"pinId":v.pin,"userUX":"NOT VERIFIED", "selectionPreferencesPersisted":true,"selectionSaveFailurePreservesConfirmed":cfg!(windows),"magnifierReadsFrozenSource":true,"pointerIncludeExcludeComposites":true,"pointerSource":"generated stamp, not native cursor input"
                     })).unwrap()).unwrap();
                 });cx.quit();
             }).unwrap();
