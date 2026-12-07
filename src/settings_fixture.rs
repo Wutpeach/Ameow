@@ -113,6 +113,7 @@ impl SettingsWindow {
                 }
                 self.start_notes_archive(root.join("backups").join(name), true, cx);
             }
+            "reload-capture" => self.reload_capture_settings(cx),
             "extension" => self.open_extension_popup(window, cx),
             "extension-step" => {
                 let step = command["step_value"]

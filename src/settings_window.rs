@@ -346,6 +346,10 @@ pub struct SettingsWindow {
     notes_data_pending: bool,
     notes_data_notice: Option<(String,bool)>,
     radial_editor: Option<Entity<radial_ui::RadialSettings>>,
+    #[cfg(target_os="macos")]
+    capture_permissions: (bool,bool),
+    #[cfg(target_os="macos")]
+    capture_permission_notice: Option<String>,
 }
 impl SettingsWindow {
     #[cfg(any(test, all(feature = "app-update-fixture", debug_assertions)))]
@@ -420,9 +424,7 @@ impl SettingsWindow {
             let notes_shortcut_saved = !next.notes_shortcut_pending && next.notes_shortcut_error.is_none() && this.projection.notes_shortcut_pending;
             this.browser_setup_observe(&next);
             this.projection = next;
-            if let (Some(editor),Some(preferences)) = (&this.radial_editor,&this.projection.screen) {
-                editor.update(cx,|editor,cx|editor.sync(preferences.radial_layout,this.projection.language,this.projection.night,cx));
-            }
+            this.sync_radial_editor(cx);
             this.advance_shortcut_defaults(cx);
             this.mark_components_seen(cx);
             if shortcut_saved { this.reset_copy_feedback_later("shortcut", cx); }
@@ -458,6 +460,8 @@ impl SettingsWindow {
         }
         shortcut_subscriptions.push(cx.observe_window_activation(window, |this, window, cx| {
             if !window.is_window_active() { this.finish_shortcut(cx); this.toolbar_drag = None; }
+            #[cfg(target_os="macos")]
+            if window.is_window_active() {this.refresh_capture_permissions();cx.notify();}
         }));
         shortcut_subscriptions.push(cx.on_release(|this, cx| {
             let _ = this.main.update(cx, |main, cx| { main.screen_end_shortcut(cx); main.resume_shortcuts(); cx.notify(); });
@@ -473,18 +477,7 @@ impl SettingsWindow {
             }));
             control_focus.insert(id.to_owned(), focus);
         }
-        let radial_editor = projection.screen.as_ref().map(|preferences| {
-            let save_main = main.downgrade();
-            let preview = projection.preview;
-            cx.new(|cx| radial_ui::RadialSettings::new(preferences.radial_layout, projection.language, projection.night,
-                move |layout,cx| {
-                    if preview { return Err("Preview does not save settings".into()); }
-                    save_main.update(cx,|main,cx| {
-                        let mut next = main.screens.as_ref().and_then(|screens|screens.preferences.clone()).ok_or("Screen settings unavailable")?;
-                        next.radial_layout = layout; main.save_screen_preferences(next,cx)
-                    }).unwrap_or_else(|error|Err(error.to_string()))
-                },cx))
-        });
+        let radial_editor=capture_page_ui::radial_editor(main.downgrade(),&projection,cx);
         let mut this = Self {
             shortcut_target: ShortcutTarget::Summon,
             shortcut_reset_queue: Vec::new(),
@@ -542,6 +535,10 @@ impl SettingsWindow {
             notes_data_pending: false,
             notes_data_notice: None,
             radial_editor,
+            #[cfg(target_os="macos")]
+            capture_permissions: ameow_next::screen_capture::permissions(),
+            #[cfg(target_os="macos")]
+            capture_permission_notice: None,
         };
         this.reload_notes_preferences();
         this.refresh_health(true, cx);
@@ -2329,6 +2326,20 @@ fn show(handle: WindowHandle<Root>, _first: Option<Anchor>, cx: &mut App) {
 }
 
 impl Prototype {
+    pub(crate) fn open_capture_settings(&mut self,cx:&mut Context<Self>){self.open_settings_page(Page::Capture,cx);}
+    pub(crate) fn open_shortcut_settings(&mut self,cx:&mut Context<Self>){self.open_settings_page(Page::Shortcuts,cx);}
+    fn open_settings_page(&mut self,page:Page,cx:&mut Context<Self>){
+        self.open_or_focus_settings(cx);
+        if let Some(handle)=self.settings_window {
+            let _=handle.update(cx,|root,window,cx|{
+                if let Ok(view)=root.view().clone().downcast::<SettingsWindow>(){
+                    view.update(cx,|view,cx|view.show_page(page,cx));
+                    let focus=view.read(cx).focus.clone();
+                    window.on_next_frame(move|window,cx|window.focus(&focus,cx));
+                }
+            });
+        }
+    }
     pub(super) fn open_component_settings(&mut self, cx: &mut Context<Self>) {
         self.open_or_focus_settings(cx);
         if let Some(handle) = self.settings_window {

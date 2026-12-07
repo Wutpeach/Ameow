@@ -109,6 +109,24 @@ pub(super) fn run() {
             let mut history = std::fs::File::create(root.join("states.jsonl")).unwrap();
             loop {
                 cx.background_executor().timer(Duration::from_millis(100)).await;
+                    if settings_v34 {
+                        if let Ok(bytes)=std::fs::read(root.join("settings-command.json")) {
+                            if let Ok(command)=serde_json::from_slice::<serde_json::Value>(&bytes) {
+                                if let Some(step)=command["step"].as_u64().filter(|step|*step>settings_step) {
+                                    settings_step=step;
+                                    let result=handle.update(cx,|view,_,_|view.settings_window).map_err(|error|error.to_string())
+                                        .and_then(|settings|settings.ok_or_else(||"Settings window is not ready".to_owned())).and_then(|handle| {
+                                        handle.update(cx,|root_view,window,cx| {
+                                            let settings=root_view.view().clone().downcast::<super::settings_window::SettingsWindow>().map_err(|_|"Unexpected settings root".to_owned())?;
+                                            settings.update(cx,|settings,cx| settings.fixture_command(&command,&root,window,cx))
+                                        }).map_err(|error|error.to_string()).and_then(|result|result)
+                                    });
+                                    let receipt=serde_json::json!({"step":step,"result":result});
+                                    let _=std::fs::write(root.join("settings-receipt.json"),receipt.to_string());
+                                }
+                            }
+                        }
+                    }
                 let stop = handle.update(cx, |view, window, cx| {
                     if !pointer_summon && !opened && view.native.is_some() && view.downloads.as_ref().and_then(|ui|ui.settings()).is_some() {
                         view.open_or_focus_settings(cx); opened = true;
@@ -132,23 +150,6 @@ pub(super) fn run() {
                                         Some("info") => { if let Some(ui) = &mut view.downloads { ui.preparation_hovered = command["open"].as_bool().unwrap_or(true); } cx.notify(); },
                                         _ => {},
                                     }
-                                }
-                            }
-                        }
-                    }
-                    if settings_v34 {
-                        if let Ok(bytes)=std::fs::read(root.join("settings-command.json")) {
-                            if let Ok(command)=serde_json::from_slice::<serde_json::Value>(&bytes) {
-                                if let Some(step)=command["step"].as_u64().filter(|step|*step>settings_step) {
-                                    settings_step=step;
-                                    let result=view.settings_window.ok_or_else(||"Settings window is not ready".to_owned()).and_then(|handle| {
-                                        handle.update(cx,|root_view,window,cx| {
-                                            let settings=root_view.view().clone().downcast::<super::settings_window::SettingsWindow>().map_err(|_|"Unexpected settings root".to_owned())?;
-                                            settings.update(cx,|settings,cx| settings.fixture_command(&command,&root,window,cx))
-                                        }).map_err(|error|error.to_string()).and_then(|result|result)
-                                    });
-                                    let receipt=serde_json::json!({"step":step,"result":result});
-                                    let _=std::fs::write(root.join("settings-receipt.json"),receipt.to_string());
                                 }
                             }
                         }
