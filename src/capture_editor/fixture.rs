@@ -117,8 +117,7 @@ pub(crate) fn run(output: PathBuf) {
     }
     assert!(output.is_absolute());
     std::fs::create_dir_all(&output).unwrap();
-    let snapshot =
-        screen_capture::capture_desktop().expect("real native desktop capture before editor");
+    let synthetic = args.iter().any(|arg| arg == "--capture-synthetic-source");
     let mut desktop = screen_capture::displays()
         .unwrap()
         .into_iter()
@@ -127,14 +126,35 @@ pub(crate) fn run(output: PathBuf) {
         .physical;
     desktop.width = desktop.width.min(1000);
     desktop.height = desktop.height.min(700);
-    let image = snapshot.crop(desktop).expect("frozen display pixels");
+    let image = if synthetic {
+        PixelImage {
+            width: desktop.width,
+            height: desktop.height,
+            rgba: (0..desktop.width * desktop.height)
+                .flat_map(|index| {
+                    let x = index % desktop.width;
+                    let y = index / desktop.width;
+                    if x > 120 && x < 880 && y > 120 && y < 580 {
+                        [232, 238, 246, 255]
+                    } else {
+                        [249, 249, 250, 255]
+                    }
+                })
+                .collect(),
+        }
+    } else {
+        screen_capture::capture_desktop()
+            .expect("real native desktop capture before editor")
+            .crop(desktop)
+            .expect("frozen display pixels")
+    };
     let doc = Document::new(ImageData {
         width: image.width,
         height: image.height,
         rgba: image.rgba,
     })
     .unwrap();
-    let source_identity = serde_json::json!({"bounds":[desktop.x,desktop.y,desktop.width,desktop.height],"source":"native capture_desktop and frozen display crop before window creation"});
+    let source_identity = serde_json::json!({"bounds":[desktop.x,desktop.y,desktop.width,desktop.height],"source":if synthetic {"generated isolated fixture pixels; no user desktop capture"}else{"native capture_desktop and frozen display crop before window creation"}});
     gpui_platform::application().with_assets(crate::Assets).run(move|cx:&mut App|{
         gpui_component::init(cx);tokens::sync_kit_theme(night,cx);
         cx.on_window_closed(|cx,_|{if cx.windows().is_empty(){cx.quit();}}).detach();
@@ -178,7 +198,7 @@ pub(crate) fn run(output: PathBuf) {
                 let before=v.doc.render().unwrap();v.doc.undo();v.doc.redo();assert_eq!(v.doc.render().unwrap(),before);
                 let source=v.doc.source.clone();let arrow=v.doc.objects[0].id;v.doc.move_object(arrow,20.,10.);assert_eq!(v.doc.source,source);
                 v.changed(w,cx);v.tool=None;v.selected=None;v.menu=Some(Menu::new([430.,310.],v.viewport(w)));
-                let menu=v.menu.as_mut().unwrap();menu.held=false;menu.active=Some(Group::Region);menu.opened=Instant::now()-Duration::from_secs(1);
+                let menu=v.menu.as_mut().unwrap();menu.held=false;menu.active=Some(RadialItem::Region);menu.opened=Instant::now()-Duration::from_secs(1);
             })).unwrap();frame(cx).await;
             cx.update(|w,_|screenshot(w,&output.join("02-radial.png"))).unwrap();
             cx.update(|_,cx|view.update(cx,|v,cx|{v.parameters=Some(Group::Region);v.parameter_anchor=[660.,320.];cx.notify();})).unwrap();frame(cx).await;
@@ -189,6 +209,23 @@ pub(crate) fn run(output: PathBuf) {
                 v.changed(w,cx);
             })).unwrap();frame(cx).await;
             cx.update(|w,_|screenshot(w,&output.join("04-toolbar.png"))).unwrap();
+            cx.update(|w,cx|view.update(cx,|v,cx|{
+                let previous=v.doc.objects.clone();
+                let store=defaults::DefaultsStore::open(&output).unwrap();
+                v.defaults=Some(Rc::new(RefCell::new(store)));
+                v.choose(Group::Arrow,w,cx);v.style.width=9.;v.update_selected_style(w,cx);
+                assert_eq!(v.doc.objects,previous);
+                assert_eq!(defaults::DefaultsStore::open(&output).unwrap().value.styles[Tool::Arrow as usize].width,9.);
+                let mut layout=RadialLayout([None;8]);layout=layout.placed(RadialItem::SaveAs,7);v.radial_layout=layout;
+                v.menu=Some(Menu::new([430.,310.],v.viewport(w)));v.menu.as_mut().unwrap().layout=layout;
+                v.key_down(&KeyDownEvent{keystroke:Keystroke{key:"1".into(),..Default::default()},is_held:false,prefer_character_input:false},w,cx);
+                assert!(v.menu.is_some());assert_eq!(v.doc.objects,previous);
+                let source=v.doc.source.clone();
+                v.recording_handler=Some(Rc::new(|region,_|{assert!(region.is_some());Err("fixture refused recording request".into())}));
+                v.action(Action::Record,w,cx);assert_eq!(v.doc.objects,previous);assert_eq!(v.doc.source,source);
+                assert_eq!(v.message.as_deref(),Some("fixture refused recording request"));
+                v.menu=None;v.recording_handler=None;v.message=None;
+            })).unwrap();
             cx.update(|w,cx|view.update(cx,|v,cx|{v.action(Action::Pin,w,cx);assert!(v.pin.is_some());})).unwrap();
             for _ in 0..60{
                 frame(cx).await;
