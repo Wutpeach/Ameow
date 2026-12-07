@@ -571,6 +571,7 @@ impl Render for RadialSettings {
         let root_bounds = self.root_bounds.clone();
         let mut root = div()
             .id("radial-settings")
+            .font(crate::tokens::desktop_ui_font())
             .track_focus(&self.focus)
             .flex()
             .flex_col()
@@ -670,3 +671,6 @@ mod tests {
         ));
     }
 }
+#[cfg(all(test, windows))]
+#[path = "capture_editor/radial_native_test.rs"]
+mod native_test;
