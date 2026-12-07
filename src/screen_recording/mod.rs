@@ -28,6 +28,7 @@ use std::{
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
+pub use tracks::PreparedPreview;
 
 /// Desktop pixel bounds, using screen_capture's display atlas on macOS.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

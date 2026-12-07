@@ -104,7 +104,101 @@ fn attach(d: &Drive, root: PathBuf, output: PathBuf, cx: &mut App) -> Entity<Rec
     view
 }
 
+#[cfg(windows)]
+async fn cancelled_snapshots(d: &mut Drive, cx: &mut AsyncWindowContext) {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use windows::Win32::{
+        Foundation::HWND,
+        UI::WindowsAndMessaging::{IsWindowVisible, SW_HIDE, SW_SHOWNOACTIVATE, ShowWindow},
+    };
+    for cause in ["disable", "cancelled-exit"] {
+        cx.update(|_, cx| {
+            d.main.update(cx, |m, cx| {
+                let s = m.screens.as_mut().unwrap();
+                let mut preferences = s.preferences.clone().unwrap();
+                preferences.screenshot_shortcut.chord = None;
+                preferences.stop_shortcut.chord = None;
+                preferences.set_capture_enabled(true);
+                preferences.persist(&s.root).unwrap();
+                s.preferences = Some(preferences);
+                let handle = m.notes_window.unwrap();
+                let view = m.notes_view.clone().unwrap();
+                handle
+                    .update(cx, |_, window, cx| {
+                        let RawWindowHandle::Win32(native) =
+                            HasWindowHandle::window_handle(window).unwrap().as_raw()
+                        else {
+                            panic!("Windows fixture");
+                        };
+                        unsafe {
+                            let _ =
+                                ShowWindow(HWND(native.hwnd.get() as *mut _), SW_SHOWNOACTIVATE);
+                        }
+                        view.update(cx, |v, _| v.visible = true);
+                    })
+                    .unwrap();
+                m.set_notes_capture_hidden(true, cx);
+                assert!(!m.notes_view.as_ref().unwrap().read(cx).visible);
+                m.screens.as_mut().unwrap().capture = Some(cx.spawn(async move |_, cx| {
+                    cx.background_executor()
+                        .timer(Duration::from_secs(30))
+                        .await;
+                }));
+                if cause == "disable" {
+                    let mut next = m.screens.as_ref().unwrap().preferences.clone().unwrap();
+                    next.set_capture_enabled(false);
+                    m.save_screen_preferences(next, cx).unwrap();
+                } else {
+                    assert!(m.screen_tools_before_stop(cx));
+                    m.cancel_screen_tools_exit(cx);
+                }
+            })
+        })
+        .unwrap();
+        tick(d, cx).await;
+        cx.update(|_, cx| {
+            d.main.update(cx, |m, cx| {
+                assert!(m.screens.as_ref().unwrap().capture.is_none());
+                let handle = m.notes_window.unwrap();
+                let view = m.notes_view.clone().unwrap();
+                assert!(
+                    view.read(cx).visible,
+                    "cancelled screenshot must quietly restore Notes: {cause}"
+                );
+                handle
+                    .update(cx, |_, window, cx| {
+                        let RawWindowHandle::Win32(native) =
+                            HasWindowHandle::window_handle(window).unwrap().as_raw()
+                        else {
+                            panic!("Windows fixture");
+                        };
+                        let hwnd = HWND(native.hwnd.get() as *mut _);
+                        assert!(unsafe { IsWindowVisible(hwnd) }.as_bool());
+                        unsafe {
+                            let _ = ShowWindow(hwnd, SW_HIDE);
+                        }
+                        view.update(cx, |v, _| v.visible = false);
+                    })
+                    .unwrap();
+                m.summon_notes(false, cx);
+                assert!(
+                    view.read(cx).visible,
+                    "cancelled capture must stop blocking summon: {cause}"
+                );
+                view.update(cx, |v, _| v.visible = false);
+                let mut next = m.screens.as_ref().unwrap().preferences.clone().unwrap();
+                next.set_capture_enabled(true);
+                m.save_screen_preferences(next, cx).unwrap();
+            })
+        })
+        .unwrap();
+        d.event("cancelledSnapshotRestoredNotes", serde_json::json!({"cause":cause,"pendingOwnerDropped":true,"nativeVisibleRestored":true,"summonUnblocked":true,"noPixelsAcquired":true,"physicalInput":false}));
+    }
+}
+
 async fn local(d: &mut Drive, root: &std::path::Path, cx: &mut AsyncWindowContext) {
+    #[cfg(windows)]
+    cancelled_snapshots(d, cx).await;
     cx.update(|_, cx| {
         screenshot(d, root, cx);
         assert!(editable(d, cx));

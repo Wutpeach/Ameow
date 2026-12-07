@@ -259,6 +259,7 @@ $f.Dispose()
         let started = Instant::now();
         let mut memory = vec!["elapsed_ms,parent_working_set,encoder_working_set".to_string()];
         let mut next_sample = Duration::ZERO;
+        let mut pause_verified = false;
         loop {
             let snapshot = session.snapshot();
             if started.elapsed() >= next_sample {
@@ -278,6 +279,25 @@ $f.Dispose()
                 next_sample = started.elapsed() + Duration::from_secs(1);
             }
             assert_ne!(snapshot.phase, RecordingPhase::Failed, "{snapshot:?}");
+            if name == "window"
+                && !pause_verified
+                && snapshot.phase == RecordingPhase::Recording
+                && snapshot.elapsed > Duration::from_secs(1)
+            {
+                session.pause();
+                let paused = session.snapshot();
+                assert_eq!(paused.phase, RecordingPhase::Paused);
+                thread::sleep(Duration::from_millis(700));
+                let still_paused = session.snapshot();
+                assert_eq!(still_paused.phase, RecordingPhase::Paused);
+                assert_eq!(
+                    still_paused.elapsed, paused.elapsed,
+                    "real WGC/WASAPI input must not advance paused media time"
+                );
+                session.resume();
+                assert_eq!(session.snapshot().phase, RecordingPhase::Recording);
+                pause_verified = true;
+            }
             if snapshot.phase == RecordingPhase::Recording
                 && snapshot.elapsed > Duration::from_secs(capture_seconds)
             {
@@ -289,12 +309,22 @@ $f.Dispose()
             );
             thread::sleep(Duration::from_millis(50));
         }
+        let wall_duration = started.elapsed();
         session.stop();
         session.stop();
         fs::write(root.join(format!("{name}-memory.csv")), memory.join("\n")).unwrap();
         let settled = session.wait();
         assert_eq!(settled.phase, RecordingPhase::Ready, "{settled:?}");
         let source = settled.source.clone().unwrap();
+        if name == "window" {
+            assert!(pause_verified);
+            assert!(
+                source.duration + Duration::from_millis(400) < wall_duration,
+                "settled media must omit the actual paused interval: media={:?}, wall={wall_duration:?}",
+                source.duration
+            );
+            report.push(format!("window recording pause/resume: paused 700ms, frozen media clock confirmed, settled media={:?}, wall={wall_duration:?}", source.duration));
+        }
         assert!(source.has_system_audio, "{settled:?}");
         assert_eq!(settled.system_audio, SystemAudioStatus::Captured);
         if alternate {

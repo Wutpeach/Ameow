@@ -1,4 +1,4 @@
-use super::{NSPoint, NativeSink, RecordingTarget, c_void, ptr};
+use super::{NSPoint, NativeSink, PointerGeometry, c_void, ptr};
 use std::{
     sync::{
         Arc,
@@ -97,7 +97,7 @@ pub(super) struct ClickOwner {
     owner: Option<JoinHandle<()>>,
 }
 impl ClickOwner {
-    pub fn start(sink: Arc<NativeSink>, target: RecordingTarget) -> Result<Self, String> {
+    pub fn start(sink: Arc<NativeSink>, geometry: Arc<PointerGeometry>) -> Result<Self, String> {
         if !permitted() {
             return Err("Mouse click capture requires Input Monitoring access. Allow Ameow in System Settings, then retry".into());
         }
@@ -121,7 +121,7 @@ impl ClickOwner {
                 unsafe { CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.01, true); }
                 while let Ok(event) = events.try_recv() {
                     if event.down { buttons |= event.button; } else { buttons &= !event.button; }
-                    if let Err(error) = super::sample_pointer_at(&sink, &target, event.location, Some(buttons)) { sink.fail(error); }
+                    if let Err(error) = super::sample_pointer_at(&sink, &geometry, event.location, Some(buttons)) { sink.fail(error); }
                 }
                 if failed.load(Ordering::Acquire) { sink.fail("Native mouse event capture stopped or its bounded queue overflowed".into()); break; }
             }

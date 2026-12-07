@@ -1,7 +1,6 @@
 use crate::{
     Prototype,
     capture_editor::EditorOwner,
-    capture_preferences_window,
     global_shortcut::Controller,
     recording_window::{self, RecordingEvent, RecordingWindow},
 };
@@ -83,7 +82,6 @@ pub struct ScreenTools {
     editor: Option<EditorOwner>,
     pins_restored: bool,
     recorder: Option<Recorder>,
-    settings: Option<WindowHandle<gpui_component::Root>>,
     settlement: Option<Task<()>>,
     exit: Exit,
     shortcut_capture: ShortcutCapture,
@@ -127,7 +125,6 @@ impl ScreenTools {
             editor: None,
             pins_restored: false,
             recorder: None,
-            settings: None,
             settlement: None,
             exit: Exit::Open,
             shortcut_capture: ShortcutCapture::None,
@@ -237,6 +234,16 @@ impl ScreenTools {
                 },
                 cx,
             );
+        }
+    }
+
+    fn cancel_snapshot(&mut self, cx: &mut Context<Prototype>) {
+        if self.capture.take().is_some() {
+            self.capture_serial = self.capture_serial.wrapping_add(1);
+            let main = cx.weak_entity();
+            cx.defer(move |cx| {
+                let _ = main.update(cx, |main, cx| main.refresh_notes_capture_visibility(cx));
+            });
         }
     }
 
@@ -394,22 +401,17 @@ impl Prototype {
     }
 
     pub(super) fn open_screen_preferences(&mut self, cx: &mut Context<Self>) {
-        let Some(s) = &mut self.screens else {
-            return;
-        };
-        if let Some(handle) = s.settings {
-            if handle
-                .update(cx, |_, window, _| window.activate_window())
-                .is_ok()
-            {
-                return;
-            }
-            s.settings = None;
-        }
-        match capture_preferences_window::open(cx.weak_entity(), self.language, self.night, cx) {
-            Ok(handle) => self.screens.as_mut().unwrap().settings = Some(handle),
-            Err(error) => self.screens.as_mut().unwrap().notice = Some(error),
-        }
+        self.open_capture_settings(cx);
+    }
+
+    fn refresh_notes_capture_visibility(&mut self, cx: &mut Context<Self>) {
+        let active = self.screens.as_ref().is_some_and(|s| {
+            s.capture.is_some()
+                || s.recorder
+                    .as_ref()
+                    .is_some_and(|r| r.view.read(cx).capturing())
+        });
+        self.set_notes_capture_hidden(active, cx);
     }
 
     pub(super) fn start_screenshot(&mut self, cx: &mut Context<Self>) {
@@ -860,7 +862,7 @@ impl Prototype {
                 .update(cx, |v, cx| v.set_stop_label(label, cx));
         }
         if !next.capture_enabled() {
-            s.capture = None;
+            s.cancel_snapshot(cx);
             if let Some(editor) = &mut s.editor {
                 editor.settle(cx)?;
             }
@@ -952,7 +954,7 @@ impl Prototype {
         s.stop.observe(&next.stop_shortcut);
         s.restore_shortcuts();
         if !next.capture_enabled() {
-            s.capture = None;
+            s.cancel_snapshot(cx);
             s.restore_region_window(cx)?;
         }
         s.sync_editor_options(cx.weak_entity(), cx);
@@ -971,7 +973,7 @@ impl Prototype {
             });
         }
         if !next.capture_enabled() {
-            s.capture = None;
+            s.cancel_snapshot(cx);
             if let Some(editor) = &mut s.editor {
                 if let Err(error) = editor.settle(cx) {
                     s.notice = Some(error);
@@ -1122,7 +1124,7 @@ impl Prototype {
             return Ok(true);
         }
         s.exit = Exit::Waiting(owner);
-        s.capture = None;
+        s.cancel_snapshot(cx);
         s.restore_region_window(cx)?;
         s.pause_shortcuts();
         if let Some(r) = &s.recorder {

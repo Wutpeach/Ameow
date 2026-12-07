@@ -803,6 +803,17 @@ pub(super) fn preview_frame_with_tracks(
     max_width: u32,
     tracks: ExportTracks,
 ) -> Result<PreviewFrame, String> {
+    source
+        .prepare_preview(tracks)?
+        .frame(runtime, at, max_width)
+}
+pub(super) fn preview_frame_prepared(
+    source: &RecordedSource,
+    runtime: &MediaRuntime,
+    at: Duration,
+    max_width: u32,
+    overlay: Option<&tempfile::NamedTempFile>,
+) -> Result<PreviewFrame, String> {
     if at > source.duration || !(32..=1920).contains(&max_width) {
         return Err("Invalid preview time or width".into());
     }
@@ -815,8 +826,7 @@ pub(super) fn preview_frame_with_tracks(
         .filter(|n| *n <= 16 * 1024 * 1024)
         .ok_or("Preview frame exceeds bounded size")?;
     let at = at.min(source.duration.saturating_sub(Duration::from_millis(100)));
-    let overlay = super::tracks::overlay(source, tracks, source.full_range())?;
-    let filter = match overlay.as_ref() {
+    let filter = match overlay {
         Some(file) => format!(
             "setpts=PTS+{}/TB,{},scale={width}:{height}",
             decimal_time(at),

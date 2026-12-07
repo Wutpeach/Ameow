@@ -66,6 +66,7 @@ pub struct RecordingWindow {
     preferences: RecordingPreferences,
     countdown_remaining: u32,
     tracks: ExportTracks,
+    prepared_preview: Option<Arc<PreparedPreview>>,
     session: Option<Arc<RecordingSession>>,
     preparation: Option<ameow_next::download::process_supervisor::Control>,
     runtime: Option<MediaRuntime>,
@@ -227,6 +228,7 @@ impl RecordingWindow {
             preferences,
             countdown_remaining: 0,
             tracks: ExportTracks::default(),
+            prepared_preview: None,
             session: None,
             preparation: None,
             runtime: None,
@@ -761,6 +763,7 @@ impl RecordingWindow {
                 saved_tracks = options.tracks;
             }
         }
+        self.prepared_preview = None;
         let available = source.captured_tracks();
         self.tracks = saved_tracks
             .map(|t| ExportTracks {
@@ -858,20 +861,27 @@ impl RecordingWindow {
         self.frame_requested = Some(self.position);
         self.frame_busy = true;
         let tracks = self.tracks;
+        let prepared = self.prepared_preview.clone();
         cx.spawn_in(window, async move |this, cx| {
-            let frame =
-                cx.background_executor()
-                    .spawn(async move {
-                        source.preview_frame_with_tracks(&runtime, position, 1280, tracks)
-                    })
-                    .await;
+            let frame = cx
+                .background_executor()
+                .spawn(async move {
+                    let prepared = match prepared {
+                        Some(prepared) => prepared,
+                        None => Arc::new(source.prepare_preview(tracks)?),
+                    };
+                    let frame = prepared.frame(&runtime, position, 1280)?;
+                    Ok::<_, String>((frame, prepared))
+                })
+                .await;
             let updated = this.update_in(cx, |v, window, cx| {
                 v.frame_busy = false;
                 if generation != v.frame_generation {
                     return;
                 }
                 match frame {
-                    Ok(mut frame) => {
+                    Ok((mut frame, prepared)) => {
+                        v.prepared_preview = Some(prepared);
                         for pixel in frame.rgba.chunks_exact_mut(4) {
                             pixel.swap(0, 2);
                         }
@@ -1194,17 +1204,18 @@ impl RecordingWindow {
             })
             .into_any_element()
     }
-    fn save_preferences(&mut self, cx: &mut Context<Self>) {
-        self.preferences.system_audio = self.audio;
+    fn save_preferences(&mut self, candidate: RecordingPreferences, cx: &mut Context<Self>) {
         let result = (|| {
             let mut all = ameow_next::screen_tools::Preferences::load(&self.root)?;
-            all.recording = self.preferences;
+            all.recording = candidate;
             all.persist(&self.root)
         })();
         match result {
             Ok(()) => {
+                self.preferences = candidate;
+                self.audio = candidate.system_audio;
                 self.notice = None;
-                cx.emit(RecordingEvent::Preferences(self.preferences));
+                cx.emit(RecordingEvent::Preferences(candidate));
             }
             Err(error) => self.notice = Some(error),
         }
@@ -1240,8 +1251,9 @@ impl RecordingWindow {
                 enabled,
                 cx,
                 |v, _, cx| {
-                    v.preferences.cursor = !v.preferences.cursor;
-                    v.save_preferences(cx);
+                    let mut candidate = v.preferences;
+                    candidate.cursor = !v.preferences.cursor;
+                    v.save_preferences(candidate, cx);
                     cx.notify();
                 },
             ))
@@ -1259,8 +1271,9 @@ impl RecordingWindow {
                 enabled,
                 cx,
                 |v, _, cx| {
-                    v.preferences.clicks = !v.preferences.clicks;
-                    v.save_preferences(cx);
+                    let mut candidate = v.preferences;
+                    candidate.clicks = !v.preferences.clicks;
+                    v.save_preferences(candidate, cx);
                     cx.notify();
                 },
             ))
@@ -1274,12 +1287,13 @@ impl RecordingWindow {
                 enabled,
                 cx,
                 |v, _, cx| {
-                    v.preferences.countdown = match v.preferences.countdown {
+                    let mut candidate = v.preferences;
+                    candidate.countdown = match v.preferences.countdown {
                         0 => 3,
                         3 => 5,
                         _ => 0,
                     };
-                    v.save_preferences(cx);
+                    v.save_preferences(candidate, cx);
                     cx.notify();
                 },
             ))
@@ -1289,12 +1303,13 @@ impl RecordingWindow {
                 enabled,
                 cx,
                 |v, _, cx| {
-                    v.preferences.fps = match v.preferences.fps {
+                    let mut candidate = v.preferences;
+                    candidate.fps = match v.preferences.fps {
                         15 => 30,
                         30 => 60,
                         _ => 15,
                     };
-                    v.save_preferences(cx);
+                    v.save_preferences(candidate, cx);
                     cx.notify();
                 },
             ))
@@ -1308,12 +1323,13 @@ impl RecordingWindow {
                 enabled,
                 cx,
                 |v, _, cx| {
-                    v.preferences.quality = match v.preferences.quality {
+                    let mut candidate = v.preferences;
+                    candidate.quality = match v.preferences.quality {
                         RecordingQuality::Compact => RecordingQuality::Standard,
                         RecordingQuality::Standard => RecordingQuality::High,
                         RecordingQuality::High => RecordingQuality::Compact,
                     };
-                    v.save_preferences(cx);
+                    v.save_preferences(candidate, cx);
                     cx.notify();
                 },
             ))
@@ -1479,8 +1495,9 @@ impl RecordingWindow {
                         enabled,
                         cx,
                         |v, _, cx| {
-                            v.audio = !v.audio;
-                            v.save_preferences(cx);
+                            let mut candidate = v.preferences;
+                            candidate.system_audio = !v.audio;
+                            v.save_preferences(candidate, cx);
                             cx.notify();
                         },
                     )),
@@ -1911,6 +1928,7 @@ impl RecordingWindow {
                     }
                     v.frame_requested = None;
                     v.frame_generation += 1;
+                    v.prepared_preview = None;
                     v.save_selection(cx);
                     cx.notify();
                 },

@@ -86,7 +86,28 @@ impl PointerWriter {
     }
 }
 
+pub struct PreparedPreview {
+    source: RecordedSource,
+    overlay: Option<tempfile::NamedTempFile>,
+}
+impl PreparedPreview {
+    pub fn frame(
+        &self,
+        runtime: &MediaRuntime,
+        at: Duration,
+        max_width: u32,
+    ) -> Result<PreviewFrame, String> {
+        media::preview_frame_prepared(&self.source, runtime, at, max_width, self.overlay.as_ref())
+    }
+}
+
 impl RecordedSource {
+    pub fn prepare_preview(&self, tracks: ExportTracks) -> Result<PreparedPreview, String> {
+        Ok(PreparedPreview {
+            source: self.clone(),
+            overlay: overlay(self, tracks, self.full_range())?,
+        })
+    }
     pub fn captured_tracks(&self) -> ExportTracks {
         let manifest = read_manifest(&self.recovery_directory);
         ExportTracks {
@@ -153,8 +174,6 @@ fn dialogue(
     .map_err(|e| e.to_string())
 }
 
-// The base is cursor-free. Positions and button transitions are native samples;
-// the output draws a consistent pointer and click indicator from that event layer.
 pub(super) fn overlay(
     source: &RecordedSource,
     tracks: ExportTracks,

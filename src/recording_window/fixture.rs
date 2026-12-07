@@ -181,6 +181,12 @@ async fn media(
             let runtime = MediaRuntime::prepare(cache).expect("trusted media subset");
             let mut source = entry.source.expect("finalized recorded source");
             std::fs::create_dir_all(&preview_state).unwrap();
+            for file in ["tracks.json", "pointer.jsonl", "session.json"] {
+                let input = source.recovery_directory.join(file);
+                if input.exists() {
+                    std::fs::copy(input, preview_state.join(file)).unwrap();
+                }
+            }
             source.recovery_directory = preview_state;
             (runtime, source)
         })
@@ -349,15 +355,41 @@ pub(crate) fn run(args: &[String]) {
         handle.update(cx, |v, w, cx| {
             v.targets = Some(RecordingTargets { displays: vec![CaptureTarget { id: 101, label: "Display 1".into(), bounds: CaptureRect {x:0,y:0,width:2560,height:1440} }], windows: vec![CaptureTarget { id:202,label:"Owned teaching fixture".into(),bounds:CaptureRect{x:40,y:60,width:640,height:360} }] });
             v.target = Some(RecordingTarget::Display(101));
-            w.resize(size(px(540.),px(480.)));
+            w.resize(size(px(540.),px(560.)));
             w.refresh();cx.notify();
         }).unwrap();
         handle.update(cx, |_, w, cx| {w.spawn(cx, async move |cx| {
             for _ in 0..3 { tick(cx).await; }
-            cx.update(|w,cx|raster(w,cx,&output,"configure")).unwrap();
+            cx.update(|w,cx| {
+                view.update(cx, |v,cx| {
+                    let confirmed = v.preferences;
+                    let confirmed_audio = v.audio;
+                    let mut candidate = confirmed;
+                    candidate.cursor = !candidate.cursor;
+                    candidate.system_audio = !candidate.system_audio;
+                    candidate.fps = 60;
+                    std::fs::write(root.join("screen-tools.json"), b"{invalid").unwrap();
+                    v.save_preferences(candidate,cx);
+                    assert_eq!(v.preferences, confirmed);
+                    assert_eq!(v.audio, confirmed_audio);
+                    assert!(v.notice.is_some());
+                    std::fs::remove_file(root.join("screen-tools.json")).unwrap();
+                    v.save_preferences(candidate,cx);
+                    assert_eq!(v.preferences, candidate);
+                    assert_eq!(v.audio, candidate.system_audio);
+                    v.save_preferences(confirmed,cx);
+                });
+                exclude_control_from_capture(w).unwrap();
+                #[cfg(windows)] {
+                    let mut affinity = 0;
+                    unsafe { windows::Win32::UI::WindowsAndMessaging::GetWindowDisplayAffinity(native_handle(w).unwrap(), &mut affinity) }.unwrap();
+                    assert_eq!(affinity, windows::Win32::UI::WindowsAndMessaging::WDA_EXCLUDEFROMCAPTURE.0);
+                }
+                raster(w,cx,&output,"configure");
+            }).unwrap();
             cx.update(|w,cx| {
                 view.update(cx, |v,cx| {v.page=Page::Recording;v.compact=true;v.snapshot=Some(RecordingSnapshot {phase:RecordingPhase::Recording,elapsed:Duration::from_secs(3723),system_audio:SystemAudioStatus::Capturing,source:None,recovery_directory:root.clone(),error:None});cx.notify();});
-                w.resize(size(px(360.),px(132.)));
+                w.resize(size(px(440.),px(132.)));
             }).unwrap();
             tick(cx).await;
             cx.update(|w,cx|raster(w,cx,&output,"recording")).unwrap();

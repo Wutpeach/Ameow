@@ -348,6 +348,27 @@ fn real_media_independent_output_tracks() {
         start: Duration::from_millis(100),
         end: Duration::from_millis(900),
     };
+    let prepared = source
+        .prepare_preview(ExportTracks {
+            cursor: true,
+            clicks: true,
+            system_audio: false,
+        })
+        .unwrap();
+    let pointer_path = root.join("pointer.jsonl");
+    let retained_pointer = root.join("pointer-retained.jsonl");
+    fs::rename(&pointer_path, &retained_pointer).unwrap();
+    let a = prepared
+        .frame(&runtime, Duration::from_millis(200), 160)
+        .unwrap();
+    let b = prepared
+        .frame(&runtime, Duration::from_millis(800), 160)
+        .unwrap();
+    assert_ne!(
+        a.rgba, b.rgba,
+        "the prepared overlay reuses event data and retains time-dependent click visibility"
+    );
+    fs::rename(retained_pointer, pointer_path).unwrap();
     let mut decoded = Vec::new();
     for (name, selected) in [
         ("none", ExportTracks::default()),
