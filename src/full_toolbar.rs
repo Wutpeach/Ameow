@@ -17,6 +17,7 @@ pub const ENTRY_FULLNESS: f32 = 0.92;
 pub const ENTRY_MS: u64 = 360;
 pub const ENTRY_STAGGER_MS: u64 = 40;
 pub const DRAW_TOP: f32 = 16.;
+pub const ENTRY_MASK: f32 = 12.;
 const QUIET_MS: u64 = 170;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -591,6 +592,9 @@ impl ToolbarPresentation {
     }
 
 }
+pub fn entry_top_mask(y: f32) -> f32 {
+    ((y + DRAW_TOP) / ENTRY_MASK).clamp(0., 1.)
+}
 pub fn viewport_mask(y: f32, viewport: f32, [above, below]: [f32; 2]) -> f32 {
     if y < 0. || y > viewport { return 0.; }
     let top = (y / 8.).clamp(0., 1.);
@@ -603,6 +607,18 @@ pub fn viewport_mask(y: f32, viewport: f32, [above, below]: [f32; 2]) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn entry_mask_is_fixed_in_space_and_clear_of_the_settled_first_carrier() {
+        assert_eq!(entry_top_mask(-16.), 0.);
+        assert_eq!(entry_top_mask(-10.), 0.5);
+        assert_eq!(entry_top_mask(-4.), 1.);
+        assert_eq!(entry_top_mask(ROW_TOP + ROW_CENTER - DRAW_WIDTH * 0.5), 1.);
+        let mut toolbar = ToolbarPresentation::new(5);
+        toolbar.show(true, 0, false);
+        for now in [20, 120, 320, 520] {
+            assert_eq!(toolbar.entry(4, now), 1.);
+        }
+    }
     #[test]
     fn empty_external_pool_has_no_visible_or_keyboard_target() {
         let mut toolbar = ToolbarPresentation::new(0);
