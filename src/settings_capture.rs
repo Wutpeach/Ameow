@@ -39,7 +39,7 @@ impl SettingsWindow {
             self.radial_editor = None;
             return;
         }
-        if self.radial_editor.is_none() {
+        if self.radial_editor.is_none() && self.page == Page::Capture && self.components_visible {
             self.radial_editor = radial_editor(self.main.clone(), &self.projection, cx);
         }
         if let (Some(editor), Some(preferences)) = (&self.radial_editor, &self.projection.screen) {

@@ -331,6 +331,7 @@ pub struct SettingsWindow {
     component_downloader: ameow_next::download::contract::Downloader,
     components_seen: Vec<String>,
     components_visible: bool,
+    refresh_task: Option<Task<()>>,
     help_open: Option<&'static str>,
     upstream_feedback: [Option<(std::time::Instant, bool)>; 2],
     title_language: Language,
@@ -385,6 +386,7 @@ impl SettingsWindow {
             })).collect::<Vec<_>>(),
             "appearance": { "theme": PreferenceKind::Theme.selected(&self.projection), "tray": PreferenceKind::TrayIcon.selected(&self.projection) },
             "scale_factor": window.scale_factor(),
+            "window_visible": window.is_visible(), "refresh_running": self.refresh_task.is_some(), "radial_mounted": self.radial_editor.is_some(),
         })
     }
     fn new(
@@ -396,9 +398,14 @@ impl SettingsWindow {
         #[cfg(all(windows, feature="app-update-fixture", debug_assertions))]
         latency::mark("constructor-enter");
         let shortcut_owner = cx.entity().downgrade();
-        window.on_window_should_close(cx, move |_, cx| {
-            let _ = shortcut_owner.update(cx, |this, cx| this.finish_shortcut(cx));
-            true
+        window.on_window_should_close(cx, move |_window, cx| {
+            let _ = shortcut_owner.update(cx, |this, cx| {
+                #[cfg(windows)]
+                this.close_settings(_window, cx);
+                #[cfg(not(windows))]
+                this.finish_shortcut(cx);
+            });
+            !cfg!(windows)
         });
         if !cx.has_global::<SettingsKeyBindings>() {
             cx.bind_keys([
@@ -411,11 +418,13 @@ impl SettingsWindow {
         crate::brand_icons::set_window(hwnd(window));
         let browser_visibility = cx.observe_window_visibility(window, |this, visibility, _, cx| {
             this.components_visible = visibility.is_visible();
+            if this.components_visible { this.start_refresh_timer(cx); }
+            else { this.refresh_task = None; }
             this.mark_components_seen(cx);
             cx.notify();
         });
         let observer = cx.observe(&main, |this, main, cx| {
-            if this.projection.preview { return; }
+            if this.projection.preview || (!this.components_visible && this.shortcut_reset_waiting.is_none() && this.shortcut_reset_queue.is_empty()) { return; }
             let mut next = Projection::from_main(main.read(cx));
             next.notes = this.projection.notes.clone(); next.notes_error = this.projection.notes_error.clone();
             let update_scheduled = next.app_update.update.phase == ameow_next::app_update::Phase::WaitingForTasks
@@ -525,6 +534,7 @@ impl SettingsWindow {
             component_downloader: Default::default(),
             components_seen: Vec::new(),
             components_visible: false,
+            refresh_task: None,
             help_open: None,
             upstream_feedback: [None; 2],
             update_notice_deadline: None,
@@ -554,7 +564,11 @@ impl SettingsWindow {
         latency::mark("preferences-read-end");
         this.refresh_health(true, cx);
         this.refresh_startup(None, cx);
-        cx.spawn(async move |this, cx| {
+        this
+    }
+    fn start_refresh_timer(&mut self, cx: &mut Context<Self>) {
+        if self.refresh_task.is_some() || self.projection.preview { return; }
+        self.refresh_task = Some(cx.spawn(async move |this, cx| {
             let mut ticks = 0;
             loop {
                 cx.background_executor()
@@ -584,9 +598,24 @@ impl SettingsWindow {
                     break;
                 }
             }
-        })
-        .detach();
-        this
+        }));
+    }
+    fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.finish_shortcut(cx);
+        #[cfg(windows)]
+        {
+            self.show_page(Page::General, cx);
+            self.radial_editor = None;
+            self.refresh_task = None;
+            self.components_visible = false;
+            self.motion = crate::ui_motion::Motion::default();
+            self.shown_page = (Page::General, false);
+            self.previous_page = None;
+            let target = hwnd(window);
+            cx.defer(move |_| unsafe { let _ = ShowWindow(target, SW_HIDE); });
+        }
+        #[cfg(not(windows))]
+        window.remove_window();
     }
     fn refresh_startup(&mut self, change: Option<bool>, cx: &mut Context<Self>) {
         // The ignored native acceptance host must never touch user startup registration.
@@ -1760,6 +1789,7 @@ impl Render for SettingsWindow {
         }
         #[cfg(all(windows, feature="app-update-fixture", debug_assertions))]
         latency::mark("first-render-enter");
+        self.sync_radial_editor(cx);
         tokens::sync_kit_theme(self.projection.night, cx);
         self.motion.begin(self.projection.reduced);
         let p = Palette::new(self.projection.night);
@@ -1912,7 +1942,7 @@ impl Render for SettingsWindow {
                     }
                 }
                 if event.keystroke.key == "escape" {
-                    window.remove_window();
+                    this.close_settings(window, cx);
                     cx.stop_propagation();
                 } else if event.keystroke.key == "tab" {
                     this.move_focus(event.keystroke.modifiers.shift, window, cx);
@@ -2011,7 +2041,7 @@ impl Render for SettingsWindow {
         let root = root.when(!cfg!(target_os = "macos"), |root| root.child(
             div().absolute().top(px(8.)).right(px(8.)).child(self.icon_button(
                 "close-settings", "icons/x.svg", l.text("关闭设置", "Close settings"), true, cx,
-                |this, window, cx| { this.finish_shortcut(cx); window.remove_window(); },
+                |this, window, cx| this.close_settings(window, cx),
             )),
         ));
         let root = root.when_some(self.overlay, |root, _| root.child(self.settings_overlay(cx)));
@@ -2219,6 +2249,10 @@ fn show(handle: WindowHandle<Root>, first: Option<Anchor>, cx: &mut App) {
         let Ok((target, preview)) = handle.update(cx, |root, window, cx| {
             let view = root.view().clone().downcast::<SettingsWindow>().expect("settings content");
             view.update(cx, |view, cx| {
+                if !window.is_visible() && !view.projection.preview {
+                    if let Some(main) = view.main.upgrade() { view.projection = Projection::from_main(main.read(cx)); }
+                    view.refresh_startup(None, cx);
+                }
                 window.focus(&view.focus, cx);
                 view.refresh_health(true, cx);
             });

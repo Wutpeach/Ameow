@@ -118,7 +118,7 @@ impl SettingsWindow {
                 #[cfg(not(windows))]
                 return Err("Settings hide probe is Windows-only".into());
             }
-            "close-settings" => window.remove_window(),
+            "close-settings" => self.close_settings(window, cx),
             "reload-capture" => self.reload_capture_settings(cx),
             "extension" => self.open_extension_popup(window, cx),
             "extension-step" => {
