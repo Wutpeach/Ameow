@@ -27,7 +27,7 @@ use windows::Win32::{
         GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint, MonitorFromWindow,
     },
     UI::{
-        HiDpi::{GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI},
+        HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI},
         WindowsAndMessaging::*,
     },
 };
@@ -39,7 +39,7 @@ mod components;
 mod notices;
 #[path = "settings_shortcut.rs"]
 mod shortcut_ui;
-use shortcut_ui::ShortcutTarget;
+use shortcut_ui::{ShortcutTarget, ShortcutNotice};
 #[path = "settings_appearance.rs"]
 mod appearance;
 #[path = "settings_desktop.rs"]
@@ -56,6 +56,9 @@ mod radial_ui;
 #[cfg(any(test, all(feature = "app-update-fixture", debug_assertions)))]
 #[path = "settings_fixture.rs"]
 mod fixture;
+#[cfg(all(windows, feature="app-update-fixture", debug_assertions))]
+#[path = "settings_latency.rs"]
+pub(crate) mod latency;
 
 actions!(ameow_settings, [TabForward, TabBackward]);
 #[path = "settings_icons.rs"]
@@ -291,7 +294,7 @@ pub struct SettingsWindow {
     shortcut_reset_waiting: Option<(ShortcutTarget, ameow_next::shortcut::ShortcutPreference)>,
     shortcut_recording: bool,
     shortcut_draft: Option<ameow_next::shortcut::ShortcutChord>,
-    shortcut_notice: Option<String>,
+    shortcut_notice: Option<ShortcutNotice>,
     _shortcut_subscriptions: Vec<Subscription>,
     main: WeakEntity<Prototype>,
     projection: Projection,
@@ -302,6 +305,7 @@ pub struct SettingsWindow {
     component_menu_focus: FocusHandle,
     page: Page,
     scroll: ScrollHandle,
+    overlay_scroll: ScrollHandle,
     control_focus: RefCell<HashMap<String, FocusHandle>>,
     #[cfg(any(test, all(feature = "app-update-fixture", debug_assertions)))]
     acceptance_bounds: Rc<RefCell<HashMap<String, Bounds<Pixels>>>>,
@@ -328,6 +332,8 @@ pub struct SettingsWindow {
     component_downloader: ameow_next::download::contract::Downloader,
     components_seen: Vec<String>,
     components_visible: bool,
+    closed_for_reuse: bool,
+    refresh_task: Option<Task<()>>,
     help_open: Option<&'static str>,
     upstream_feedback: [Option<(std::time::Instant, bool)>; 2],
     title_language: Language,
@@ -382,6 +388,8 @@ impl SettingsWindow {
             })).collect::<Vec<_>>(),
             "appearance": { "theme": PreferenceKind::Theme.selected(&self.projection), "tray": PreferenceKind::TrayIcon.selected(&self.projection) },
             "scale_factor": window.scale_factor(),
+            "modal_scroll": {"offset_y":f32::from(self.overlay_scroll.offset().y),"viewport":[f32::from(self.overlay_scroll.bounds().origin.x),f32::from(self.overlay_scroll.bounds().origin.y),f32::from(self.overlay_scroll.bounds().size.width),f32::from(self.overlay_scroll.bounds().size.height)]},
+            "window_visible": window.is_visible(), "refresh_running": self.refresh_task.is_some(), "radial_mounted": self.radial_editor.is_some(),
         })
     }
     fn new(
@@ -390,10 +398,17 @@ impl SettingsWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        #[cfg(all(windows, feature="app-update-fixture", debug_assertions))]
+        latency::mark("constructor-enter");
         let shortcut_owner = cx.entity().downgrade();
-        window.on_window_should_close(cx, move |_, cx| {
-            let _ = shortcut_owner.update(cx, |this, cx| this.finish_shortcut(cx));
-            true
+        window.on_window_should_close(cx, move |_window, cx| {
+            let _ = shortcut_owner.update(cx, |this, cx| {
+                #[cfg(windows)]
+                this.close_settings(_window, cx);
+                #[cfg(not(windows))]
+                this.finish_shortcut(cx);
+            });
+            !cfg!(windows)
         });
         if !cx.has_global::<SettingsKeyBindings>() {
             cx.bind_keys([
@@ -405,13 +420,14 @@ impl SettingsWindow {
         #[cfg(target_os = "windows")]
         crate::brand_icons::set_window(hwnd(window));
         let browser_visibility = cx.observe_window_visibility(window, |this, visibility, _, cx| {
-            this.browser_demo_visibility(visibility.is_visible());
             this.components_visible = visibility.is_visible();
+            if this.components_visible { this.start_refresh_timer(cx); }
+            else { this.refresh_task = None; }
             this.mark_components_seen(cx);
             cx.notify();
         });
         let observer = cx.observe(&main, |this, main, cx| {
-            if this.projection.preview { return; }
+            if this.projection.preview || (!this.components_visible && this.shortcut_reset_waiting.is_none() && this.shortcut_reset_queue.is_empty()) { return; }
             let mut next = Projection::from_main(main.read(cx));
             next.notes = this.projection.notes.clone(); next.notes_error = this.projection.notes_error.clone();
             let update_scheduled = next.app_update.update.phase == ameow_next::app_update::Phase::WaitingForTasks
@@ -422,7 +438,6 @@ impl SettingsWindow {
             let shortcut_saved = !next.shortcut_pending && next.shortcut_error.is_none()
                 && (this.projection.shortcut_pending || (next.shortcut != this.projection.shortcut && matches!(next.status, SettingsStatus::Saved)));
             let notes_shortcut_saved = !next.notes_shortcut_pending && next.notes_shortcut_error.is_none() && this.projection.notes_shortcut_pending;
-            this.browser_setup_observe(&next);
             this.projection = next;
             this.sync_radial_editor(cx);
             this.advance_shortcut_defaults(cx);
@@ -477,7 +492,11 @@ impl SettingsWindow {
             }));
             control_focus.insert(id.to_owned(), focus);
         }
+        #[cfg(all(windows, feature="app-update-fixture", debug_assertions))]
+        latency::mark("radial-create-begin");
         let radial_editor=capture_page_ui::radial_editor(main.downgrade(),&projection,cx);
+        #[cfg(all(windows, feature="app-update-fixture", debug_assertions))]
+        latency::mark("radial-create-end");
         let mut this = Self {
             shortcut_target: ShortcutTarget::Summon,
             shortcut_reset_queue: Vec::new(),
@@ -494,6 +513,7 @@ impl SettingsWindow {
             component_menu_focus,
             page: Page::General,
             scroll: ScrollHandle::new(),
+            overlay_scroll: ScrollHandle::new(),
             control_focus: RefCell::new(control_focus),
             #[cfg(any(test, all(feature = "app-update-fixture", debug_assertions)))]
             acceptance_bounds: Rc::new(RefCell::new(HashMap::new())),
@@ -518,6 +538,8 @@ impl SettingsWindow {
             component_downloader: Default::default(),
             components_seen: Vec::new(),
             components_visible: false,
+            closed_for_reuse: false,
+            refresh_task: None,
             help_open: None,
             upstream_feedback: [None; 2],
             update_notice_deadline: None,
@@ -540,10 +562,18 @@ impl SettingsWindow {
             #[cfg(target_os="macos")]
             capture_permission_notice: None,
         };
+        #[cfg(all(windows, feature="app-update-fixture", debug_assertions))]
+        latency::mark("preferences-read-begin");
         this.reload_notes_preferences();
+        #[cfg(all(windows, feature="app-update-fixture", debug_assertions))]
+        latency::mark("preferences-read-end");
         this.refresh_health(true, cx);
         this.refresh_startup(None, cx);
-        cx.spawn(async move |this, cx| {
+        this
+    }
+    fn start_refresh_timer(&mut self, cx: &mut Context<Self>) {
+        if self.refresh_task.is_some() || self.projection.preview { return; }
+        self.refresh_task = Some(cx.spawn(async move |this, cx| {
             let mut ticks = 0;
             loop {
                 cx.background_executor()
@@ -573,9 +603,27 @@ impl SettingsWindow {
                     break;
                 }
             }
-        })
-        .detach();
-        this
+        }));
+    }
+    fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.finish_shortcut(cx);
+        if matches!(self.shortcut_notice, Some(ShortcutNotice::Entry(_))) { self.shortcut_notice = None; }
+        #[cfg(windows)]
+        {
+            if self.projection.preview { window.remove_window(); return; }
+            self.closed_for_reuse = true;
+            self.show_page(Page::General, cx);
+            self.radial_editor = None;
+            self.refresh_task = None;
+            self.components_visible = false;
+            self.motion = crate::ui_motion::Motion::default();
+            self.shown_page = (Page::General, false);
+            self.previous_page = None;
+            let target = hwnd(window);
+            cx.defer(move |_| unsafe { let _ = ShowWindow(target, SW_HIDE); });
+        }
+        #[cfg(not(windows))]
+        window.remove_window();
     }
     fn refresh_startup(&mut self, change: Option<bool>, cx: &mut Context<Self>) {
         // The ignored native acceptance host must never touch user startup registration.
@@ -1180,7 +1228,7 @@ impl SettingsWindow {
             .or_insert_with(|| cx.focus_handle().tab_index(0).tab_stop(true)).clone();
         let enabled = enabled && !self.passive.get();
         let tracked = focus.clone();
-        let scroll = self.scroll.clone();
+        let scroll = if self.overlay.is_some() { self.overlay_scroll.clone() } else { self.scroll.clone() };
         let reveal = self.reveal_focus.clone();
         #[cfg(any(test, all(feature = "app-update-fixture", debug_assertions)))]
         let measured = self.acceptance_bounds.clone();
@@ -1190,7 +1238,7 @@ impl SettingsWindow {
                 measured.borrow_mut().insert(id.clone(), bounds);
             }
             // Reveal only on keyboard traversal, so wheel scrolling never fights the focused control.
-            if !enabled || id == "close-settings" || !reveal.get() || !focus.is_focused(window) { return; }
+            if !enabled || matches!(id.as_str(), "close-settings" | "close-settings-overlay") || !reveal.get() || !focus.is_focused(window) { return; }
             if let Some(bounds) = children.into_iter().reduce(|a, b| a.union(&b)) {
                 let target = Bounds::new(bounds.origin - point(px(0.), px(8.)),
                     size(bounds.size.width, bounds.size.height + px(16.)));
@@ -1322,7 +1370,6 @@ impl SettingsWindow {
                     this.page = page;
                     if page==Page::Notes {this.reload_notes_preferences();}
                     if let Some(focus) = this.control_focus.borrow().get(page.id()) { window.focus(focus, cx); }
-                    this.browser_ui.guide = 0;
                     if page == Page::UpdatesMaintenance { this.components_seen.clear(); this.mark_components_seen(cx); }
                     this.browser_ui.clear_menu();
                     this.finish_shortcut(cx);
@@ -1338,7 +1385,6 @@ impl SettingsWindow {
                 for select in &mut this.selects { select.open = false; }
                 this.page = page;
                 if page==Page::Notes {this.reload_notes_preferences();}
-                this.browser_ui.guide = 0;
                 if page == Page::UpdatesMaintenance { this.components_seen.clear(); this.mark_components_seen(cx); }
                 this.browser_ui.clear_menu();
                 this.finish_shortcut(cx);
@@ -1749,6 +1795,9 @@ impl Render for SettingsWindow {
             self.title_language = self.projection.language;
             window.set_window_title(self.title_language.text("Ameow · 设置", "Ameow · Settings"));
         }
+        #[cfg(all(windows, feature="app-update-fixture", debug_assertions))]
+        latency::mark("first-render-enter");
+        self.sync_radial_editor(cx);
         tokens::sync_kit_theme(self.projection.night, cx);
         self.motion.begin(self.projection.reduced);
         let p = Palette::new(self.projection.night);
@@ -1799,20 +1848,8 @@ impl Render for SettingsWindow {
             if let Some(focus) = self.control_focus.borrow().get("browser-site-diagnostics").cloned() {
                 let owner = cx.entity().downgrade();
                 window.on_next_frame(move |window, cx| { let _ = owner.update(cx, |this, cx| {
-                    if this.page == Page::Download && this.browser_ui.guide == 0 && this.browser_ui.has_selected() { window.focus(&focus, cx); }
+                    if this.page == Page::Download && this.browser_ui.has_selected() { window.focus(&focus, cx); }
                 }); });
-            }
-        }
-        if browser_sessions_ui::guide_active(self.page, self.browser_ui.guide) && self.browser_ui.guide_focus_pending {
-            self.browser_ui.guide_focus_pending = false;
-            let guide = self.browser_ui.guide;
-            if let Some(focus) = self.control_focus.borrow().get("browser-guide-back").cloned() {
-                let owner = cx.entity().downgrade();
-                window.on_next_frame(move |window, cx| {
-                    let _ = owner.update(cx, |this, cx| {
-                        if browser_sessions_ui::guide_active(this.page, this.browser_ui.guide) && this.browser_ui.guide == guide { window.focus(&focus, cx); }
-                    });
-                });
             }
         }
         let mut content = div().relative().w_full().when(self.notices_open, |s| s.h_full());
@@ -1912,11 +1949,8 @@ impl Render for SettingsWindow {
                         _ => {}
                     }
                 }
-                if event.keystroke.key == "escape" && browser_sessions_ui::guide_active(this.page, this.browser_ui.guide) {
-                    this.close_browser_guide(window, cx);
-                    cx.stop_propagation();
-                } else if event.keystroke.key == "escape" {
-                    window.remove_window();
+                if event.keystroke.key == "escape" {
+                    this.close_settings(window, cx);
                     cx.stop_propagation();
                 } else if event.keystroke.key == "tab" {
                     this.move_focus(event.keystroke.modifiers.shift, window, cx);
@@ -1966,7 +2000,7 @@ impl Render for SettingsWindow {
                     .flex_col()
                     .child(
                         div()
-                            .h(px(16.))
+                            .h(px(if cfg!(windows) { 32. } else { 16. }))
                             .flex_none()
                             .flex()
                             .items_center()
@@ -1977,14 +2011,7 @@ impl Render for SettingsWindow {
                                     .flex_1()
                                     .window_control_area(WindowControlArea::Drag),
                             )
-                            .when(!cfg!(target_os = "macos"), |header| header.child(div().pr(px(8.)).child(self.icon_button(
-                                "close-settings",
-                                "icons/x.svg",
-                                l.text("关闭设置", "Close settings"),
-                                true,
-                                cx,
-                                |this, window, cx| { this.finish_shortcut(cx); window.remove_window(); },
-                            )))),
+
                     )
                     .child(
                         div()
@@ -1994,13 +2021,12 @@ impl Render for SettingsWindow {
                             .min_h(px(0.))
                             .px(px(22.))
                             .pt(px(0.))
-                            .pb(px(12.))
+                            .pb(px(if cfg!(windows) { 8. } else { 12. }))
                             .track_focus(&self.focus)
                             .when(!self.notices_open, |s| s.overflow_y_scroll())
                             .when(self.notices_open, |s| s.overflow_hidden())
                             .track_scroll(&self.scroll)
                             .on_scroll(cx.listener(|this, _, _, cx| {
-                                if this.browser_ui.guide == 2 { cx.notify(); }
                                 if this.component_menu_open || this.help_open.is_some() {
                                     this.component_menu_open = false;
                                     this.help_open = None;
@@ -2020,10 +2046,19 @@ impl Render for SettingsWindow {
                     let origin = bounds.origin + point(px(0.), (bounds.size.height - thumb) * progress);
                     window.paint_quad(fill(Bounds::new(origin, size(bounds.size.width, thumb)), p.neutral.opacity(0.4)));
                 }).size_full()));
+        let root = root.when(!cfg!(target_os = "macos"), |root| root.child(
+            div().absolute().top(px(8.)).right(px(8.)).child(self.icon_button(
+                "close-settings", "icons/x.svg", l.text("关闭设置", "Close settings"), true, cx,
+                |this, window, cx| this.close_settings(window, cx),
+            )),
+        ));
         let root = root.when_some(self.overlay, |root, _| root.child(self.settings_overlay(cx)));
         self.extension_tick(window);
-        self.browser_demo_tick(window);
         self.motion.finish(window);
+        #[cfg(all(windows, feature="app-update-fixture", debug_assertions))]
+        let root = root.child(canvas(|_,_,_|(), |_,_,_,cx| {
+            if latency::mark("first-paint") { cx.defer(|_|{latency::mark("paint-deferred-callback");}); }
+        }).absolute().size(px(1.)));
         root.tooltip_root(&self.tooltips)
     }
 }
@@ -2137,6 +2172,9 @@ fn directory_health(path: &Path) -> Result<(), String> {
 }
 
 /// Physical screen coordinates throughout, including negative monitor origins.
+fn anchored_bounds(a: &Anchor) -> [i32; 4] {
+    side_bounds(a.main, a.work, a.scale.max(1.))
+}
 fn side_bounds(main: Option<[i32; 4]>, work: [i32; 4], scale: f32) -> [i32; 4] {
     let width = ((580. * scale).round() as i32).min((work[2] - work[0]).max(1));
     let height = ((440. * scale).round() as i32).min((work[3] - work[1]).max(1));
@@ -2187,7 +2225,8 @@ fn anchor(main: HWND) -> Anchor {
     // SAFETY: called on the foreground thread with the owned main HWND.
     unsafe {
         let visible = IsWindowVisible(main).as_bool();
-        let monitor = if visible {
+        let owned_anchor = cfg!(all(feature="app-update-fixture",debug_assertions)) && std::env::var_os("AMEOW_SETTINGS_ANCHOR_FIXTURE").is_some();
+        let monitor = if visible || owned_anchor {
             MonitorFromWindow(main, MONITOR_DEFAULTTONEAREST)
         } else {
             let mut point = POINT::default();
@@ -2205,7 +2244,7 @@ fn anchor(main: HWND) -> Anchor {
         let mut y = 96;
         let _ = GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut x, &mut y);
         let mut r = RECT::default();
-        let valid = visible && GetWindowRect(main, &mut r).is_ok();
+        let valid = (visible || owned_anchor) && GetWindowRect(main, &mut r).is_ok();
         let w = info.rcWork;
         let m = info.rcMonitor;
         Anchor {
@@ -2219,19 +2258,27 @@ fn anchor(main: HWND) -> Anchor {
 #[cfg(target_os = "windows")]
 fn show(handle: WindowHandle<Root>, first: Option<Anchor>, cx: &mut App) {
     cx.defer(move |cx| {
-        let Ok((target, preview)) = handle.update(cx, |root, window, cx| {
+        let Ok((target, preview, reopening)) = handle.update(cx, |root, window, cx| {
             let view = root.view().clone().downcast::<SettingsWindow>().expect("settings content");
+            let reopening = view.read(cx).closed_for_reuse;
             view.update(cx, |view, cx| {
+                view.closed_for_reuse = false;
+                if !window.is_visible() && !view.projection.preview {
+                    if let Some(main) = view.main.upgrade() { view.projection = Projection::from_main(main.read(cx)); }
+                    view.refresh_startup(None, cx);
+                }
                 window.focus(&view.focus, cx);
                 view.refresh_health(true, cx);
             });
             let background_fixture = cfg!(any(test, all(feature="app-update-fixture",debug_assertions))) && std::env::var_os("AMEOW_SETTINGS_V34_FIXTURE").is_some();
-            (hwnd(window), view.read(cx).projection.preview || background_fixture)
+            (hwnd(window), view.read(cx).projection.preview || background_fixture, reopening)
         }) else {
             return;
         };
         // Native geometry can synchronously reenter GPUI. All entity/window borrows
         // end before this foreground task runs. Never call GPUI activate_window.
+        #[cfg(all(windows, feature="app-update-fixture", debug_assertions))]
+        let probe_executor = cx.background_executor().clone();
         cx.foreground_executor()
             .spawn(async move {
                 unsafe {
@@ -2241,17 +2288,23 @@ fn show(handle: WindowHandle<Root>, first: Option<Anchor>, cx: &mut App) {
                     if let Some(a) = first {
                         // The hidden-title normal HWND retains WS_CAPTION's nonclient fill.
                         // GPUI owns the chrome; keep the system menu and minimize styles.
-                        let style = GetWindowLongPtrW(target, GWL_STYLE);
-                        SetWindowLongPtrW(target, GWL_STYLE, style & !(WS_CAPTION.0 as isize));
-                        let scale = (GetDpiForWindow(target) as f32 / 96.).max(1.);
-                        let mut r = side_bounds(a.main, a.work, scale);
-                        if cfg!(any(test,all(feature="app-update-fixture",debug_assertions))) && std::env::var_os("AMEOW_SETTINGS_V34_FIXTURE").is_some() { r[0] = -2000; r[1] = -1400; }
+                        if !reopening {
+                            let style = GetWindowLongPtrW(target, GWL_STYLE);
+                            SetWindowLongPtrW(target, GWL_STYLE, style & !(WS_CAPTION.0 as isize));
+                        }
+                        let mut r = anchored_bounds(&a);
+                        if cfg!(any(test,all(feature="app-update-fixture",debug_assertions))) && std::env::var_os("AMEOW_SETTINGS_V34_FIXTURE").is_some() {
+                            if std::env::var_os("AMEOW_SETTINGS_ANCHOR_FIXTURE").is_some() { r[0] -= 20000; r[1] -= 20000; }
+                            else { r[0] = -2000; r[1] = -1400; }
+                        }
                         // A frame-only change can leave GPUI's old client viewport cached.
                         // Stage a resize while still hidden, then show only the final bounds.
-                        let _ = SetWindowPos(
-                            target, None, 0, 0, r[2] + 1, r[3],
-                            SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
-                        );
+                        if !reopening {
+                            let _ = SetWindowPos(
+                                target, None, 0, 0, r[2] + 1, r[3],
+                                SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
+                            );
+                        }
                         let _ = SetWindowPos(
                             target,
                             Some(HWND_TOPMOST),
@@ -2259,8 +2312,11 @@ fn show(handle: WindowHandle<Root>, first: Option<Anchor>, cx: &mut App) {
                             r[1],
                             r[2],
                             r[3],
-                            SWP_SHOWWINDOW | SWP_NOOWNERZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+                            SWP_NOOWNERZORDER | SWP_NOACTIVATE | if reopening { SET_WINDOW_POS_FLAGS(0) } else { SWP_SHOWWINDOW | SWP_FRAMECHANGED },
                         );
+                        if reopening {
+                            let _ = ShowWindow(target, if preview { SW_SHOWNOACTIVATE } else { SW_RESTORE });
+                        }
                     } else {
                         let _ = ShowWindow(target, if preview { SW_SHOWNOACTIVATE } else { SW_RESTORE });
                         let _ = SetWindowPos(
@@ -2278,6 +2334,8 @@ fn show(handle: WindowHandle<Root>, first: Option<Anchor>, cx: &mut App) {
                         );
                     }
                     if !preview { let _ = SetForegroundWindow(target); }
+                    #[cfg(all(windows, feature="app-update-fixture", debug_assertions))]
+                    latency::shown(target, &probe_executor);
                 }
             })
             .detach();
@@ -2327,7 +2385,6 @@ fn show(handle: WindowHandle<Root>, _first: Option<Anchor>, cx: &mut App) {
 
 impl Prototype {
     pub(crate) fn open_capture_settings(&mut self,cx:&mut Context<Self>){self.open_settings_page(Page::Capture,cx);}
-    pub(crate) fn open_shortcut_settings(&mut self,cx:&mut Context<Self>){self.open_settings_page(Page::Shortcuts,cx);}
     fn open_settings_page(&mut self,page:Page,cx:&mut Context<Self>){
         self.open_or_focus_settings(cx);
         if let Some(handle)=self.settings_window {
@@ -2347,7 +2404,6 @@ impl Prototype {
                 let view = root.view().clone().downcast::<SettingsWindow>().expect("settings content");
                 view.update(cx, |view, cx| {
                     view.page = Page::UpdatesMaintenance;
-                    view.browser_ui.guide = 0; view.browser_ui.guide_focus_pending = false;
                     view.mark_components_seen(cx);
                     view.notices_open = false;
                     view.help_open = None;
@@ -2501,15 +2557,12 @@ impl Prototype {
                 view.health = Some(Ok(()));
                 view.notice = None;
                 view.browser_ui = browser_sessions_ui::BrowserUi::default();
-                view.browser_ui.guide = 0;
                 if scene.state.starts_with("browser-connect") {view.preview_extension_popup(&scene.state);}
-                view.browser_ui.guide_focus_pending = view.browser_ui.guide > 0;
                 view.browser_ui.details = scene.state == "browser-session-long";
                 if scene.state == "browser-session-diagnostic"
                     && let Some(site) = view.projection.queue.as_ref().and_then(|s| s.browser_sessions.sites.first()) {
                     view.browser_ui.preview_diagnostic(site);
                 }
-                if view.browser_ui.guide > 0 { view.browser_ui.preview_setup(&scene.state); }
                 view.open_pending = scene.state == "folder-opening";
                 view.help_open = match scene.state.as_str() {
                     "app-help" => Some("update-automatic-help"),
@@ -2560,11 +2613,19 @@ impl Prototype {
         }
     }
     pub(super) fn open_or_focus_settings(&mut self, cx: &mut Context<Self>) {
+        #[cfg(all(windows, feature="app-update-fixture", debug_assertions))]
+        latency::mark("open-enter");
         if let Some(ui) = &mut self.downloads { ui.request_component_checks(); }
         self.model.keyboard(false, self.now());
         if let Some(handle) = self.settings_window {
-            if handle.update(cx, |_, _, _| ()).is_ok() {
-                show(handle, None, cx);
+            if let Ok(reanchor) = handle.update(cx, |root, window, cx| {
+                let view = root.view().clone().downcast::<SettingsWindow>().expect("settings content");
+                view.read(cx).closed_for_reuse && !window.is_visible()
+            }) {
+                #[cfg(all(windows, feature="app-update-fixture", debug_assertions))]
+                latency::mark("reuse-existing");
+                let placement = if cfg!(windows) && reanchor { self.native.as_ref().map(|native| anchor(native.hwnd)) } else { None };
+                show(handle, placement, cx);
                 return;
             }
             self.settings_window = None;
@@ -2573,7 +2634,7 @@ impl Prototype {
             return;
         };
         let a = anchor(native.hwnd);
-        let bounds = side_bounds(a.main, a.work, a.scale);
+        let bounds = anchored_bounds(&a);
         // Match GPUI's per-display logical coordinate system before creation.
         let display = cx
             .displays()
@@ -2590,6 +2651,8 @@ impl Prototype {
         let main = cx.entity();
         let projection = Projection::from_main(self);
         let title = projection.language.text("Ameow · 设置", "Ameow · Settings");
+        #[cfg(all(windows, feature="app-update-fixture", debug_assertions))]
+        latency::mark("create-window-begin");
         match cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds::new(
@@ -2623,6 +2686,8 @@ impl Prototype {
             },
         ) {
             Ok(handle) => {
+                #[cfg(all(windows, feature="app-update-fixture", debug_assertions))]
+                latency::mark("create-window-end");
                 self.settings_window = Some(handle);
                 show(handle, Some(a), cx);
             }
@@ -2732,6 +2797,15 @@ mod tests {
         );
     }
     #[test]
+    fn cached_placement_uses_the_current_anchor_work_area_and_target_dpi() {
+        let first = super::Anchor { main:Some([200,200,280,280]),work:[0,0,2560,1400],monitor:[0,0,2560,1440],scale:1. };
+        let next = super::Anchor { main:Some([2700,600,2900,800]),work:[2560,0,5120,1440],monitor:[2560,0,5120,1440],scale:1.5 };
+        assert_eq!(super::anchored_bounds(&first),[296,200,580,440]);
+        assert_eq!(super::anchored_bounds(&next),[2924,600,870,660]);
+        let edge = super::Anchor {main:Some([4900,1300,5100,1440]),..next};
+        assert_eq!(super::anchored_bounds(&edge),[4006,780,870,660]);
+    }
+    #[test]
     fn picker_empty_multiple_and_unavailable_paths_do_not_claim_a_saved_directory() {
         assert_eq!(normalize_selection(None).unwrap(), None);
         assert!(normalize_selection(Some(vec![])).is_err());
@@ -2769,7 +2843,7 @@ pub(super) fn notes_fixture_clear_shortcuts(window: &mut Window, cx: &mut App) -
             assert!(commands.try_recv().is_err());
             s.begin_shortcut(target,window,cx);
             assert!(s.shortcut_key(&event(if notes{"ctrl-shift-f"}else{"ctrl-alt-shift-n"}),window,cx));
-            assert_eq!(s.shortcut_notice.as_deref(),Some("duplicate"));
+            assert_eq!(s.shortcut_notice.as_ref().map(ShortcutNotice::code),Some("duplicate"));
             assert!(s.shortcut_draft.is_none());
             s.cancel_shortcut(cx);
             s.begin_shortcut(target,window,cx);

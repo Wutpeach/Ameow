@@ -1,6 +1,18 @@
 use super::*;
 use ameow_next::shortcut::{ShortcutChord, ShortcutPlatform, ShortcutPreference};
 
+#[derive(serde::Serialize)]
+#[serde(untagged)]
+pub(super) enum ShortcutNotice {
+    Entry(String),
+    Save(String),
+}
+impl ShortcutNotice {
+    pub(super) fn code(&self) -> &str {
+        match self { Self::Entry(code) | Self::Save(code) => code }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum ShortcutTarget {
     Summon,
@@ -176,7 +188,7 @@ impl SettingsWindow {
                 })
                 .unwrap_or(false);
         if !accepted {
-            self.shortcut_notice = Some("busy".into());
+            self.shortcut_notice = Some(ShortcutNotice::Entry("busy".into()));
             cx.notify();
             return;
         }
@@ -234,7 +246,7 @@ impl SettingsWindow {
                             .is_some_and(|p| p.conflicts_with(&pref))
                 }) {
                     self.shortcut_draft = None;
-                    self.shortcut_notice = Some("duplicate".into());
+                    self.shortcut_notice = Some(ShortcutNotice::Entry("duplicate".into()));
                 } else {
                     self.shortcut_draft = Some(chord);
                     self.shortcut_notice = None;
@@ -242,7 +254,7 @@ impl SettingsWindow {
             }
             Err(error) => {
                 self.shortcut_draft = None;
-                self.shortcut_notice = Some(error);
+                self.shortcut_notice = Some(ShortcutNotice::Entry(error));
             }
         }
         cx.notify();
@@ -259,7 +271,7 @@ impl SettingsWindow {
         self.copy_feedback.remove(target.feedback_id());
         if self.projection.pending || self.picker_pending {
             self.release_shortcut_capture(cx);
-            self.shortcut_notice = Some("busy".into());
+            self.shortcut_notice = Some(ShortcutNotice::Save("busy".into()));
             cx.notify();
             return;
         }
@@ -338,7 +350,7 @@ impl SettingsWindow {
                 result
             })
             .unwrap_or_else(|_| Err("save".into()));
-        self.shortcut_notice = result.err();
+        self.shortcut_notice = result.err().map(ShortcutNotice::Save);
         if self.shortcut_notice.is_some() {
             self.release_shortcut_capture(cx);
         } else if target.screen() {
@@ -367,7 +379,7 @@ impl SettingsWindow {
                 return;
             }
             if self.shortcut_preference(*target).as_ref() != Some(preference) {
-                self.shortcut_notice = Some("save".into());
+                self.shortcut_notice = Some(ShortcutNotice::Save("save".into()));
                 self.shortcut_reset_queue.clear();
                 self.shortcut_reset_waiting = None;
                 return;
@@ -453,13 +465,13 @@ impl SettingsWindow {
             && !self.passive.get()
             && self.shortcut_reset_waiting.is_none();
         let error = if self.shortcut_target == target {
-            self.shortcut_notice.as_ref()
+            self.shortcut_notice.as_ref().map(ShortcutNotice::code)
         } else {
             None
         }
         .or_else(|| match target {
-            ShortcutTarget::Summon => self.projection.shortcut_error.as_ref(),
-            ShortcutTarget::Notes => self.projection.notes_shortcut_error.as_ref(),
+            ShortcutTarget::Summon => self.projection.shortcut_error.as_deref(),
+            ShortcutTarget::Notes => self.projection.notes_shortcut_error.as_deref(),
             _ => None,
         });
         let (container, focus) = self.control_container(target.record_id(), enabled, cx);

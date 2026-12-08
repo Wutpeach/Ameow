@@ -27,7 +27,6 @@ impl SettingsWindow {
                 self.overlay = None;
                 self.help_open = None;
                 self.component_menu_open = false;
-                self.browser_ui.guide = 0;
                 for select in &mut self.selects {
                     select.open = false;
                 }
@@ -113,6 +112,58 @@ impl SettingsWindow {
                 }
                 self.start_notes_archive(root.join("backups").join(name), true, cx);
             }
+            "placement-state" => {
+                #[cfg(windows)]
+                {
+                    let a=self.main.update(cx,|main,_|main.native.as_ref().map(|native|anchor(native.hwnd))).map_err(|e|e.to_string())?.ok_or("Owned main is unavailable")?;
+                    let mut r=RECT::default();
+                    unsafe {GetWindowRect(hwnd(window),&mut r)}.map_err(|e|e.to_string())?;
+                    return Ok(json!({"main":a.main,"work":a.work,"scale":a.scale,"settings":[r.left,r.top,r.right-r.left,r.bottom-r.top],"hwnd":hwnd(window).0 as isize,"visible":window.is_visible()}));
+                }
+                #[cfg(not(windows))]
+                return Err("Placement probe is Windows-only".into());
+            }
+            "focus-control" => {
+                let id = command["id"].as_str().ok_or("Missing control id")?;
+                let focus = self.control_focus.borrow().get(id).cloned().ok_or("Unknown control")?;
+                self.keyboard_focus = true;
+                window.focus(&focus, cx);
+                cx.notify();
+            }
+            "hover-control" | "click-control" => {
+                let id = command["id"].as_str().ok_or("Missing control id")?;
+                let position = self.acceptance_bounds.borrow().get(id).ok_or("Control has not rendered")?.center();
+                let click = command["action"] == "click-control";
+                self.keyboard_focus = false;
+                window.on_next_frame(move |window,cx| {
+                    window.dispatch_event(PlatformInput::MouseMove(MouseMoveEvent { position, pressed_button:None, modifiers:Modifiers::default() }),cx);
+                    if click {
+                        window.dispatch_event(PlatformInput::MouseDown(MouseDownEvent { position, button:MouseButton::Left, modifiers:Modifiers::default(),click_count:1,first_mouse:false }),cx);
+                        window.dispatch_event(PlatformInput::MouseUp(MouseUpEvent { position, button:MouseButton::Left, modifiers:Modifiers::default(),click_count:1 }),cx);
+                    }
+                    window.refresh();
+                });
+                cx.notify();
+            }
+            "window-key" => {
+                let stroke = Keystroke::parse_with_os(command["keystroke"].as_str().ok_or("Missing keystroke")?,cx.platform_info().os).map_err(|e|e.to_string())?;
+                window.on_next_frame(move |window,cx| {
+                    window.dispatch_event(PlatformInput::KeyDown(KeyDownEvent {keystroke:stroke,is_held:false,prefer_character_input:false}),cx);
+                });
+            }
+            "native-close" => {
+                #[cfg(windows)]
+                unsafe { PostMessageW(Some(hwnd(window)),WM_CLOSE,windows::Win32::Foundation::WPARAM(0),windows::Win32::Foundation::LPARAM(0)).map_err(|e|e.to_string())?; }
+                #[cfg(not(windows))]
+                return Err("Native close probe is Windows-only".into());
+            }
+            "hide-settings" => {
+                #[cfg(windows)]
+                unsafe { let _=ShowWindow(hwnd(window),SW_HIDE); }
+                #[cfg(not(windows))]
+                return Err("Settings hide probe is Windows-only".into());
+            }
+            "close-settings" => self.close_settings(window, cx),
             "reload-capture" => self.reload_capture_settings(cx),
             "extension" => self.open_extension_popup(window, cx),
             "extension-step" => {

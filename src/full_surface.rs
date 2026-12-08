@@ -629,6 +629,26 @@ mod tests {
     use super::*;
     use core::prelude::v1::test;
     #[test]
+    fn every_embedded_toolbar_glyph_uses_the_theme_foreground() {
+        let renderer = SvgRenderer::new(Arc::new(()));
+        for night in [false, true] {
+            let palette = Palette::new(night);
+            let foreground: Rgba = palette.neutral.into();
+            let expected = [foreground.r, foreground.g, foreground.b].map(|channel| (channel * 255.).round() as u8);
+            let mut art = ToolbarArt::default();
+            let prepared = art.prepare(palette, 1., &renderer);
+            for (action, icon) in ToolAction::ALL.into_iter().zip(&prepared.icons) {
+                let opaque: Vec<_> = icon.data().chunks_exact(4).filter(|pixel| pixel[3] > 240).collect();
+                assert!(!opaque.is_empty(), "{action:?} has no visible glyph");
+                for pixel in opaque {
+                    let actual: [u8; 3] = std::array::from_fn(|channel| (u32::from(pixel[channel]) * 255 / u32::from(pixel[3])) as u8);
+                    assert!(actual.iter().zip(expected).all(|(actual, expected)| actual.abs_diff(expected) <= 2),
+                        "{action:?}, night={night}: rendered {actual:?}, expected {expected:?}");
+                }
+            }
+        }
+    }
+    #[test]
     fn hidden_pool_has_no_native_extension_and_five_entries_keep_original_motion() {
         let g = Geometry::at(1.);
         let mut empty = full_toolbar::ToolbarPresentation::new(0);

@@ -596,6 +596,10 @@
       "settings": {
         "navigation": ["常规", "快捷键", "功能与入口", "下载", "截图与录屏", "便签", "更新与维护"],
         "sidebarWidth": 144,
+        "windowsChrome": {"closeSize":24,"closeTop":8,"closeRight":8,"topDragArea":32,"contentBottom":8},
+        "macContentInsets": {"top":16,"bottom":12},
+        "closeLifecycle": "Windows real settings hide and suspend refresh/radial; closed cache reanchors to current main/work area/DPI; visible or merely hidden windows preserve position; reopen reads confirmed owner; only abandoned entry errors clear; previews dispose; Mac unchanged",
+        "modalFocus": "independent scroll reveals keyboard focus; close stays outside scrolling content",
         "groupHeading": {"size": 14, "lineHeight": 21, "weight": 600},
         "titlePolicy": "flat navigation, no repeated page title, brand header or outline",
         "rowMinHeight": 38,
