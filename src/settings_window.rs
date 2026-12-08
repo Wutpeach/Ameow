@@ -27,7 +27,7 @@ use windows::Win32::{
         GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint, MonitorFromWindow,
     },
     UI::{
-        HiDpi::{GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI},
+        HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI},
         WindowsAndMessaging::*,
     },
 };
@@ -39,7 +39,7 @@ mod components;
 mod notices;
 #[path = "settings_shortcut.rs"]
 mod shortcut_ui;
-use shortcut_ui::ShortcutTarget;
+use shortcut_ui::{ShortcutTarget, ShortcutNotice};
 #[path = "settings_appearance.rs"]
 mod appearance;
 #[path = "settings_desktop.rs"]
@@ -294,7 +294,7 @@ pub struct SettingsWindow {
     shortcut_reset_waiting: Option<(ShortcutTarget, ameow_next::shortcut::ShortcutPreference)>,
     shortcut_recording: bool,
     shortcut_draft: Option<ameow_next::shortcut::ShortcutChord>,
-    shortcut_notice: Option<String>,
+    shortcut_notice: Option<ShortcutNotice>,
     _shortcut_subscriptions: Vec<Subscription>,
     main: WeakEntity<Prototype>,
     projection: Projection,
@@ -332,6 +332,7 @@ pub struct SettingsWindow {
     component_downloader: ameow_next::download::contract::Downloader,
     components_seen: Vec<String>,
     components_visible: bool,
+    closed_for_reuse: bool,
     refresh_task: Option<Task<()>>,
     help_open: Option<&'static str>,
     upstream_feedback: [Option<(std::time::Instant, bool)>; 2],
@@ -537,6 +538,7 @@ impl SettingsWindow {
             component_downloader: Default::default(),
             components_seen: Vec::new(),
             components_visible: false,
+            closed_for_reuse: false,
             refresh_task: None,
             help_open: None,
             upstream_feedback: [None; 2],
@@ -605,9 +607,11 @@ impl SettingsWindow {
     }
     fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.finish_shortcut(cx);
+        if matches!(self.shortcut_notice, Some(ShortcutNotice::Entry(_))) { self.shortcut_notice = None; }
         #[cfg(windows)]
         {
             if self.projection.preview { window.remove_window(); return; }
+            self.closed_for_reuse = true;
             self.show_page(Page::General, cx);
             self.radial_editor = None;
             self.refresh_task = None;
@@ -2168,6 +2172,9 @@ fn directory_health(path: &Path) -> Result<(), String> {
 }
 
 /// Physical screen coordinates throughout, including negative monitor origins.
+fn anchored_bounds(a: &Anchor) -> [i32; 4] {
+    side_bounds(a.main, a.work, a.scale.max(1.))
+}
 fn side_bounds(main: Option<[i32; 4]>, work: [i32; 4], scale: f32) -> [i32; 4] {
     let width = ((580. * scale).round() as i32).min((work[2] - work[0]).max(1));
     let height = ((440. * scale).round() as i32).min((work[3] - work[1]).max(1));
@@ -2251,9 +2258,11 @@ fn anchor(main: HWND) -> Anchor {
 #[cfg(target_os = "windows")]
 fn show(handle: WindowHandle<Root>, first: Option<Anchor>, cx: &mut App) {
     cx.defer(move |cx| {
-        let Ok((target, preview)) = handle.update(cx, |root, window, cx| {
+        let Ok((target, preview, reopening)) = handle.update(cx, |root, window, cx| {
             let view = root.view().clone().downcast::<SettingsWindow>().expect("settings content");
+            let reopening = view.read(cx).closed_for_reuse;
             view.update(cx, |view, cx| {
+                view.closed_for_reuse = false;
                 if !window.is_visible() && !view.projection.preview {
                     if let Some(main) = view.main.upgrade() { view.projection = Projection::from_main(main.read(cx)); }
                     view.refresh_startup(None, cx);
@@ -2262,7 +2271,7 @@ fn show(handle: WindowHandle<Root>, first: Option<Anchor>, cx: &mut App) {
                 view.refresh_health(true, cx);
             });
             let background_fixture = cfg!(any(test, all(feature="app-update-fixture",debug_assertions))) && std::env::var_os("AMEOW_SETTINGS_V34_FIXTURE").is_some();
-            (hwnd(window), view.read(cx).projection.preview || background_fixture)
+            (hwnd(window), view.read(cx).projection.preview || background_fixture, reopening)
         }) else {
             return;
         };
@@ -2279,20 +2288,23 @@ fn show(handle: WindowHandle<Root>, first: Option<Anchor>, cx: &mut App) {
                     if let Some(a) = first {
                         // The hidden-title normal HWND retains WS_CAPTION's nonclient fill.
                         // GPUI owns the chrome; keep the system menu and minimize styles.
-                        let style = GetWindowLongPtrW(target, GWL_STYLE);
-                        SetWindowLongPtrW(target, GWL_STYLE, style & !(WS_CAPTION.0 as isize));
-                        let scale = (GetDpiForWindow(target) as f32 / 96.).max(1.);
-                        let mut r = side_bounds(a.main, a.work, scale);
+                        if !reopening {
+                            let style = GetWindowLongPtrW(target, GWL_STYLE);
+                            SetWindowLongPtrW(target, GWL_STYLE, style & !(WS_CAPTION.0 as isize));
+                        }
+                        let mut r = anchored_bounds(&a);
                         if cfg!(any(test,all(feature="app-update-fixture",debug_assertions))) && std::env::var_os("AMEOW_SETTINGS_V34_FIXTURE").is_some() {
                             if std::env::var_os("AMEOW_SETTINGS_ANCHOR_FIXTURE").is_some() { r[0] -= 20000; r[1] -= 20000; }
                             else { r[0] = -2000; r[1] = -1400; }
                         }
                         // A frame-only change can leave GPUI's old client viewport cached.
                         // Stage a resize while still hidden, then show only the final bounds.
-                        let _ = SetWindowPos(
-                            target, None, 0, 0, r[2] + 1, r[3],
-                            SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
-                        );
+                        if !reopening {
+                            let _ = SetWindowPos(
+                                target, None, 0, 0, r[2] + 1, r[3],
+                                SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
+                            );
+                        }
                         let _ = SetWindowPos(
                             target,
                             Some(HWND_TOPMOST),
@@ -2300,7 +2312,7 @@ fn show(handle: WindowHandle<Root>, first: Option<Anchor>, cx: &mut App) {
                             r[1],
                             r[2],
                             r[3],
-                            SWP_SHOWWINDOW | SWP_NOOWNERZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+                            SWP_SHOWWINDOW | SWP_NOOWNERZORDER | SWP_NOACTIVATE | if reopening { SET_WINDOW_POS_FLAGS(0) } else { SWP_FRAMECHANGED },
                         );
                     } else {
                         let _ = ShowWindow(target, if preview { SW_SHOWNOACTIVATE } else { SW_RESTORE });
@@ -2603,10 +2615,14 @@ impl Prototype {
         if let Some(ui) = &mut self.downloads { ui.request_component_checks(); }
         self.model.keyboard(false, self.now());
         if let Some(handle) = self.settings_window {
-            if handle.update(cx, |_, _, _| ()).is_ok() {
+            if let Ok(reanchor) = handle.update(cx, |root, window, cx| {
+                let view = root.view().clone().downcast::<SettingsWindow>().expect("settings content");
+                view.read(cx).closed_for_reuse && !window.is_visible()
+            }) {
                 #[cfg(all(windows, feature="app-update-fixture", debug_assertions))]
                 latency::mark("reuse-existing");
-                show(handle, None, cx);
+                let placement = if cfg!(windows) && reanchor { self.native.as_ref().map(|native| anchor(native.hwnd)) } else { None };
+                show(handle, placement, cx);
                 return;
             }
             self.settings_window = None;
@@ -2615,7 +2631,7 @@ impl Prototype {
             return;
         };
         let a = anchor(native.hwnd);
-        let bounds = side_bounds(a.main, a.work, a.scale);
+        let bounds = anchored_bounds(&a);
         // Match GPUI's per-display logical coordinate system before creation.
         let display = cx
             .displays()
@@ -2778,6 +2794,15 @@ mod tests {
         );
     }
     #[test]
+    fn cached_placement_uses_the_current_anchor_work_area_and_target_dpi() {
+        let first = super::Anchor { main:Some([200,200,280,280]),work:[0,0,2560,1400],monitor:[0,0,2560,1440],scale:1. };
+        let next = super::Anchor { main:Some([2700,600,2900,800]),work:[2560,0,5120,1440],monitor:[2560,0,5120,1440],scale:1.5 };
+        assert_eq!(super::anchored_bounds(&first),[296,200,580,440]);
+        assert_eq!(super::anchored_bounds(&next),[2924,600,870,660]);
+        let edge = super::Anchor {main:Some([4900,1300,5100,1440]),..next};
+        assert_eq!(super::anchored_bounds(&edge),[4006,780,870,660]);
+    }
+    #[test]
     fn picker_empty_multiple_and_unavailable_paths_do_not_claim_a_saved_directory() {
         assert_eq!(normalize_selection(None).unwrap(), None);
         assert!(normalize_selection(Some(vec![])).is_err());
@@ -2815,7 +2840,7 @@ pub(super) fn notes_fixture_clear_shortcuts(window: &mut Window, cx: &mut App) -
             assert!(commands.try_recv().is_err());
             s.begin_shortcut(target,window,cx);
             assert!(s.shortcut_key(&event(if notes{"ctrl-shift-f"}else{"ctrl-alt-shift-n"}),window,cx));
-            assert_eq!(s.shortcut_notice.as_deref(),Some("duplicate"));
+            assert_eq!(s.shortcut_notice.as_ref().map(ShortcutNotice::code),Some("duplicate"));
             assert!(s.shortcut_draft.is_none());
             s.cancel_shortcut(cx);
             s.begin_shortcut(target,window,cx);
