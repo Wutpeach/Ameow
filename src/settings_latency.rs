@@ -1,4 +1,3 @@
-//! Finite, opt-in settings-open trace for the owned native fixture.
 use gpui::BackgroundExecutor;
 use std::{
     cell::RefCell,
