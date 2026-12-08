@@ -112,6 +112,28 @@ impl SettingsWindow {
                 }
                 self.start_notes_archive(root.join("backups").join(name), true, cx);
             }
+            "focus-control" => {
+                let id = command["id"].as_str().ok_or("Missing control id")?;
+                let focus = self.control_focus.borrow().get(id).cloned().ok_or("Unknown control")?;
+                self.keyboard_focus = true;
+                window.focus(&focus, cx);
+                cx.notify();
+            }
+            "hover-control" | "click-control" => {
+                let id = command["id"].as_str().ok_or("Missing control id")?;
+                let position = self.acceptance_bounds.borrow().get(id).ok_or("Control has not rendered")?.center();
+                let click = command["action"] == "click-control";
+                self.keyboard_focus = false;
+                window.on_next_frame(move |window,cx| {
+                    window.dispatch_event(PlatformInput::MouseMove(MouseMoveEvent { position, pressed_button:None, modifiers:Modifiers::default() }),cx);
+                    if click {
+                        window.dispatch_event(PlatformInput::MouseDown(MouseDownEvent { position, button:MouseButton::Left, modifiers:Modifiers::default(),click_count:1,first_mouse:false }),cx);
+                        window.dispatch_event(PlatformInput::MouseUp(MouseUpEvent { position, button:MouseButton::Left, modifiers:Modifiers::default(),click_count:1 }),cx);
+                    }
+                    window.refresh();
+                });
+                cx.notify();
+            }
             "hide-settings" => {
                 #[cfg(windows)]
                 unsafe { let _=ShowWindow(hwnd(window),SW_HIDE); }
