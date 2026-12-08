@@ -190,7 +190,7 @@ impl ToolbarFrame {
                 let mask = if i == 0 && self.y >= 0. && rest_y < 0. { 1. } else {
                     full_toolbar::viewport_mask(rest_y, self.height, self.edges)
                 };
-                let mask = (mask * 255.).round() as u16;
+                let mask = (mask.min(full_toolbar::entry_top_mask(rest_y + self.travel[i])) * 255.).round() as u16;
                 if mask != 255 { for channel in row { *channel = ((*channel as u16 * mask + 127) / 255) as u8; } }
             }
             pixels.draw_pixmap(0, 0, layer.as_ref(), &PixmapPaint { opacity: alpha, quality: tiny_skia::FilterQuality::Bilinear, ..Default::default() },
@@ -499,56 +499,69 @@ impl Prototype {
                 .collect();
             // Paint-only text keeps the full button name as the sole accessible label.
             // Four soft copies approximate the comp's small, transient text blur.
+            let plate_alpha = alphas.iter().copied().fold(0_f32, f32::max);
             let text = canvas(
                 |_, _, _| (),
                 move |bounds, _, window, cx| {
-                    let mut x = bounds.origin.x;
-                    for (part, alpha) in parts.iter().zip(&alphas) {
-                        let blur = if reduced { 0. } else { (1. - alpha) * 1.4 };
-                        let travel = if reduced { 0. } else { (1. - alpha) * 2. };
-                        let shape = |opacity: f32| {
-                            window.text_system().shape_line(
-                                part.clone().into(),
-                                px(11.),
-                                &[TextRun {
-                                    len: part.len(),
-                                    font: crate::tokens::desktop_ui_font(),
-                                    color: p.primary_text().opacity(*alpha * opacity),
-                                    background_color: None,
-                                    underline: None,
-                                    strikethrough: None,
-                                }],
-                                None,
-                            )
-                        };
-                        let line = shape(if reduced { 1. } else { 0.4 + 0.6 * alpha });
-                        let soft = shape(if reduced { 0. } else { 0.15 * (1. - alpha) });
-                        let origin = point(x + px(travel), bounds.origin.y + px(8.));
-                        if blur > 0.001 {
-                            for [dx, dy] in [[-blur, 0.], [blur, 0.], [0., -blur], [0., blur]] {
-                                let _ = soft.paint(
-                                    origin + point(px(dx), px(dy)),
-                                    px(16.),
-                                    TextAlign::Left,
-                                    None,
-                                    window,
-                                    cx,
-                                );
-                            }
+                    let scale = window.scale_factor();
+                    let mut y = px((f32::from(bounds.origin.y) * scale).floor() / scale).max(px(top - full_toolbar::DRAW_TOP));
+                    while y < bounds.bottom() {
+                        let h = if y >= px(top - full_toolbar::DRAW_TOP + full_toolbar::ENTRY_MASK) {
+                            bounds.bottom() - y
+                        } else { px(1. / scale).min(bounds.bottom() - y) };
+                        let mask = full_toolbar::entry_top_mask(f32::from(y + h * 0.5) - top);
+                        if mask > 0. {
+                            window.with_content_mask(Some(ContentMask { bounds: Bounds::new(point(bounds.origin.x, y), size(bounds.size.width, h)) }), |window| {
+                                window.paint_quad(quad(Bounds::new(bounds.origin + point(px(0.), px(5.)), size(bounds.size.width, px(22.))),
+                                    px(6.), p.surface.opacity(0.97 * plate_alpha * mask), px(1.), p.border.opacity(plate_alpha * mask), BorderStyle::Solid));
+                                let mut x = bounds.origin.x + px(6.);
+                                for (part, alpha) in parts.iter().zip(&alphas) {
+                                    let blur = if reduced { 0. } else { (1. - alpha) * 1.4 };
+                                    let travel = if reduced { 0. } else { (1. - alpha) * 2. };
+                                    let shape = |opacity: f32| {
+                                        window.text_system().shape_line(
+                                            part.clone().into(),
+                                            px(11.),
+                                            &[TextRun {
+                                                len: part.len(),
+                                                font: crate::tokens::desktop_ui_font(),
+                                                color: p.primary_text().opacity(*alpha * opacity * mask),
+                                                background_color: None,
+                                                underline: None,
+                                                strikethrough: None,
+                                            }],
+                                            None,
+                                        )
+                                    };
+                                    let line = shape(if reduced { 1. } else { 0.4 + 0.6 * alpha });
+                                    let soft = shape(if reduced { 0. } else { 0.15 * (1. - alpha) });
+                                    let origin = point(x + px(travel), bounds.origin.y + px(8.));
+                                    if blur > 0.001 {
+                                        for [dx, dy] in [[-blur, 0.], [blur, 0.], [0., -blur], [0., blur]] {
+                                            let _ = soft.paint(
+                                                origin + point(px(dx), px(dy)),
+                                                px(16.),
+                                                TextAlign::Left,
+                                                None,
+                                                window,
+                                                cx,
+                                            );
+                                        }
+                                    }
+                                    let _ = line.paint(origin, px(16.), TextAlign::Left, None, window, cx);
+                                    x += line.width;
+                                }
+                            });
                         }
-                        let _ = line.paint(origin, px(16.), TextAlign::Left, None, window, cx);
-                        x += line.width;
+                        y += h;
                     }
                 },
             )
             .size_full();
-            let plate_alpha = (0..4).map(|i| self.toolbar.label_alpha(i, now)).fold(0_f32, f32::max);
             result = result.child(div().absolute().left(px(left + 37.)).top(px(top - full_toolbar::DRAW_TOP))
                 .w(px(width)).h(px(self.toolbar.viewport + full_toolbar::DRAW_TOP)).overflow_hidden()
                 .child(label.child(self.full_bounds.probe("tool-name"))
-                .child(div().absolute().top(px(5.)).left_0().w(px(width)).h(px(22.)).rounded(px(6.))
-                    .bg(p.surface.opacity(0.97)).border_1().border_color(p.border).opacity(plate_alpha))
-                .child(div().absolute().left(px(6.)).top_0().w(px(width - 12.)).h(px(34.)).child(text))));
+                .child(text)));
         }
         if self.toolbar.animating(now) {
             window.request_animation_frame();
@@ -705,9 +718,26 @@ mod tests {
         }
         let frame = ToolbarFrame::sample(&toolbar, 16, false, [true; 7], None);
         let image = frame.pixels(art.prepare(p, 1., &renderer), &toolbar, p);
-        assert!(image.data()[(23 * 4) + 3] > 240, "disc enters through carrier top at full opacity");
+        let edge = image.data()[(23 * 4) + 3];
+        assert!(edge > 0 && edge < 64, "only the fixed top band softens entering pixels");
+        assert!(image.data()[((12 * image.width() as usize + 23) * 4) + 3] > 240, "entered pixels keep full opacity");
         assert!(owned_hit(g, &toolbar, 16, [0., 0.], [left + 17., top - full_toolbar::DRAW_TOP + 1.]));
         assert!(!owned_hit(g, &toolbar, 16, [0., 0.], [left + 17., top - full_toolbar::DRAW_TOP - 1.]));
+    }
+    #[test]
+    fn entry_and_scroll_masks_use_the_lower_alpha_without_double_fading() {
+        let renderer = SvgRenderer::new(Arc::new(()));
+        let mut art = ToolbarArt::default();
+        let mut toolbar = full_toolbar::ToolbarPresentation::new(1);
+        toolbar.show(true, 0, false);
+        let p = Palette::new(false);
+        let mut frame = ToolbarFrame::sample(&toolbar, 400, false, [true; 7], None);
+        frame.travel[0] = -12.;
+        frame.hover[0] = full_toolbar::HOVER_BUTTON / full_toolbar::BUTTON;
+        frame.edges = [0.5, 0.];
+        let image = frame.pixels(art.prepare(p, 1., &renderer), &toolbar, p);
+        let alpha = image.data()[((8 * image.width() as usize + 23) * 4) + 3];
+        assert!((179..=183).contains(&alpha), "space mask 0.708 is below scroll mask 0.781; alpha={alpha}");
     }
     #[test]
     fn sliding_name_and_first_hit_share_the_visible_entry_origin() {
