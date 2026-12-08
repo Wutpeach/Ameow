@@ -1973,14 +1973,7 @@ impl Render for SettingsWindow {
                                     .flex_1()
                                     .window_control_area(WindowControlArea::Drag),
                             )
-                            .when(!cfg!(target_os = "macos"), |header| header.child(div().pr(px(8.)).child(self.icon_button(
-                                "close-settings",
-                                "icons/x.svg",
-                                l.text("关闭设置", "Close settings"),
-                                true,
-                                cx,
-                                |this, window, cx| { this.finish_shortcut(cx); window.remove_window(); },
-                            )))),
+
                     )
                     .child(
                         div()
@@ -2015,6 +2008,12 @@ impl Render for SettingsWindow {
                     let origin = bounds.origin + point(px(0.), (bounds.size.height - thumb) * progress);
                     window.paint_quad(fill(Bounds::new(origin, size(bounds.size.width, thumb)), p.neutral.opacity(0.4)));
                 }).size_full()));
+        let root = root.when(!cfg!(target_os = "macos"), |root| root.child(
+            div().absolute().top(px(8.)).right(px(8.)).child(self.icon_button(
+                "close-settings", "icons/x.svg", l.text("关闭设置", "Close settings"), true, cx,
+                |this, window, cx| { this.finish_shortcut(cx); window.remove_window(); },
+            )),
+        ));
         let root = root.when_some(self.overlay, |root, _| root.child(self.settings_overlay(cx)));
         self.extension_tick(window);
         self.motion.finish(window);
