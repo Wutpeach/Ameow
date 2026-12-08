@@ -607,6 +607,7 @@ impl SettingsWindow {
         self.finish_shortcut(cx);
         #[cfg(windows)]
         {
+            if self.projection.preview { window.remove_window(); return; }
             self.show_page(Page::General, cx);
             self.radial_editor = None;
             self.refresh_task = None;
