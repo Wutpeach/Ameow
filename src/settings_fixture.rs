@@ -1,6 +1,13 @@
 use super::*;
 use serde_json::{Value, json};
 
+pub(super) fn close_trace(event: &str, window: &Window) {
+    use std::io::Write;
+    let Some(root) = std::env::var_os("AMEOW_SETTINGS_CLOSE_TRACE") else { return; };
+    let row = json!({"event":event,"time_us":std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_micros(),"visible":window.is_visible(),"active":window.is_window_active()});
+    if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(PathBuf::from(root).join("close-events.jsonl")) { let _=writeln!(file,"{row}"); }
+}
+
 impl SettingsWindow {
     pub(crate) fn fixture_command(
         &mut self,
@@ -122,6 +129,24 @@ impl SettingsWindow {
                 }
                 #[cfg(not(windows))]
                 return Err("Placement probe is Windows-only".into());
+            }
+            "pointer-control" => {
+                let id = command["id"].as_str().ok_or("Missing control id")?;
+                let position = self.acceptance_bounds.borrow().get(id).ok_or("Control has not rendered")?.center();
+                let operation = command["operation"].as_str().ok_or("Missing pointer operation")?.to_owned();
+                window.on_next_frame(move |window,cx| {
+                    close_trace(&format!("dispatch-{operation}"),window);
+                    let event = match operation.as_str() {
+                        "move" => PlatformInput::MouseMove(MouseMoveEvent {position,pressed_button:None,modifiers:Modifiers::default()}),
+                        "down" => PlatformInput::MouseDown(MouseDownEvent {position,button:MouseButton::Left,modifiers:Modifiers::default(),click_count:1,first_mouse:false}),
+                        "up" => PlatformInput::MouseUp(MouseUpEvent {position,button:MouseButton::Left,modifiers:Modifiers::default(),click_count:1}),
+                        _ => return,
+                    };
+                    window.dispatch_event(event,cx);
+                    close_trace(&format!("dispatch-{operation}-return"),window);
+                    window.refresh();
+                });
+                cx.notify();
             }
             "focus-control" => {
                 let id = command["id"].as_str().ok_or("Missing control id")?;
