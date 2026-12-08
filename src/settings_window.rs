@@ -2218,7 +2218,8 @@ fn anchor(main: HWND) -> Anchor {
     // SAFETY: called on the foreground thread with the owned main HWND.
     unsafe {
         let visible = IsWindowVisible(main).as_bool();
-        let monitor = if visible {
+        let owned_anchor = cfg!(all(feature="app-update-fixture",debug_assertions)) && std::env::var_os("AMEOW_SETTINGS_ANCHOR_FIXTURE").is_some();
+        let monitor = if visible || owned_anchor {
             MonitorFromWindow(main, MONITOR_DEFAULTTONEAREST)
         } else {
             let mut point = POINT::default();
@@ -2236,7 +2237,7 @@ fn anchor(main: HWND) -> Anchor {
         let mut y = 96;
         let _ = GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut x, &mut y);
         let mut r = RECT::default();
-        let valid = visible && GetWindowRect(main, &mut r).is_ok();
+        let valid = (visible || owned_anchor) && GetWindowRect(main, &mut r).is_ok();
         let w = info.rcWork;
         let m = info.rcMonitor;
         Anchor {
@@ -2282,7 +2283,10 @@ fn show(handle: WindowHandle<Root>, first: Option<Anchor>, cx: &mut App) {
                         SetWindowLongPtrW(target, GWL_STYLE, style & !(WS_CAPTION.0 as isize));
                         let scale = (GetDpiForWindow(target) as f32 / 96.).max(1.);
                         let mut r = side_bounds(a.main, a.work, scale);
-                        if cfg!(any(test,all(feature="app-update-fixture",debug_assertions))) && std::env::var_os("AMEOW_SETTINGS_V34_FIXTURE").is_some() { r[0] = -2000; r[1] = -1400; }
+                        if cfg!(any(test,all(feature="app-update-fixture",debug_assertions))) && std::env::var_os("AMEOW_SETTINGS_V34_FIXTURE").is_some() {
+                            if std::env::var_os("AMEOW_SETTINGS_ANCHOR_FIXTURE").is_some() { r[0] -= 20000; r[1] -= 20000; }
+                            else { r[0] = -2000; r[1] = -1400; }
+                        }
                         // A frame-only change can leave GPUI's old client viewport cached.
                         // Stage a resize while still hidden, then show only the final bounds.
                         let _ = SetWindowPos(

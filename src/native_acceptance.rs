@@ -126,6 +126,24 @@ pub(super) fn run() {
                                         }).map_err(|e|e.to_string()).and_then(|r|r) }
                                         #[cfg(not(all(windows, feature="app-update-fixture", debug_assertions)))]
                                         { Err("Settings latency probe is Windows fixture-only".to_owned()) }
+                                    } else if command["action"] == "fixture-main-position" {
+                                        #[cfg(windows)]
+                                        { handle.update(cx,|view,_,cx| {
+                                            let x=i32::try_from(command["x"].as_i64().ok_or("Missing x")?).map_err(|e|e.to_string())?;
+                                            let y=i32::try_from(command["y"].as_i64().ok_or("Missing y")?).map_err(|e|e.to_string())?;
+                                            let native=view.native.as_ref().ok_or("Owned main is not ready")?;
+                                            let target=native.hwnd;
+                                            let gutter=view.model.geometry().gutter*native.scale();
+                                            view.anchor=[x as f32+gutter,y as f32+gutter];
+                                            cx.defer(move |_| unsafe {
+                                                use windows::Win32::UI::WindowsAndMessaging::*;
+                                                let _=SetWindowPos(target,None,x,y,0,0,SWP_NOSIZE|SWP_NOZORDER|SWP_NOACTIVATE);
+                                            });
+                                            cx.notify();
+                                            Ok(serde_json::json!({"queued":true,"x":x,"y":y}))
+                                        }).map_err(|e|e.to_string()).and_then(|r|r) }
+                                        #[cfg(not(windows))]
+                                        { Err("Owned main placement probe is Windows-only".to_owned()) }
                                     } else { handle.update(cx,|view,_,_|view.settings_window).map_err(|error|error.to_string())
                                         .and_then(|settings|settings.ok_or_else(||"Settings window is not ready".to_owned())).and_then(|handle| {
                                         handle.update(cx,|root_view,window,cx| {

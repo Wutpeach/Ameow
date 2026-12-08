@@ -112,6 +112,17 @@ impl SettingsWindow {
                 }
                 self.start_notes_archive(root.join("backups").join(name), true, cx);
             }
+            "placement-state" => {
+                #[cfg(windows)]
+                {
+                    let a=self.main.update(cx,|main,_|main.native.as_ref().map(|native|anchor(native.hwnd))).map_err(|e|e.to_string())?.ok_or("Owned main is unavailable")?;
+                    let mut r=RECT::default();
+                    unsafe {GetWindowRect(hwnd(window),&mut r)}.map_err(|e|e.to_string())?;
+                    return Ok(json!({"main":a.main,"work":a.work,"scale":a.scale,"settings":[r.left,r.top,r.right-r.left,r.bottom-r.top],"hwnd":hwnd(window).0 as isize,"visible":window.is_visible()}));
+                }
+                #[cfg(not(windows))]
+                return Err("Placement probe is Windows-only".into());
+            }
             "focus-control" => {
                 let id = command["id"].as_str().ok_or("Missing control id")?;
                 let focus = self.control_focus.borrow().get(id).cloned().ok_or("Unknown control")?;
