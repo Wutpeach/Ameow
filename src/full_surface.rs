@@ -466,8 +466,8 @@ impl Prototype {
             let label = div()
                 .id("full-tool-name")
                 .absolute()
-                .left(px(left + 37.))
-                .top(px(row_y))
+                .left_0()
+                .top(px(row_y - top + full_toolbar::DRAW_TOP))
                 .w(px(width))
                 .h(px(34.))
                 .flex()
@@ -543,10 +543,12 @@ impl Prototype {
             )
             .size_full();
             let plate_alpha = (0..4).map(|i| self.toolbar.label_alpha(i, now)).fold(0_f32, f32::max);
-            result = result.child(label.child(self.full_bounds.probe("tool-name"))
+            result = result.child(div().absolute().left(px(left + 37.)).top(px(top - full_toolbar::DRAW_TOP))
+                .w(px(width)).h(px(self.toolbar.viewport + full_toolbar::DRAW_TOP)).overflow_hidden()
+                .child(label.child(self.full_bounds.probe("tool-name"))
                 .child(div().absolute().top(px(5.)).left_0().w(px(width)).h(px(22.)).rounded(px(6.))
                     .bg(p.surface.opacity(0.97)).border_1().border_color(p.border).opacity(plate_alpha))
-                .child(div().absolute().left(px(6.)).top_0().w(px(width - 12.)).h(px(34.)).child(text)));
+                .child(div().absolute().left(px(6.)).top_0().w(px(width - 12.)).h(px(34.)).child(text))));
         }
         if self.toolbar.animating(now) {
             window.request_animation_frame();
@@ -616,10 +618,16 @@ pub fn native_input_rects(g: Geometry, toolbar: &full_toolbar::ToolbarPresentati
     if toolbar.visible(now) {
         let [left, top] = toolbar_origin(g, offset);
         let viewport = (g.surface - 16.).clamp(1., full_toolbar::VIEWPORT);
-        rects.push([g.gutter + g.surface + offset[0], top - full_toolbar::DRAW_TOP, left + full_toolbar::PITCH + full_toolbar::DRAW_INSET, top + viewport]);
+        for index in 0..ToolAction::ALL.len() {
+            if let Some([a, b]) = toolbar.hit_span(index, now) {
+                rects.push([g.gutter + g.surface + offset[0], top + (a - full_toolbar::DRAW_INSET).max(-full_toolbar::DRAW_TOP),
+                    left + full_toolbar::PITCH + full_toolbar::DRAW_INSET, top + (b + full_toolbar::DRAW_INSET).min(viewport)]);
+            }
+        }
         if let Some(index) = toolbar.label.filter(|i| toolbar.hit_span(*i, now).is_some()) {
             let y = top + toolbar.presented_row_y(index, now);
-            rects.push([left + full_toolbar::PITCH - 6., y, left + 37. + toolbar.label_width, y + full_toolbar::PITCH]);
+            rects.push([left + full_toolbar::PITCH - 6., y.max(top - full_toolbar::DRAW_TOP),
+                left + 37. + toolbar.label_width, (y + full_toolbar::PITCH).min(top + viewport)]);
         }
     }
     rects
@@ -656,7 +664,9 @@ mod tests {
         assert_eq!(native_input_rects(g, &empty, 600, [0., 0.]), vec![[0., 0., g.native, g.native]]);
         let mut five = full_toolbar::ToolbarPresentation::new(5);
         five.show(true, 0, false);
-        assert!(five.entry(0, 180) > five.entry(4, 180));
+        assert_eq!(five.entry(0, 180), 1.);
+        assert_eq!(five.entry(4, 180), 1.);
+        assert!(five.entry_y(0, 180) < five.entry_y(4, 180));
         assert_eq!(five.entry(4, 520), 1.);
         assert_eq!(five.entry(5, 600), 0.);
         assert_eq!(five.max_offset(), 0.);
@@ -669,21 +679,42 @@ mod tests {
         let mut toolbar = full_toolbar::ToolbarPresentation::default();
         toolbar.show(true, 0, false);
         let p = Palette::new(false);
-        let frame = ToolbarFrame::sample(&toolbar, 90, false, [true; 7], None);
+        let frame = ToolbarFrame::sample(&toolbar, 340, false, [true; 7], None);
         let image = frame.pixels(art.prepare(p, 1., &renderer), &toolbar, p);
         let at = |x: usize, y: usize| image.data()[(y * image.width() as usize + x) * 4 + 3];
-        assert!(at(23, full_toolbar::DRAW_TOP as usize - 3) > 20);
+        assert!(at(23, full_toolbar::DRAW_TOP as usize - 3) > 200);
         let mut hidden = frame; hidden.alpha = [0.;7]; hidden.alpha[5] = 1.; hidden.travel[5] = -12.;
         let image = hidden.pixels(art.prepare(p, 1., &renderer), &toolbar, p);
         assert!(image.data().iter().all(|v| *v == 0));
         assert_eq!(art.svg_preparations, 8);
     }
     #[test]
+    fn entry_crosses_a_fixed_clip_with_solid_pixels_and_no_hidden_native_target() {
+        let renderer = SvgRenderer::new(Arc::new(()));
+        let mut art = ToolbarArt::default();
+        let mut toolbar = full_toolbar::ToolbarPresentation::new(5);
+        toolbar.show(true, 0, false);
+        let p = Palette::new(false);
+        let g = Geometry::at(1.);
+        let [left, top] = toolbar_origin(g, [0., 0.]);
+        for now in [0, 1] {
+            let frame = ToolbarFrame::sample(&toolbar, now, false, [true; 7], None);
+            let image = frame.pixels(art.prepare(p, 1., &renderer), &toolbar, p);
+            assert!(image.data().iter().all(|v| *v == 0));
+            assert_eq!(native_input_rects(g, &toolbar, now, [0., 0.]), vec![[0., 0., g.native, g.native]]);
+        }
+        let frame = ToolbarFrame::sample(&toolbar, 16, false, [true; 7], None);
+        let image = frame.pixels(art.prepare(p, 1., &renderer), &toolbar, p);
+        assert!(image.data()[(23 * 4) + 3] > 240, "disc enters through carrier top at full opacity");
+        assert!(owned_hit(g, &toolbar, 16, [0., 0.], [left + 17., top - full_toolbar::DRAW_TOP + 1.]));
+        assert!(!owned_hit(g, &toolbar, 16, [0., 0.], [left + 17., top - full_toolbar::DRAW_TOP - 1.]));
+    }
+    #[test]
     fn sliding_name_and_first_hit_share_the_visible_entry_origin() {
         let mut toolbar = full_toolbar::ToolbarPresentation::default();
         toolbar.show(true, 0, false);
-        toolbar.hover(Some(0), 90, false);
-        let now = 180;
+        toolbar.hover(Some(0), 350, false);
+        let now = 400;
         for offset in [[-6.,-6.],[0.,0.],[6.,6.]] {
             let g = Geometry::at(1.);
             let [x,y] = toolbar_origin(g, offset);

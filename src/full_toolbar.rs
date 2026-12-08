@@ -16,7 +16,6 @@ pub const GAP: f32 = 12.;
 pub const ENTRY_FULLNESS: f32 = 0.92;
 pub const ENTRY_MS: u64 = 360;
 pub const ENTRY_STAGGER_MS: u64 = 40;
-pub const ENTRY_TRAVEL: f32 = 12.;
 pub const DRAW_TOP: f32 = 16.;
 const QUIET_MS: u64 = 170;
 
@@ -96,32 +95,33 @@ struct Entry {
     y_target: f32,
     at: u64,
     duration: u64,
-    gentle: bool,
+    solid_entry: bool,
 }
 impl Entry {
     fn eased(&self, now: u64) -> f32 {
         let t = if self.duration == 0 { 1. } else {
             (now.saturating_sub(self.at) as f32 / self.duration as f32).clamp(0., 1.)
         };
-        if self.gentle { t * t * (3. - 2. * t) } else { 1. - (1. - t).powi(3) }
+        1. - (1. - t).powi(3)
     }
     fn sample(&self, now: u64) -> f32 {
+        if self.solid_entry { return if now <= self.at { 0. } else { 1. }; }
         self.from + (self.target - self.from) * self.eased(now)
     }
     fn y(&self, now: u64) -> f32 {
         self.y_from + (self.y_target - self.y_from) * self.eased(now)
     }
-    fn set(&mut self, open: bool, now: u64, delay: u64, reduced: bool, fresh: bool) {
+    fn set(&mut self, open: bool, now: u64, delay: u64, reduced: bool, fresh_y: Option<f32>) {
         if !open && reduced { *self = Self::default(); return; }
         let target = if open { 1. } else { 0. };
         if self.target == target { return; }
-        self.y_from = if reduced { 0. } else if open && fresh { -ENTRY_TRAVEL } else { self.y(now) };
+        self.y_from = if reduced { 0. } else { fresh_y.unwrap_or_else(|| self.y(now)) };
         self.y_target = if reduced || open { 0. } else { 4. };
         self.from = self.sample(now);
         self.target = target;
         self.at = now + delay;
         self.duration = if reduced { 70 } else if open { ENTRY_MS } else { 100 };
-        self.gentle = open && !reduced;
+        self.solid_entry = open && !reduced && self.from == 0.;
     }
     fn retime(&mut self, now: u64, duration: u64) {
         self.from = self.sample(now);
@@ -129,7 +129,7 @@ impl Entry {
         self.y_target = 0.;
         self.at = now;
         self.duration = duration;
-        self.gentle = false;
+        self.solid_entry = false;
     }
     fn moving(&self, now: u64) -> bool {
         (self.from != self.target || self.y_from != self.y_target) && now < self.at.saturating_add(self.duration)
@@ -206,13 +206,17 @@ impl ToolbarPresentation {
         }
         let fresh = !self.visible(now);
         self.open = open;
+        let visible_count = self.entries.len().min(((self.viewport - ROW_TOP - ROW_CENTER) / PITCH).floor().max(0.) as usize + 1);
+        let fresh_y = (open && fresh && !reduced).then(||
+            -(ROW_TOP + visible_count.saturating_sub(1) as f32 * PITCH + ROW_CENTER + DRAW_TOP + DRAW_WIDTH * 0.5));
         for (i, value) in self.entries.iter_mut().enumerate() {
             let delay = if open && fresh && !reduced {
-                i as u64 * ENTRY_STAGGER_MS
+                // Lower rows lead so the long slide never crosses another button.
+                visible_count.saturating_sub(i + 1) as u64 * ENTRY_STAGGER_MS
             } else {
                 0
             };
-            value.set(open, now, delay, reduced, fresh);
+            value.set(open, now, delay, reduced, fresh_y);
         }
         if !open {
             self.cancel(now, reduced);
@@ -303,6 +307,8 @@ impl ToolbarPresentation {
         if index + 1 < self.entries.len() && self.entry_y(index + 1, now) != travel && self.entry(index + 1, now) > 0.05 {
             bottom = bottom.min((center + self.presented_row_y(index + 1, now) + ROW_CENTER) * 0.5);
         }
+        top = top.max(-DRAW_TOP);
+        bottom = bottom.min(self.viewport);
         (bottom > top && self.mask_alpha(row + ROW_CENTER, now) > 0.05).then_some([top, bottom])
     }
     pub fn busy(&self) -> bool {
@@ -610,20 +616,22 @@ mod tests {
     fn entry_slides_down_from_each_endpoint_and_reverses_without_a_jump() {
         let mut p = ToolbarPresentation::default();
         p.show(true, 0, false);
-        assert_eq!(p.entry_y(0, 0), -12.);
-        assert!(p.entry(0, 90) > 0.1 && p.entry_y(0, 90) < -10.);
-        assert_eq!(p.entry(0, 180), 0.5);
-        assert_eq!(p.entry_y(0, 180), -6.);
-        let y = p.entry_y(0, 180);
-        let alpha = p.entry(0, 180);
-        p.show(false, 180, false);
-        assert_eq!(p.entry_y(0, 180), y);
-        assert_eq!(p.entry(0, 180), alpha);
-        let y = p.entry_y(0, 210);
-        let alpha = p.entry(0, 210);
-        p.show(true, 210, false);
-        assert_eq!(p.entry_y(0, 210), y);
-        assert_eq!(p.entry(0, 210), alpha);
+        assert_eq!(p.entry_y(0, 0), -195.);
+        assert_eq!(p.entry(0, 250), 1.);
+        assert_eq!(p.entry_y(0, 250), -82.265625);
+        assert_eq!(p.entry(0, 340), 1.);
+        assert_eq!(p.entry_y(0, 340), -24.375);
+        let y = p.entry_y(0, 340);
+        let alpha = p.entry(0, 340);
+        p.show(false, 340, false);
+        assert_eq!(p.entry_y(0, 340), y);
+        assert_eq!(p.entry(0, 340), alpha);
+        let y = p.entry_y(0, 370);
+        let alpha = p.entry(0, 370);
+        p.show(true, 370, false);
+        assert_eq!(p.entry_y(0, 370), y);
+        assert_eq!(p.entry(0, 370), alpha);
+        assert!(p.entry(0, 410) > alpha && p.entry(0, 410) < 1.);
         p.tick(800, false);
         assert_eq!(p.entry_y(0, 800), 0.);
         assert!(!p.animating(800));
@@ -636,13 +644,35 @@ mod tests {
         assert!(!p.visible(1000));
     }
     #[test]
+    fn ordinary_entry_is_solid_only_after_each_stagger_and_decelerates() {
+        let mut p = ToolbarPresentation::new(5);
+        p.show(true, 100, false);
+        for i in 0..5 {
+            let start = 100 + (4 - i) as u64 * 40;
+            assert_eq!(p.entry(i, start), 0.);
+            assert!(p.hit_span(i, start).is_none());
+            assert_eq!(p.entry_y(i, start), -195.);
+            for elapsed in [1, 90, 180, 270, 360, 500] {
+                assert_eq!(p.entry(i, start + elapsed), 1.);
+            }
+            let y: Vec<_> = [0, 90, 180, 270, 360].map(|t| p.entry_y(i, start + t)).into();
+            let steps: Vec<_> = y.windows(2).map(|pair| pair[1] - pair[0]).collect();
+            assert!(steps.windows(2).all(|pair| pair[0] > pair[1] && pair[1] > 0.));
+            assert_eq!(y[4], 0.);
+        }
+        p.show(false, 800, false);
+        assert_eq!(p.entry(0, 850), 0.125);
+        assert_eq!(p.entry(0, 900), 0.);
+        assert!(p.hit_span(0, 900).is_none());
+    }
+    #[test]
     fn sliding_hits_follow_visible_rows_without_overlapping_neighbors() {
         let mut p = ToolbarPresentation::default();
         p.show(true, 0, false);
         assert!(p.hit_span(0, 0).is_none());
-        for now in (60..620).step_by(20) {
+        for now in (320..620).step_by(20) {
             let first = p.hit_span(0, now).unwrap();
-            let visible_top = p.presented_row_y(0, now) + ROW_CENTER - BUTTON * 0.5;
+            let visible_top = (p.presented_row_y(0, now) + ROW_CENTER - BUTTON * 0.5).max(-DRAW_TOP);
             assert!(first[0] <= visible_top && first[1] > visible_top);
             for i in 0..6 {
                 if let (Some(a),Some(b)) = (p.hit_span(i, now),p.hit_span(i + 1, now)) {
@@ -714,8 +744,8 @@ mod tests {
     fn drag_slop_threshold_cancellation_and_click_suppression() {
         let mut p = ToolbarPresentation::new(6);
         p.show(true, 0, false);
-        p.press_item(0, 100., 99);
-        assert_eq!(p.pressed, Some(0));
+        p.press_item(4, 100., 99);
+        assert_eq!(p.pressed, Some(4));
         p.drag(95., 100, false);
         p.release(95., 110, false);
         assert_eq!(p.pressed, None);
@@ -848,14 +878,22 @@ mod tests {
         assert!(!p.animating(600));
     }
     #[test]
-    fn entrance_starts_gently_and_staggers_every_row_without_holding_interaction() {
+    fn entrance_is_clipped_above_the_viewport_and_staggers_without_crossing_rows() {
         let mut p = ToolbarPresentation::default();
         p.show(true, 0, false);
         assert_eq!(p.entry(0, 0), 0.);
-        assert!(p.entry(0, 90) > 0.1 && p.entry(0, 90) < 0.2);
-        assert_eq!(p.entry(4, 160), 0.);
-        assert_eq!(p.entry(5, 200), 0.);
-        assert_eq!(p.entry(6, 240), 0.);
+        assert_eq!(p.entry(0, 160), 0.);
+        assert_eq!(p.entry(4, 1), 1.);
+        for now in 0..=520 {
+            for i in 0..4 {
+                assert!(p.presented_row_y(i + 1, now) - p.presented_row_y(i, now) >= PITCH - 0.001);
+            }
+            for i in 0..5 {
+                if p.presented_row_y(i, now) + ROW_CENTER + DRAW_WIDTH * 0.5 <= -DRAW_TOP {
+                    assert!(p.hit_span(i, now).is_none());
+                }
+            }
+        }
         for i in 0..5 { assert_eq!(p.entry(i, 520), 1.); }
         assert!(p.can_click(90));
         p.hover(Some(0), 610, false);
