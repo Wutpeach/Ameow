@@ -1996,7 +1996,7 @@ impl Render for SettingsWindow {
                     .flex_col()
                     .child(
                         div()
-                            .h(px(16.))
+                            .h(px(if cfg!(windows) { 32. } else { 16. }))
                             .flex_none()
                             .flex()
                             .items_center()
@@ -2017,7 +2017,7 @@ impl Render for SettingsWindow {
                             .min_h(px(0.))
                             .px(px(22.))
                             .pt(px(0.))
-                            .pb(px(12.))
+                            .pb(px(if cfg!(windows) { 8. } else { 12. }))
                             .track_focus(&self.focus)
                             .when(!self.notices_open, |s| s.overflow_y_scroll())
                             .when(self.notices_open, |s| s.overflow_hidden())
