@@ -103,9 +103,10 @@ def verify(exe, evidence):
             fixture.command("menu-open-settings")
             state = fixture.state(lambda s: s["controls"]["window_visible"]
                                   and s["controls"]["refresh_running"])
-            if saved is None:
-                fixture.command("reduced", value=True)
-                state = fixture.state(lambda s: s["controls"]["desktop"]["reduced_motion"])
+            if saved is None or index == 4:
+                reduced = index == 4
+                fixture.command("reduced", value=reduced)
+                state = fixture.state(lambda s: s["controls"]["desktop"]["reduced_motion"] == reduced)
                 saved = state["controls"]["desktop"]
             assert state["controls"]["desktop"] == saved
             page = ["general", "capture", "shortcuts", "general"][index % 4]
@@ -118,6 +119,13 @@ def verify(exe, evidence):
             if index >= 4:
                 message(hwnd, 0x6, 1)  # Local WM_ACTIVATE(WA_ACTIVE), no SetForegroundWindow.
                 fixture.state(lambda s: s["controls"]["window_active"])
+            tooltip_capture = None
+            if page == "general" and index % 4 == 3:
+                fixture.command("pointer-control", id="reduced-motion-help", operation="move")
+                time.sleep(.8)
+                fixture.command("capture")
+                tooltip_capture = wait(lambda: read(fixture.root / f"settings-{fixture.step}.capture.json"), lambda _: True)
+                assert "Ok" in tooltip_capture, tooltip_capture
             hit_tests = []
             for dx, dy in [(12, 12), (2, 2), (21, 2), (2, 21), (21, 21)]:
                 fixture.command("pointer-control", id="close-settings", operation="move", dx=dx, dy=dy)
@@ -138,6 +146,7 @@ def verify(exe, evidence):
             state = fixture.state(lambda s: not s["controls"]["window_visible"]
                 and not s["controls"]["refresh_running"] and not s["controls"]["radial_mounted"])
             result["cases"].append(dict(page=page, activation_notification=index >= 4,
+                reduced_motion=saved["reduced_motion"], tooltip_capture=tooltip_capture,
                 hit_tests=hit_tests, closed_after_one_down_up=True, confirmed_desktop_preserved=True))
         fixture.command("menu-open-settings")
         fixture.state(lambda s: s["controls"]["window_visible"] and s["controls"]["refresh_running"])
