@@ -2312,8 +2312,11 @@ fn show(handle: WindowHandle<Root>, first: Option<Anchor>, cx: &mut App) {
                             r[1],
                             r[2],
                             r[3],
-                            SWP_SHOWWINDOW | SWP_NOOWNERZORDER | SWP_NOACTIVATE | if reopening { SET_WINDOW_POS_FLAGS(0) } else { SWP_FRAMECHANGED },
+                            SWP_NOOWNERZORDER | SWP_NOACTIVATE | if reopening { SET_WINDOW_POS_FLAGS(0) } else { SWP_SHOWWINDOW | SWP_FRAMECHANGED },
                         );
+                        if reopening {
+                            let _ = ShowWindow(target, if preview { SW_SHOWNOACTIVATE } else { SW_RESTORE });
+                        }
                     } else {
                         let _ = ShowWindow(target, if preview { SW_SHOWNOACTIVATE } else { SW_RESTORE });
                         let _ = SetWindowPos(
