@@ -410,7 +410,6 @@ impl SettingsWindow {
         #[cfg(target_os = "windows")]
         crate::brand_icons::set_window(hwnd(window));
         let browser_visibility = cx.observe_window_visibility(window, |this, visibility, _, cx| {
-            this.browser_demo_visibility(visibility.is_visible());
             this.components_visible = visibility.is_visible();
             this.mark_components_seen(cx);
             cx.notify();
@@ -427,7 +426,6 @@ impl SettingsWindow {
             let shortcut_saved = !next.shortcut_pending && next.shortcut_error.is_none()
                 && (this.projection.shortcut_pending || (next.shortcut != this.projection.shortcut && matches!(next.status, SettingsStatus::Saved)));
             let notes_shortcut_saved = !next.notes_shortcut_pending && next.notes_shortcut_error.is_none() && this.projection.notes_shortcut_pending;
-            this.browser_setup_observe(&next);
             this.projection = next;
             this.sync_radial_editor(cx);
             this.advance_shortcut_defaults(cx);
@@ -1335,7 +1333,6 @@ impl SettingsWindow {
                     this.page = page;
                     if page==Page::Notes {this.reload_notes_preferences();}
                     if let Some(focus) = this.control_focus.borrow().get(page.id()) { window.focus(focus, cx); }
-                    this.browser_ui.guide = 0;
                     if page == Page::UpdatesMaintenance { this.components_seen.clear(); this.mark_components_seen(cx); }
                     this.browser_ui.clear_menu();
                     this.finish_shortcut(cx);
@@ -1351,7 +1348,6 @@ impl SettingsWindow {
                 for select in &mut this.selects { select.open = false; }
                 this.page = page;
                 if page==Page::Notes {this.reload_notes_preferences();}
-                this.browser_ui.guide = 0;
                 if page == Page::UpdatesMaintenance { this.components_seen.clear(); this.mark_components_seen(cx); }
                 this.browser_ui.clear_menu();
                 this.finish_shortcut(cx);
@@ -1814,20 +1810,8 @@ impl Render for SettingsWindow {
             if let Some(focus) = self.control_focus.borrow().get("browser-site-diagnostics").cloned() {
                 let owner = cx.entity().downgrade();
                 window.on_next_frame(move |window, cx| { let _ = owner.update(cx, |this, cx| {
-                    if this.page == Page::Download && this.browser_ui.guide == 0 && this.browser_ui.has_selected() { window.focus(&focus, cx); }
+                    if this.page == Page::Download && this.browser_ui.has_selected() { window.focus(&focus, cx); }
                 }); });
-            }
-        }
-        if browser_sessions_ui::guide_active(self.page, self.browser_ui.guide) && self.browser_ui.guide_focus_pending {
-            self.browser_ui.guide_focus_pending = false;
-            let guide = self.browser_ui.guide;
-            if let Some(focus) = self.control_focus.borrow().get("browser-guide-back").cloned() {
-                let owner = cx.entity().downgrade();
-                window.on_next_frame(move |window, cx| {
-                    let _ = owner.update(cx, |this, cx| {
-                        if browser_sessions_ui::guide_active(this.page, this.browser_ui.guide) && this.browser_ui.guide == guide { window.focus(&focus, cx); }
-                    });
-                });
             }
         }
         let mut content = div().relative().w_full().when(self.notices_open, |s| s.h_full());
@@ -1927,10 +1911,7 @@ impl Render for SettingsWindow {
                         _ => {}
                     }
                 }
-                if event.keystroke.key == "escape" && browser_sessions_ui::guide_active(this.page, this.browser_ui.guide) {
-                    this.close_browser_guide(window, cx);
-                    cx.stop_propagation();
-                } else if event.keystroke.key == "escape" {
+                if event.keystroke.key == "escape" {
                     window.remove_window();
                     cx.stop_propagation();
                 } else if event.keystroke.key == "tab" {
@@ -2015,7 +1996,6 @@ impl Render for SettingsWindow {
                             .when(self.notices_open, |s| s.overflow_hidden())
                             .track_scroll(&self.scroll)
                             .on_scroll(cx.listener(|this, _, _, cx| {
-                                if this.browser_ui.guide == 2 { cx.notify(); }
                                 if this.component_menu_open || this.help_open.is_some() {
                                     this.component_menu_open = false;
                                     this.help_open = None;
@@ -2037,7 +2017,6 @@ impl Render for SettingsWindow {
                 }).size_full()));
         let root = root.when_some(self.overlay, |root, _| root.child(self.settings_overlay(cx)));
         self.extension_tick(window);
-        self.browser_demo_tick(window);
         self.motion.finish(window);
         #[cfg(all(windows, feature="app-update-fixture", debug_assertions))]
         let root = root.child(canvas(|_,_,_|(), |_,_,_,cx| {
@@ -2350,7 +2329,6 @@ fn show(handle: WindowHandle<Root>, _first: Option<Anchor>, cx: &mut App) {
 
 impl Prototype {
     pub(crate) fn open_capture_settings(&mut self,cx:&mut Context<Self>){self.open_settings_page(Page::Capture,cx);}
-    pub(crate) fn open_shortcut_settings(&mut self,cx:&mut Context<Self>){self.open_settings_page(Page::Shortcuts,cx);}
     fn open_settings_page(&mut self,page:Page,cx:&mut Context<Self>){
         self.open_or_focus_settings(cx);
         if let Some(handle)=self.settings_window {
@@ -2370,7 +2348,6 @@ impl Prototype {
                 let view = root.view().clone().downcast::<SettingsWindow>().expect("settings content");
                 view.update(cx, |view, cx| {
                     view.page = Page::UpdatesMaintenance;
-                    view.browser_ui.guide = 0; view.browser_ui.guide_focus_pending = false;
                     view.mark_components_seen(cx);
                     view.notices_open = false;
                     view.help_open = None;
@@ -2524,15 +2501,12 @@ impl Prototype {
                 view.health = Some(Ok(()));
                 view.notice = None;
                 view.browser_ui = browser_sessions_ui::BrowserUi::default();
-                view.browser_ui.guide = 0;
                 if scene.state.starts_with("browser-connect") {view.preview_extension_popup(&scene.state);}
-                view.browser_ui.guide_focus_pending = view.browser_ui.guide > 0;
                 view.browser_ui.details = scene.state == "browser-session-long";
                 if scene.state == "browser-session-diagnostic"
                     && let Some(site) = view.projection.queue.as_ref().and_then(|s| s.browser_sessions.sites.first()) {
                     view.browser_ui.preview_diagnostic(site);
                 }
-                if view.browser_ui.guide > 0 { view.browser_ui.preview_setup(&scene.state); }
                 view.open_pending = scene.state == "folder-opening";
                 view.help_open = match scene.state.as_str() {
                     "app-help" => Some("update-automatic-help"),

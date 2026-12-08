@@ -210,7 +210,7 @@ impl SettingsWindow {
     }
 
     pub(super) fn mark_components_seen(&mut self, cx: &mut Context<Self>) {
-        if self.projection.preview || !self.components_visible || self.page != Page::UpdatesMaintenance || self.browser_ui.guide > 0 { return; }
+        if self.projection.preview || !self.components_visible || self.page != Page::UpdatesMaintenance { return; }
         for downloader in [Downloader::YtDlp, Downloader::GalleryDl] {
             let snapshot = self.projection.upstream.snapshot_for(downloader);
             if let Some(version) = upgrade_for(downloader, &snapshot, verified_version(self.projection.queue.as_deref(), downloader.label())) {

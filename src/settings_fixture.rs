@@ -27,7 +27,6 @@ impl SettingsWindow {
                 self.overlay = None;
                 self.help_open = None;
                 self.component_menu_open = false;
-                self.browser_ui.guide = 0;
                 for select in &mut self.selects {
                     select.open = false;
                 }

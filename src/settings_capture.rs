@@ -59,8 +59,6 @@ impl SettingsWindow {
         self.overlay = None;
         self.help_open = None;
         self.component_menu_open = false;
-        self.browser_ui.guide = 0;
-        self.browser_ui.guide_focus_pending = false;
         self.browser_ui.clear_menu();
         self.notice = None;
         for select in &mut self.selects {
@@ -143,7 +141,7 @@ impl SettingsWindow {
         let p = Palette::new(self.projection.night);
         let material = tokens::NeutralMaterial::new(p.night);
         let Some(preferences) = &self.projection.screen else {
-            let mut page = div()
+            let page = div()
                 .child(self.group_heading(l.text("截图与贴图", "Screenshots & PIN")))
                 .child(
                     self.capture_recovery(
@@ -163,8 +161,9 @@ impl SettingsWindow {
                 );
             #[cfg(target_os = "macos")]
             {
-                page = page.child(self.capture_permission_controls(cx));
+                return page.child(self.capture_permission_controls(cx)).into_any_element();
             }
+            #[cfg(not(target_os = "macos"))]
             return page.into_any_element();
         };
         let radial = preferences.radial_menu;
