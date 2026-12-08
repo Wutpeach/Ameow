@@ -389,7 +389,7 @@ impl SettingsWindow {
             "appearance": { "theme": PreferenceKind::Theme.selected(&self.projection), "tray": PreferenceKind::TrayIcon.selected(&self.projection) },
             "scale_factor": window.scale_factor(),
             "modal_scroll": {"offset_y":f32::from(self.overlay_scroll.offset().y),"viewport":[f32::from(self.overlay_scroll.bounds().origin.x),f32::from(self.overlay_scroll.bounds().origin.y),f32::from(self.overlay_scroll.bounds().size.width),f32::from(self.overlay_scroll.bounds().size.height)]},
-            "window_visible": window.is_visible(), "refresh_running": self.refresh_task.is_some(), "radial_mounted": self.radial_editor.is_some(),
+            "window_visible": window.is_visible(), "window_active":window.is_window_active(), "refresh_running": self.refresh_task.is_some(), "radial_mounted": self.radial_editor.is_some(),
         })
     }
     fn new(
@@ -419,9 +419,9 @@ impl SettingsWindow {
         }
         #[cfg(target_os = "windows")]
         crate::brand_icons::set_window(hwnd(window));
-        let browser_visibility = cx.observe_window_visibility(window, |this, visibility, window, cx| {
+        let browser_visibility = cx.observe_window_visibility(window, |this, visibility, _window, cx| {
             #[cfg(any(test, all(feature = "app-update-fixture", debug_assertions)))]
-            fixture::close_trace(if visibility.is_visible() {"visibility-visible"} else {"visibility-hidden"},window);
+            fixture::close_trace(if visibility.is_visible() {"visibility-visible"} else {"visibility-hidden"},_window);
             this.components_visible = visibility.is_visible();
             if this.components_visible { this.start_refresh_timer(cx); }
             else { this.refresh_task = None; }
@@ -1583,6 +1583,7 @@ impl SettingsWindow {
         let label = label.into();
         container.flex_none().child(
             gpui_base::Button::new(id).track_focus(&focus).disabled(!enabled).accessibility_label(label.clone())
+                .when(id == "close-settings", |s| s.occlude())
                 .w(px(width)).h(px(height)).flex().items_center().justify_center().rounded(px(if id == "close-settings" { 9999. } else { 8. }))
                 .border_1().border_color(if id == "close-settings" { material.control_edge() } else { transparent_black() })
                 .bg(if id == "close-settings" { material.control_fill() } else { transparent_black() })
@@ -1906,15 +1907,15 @@ impl Render for SettingsWindow {
             .line_height(px(20.))
             .on_mouse_move(cx.listener(|this, _, _, cx| this.update_interaction(cx)))
             .on_scroll(cx.listener(|this, _, _, cx| this.update_interaction(cx)))
-            .on_mouse_up(MouseButton::Left, cx.listener(|this, _, window, cx| {
+            .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _window, cx| {
                 #[cfg(any(test, all(feature = "app-update-fixture", debug_assertions)))]
-                fixture::close_trace("root-mouse-up",window);
+                fixture::close_trace("root-mouse-up",_window);
                 if this.toolbar_drag.take().is_some() { cx.notify(); }
             }))
             .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, _, cx| { if this.toolbar_drag.take().is_some() { cx.notify(); } }))
-            .capture_any_mouse_down(cx.listener(|this, _, window, cx| {
+            .capture_any_mouse_down(cx.listener(|this, _, _window, cx| {
                 #[cfg(any(test, all(feature = "app-update-fixture", debug_assertions)))]
-                fixture::close_trace("root-mouse-down",window);
+                fixture::close_trace("root-mouse-down",_window);
                 this.update_interaction(cx);
                 if this.keyboard_focus {
                     this.keyboard_focus = false;

@@ -132,8 +132,14 @@ impl SettingsWindow {
             }
             "pointer-control" => {
                 let id = command["id"].as_str().ok_or("Missing control id")?;
-                let position = self.acceptance_bounds.borrow().get(id).ok_or("Control has not rendered")?.center();
+                let bounds = *self.acceptance_bounds.borrow().get(id).ok_or("Control has not rendered")?;
+                let position = match (command["dx"].as_f64(),command["dy"].as_f64()) {
+                    (Some(x),Some(y)) if x>=0. && y>=0. && x<f32::from(bounds.size.width) as f64 && y<f32::from(bounds.size.height) as f64 => bounds.origin+point(px(x as f32),px(y as f32)),
+                    (None,None) => bounds.center(),
+                    _ => return Err("Pointer position must be inside its owned control".into()),
+                };
                 let operation = command["operation"].as_str().ok_or("Missing pointer operation")?.to_owned();
+                if !matches!(operation.as_str(),"move"|"down"|"up") { return Err("Unknown pointer operation".into()); }
                 window.on_next_frame(move |window,cx| {
                     close_trace(&format!("dispatch-{operation}"),window);
                     let event = match operation.as_str() {
