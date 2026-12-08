@@ -134,6 +134,18 @@ impl SettingsWindow {
                 });
                 cx.notify();
             }
+            "window-key" => {
+                let stroke = Keystroke::parse_with_os(command["keystroke"].as_str().ok_or("Missing keystroke")?,cx.platform_info().os).map_err(|e|e.to_string())?;
+                window.on_next_frame(move |window,cx| {
+                    window.dispatch_event(PlatformInput::KeyDown(KeyDownEvent {keystroke:stroke,is_held:false,prefer_character_input:false}),cx);
+                });
+            }
+            "native-close" => {
+                #[cfg(windows)]
+                unsafe { PostMessageW(Some(hwnd(window)),WM_CLOSE,windows::Win32::Foundation::WPARAM(0),windows::Win32::Foundation::LPARAM(0)).map_err(|e|e.to_string())?; }
+                #[cfg(not(windows))]
+                return Err("Native close probe is Windows-only".into());
+            }
             "hide-settings" => {
                 #[cfg(windows)]
                 unsafe { let _=ShowWindow(hwnd(window),SW_HIDE); }
