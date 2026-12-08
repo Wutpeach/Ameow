@@ -2237,6 +2237,8 @@ impl Prototype {
         Some(local_text(ui.language, "准备下载"))
     }
     pub(super) fn surface_menu_action(&mut self, action: crate::context_menu::Action, cx: &mut Context<Self>) {
+        #[cfg(all(windows, feature="app-update-fixture", debug_assertions))]
+        if action == crate::context_menu::Action::Settings { crate::settings_window::latency::mark("menu-handler-enter"); }
         use crate::context_menu::Action;
         let now = self.now();
         self.background_clicks.reset();

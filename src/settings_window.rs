@@ -56,6 +56,9 @@ mod radial_ui;
 #[cfg(any(test, all(feature = "app-update-fixture", debug_assertions)))]
 #[path = "settings_fixture.rs"]
 mod fixture;
+#[cfg(all(windows, feature="app-update-fixture", debug_assertions))]
+#[path = "settings_latency.rs"]
+pub(crate) mod latency;
 
 actions!(ameow_settings, [TabForward, TabBackward]);
 #[path = "settings_icons.rs"]
@@ -390,6 +393,8 @@ impl SettingsWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        #[cfg(all(windows, feature="app-update-fixture", debug_assertions))]
+        latency::mark("constructor-enter");
         let shortcut_owner = cx.entity().downgrade();
         window.on_window_should_close(cx, move |_, cx| {
             let _ = shortcut_owner.update(cx, |this, cx| this.finish_shortcut(cx));
@@ -477,7 +482,11 @@ impl SettingsWindow {
             }));
             control_focus.insert(id.to_owned(), focus);
         }
+        #[cfg(all(windows, feature="app-update-fixture", debug_assertions))]
+        latency::mark("radial-create-begin");
         let radial_editor=capture_page_ui::radial_editor(main.downgrade(),&projection,cx);
+        #[cfg(all(windows, feature="app-update-fixture", debug_assertions))]
+        latency::mark("radial-create-end");
         let mut this = Self {
             shortcut_target: ShortcutTarget::Summon,
             shortcut_reset_queue: Vec::new(),
@@ -540,7 +549,11 @@ impl SettingsWindow {
             #[cfg(target_os="macos")]
             capture_permission_notice: None,
         };
+        #[cfg(all(windows, feature="app-update-fixture", debug_assertions))]
+        latency::mark("preferences-read-begin");
         this.reload_notes_preferences();
+        #[cfg(all(windows, feature="app-update-fixture", debug_assertions))]
+        latency::mark("preferences-read-end");
         this.refresh_health(true, cx);
         this.refresh_startup(None, cx);
         cx.spawn(async move |this, cx| {
@@ -1749,6 +1762,8 @@ impl Render for SettingsWindow {
             self.title_language = self.projection.language;
             window.set_window_title(self.title_language.text("Ameow · 设置", "Ameow · Settings"));
         }
+        #[cfg(all(windows, feature="app-update-fixture", debug_assertions))]
+        latency::mark("first-render-enter");
         tokens::sync_kit_theme(self.projection.night, cx);
         self.motion.begin(self.projection.reduced);
         let p = Palette::new(self.projection.night);
@@ -2024,6 +2039,10 @@ impl Render for SettingsWindow {
         self.extension_tick(window);
         self.browser_demo_tick(window);
         self.motion.finish(window);
+        #[cfg(all(windows, feature="app-update-fixture", debug_assertions))]
+        let root = root.child(canvas(|_,_,_|(), |_,_,_,cx| {
+            if latency::mark("first-paint") { cx.defer(|_|{latency::mark("paint-deferred-callback");}); }
+        }).absolute().size(px(1.)));
         root.tooltip_root(&self.tooltips)
     }
 }
@@ -2232,6 +2251,8 @@ fn show(handle: WindowHandle<Root>, first: Option<Anchor>, cx: &mut App) {
         };
         // Native geometry can synchronously reenter GPUI. All entity/window borrows
         // end before this foreground task runs. Never call GPUI activate_window.
+        #[cfg(all(windows, feature="app-update-fixture", debug_assertions))]
+        let probe_executor = cx.background_executor().clone();
         cx.foreground_executor()
             .spawn(async move {
                 unsafe {
@@ -2278,6 +2299,8 @@ fn show(handle: WindowHandle<Root>, first: Option<Anchor>, cx: &mut App) {
                         );
                     }
                     if !preview { let _ = SetForegroundWindow(target); }
+                    #[cfg(all(windows, feature="app-update-fixture", debug_assertions))]
+                    latency::shown(target, &probe_executor);
                 }
             })
             .detach();
@@ -2560,10 +2583,14 @@ impl Prototype {
         }
     }
     pub(super) fn open_or_focus_settings(&mut self, cx: &mut Context<Self>) {
+        #[cfg(all(windows, feature="app-update-fixture", debug_assertions))]
+        latency::mark("open-enter");
         if let Some(ui) = &mut self.downloads { ui.request_component_checks(); }
         self.model.keyboard(false, self.now());
         if let Some(handle) = self.settings_window {
             if handle.update(cx, |_, _, _| ()).is_ok() {
+                #[cfg(all(windows, feature="app-update-fixture", debug_assertions))]
+                latency::mark("reuse-existing");
                 show(handle, None, cx);
                 return;
             }
@@ -2590,6 +2617,8 @@ impl Prototype {
         let main = cx.entity();
         let projection = Projection::from_main(self);
         let title = projection.language.text("Ameow · 设置", "Ameow · Settings");
+        #[cfg(all(windows, feature="app-update-fixture", debug_assertions))]
+        latency::mark("create-window-begin");
         match cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds::new(
@@ -2623,6 +2652,8 @@ impl Prototype {
             },
         ) {
             Ok(handle) => {
+                #[cfg(all(windows, feature="app-update-fixture", debug_assertions))]
+                latency::mark("create-window-end");
                 self.settings_window = Some(handle);
                 show(handle, Some(a), cx);
             }

@@ -58,6 +58,7 @@ pub(super) fn run() {
     options.unknown_downloading = true; // Install the normal poll before injecting the real settings transport.
     options.tray_fixture = true;
     let settings_v34 = std::env::var_os("AMEOW_SETTINGS_V34_FIXTURE").is_some();
+    let settings_latency = settings_v34 && std::env::var_os("AMEOW_SETTINGS_OPEN_LATENCY").is_some();
     options.exit_after_ms = Some(if settings_v34 {120_000} else {420_000});
     if settings_v34 && !root.join("screen-tools.json").exists() {
         let mut screen=ameow_next::screen_tools::Preferences::default();
@@ -115,13 +116,23 @@ pub(super) fn run() {
                             if let Ok(command)=serde_json::from_slice::<serde_json::Value>(&bytes) {
                                 if let Some(step)=command["step"].as_u64().filter(|step|*step>settings_step) {
                                     settings_step=step;
-                                    let result=handle.update(cx,|view,_,_|view.settings_window).map_err(|error|error.to_string())
+                                    let open_command = command["action"].as_str() == Some("menu-open-settings");
+                                    let result = if open_command {
+                                        #[cfg(all(windows, feature="app-update-fixture", debug_assertions))]
+                                        { handle.update(cx,|view,_,cx| {
+                                            super::settings_window::latency::begin(&root,step,command["label"].as_str().unwrap_or("open"))?;
+                                            view.surface_menu_action(super::context_menu::Action::Settings,cx);
+                                            Ok(serde_json::json!({"dispatched":true}))
+                                        }).map_err(|e|e.to_string()).and_then(|r|r) }
+                                        #[cfg(not(all(windows, feature="app-update-fixture", debug_assertions)))]
+                                        { Err("Settings latency probe is Windows fixture-only".to_owned()) }
+                                    } else { handle.update(cx,|view,_,_|view.settings_window).map_err(|error|error.to_string())
                                         .and_then(|settings|settings.ok_or_else(||"Settings window is not ready".to_owned())).and_then(|handle| {
                                         handle.update(cx,|root_view,window,cx| {
                                             let settings=root_view.view().clone().downcast::<super::settings_window::SettingsWindow>().map_err(|_|"Unexpected settings root".to_owned())?;
                                             settings.update(cx,|settings,cx| settings.fixture_command(&command,&root,window,cx))
                                         }).map_err(|error|error.to_string()).and_then(|result|result)
-                                    });
+                                    }) };
                                     let receipt=serde_json::json!({"step":step,"result":result});
                                     let _=std::fs::write(root.join("settings-receipt.json"),receipt.to_string());
                                 }
@@ -129,7 +140,7 @@ pub(super) fn run() {
                         }
                     }
                 let stop = handle.update(cx, |view, window, cx| {
-                    if !pointer_summon && !opened && view.native.is_some() && view.downloads.as_ref().and_then(|ui|ui.settings()).is_some() {
+                    if !settings_latency && !pointer_summon && !opened && view.native.is_some() && view.downloads.as_ref().and_then(|ui|ui.settings()).is_some() {
                         view.open_or_focus_settings(cx); opened = true;
                     }
                     if pointer_summon && view.native.is_some() {

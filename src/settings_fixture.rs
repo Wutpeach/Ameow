@@ -113,6 +113,13 @@ impl SettingsWindow {
                 }
                 self.start_notes_archive(root.join("backups").join(name), true, cx);
             }
+            "hide-settings" => {
+                #[cfg(windows)]
+                unsafe { let _=ShowWindow(hwnd(window),SW_HIDE); }
+                #[cfg(not(windows))]
+                return Err("Settings hide probe is Windows-only".into());
+            }
+            "close-settings" => window.remove_window(),
             "reload-capture" => self.reload_capture_settings(cx),
             "extension" => self.open_extension_popup(window, cx),
             "extension-step" => {
