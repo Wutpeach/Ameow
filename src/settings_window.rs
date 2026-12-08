@@ -305,6 +305,7 @@ pub struct SettingsWindow {
     component_menu_focus: FocusHandle,
     page: Page,
     scroll: ScrollHandle,
+    overlay_scroll: ScrollHandle,
     control_focus: RefCell<HashMap<String, FocusHandle>>,
     #[cfg(any(test, all(feature = "app-update-fixture", debug_assertions)))]
     acceptance_bounds: Rc<RefCell<HashMap<String, Bounds<Pixels>>>>,
@@ -386,6 +387,7 @@ impl SettingsWindow {
             })).collect::<Vec<_>>(),
             "appearance": { "theme": PreferenceKind::Theme.selected(&self.projection), "tray": PreferenceKind::TrayIcon.selected(&self.projection) },
             "scale_factor": window.scale_factor(),
+            "modal_scroll": {"offset_y":f32::from(self.overlay_scroll.offset().y),"viewport":[f32::from(self.overlay_scroll.bounds().origin.x),f32::from(self.overlay_scroll.bounds().origin.y),f32::from(self.overlay_scroll.bounds().size.width),f32::from(self.overlay_scroll.bounds().size.height)]},
             "window_visible": window.is_visible(), "refresh_running": self.refresh_task.is_some(), "radial_mounted": self.radial_editor.is_some(),
         })
     }
@@ -510,6 +512,7 @@ impl SettingsWindow {
             component_menu_focus,
             page: Page::General,
             scroll: ScrollHandle::new(),
+            overlay_scroll: ScrollHandle::new(),
             control_focus: RefCell::new(control_focus),
             #[cfg(any(test, all(feature = "app-update-fixture", debug_assertions)))]
             acceptance_bounds: Rc::new(RefCell::new(HashMap::new())),
@@ -1220,7 +1223,7 @@ impl SettingsWindow {
             .or_insert_with(|| cx.focus_handle().tab_index(0).tab_stop(true)).clone();
         let enabled = enabled && !self.passive.get();
         let tracked = focus.clone();
-        let scroll = self.scroll.clone();
+        let scroll = if self.overlay.is_some() { self.overlay_scroll.clone() } else { self.scroll.clone() };
         let reveal = self.reveal_focus.clone();
         #[cfg(any(test, all(feature = "app-update-fixture", debug_assertions)))]
         let measured = self.acceptance_bounds.clone();
@@ -1230,7 +1233,7 @@ impl SettingsWindow {
                 measured.borrow_mut().insert(id.clone(), bounds);
             }
             // Reveal only on keyboard traversal, so wheel scrolling never fights the focused control.
-            if !enabled || id == "close-settings" || !reveal.get() || !focus.is_focused(window) { return; }
+            if !enabled || matches!(id.as_str(), "close-settings" | "close-settings-overlay") || !reveal.get() || !focus.is_focused(window) { return; }
             if let Some(bounds) = children.into_iter().reduce(|a, b| a.union(&b)) {
                 let target = Bounds::new(bounds.origin - point(px(0.), px(8.)),
                     size(bounds.size.width, bounds.size.height + px(16.)));

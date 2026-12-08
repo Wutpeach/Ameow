@@ -176,6 +176,7 @@ impl SettingsWindow {
             .into_any_element()
     }
     fn focus_overlay(&self, id: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+        self.overlay_scroll.set_offset(point(px(0.),px(0.)));
         let focus = self
             .control_focus
             .borrow_mut()
@@ -290,6 +291,7 @@ impl SettingsWindow {
             (current + 1) % ids.len()
         };
         if let Some(focus) = controls.get(ids[next]) {
+            self.reveal_focus.set(true);
             window.focus(focus, cx);
         }
         cx.notify();
@@ -366,6 +368,7 @@ impl SettingsWindow {
                     .child(
                         div()
                             .id("settings-modal-scroll")
+                            .track_scroll(&self.overlay_scroll)
                             .min_h(px(0.))
                             .overflow_y_scroll()
                             .child(body),
