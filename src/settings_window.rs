@@ -389,7 +389,7 @@ impl SettingsWindow {
             "appearance": { "theme": PreferenceKind::Theme.selected(&self.projection), "tray": PreferenceKind::TrayIcon.selected(&self.projection) },
             "scale_factor": window.scale_factor(),
             "modal_scroll": {"offset_y":f32::from(self.overlay_scroll.offset().y),"viewport":[f32::from(self.overlay_scroll.bounds().origin.x),f32::from(self.overlay_scroll.bounds().origin.y),f32::from(self.overlay_scroll.bounds().size.width),f32::from(self.overlay_scroll.bounds().size.height)]},
-            "window_visible": window.is_visible(), "refresh_running": self.refresh_task.is_some(), "radial_mounted": self.radial_editor.is_some(),
+            "window_visible": window.is_visible(), "window_active":window.is_window_active(), "refresh_running": self.refresh_task.is_some(), "radial_mounted": self.radial_editor.is_some(),
         })
     }
     fn new(
@@ -419,7 +419,9 @@ impl SettingsWindow {
         }
         #[cfg(target_os = "windows")]
         crate::brand_icons::set_window(hwnd(window));
-        let browser_visibility = cx.observe_window_visibility(window, |this, visibility, _, cx| {
+        let browser_visibility = cx.observe_window_visibility(window, |this, visibility, _window, cx| {
+            #[cfg(any(test, all(feature = "app-update-fixture", debug_assertions)))]
+            fixture::close_trace(if visibility.is_visible() {"visibility-visible"} else {"visibility-hidden"},_window);
             this.components_visible = visibility.is_visible();
             if this.components_visible { this.start_refresh_timer(cx); }
             else { this.refresh_task = None; }
@@ -606,21 +608,35 @@ impl SettingsWindow {
         }));
     }
     fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        #[cfg(any(test, all(feature = "app-update-fixture", debug_assertions)))]
+        fixture::close_trace("close-enter",window);
         self.finish_shortcut(cx);
+        #[cfg(any(test, all(feature = "app-update-fixture", debug_assertions)))]
+        fixture::close_trace("shortcut-finished",window);
         if matches!(self.shortcut_notice, Some(ShortcutNotice::Entry(_))) { self.shortcut_notice = None; }
         #[cfg(windows)]
         {
             if self.projection.preview { window.remove_window(); return; }
             self.closed_for_reuse = true;
             self.show_page(Page::General, cx);
+            #[cfg(any(test, all(feature = "app-update-fixture", debug_assertions)))]
+            fixture::close_trace("page-reset",window);
             self.radial_editor = None;
             self.refresh_task = None;
+            #[cfg(any(test, all(feature = "app-update-fixture", debug_assertions)))]
+            fixture::close_trace("resources-released",window);
             self.components_visible = false;
             self.motion = crate::ui_motion::Motion::default();
             self.shown_page = (Page::General, false);
             self.previous_page = None;
             let target = hwnd(window);
-            cx.defer(move |_| unsafe { let _ = ShowWindow(target, SW_HIDE); });
+            cx.defer(move |_| unsafe {
+                #[cfg(any(test, all(feature = "app-update-fixture", debug_assertions)))]
+                if let Some(root)=std::env::var_os("AMEOW_SETTINGS_CLOSE_TRACE") {let _=std::fs::write(PathBuf::from(root).join("hide-enter"),b"entered");}
+                let _ = ShowWindow(target, SW_HIDE);
+                #[cfg(any(test, all(feature = "app-update-fixture", debug_assertions)))]
+                if let Some(root)=std::env::var_os("AMEOW_SETTINGS_CLOSE_TRACE") {let _=std::fs::write(PathBuf::from(root).join("hide-return"),b"returned");}
+            });
         }
         #[cfg(not(windows))]
         window.remove_window();
@@ -1567,6 +1583,7 @@ impl SettingsWindow {
         let label = label.into();
         container.flex_none().child(
             gpui_base::Button::new(id).track_focus(&focus).disabled(!enabled).accessibility_label(label.clone())
+                .when(id == "close-settings", |s| s.occlude())
                 .w(px(width)).h(px(height)).flex().items_center().justify_center().rounded(px(if id == "close-settings" { 9999. } else { 8. }))
                 .border_1().border_color(if id == "close-settings" { material.control_edge() } else { transparent_black() })
                 .bg(if id == "close-settings" { material.control_fill() } else { transparent_black() })
@@ -1578,7 +1595,11 @@ impl SettingsWindow {
                     .hover(move |s| s.bg(material.control_hover()).text_color(p.primary_text()))
                     .active(move |s| s.bg(p.border))
                     .when(self.keyboard_focus, |s| s.focus(move |s| s.border_color(p.blue)))
-                    .on_click(cx.listener(move |this, _, window, cx| action(this, window, cx)))),
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        #[cfg(any(test, all(feature = "app-update-fixture", debug_assertions)))]
+                        if id=="close-settings" {fixture::close_trace("button-click",window);}
+                        action(this, window, cx)
+                    }))),
         ).into_any_element()
     }
     fn update_action(
@@ -1886,9 +1907,15 @@ impl Render for SettingsWindow {
             .line_height(px(20.))
             .on_mouse_move(cx.listener(|this, _, _, cx| this.update_interaction(cx)))
             .on_scroll(cx.listener(|this, _, _, cx| this.update_interaction(cx)))
-            .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| { if this.toolbar_drag.take().is_some() { cx.notify(); } }))
+            .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _window, cx| {
+                #[cfg(any(test, all(feature = "app-update-fixture", debug_assertions)))]
+                fixture::close_trace("root-mouse-up",_window);
+                if this.toolbar_drag.take().is_some() { cx.notify(); }
+            }))
             .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, _, cx| { if this.toolbar_drag.take().is_some() { cx.notify(); } }))
-            .capture_any_mouse_down(cx.listener(|this, _, _, cx| {
+            .capture_any_mouse_down(cx.listener(|this, _, _window, cx| {
+                #[cfg(any(test, all(feature = "app-update-fixture", debug_assertions)))]
+                fixture::close_trace("root-mouse-down",_window);
                 this.update_interaction(cx);
                 if this.keyboard_focus {
                     this.keyboard_focus = false;
