@@ -37,7 +37,6 @@ mod settings_window;
 mod global_shortcut;
 mod notes_window;
 mod capture_host;
-mod capture_preferences_window;
 mod capture_editor;
 mod capture_annotation;
 mod capture_pin;
