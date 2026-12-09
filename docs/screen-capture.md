@@ -43,6 +43,8 @@ pub fn copy_image(image: &PixelImage) -> Result<(), String>;
 
 `EditorOwner::new(root)` 建立 PIN store。`open_prepared(snapshot, candidates, output, language, night, reduced, radial, cx)` 打开编辑器，`select_region_prepared(snapshot, candidates, language, night, callback, cx)` 只选录制区域；回调以 `Option<PixelRect>` 表示完成或取消。`restore` 恢复仍打开的 PIN，`set_radial` 切换工具入口，`has_open_work` 供非交互更新判定，`settle` 保存 PIN 并拒绝丢弃未处理截图。普通 `open`/`select_region` 是自行取得候选的入口，宿主使用 prepared 路径避免主线程结构查询。图像编码启用锁定 `image` 的 PNG feature，无新增图像运行时。
 
+Windows 覆盖窗创建返回后，在前台执行器中释放 App 借用再进行原生样式、摆位和 cloak 下的显示准备。`SetWindowPos` 可同步回调显示器变更，不能从 `open_window` 构造回调或 App update 内直接调用这段准备；之后重新进入窗口 update 同步边界并安排首图呈现。排队准备前已关闭或转为 PIN 的窗口不再处理。回归应从异步 App update 呼出，并覆盖实际显示器坐标；仅在 Application 初始回调内创建离屏窗口不能覆盖这类重入。
+
 ## 编辑与 PIN 状态
 
 截图文档持有原图、选区、对象、当前参数和撤销历史。圆盘与完整工具条发出相同命令；显示缩放只改变视图，复制、保存时从原像素和当前对象合成。马赛克需要进入成品像素。局部键和删除动作先让位给文字、属性表单及 IME 组合。

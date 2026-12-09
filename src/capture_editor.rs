@@ -139,6 +139,8 @@ pub(crate) struct EditorOwner {
     fixture_hidden: bool,
     #[cfg(all(feature = "screen-tools-fixture", debug_assertions))]
     fixture_show_overlay: bool,
+    #[cfg(all(feature = "screen-tools-fixture", debug_assertions))]
+    fixture_cloaked_geometry: bool,
 }
 impl EditorOwner {
     pub fn new(root: PathBuf) -> Result<Self, String> {
@@ -159,6 +161,8 @@ impl EditorOwner {
             fixture_hidden: false,
             #[cfg(all(feature = "screen-tools-fixture", debug_assertions))]
             fixture_show_overlay: false,
+            #[cfg(all(feature = "screen-tools-fixture", debug_assertions))]
+            fixture_cloaked_geometry: false,
         })
     }
     pub fn open(
@@ -391,7 +395,11 @@ impl EditorOwner {
                 let hidden = self.fixture_hidden;
                 #[cfg(not(all(feature = "screen-tools-fixture", debug_assertions)))]
                 let hidden = false;
-                let bounds = if hidden {
+                #[cfg(all(feature = "screen-tools-fixture", debug_assertions))]
+                let cloaked_geometry = self.fixture_cloaked_geometry;
+                #[cfg(not(all(feature = "screen-tools-fixture", debug_assertions)))]
+                let cloaked_geometry = false;
+                let bounds = if hidden && !cloaked_geometry {
                     Bounds::new(point(px(-20000.), px(-20000.)), bounds.size)
                 } else {
                     bounds
@@ -433,7 +441,8 @@ impl EditorOwner {
                 let show_overlay = !hidden || self.fixture_show_overlay;
                 #[cfg(not(all(feature = "screen-tools-fixture", debug_assertions)))]
                 let show_overlay = !hidden;
-                let mut opening_error = None;
+                #[cfg(windows)]
+                let mut overlay_rect = None;
                 let _handle = cx
                     .open_window(
                         WindowOptions {
@@ -457,7 +466,7 @@ impl EditorOwner {
                         |w, cx| {
                             #[cfg(windows)]
                             let position_error = if overlay {
-                                let rect = if hidden {
+                                let rect = if hidden && !cloaked_geometry {
                                     let scale = w.scale_factor();
                                     PixelRect {
                                         x: (bounds.origin.x.as_f32() * scale) as i32,
@@ -472,15 +481,13 @@ impl EditorOwner {
                                         .expect("display_source_rect verified mapping")
                                         .physical
                                 };
-                                native::prepare_overlay(w, rect, cx).err()
+                                overlay_rect = Some(rect);
+                                None
                             } else {
                                 native::place(w, bounds, cx).err()
                             };
                             #[cfg(not(windows))]
                             let position_error = native::place(w, bounds, cx).err();
-                            if overlay {
-                                opening_error = position_error.clone();
-                            }
                             let view = cx.new(|cx| {
                                 let new_started = Instant::now();
                                 let mut editor = CaptureEditor::new(
@@ -521,13 +528,6 @@ impl EditorOwner {
                                     editor.image = Some(image);
                                     editor.image_dirty = false;
                                 }
-                                #[cfg(windows)]
-                                if overlay {
-                                    editor.overlay_opening = Some(OverlayOpening {
-                                        show: show_overlay,
-                                        focus: !hidden && native::pointer_inside(w),
-                                    });
-                                }
                                 editor.pointer_stamp = pointer_stamp;
                                 editor.pointer_error = pointer_error;
                                 if selection_controls.pointer && editor.pointer_error.is_some() {
@@ -547,14 +547,54 @@ impl EditorOwner {
                 let view = editor.expect("editor created with native window");
                 peers.borrow_mut().push(view.downgrade());
                 self.windows.push(view.downgrade());
-                if let Some(error) = opening_error {
-                    return Err(error);
-                }
                 #[cfg(windows)]
-                if overlay && show_overlay {
-                    _handle
-                        .update(cx, |_, w, _| native::prime_overlay(w))
-                        .map_err(|error| error.to_string())??;
+                if let Some(rect) = overlay_rect {
+                    let view = view.downgrade();
+                    // SetWindowPos synchronously reports monitor changes. Run native
+                    // preparation after releasing AppCell, before requesting a frame.
+                    cx.spawn(async move |cx| {
+                        let Some(view) = view.upgrade() else { return };
+                        let Ok(Some(hwnd)) = _handle
+                            .update(cx, |_, w, cx| {
+                                let editor = view.read(cx);
+                                (!editor.closed && editor.pin.is_none())
+                                    .then(|| native::hwnd(w))
+                                    .transpose()
+                            })
+                            .and_then(|result| result.map_err(anyhow::Error::msg))
+                        else {
+                            return;
+                        };
+                        let result = native::prepare_overlay(hwnd, rect).and_then(|()| {
+                            _handle
+                                .update(cx, |_, w, cx| {
+                                    w.bounds_changed(cx);
+                                    let focus = !hidden && native::pointer_inside(w);
+                                    view.update(cx, |v, cx| {
+                                        v.overlay_opening = Some(OverlayOpening {
+                                            show: show_overlay,
+                                            focus,
+                                        });
+                                        cx.notify();
+                                    });
+                                })
+                                .map_err(|error| error.to_string())?;
+                            if show_overlay || cloaked_geometry {
+                                native::prime_overlay(hwnd)?;
+                            }
+                            Ok(())
+                        });
+                        if let Err(error) = result {
+                            eprintln!("Screenshot overlay preparation failed: {error}");
+                            let _ = _handle.update(cx, |_, w, cx| {
+                                view.update(cx, |v, cx| {
+                                    v.message = Some(error);
+                                    v.close(w, cx);
+                                });
+                            });
+                        }
+                    })
+                    .detach();
                 }
                 if self
                     .windows
