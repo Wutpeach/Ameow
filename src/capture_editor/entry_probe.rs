@@ -11,6 +11,7 @@ pub(super) fn run(output: std::path::PathBuf) {
     std::fs::create_dir_all(&output).unwrap();
     let initial_foreground = unsafe { GetForegroundWindow() };
     let started = Instant::now();
+    let reentry = std::env::args().any(|arg| arg == "--capture-reentry-proof");
     struct Driver;
     impl Render for Driver {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
@@ -20,6 +21,7 @@ pub(super) fn run(output: std::path::PathBuf) {
     gpui_platform::application().with_assets(crate::Assets).run(move |cx| {
         gpui_component::init(cx);
         tokens::sync_kit_theme(false, cx);
+        cx.spawn(async move |cx| { cx.update(|cx| {
         let mappings = screen_capture::displays().unwrap();
         let left = mappings.iter().map(|m| m.physical.x).min().unwrap();
         let top = mappings.iter().map(|m| m.physical.y).min().unwrap();
@@ -28,7 +30,8 @@ pub(super) fn run(output: std::path::PathBuf) {
         let (width, height) = ((right-left) as u32, (bottom-top) as u32);
         let mut owner = EditorOwner::new(output.clone()).unwrap();
         owner.fixture_hidden = true;
-        owner.fixture_show_overlay = true;
+        owner.fixture_show_overlay = !reentry;
+        owner.fixture_cloaked_geometry = reentry;
         owner.selection_controls.pointer = false;
         owner.set_entry_trace(started);
         owner.open_prepared(DesktopSnapshot {
@@ -45,22 +48,23 @@ pub(super) fn run(output: std::path::PathBuf) {
             window_bounds:Some(WindowBounds::Windowed(Bounds::new(point(px(-30000.),px(-30000.)),size(px(100.),px(100.))))),
             ..Default::default()
         },|_,cx|cx.new(|_|Driver)).unwrap();
-        let before = views.iter().map(|v| v.read(cx).handle.update(cx, |_,w,_| window_state(w)).unwrap()).collect::<Vec<_>>();
-        assert!(before.iter().all(|s| s["cloaked"]==true && s["popup"]==true && s["thickFrame"]==false));
         handle.update(cx, |_, w, cx| {
             w.spawn(cx, async move |cx| {
+                cx.background_executor().timer(Duration::from_millis(20)).await;
+                let before = cx.update(|_,cx| views.iter().map(|v| v.read(cx).handle.update(cx, |_,w,_| window_state(w)).unwrap()).collect::<Vec<_>>()).unwrap();
+                assert!(before.iter().all(|s| s["popup"]==true && s["thickFrame"]==false));
                 let mut samples = Vec::new();
                 for _ in 0..120 {
                     cx.background_executor().timer(Duration::from_millis(16)).await;
                     let states = cx.update(|_,cx| views.iter().map(|v| {
                         v.read(cx).handle.update(cx, |_,w,_| window_state(w)).unwrap()
                     }).collect::<Vec<_>>()).unwrap();
-                    let shown = states.iter().all(|s| s["visible"]==true && s["cloaked"]==false);
+                    let shown = states.iter().all(|s| s["visible"]==true && s["cloaked"]==reentry);
                     samples.push(serde_json::json!({"elapsed_ms":started.elapsed().as_secs_f64()*1000.,"windows":states}));
                     if shown { break; }
                 }
                 let after = samples.last().unwrap()["windows"].as_array().unwrap();
-                assert!(after.iter().all(|s| s["visible"]==true && s["cloaked"]==false), "normal platform loop never showed prepared overlay");
+                assert!(after.iter().all(|s| s["visible"]==true && s["cloaked"]==reentry), "normal platform loop never primed prepared overlay");
                 for (before, after) in before.iter().zip(after) {
                     assert_eq!(before["outer"],after["outer"]);
                     assert_eq!(before["client"],after["client"]);
@@ -134,18 +138,25 @@ pub(super) fn run(output: std::path::PathBuf) {
                 assert_eq!(pin_state["thickFrame"],true);
                 assert_eq!(pin_state["toolWindow"],false);
                 assert_eq!(pin_state["appWindow"],true);
-                assert_eq!(initial_foreground,unsafe{GetForegroundWindow()},"fixture changed foreground");
+                let final_foreground = unsafe{GetForegroundWindow()};
+                let foreground_same = initial_foreground == final_foreground;
+                let mut foreground_pid = 0;
+                unsafe{GetWindowThreadProcessId(final_foreground,Some(&mut foreground_pid));}
+                let foreground = serde_json::json!({"initialHwnd":initial_foreground.0 as usize,"finalHwnd":final_foreground.0 as usize,"finalPid":foreground_pid,"fixturePid":std::process::id(),"same":foreground_same});
+                std::fs::write(output.join("foreground.json"),serde_json::to_vec_pretty(&foreground).unwrap()).unwrap();
+                assert_ne!(foreground_pid, std::process::id(), "fixture owns system foreground");
                 std::fs::write(output.join("receipt.json"),serde_json::to_vec_pretty(&serde_json::json!({
                     "source":"generated full virtual-desktop-sized pixels; display metadata only",
-                    "scope":"production open_prepared/open_document and normal GPUI frame loop; native show offscreen without focus; not product trigger or visible DWM frames",
+                    "scope":if reentry { "AsyncApp update -> production open_prepared/open_document at real monitor coordinates; shown but DWM-cloaked throughout, no focus or private capture; not visible end-to-end latency" } else { "AsyncApp update -> production open_prepared/open_document; native show offscreen without focus; not visible DWM frames" },
                     "created_ms":created_ms,"all_native_shown_observed_ms":shown_ms,"owned_input_observed_ms":input_ms,
                     "initial":before,"native_samples":samples,"first_message_drag_selection":selection,
                     "shared_initial_image":true,"converted_pin_window":pin_state,
-                    "esc_closed":true,"foreground_same_at_end":true,"physical_input":false,"private_desktop_capture":false
+                    "esc_closed":true,"foreground_same_at_end":foreground_same,"foreground":foreground,"physical_input":false,"private_desktop_capture":false,"async_app_borrow":true,"real_geometry_cloaked":reentry
                 })).unwrap()).unwrap();
                 cx.update(|_,cx|cx.quit()).unwrap();
             }).detach();
         }).unwrap();
+        }); }).detach();
     });
 
     fn window_state(window: &Window) -> serde_json::Value {

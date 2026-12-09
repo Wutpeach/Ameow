@@ -634,6 +634,38 @@ impl Prototype {
                                     "E_SCREEN_CAPTURE_FIXTURE: controlled capture failure".into()
                                 );
                             }
+                            if std::env::args().any(|arg| arg == "--capture-reentry-proof") {
+                                let displays = screen_capture::displays()?;
+                                let x = displays.iter().map(|d| d.physical.x).min().unwrap();
+                                let y = displays.iter().map(|d| d.physical.y).min().unwrap();
+                                let right = displays
+                                    .iter()
+                                    .map(|d| d.physical.x + d.physical.width as i32)
+                                    .max()
+                                    .unwrap();
+                                let bottom = displays
+                                    .iter()
+                                    .map(|d| d.physical.y + d.physical.height as i32)
+                                    .max()
+                                    .unwrap();
+                                let (width, height) = ((right - x) as u32, (bottom - y) as u32);
+                                return Ok((
+                                    screen_capture::DesktopSnapshot {
+                                        bounds: screen_capture::PixelRect {
+                                            x,
+                                            y,
+                                            width,
+                                            height,
+                                        },
+                                        image: screen_capture::PixelImage::new(
+                                            width,
+                                            height,
+                                            [29, 79, 131, 255].repeat((width * height) as usize),
+                                        )?,
+                                    },
+                                    None,
+                                ));
+                            }
                             return Ok((
                                 screen_capture::DesktopSnapshot {
                                     bounds: screen_capture::PixelRect {

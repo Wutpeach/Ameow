@@ -56,15 +56,13 @@ pub(super) fn hwnd(window: &Window) -> Result<windows::Win32::Foundation::HWND, 
 
 #[cfg(windows)]
 pub(crate) fn prepare_overlay(
-    window: &mut Window,
+    hwnd: windows::Win32::Foundation::HWND,
     rect: ameow_next::screen_capture::PixelRect,
-    cx: &mut App,
 ) -> Result<(), String> {
     use windows::Win32::{
         Graphics::Dwm::*,
         UI::{Shell::SetWindowSubclass, WindowsAndMessaging::*},
     };
-    let hwnd = hwnd(window)?;
     unsafe {
         if std::env::var_os("AMEOW_CAPTURE_TRACE").is_some() {
             eprintln!(
@@ -121,7 +119,6 @@ pub(crate) fn prepare_overlay(
         )
         .map_err(|error| format!("Position screenshot overlay: {error}"))?;
     }
-    window.bounds_changed(cx);
     Ok(())
 }
 
@@ -210,13 +207,13 @@ pub(crate) fn show_overlay(window: &Window, focus: bool) -> Result<(), String> {
 }
 
 #[cfg(windows)]
-pub(crate) fn prime_overlay(window: &Window) -> Result<(), String> {
+pub(crate) fn prime_overlay(hwnd: windows::Win32::Foundation::HWND) -> Result<(), String> {
     use windows::Win32::UI::WindowsAndMessaging::*;
     // GPUI parks hidden HWNDs. A shown-but-cloaked HWND receives frame requests
     // without exposing its surface or consuming the backend's cached placement.
     unsafe {
         SetWindowPos(
-            hwnd(window)?,
+            hwnd,
             Some(HWND_TOPMOST),
             0,
             0,

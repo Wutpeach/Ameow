@@ -269,6 +269,9 @@ async fn selection(d: &mut Drive, root: &std::path::Path, cx: &mut AsyncWindowCo
             }
         }
         foreground_phase("afterCaptureSettledBeforeEditorClose");
+        if std::env::args().any(|arg| arg == "--capture-reentry-proof") {
+            tick(d, cx).await;
+        }
         cx.update(|_, cx| {
             d.main.update(cx, |m, cx| {
                 let s = m.screens.as_mut().unwrap();

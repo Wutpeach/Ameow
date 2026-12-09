@@ -5,6 +5,8 @@ impl EditorOwner {
     pub(crate) fn exit_fixture_unhandled(root: PathBuf, output: PathBuf, cx: &mut App) -> Self {
         let mut owner = Self::new(root).unwrap();
         owner.fixture_hidden = true;
+        owner.fixture_cloaked_geometry =
+            std::env::args().any(|arg| arg == "--capture-reentry-proof");
         let display = screen_capture::displays().unwrap().remove(0).physical;
         owner
             .open_prepared(
@@ -34,6 +36,9 @@ impl EditorOwner {
             .filter_map(|v| v.upgrade())
             .collect::<Vec<_>>()
         {
+            if view.read(cx).closed {
+                continue;
+            }
             let handle = view.read(cx).handle;
             handle
                 .update(cx, |_, w, cx| {
