@@ -173,6 +173,7 @@ Mac 的屏幕录制权限与 AX 权限分别呈现。激活设置窗口只查询
 ameow.exe --screen-tools-fixture <全新绝对输出目录> --capture-selection-polish
 ameow.exe --screen-tools-fixture <另一全新绝对输出目录> --capture-selection-polish --capture-dark
 ameow.exe --screen-exit-fixture <全新绝对输出目录> --case capture-selection
+ameow.exe --screen-tools-fixture <全新绝对输出目录> --capture-entry-proof
 ```
 
-前两项用生成像素和隐藏离屏 GPUI 窗口覆盖候选、像素镜与输入仲裁；后一项覆盖宿主生命周期与自有 HWND 的安静显示原语。它们不采集私人桌面，也不代证物理输入、真实多屏、完整宿主显示恢复或普通截图冷／热首帧。Windows 库的 ignored `candidate_preparation_owned_ab` 和 `candidate_preparation_owned_geometry` 通过 `--lib` 单独运行，使用自有窗口的真实 UIA 和 GDI 区域，输出由绝对 `AMEOW_CAPTURE_PROBE_OUTPUT` 指定；其准备就绪时间不含 GPUI 首帧。
+前两项用生成像素和隐藏离屏 GPUI 窗口覆盖候选、像素镜与输入仲裁；第三项覆盖宿主生命周期与自有 HWND 的安静显示原语。第四项使用生成的虚拟桌面尺寸像素与离屏自有窗口，经过生产 open_prepared、正常 GPUI 帧循环及 cloak 解除，核真实 HWND 边界、样式、首个消息拖框、Esc 和 PIN 转换；它不采集私人桌面，也不代证物理显示首帧或完整触发时延。Windows 库的 ignored `candidate_preparation_owned_ab` 和 `candidate_preparation_owned_geometry` 通过 `--lib` 单独运行，使用自有窗口的真实 UIA 和 GDI 区域，输出由绝对 `AMEOW_CAPTURE_PROBE_OUTPUT` 指定；其准备就绪时间不含 GPUI 首帧。

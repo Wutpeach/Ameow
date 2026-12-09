@@ -19,6 +19,8 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 mod defaults;
+#[cfg(any(test, all(feature = "screen-tools-fixture", debug_assertions)))]
+mod entry_probe;
 pub(crate) mod native;
 mod pointer;
 pub(crate) mod radial;
@@ -41,6 +43,11 @@ type SharedSelection = Rc<RefCell<Option<SelectionComplete>>>;
 type OverlayPeers = Rc<RefCell<Vec<WeakEntity<CaptureEditor>>>>;
 type OverlayCloseHandler = Rc<dyn Fn(&mut App)>;
 type OverlayClosed = Rc<RefCell<Option<OverlayCloseHandler>>>;
+#[cfg(windows)]
+struct OverlayOpening {
+    show: bool,
+    focus: bool,
+}
 fn candidate_warning(candidates: &CandidateSnapshot, language: Language) -> Option<String> {
     candidates
         .warnings
@@ -130,6 +137,8 @@ pub(crate) struct EditorOwner {
     entry_trace: Option<Instant>,
     #[cfg(all(feature = "screen-tools-fixture", debug_assertions))]
     fixture_hidden: bool,
+    #[cfg(all(feature = "screen-tools-fixture", debug_assertions))]
+    fixture_show_overlay: bool,
 }
 impl EditorOwner {
     pub fn new(root: PathBuf) -> Result<Self, String> {
@@ -148,6 +157,8 @@ impl EditorOwner {
             prepared_candidates: None,
             #[cfg(all(feature = "screen-tools-fixture", debug_assertions))]
             fixture_hidden: false,
+            #[cfg(all(feature = "screen-tools-fixture", debug_assertions))]
+            fixture_show_overlay: false,
         })
     }
     pub fn open(
@@ -171,8 +182,8 @@ impl EditorOwner {
             editor
                 .read(cx)
                 .handle
-                .update(cx, |_, w, _| w.activate_window())
-                .map_err(|e| e.to_string())?;
+                .update(cx, |_, w, _| native::activate_overlay(w))
+                .map_err(|e| e.to_string())??;
             return Ok(());
         }
         let bounds = snapshot.bounds;
@@ -345,8 +356,33 @@ impl EditorOwner {
         } else {
             (None, None)
         };
+        let initial_image = if pin.is_none() {
+            let started = Instant::now();
+            let mut pixels = doc.render_full()?;
+            if self.selection_controls.pointer && pointer_error.is_none() {
+                if let Some(stamp) = &pointer_stamp {
+                    stamp.paint(&mut pixels, desktop);
+                }
+            }
+            let image = render_image(pixels);
+            if let Some(trigger) = self
+                .entry_trace
+                .filter(|_| std::env::var_os("AMEOW_CAPTURE_TRACE").is_some())
+            {
+                eprintln!(
+                    "capture_trace phase=initial_raster_prepared elapsed_ms={} phase_ms={}",
+                    trigger.elapsed().as_millis(),
+                    started.elapsed().as_millis()
+                );
+            }
+            Some(image)
+        } else {
+            None
+        };
+        let display_count = displays.len();
+        let mut document = Some(doc);
         let opened = (|| -> Result<(), String> {
-            for display in displays {
+            for (index, display) in displays.into_iter().enumerate() {
                 let bounds = pin
                     .as_ref()
                     .map(|(_, p)| recover_bounds(p.bounds, p.display, cx))
@@ -361,7 +397,7 @@ impl EditorOwner {
                     bounds
                 };
                 let view_rect = if pin.is_some() {
-                    doc.selection
+                    document.as_ref().unwrap().selection
                 } else {
                     display_source_rect(display.as_ref(), desktop, &mapping)?
                 };
@@ -370,7 +406,11 @@ impl EditorOwner {
                 }
                 let store = self.store.clone();
                 let output_dir = output_dir.clone();
-                let doc = doc.clone();
+                let doc = if index + 1 == display_count {
+                    document.take().unwrap()
+                } else {
+                    document.as_ref().unwrap().clone()
+                };
                 let pin = pin.clone();
                 let complete = complete.clone();
                 let peers_for_view = peers.clone();
@@ -383,16 +423,23 @@ impl EditorOwner {
                 let pointer_stamp = pointer_stamp.clone();
                 let pointer_error = pointer_error.clone();
                 let overlay_closed = overlay_closed.clone();
+                let initial_image = initial_image.clone();
                 let entry_trace = self
                     .entry_trace
                     .filter(|_| std::env::var_os("AMEOW_CAPTURE_TRACE").is_some());
                 let mut editor = None;
+                let overlay = cfg!(windows) && pin.is_none();
+                #[cfg(all(feature = "screen-tools-fixture", debug_assertions))]
+                let show_overlay = !hidden || self.fixture_show_overlay;
+                #[cfg(not(all(feature = "screen-tools-fixture", debug_assertions)))]
+                let show_overlay = !hidden;
+                let mut opening_error = None;
                 let _handle = cx
                     .open_window(
                         WindowOptions {
                             window_bounds: Some(WindowBounds::Windowed(bounds)),
-                            show: !hidden,
-                            focus: !hidden,
+                            show: !hidden && !overlay,
+                            focus: !hidden && !overlay,
                             display_id: Some(display.id()),
                             titlebar: None,
                             app_owns_titlebar_drag: true,
@@ -400,11 +447,40 @@ impl EditorOwner {
                             is_resizable: true,
                             is_minimizable: false,
                             window_min_size: Some(size(px(180.), px(140.))),
-                            kind: WindowKind::Normal,
+                            kind: if overlay {
+                                WindowKind::PopUp
+                            } else {
+                                WindowKind::Normal
+                            },
                             ..Default::default()
                         },
                         |w, cx| {
+                            #[cfg(windows)]
+                            let position_error = if overlay {
+                                let rect = if hidden {
+                                    let scale = w.scale_factor();
+                                    PixelRect {
+                                        x: (bounds.origin.x.as_f32() * scale) as i32,
+                                        y: (bounds.origin.y.as_f32() * scale) as i32,
+                                        width: (bounds.size.width.as_f32() * scale) as u32,
+                                        height: (bounds.size.height.as_f32() * scale) as u32,
+                                    }
+                                } else {
+                                    mapping
+                                        .iter()
+                                        .find(|m| m.id == u64::from(display.id()))
+                                        .expect("display_source_rect verified mapping")
+                                        .physical
+                                };
+                                native::prepare_overlay(w, rect, cx).err()
+                            } else {
+                                native::place(w, bounds, cx).err()
+                            };
+                            #[cfg(not(windows))]
                             let position_error = native::place(w, bounds, cx).err();
+                            if overlay {
+                                opening_error = position_error.clone();
+                            }
                             let view = cx.new(|cx| {
                                 let new_started = Instant::now();
                                 let mut editor = CaptureEditor::new(
@@ -441,6 +517,17 @@ impl EditorOwner {
                                 editor.selection_controls = selection_controls;
                                 editor.selection_handler = selection_handler;
                                 editor.overlay_closed = overlay_closed;
+                                if let Some(image) = initial_image {
+                                    editor.image = Some(image);
+                                    editor.image_dirty = false;
+                                }
+                                #[cfg(windows)]
+                                if overlay {
+                                    editor.overlay_opening = Some(OverlayOpening {
+                                        show: show_overlay,
+                                        focus: !hidden && native::pointer_inside(w),
+                                    });
+                                }
                                 editor.pointer_stamp = pointer_stamp;
                                 editor.pointer_error = pointer_error;
                                 if selection_controls.pointer && editor.pointer_error.is_some() {
@@ -460,6 +547,15 @@ impl EditorOwner {
                 let view = editor.expect("editor created with native window");
                 peers.borrow_mut().push(view.downgrade());
                 self.windows.push(view.downgrade());
+                if let Some(error) = opening_error {
+                    return Err(error);
+                }
+                #[cfg(windows)]
+                if overlay && show_overlay {
+                    _handle
+                        .update(cx, |_, w, _| native::prime_overlay(w))
+                        .map_err(|error| error.to_string())??;
+                }
                 if self
                     .windows
                     .last()
@@ -590,8 +686,8 @@ impl EditorOwner {
         };
         view.read(cx)
             .handle
-            .update(cx, |_, w, _| w.activate_window())
-            .map_err(|error| error.to_string())?;
+            .update(cx, |_, w, _| native::activate_overlay(w))
+            .map_err(|error| error.to_string())??;
         Ok(true)
     }
     pub fn settle(&mut self, cx: &mut App) -> Result<(), String> {
@@ -627,7 +723,7 @@ impl EditorOwner {
                     cx.notify();
                 });
                 if activate {
-                    w.activate_window();
+                    let _ = native::activate_overlay(w);
                 }
             });
             return Err(message);
@@ -733,6 +829,8 @@ struct CaptureEditor {
     entry_trace: Option<Instant>,
     input_traced: bool,
     first_frame_scheduled: bool,
+    #[cfg(windows)]
+    overlay_opening: Option<OverlayOpening>,
     candidates: Arc<CandidateSnapshot>,
     language: Language,
     night: bool,
@@ -854,6 +952,8 @@ impl CaptureEditor {
             entry_trace: None,
             input_traced: false,
             first_frame_scheduled: false,
+            #[cfg(windows)]
+            overlay_opening: None,
             message: candidate_warning(&candidates, language),
             candidates,
             language,
@@ -2073,7 +2173,9 @@ impl CaptureEditor {
                         let weak = cx.weak_entity();
                         cx.defer(move |cx| {
                             let _ = handle.update(cx, |_, w, cx| {
-                                if let Err(error) = native::place(w, bounds, cx) {
+                                if let Err(error) = native::promote_pin(w)
+                                    .and_then(|()| native::place(w, bounds, cx))
+                                {
                                     let _ = weak.update(cx, |v, cx| {
                                         v.message = Some(error);
                                         cx.notify();
@@ -2174,9 +2276,16 @@ impl CaptureEditor {
     }
 }
 fn render_image(mut image: ImageData) -> Arc<RenderImage> {
-    for p in image.rgba.chunks_exact_mut(4) {
-        p.swap(0, 2);
+    swap_red_blue(&mut image.rgba);
+    render_bgra(image)
+}
+fn swap_red_blue(bytes: &mut [u8]) {
+    for pixel in bytes.as_chunks_mut::<4>().0 {
+        let [red, green, blue, alpha] = *pixel;
+        *pixel = [blue, green, red, alpha];
     }
+}
+fn render_bgra(image: ImageData) -> Arc<RenderImage> {
     Arc::new(RenderImage::new(vec![image::Frame::new(
         image::RgbaImage::from_raw(image.width, image.height, image.rgba).unwrap(),
     )]))
@@ -3419,7 +3528,15 @@ impl Render for CaptureEditor {
                     if let Some(previous) = self.image.take() {
                         let _ = w.drop_image(previous);
                     }
+                    let conversion_started = Instant::now();
                     self.image = Some(render_image(image));
+                    if let Some(started) = self.entry_trace {
+                        eprintln!(
+                            "capture_trace phase=display_conversion elapsed_ms={} phase_ms={}",
+                            started.elapsed().as_millis(),
+                            conversion_started.elapsed().as_millis()
+                        );
+                    }
                 }
                 Err(e) => self.message = Some(e),
             }
@@ -3788,12 +3905,47 @@ impl Render for CaptureEditor {
                     .child(Input::new(&self.input)),
             );
         }
+        #[cfg(windows)]
+        if let Some(opening) = self.overlay_opening.take() {
+            let view = cx.weak_entity();
+            let trace = self.entry_trace;
+            // open_window builds a scene without presenting it. The first
+            // callback precedes presentation; the second follows that submit.
+            w.on_next_frame(move |w, _cx| {
+                w.on_next_frame(move |w, cx| {
+                    let Some(view) = view.upgrade() else {
+                        return;
+                    };
+                    if view.read(cx).closed || view.read(cx).pin.is_some() {
+                        return;
+                    }
+                    let result = if opening.show {
+                        native::show_overlay(w, opening.focus)
+                    } else {
+                        Ok(())
+                    };
+                    if let Err(error) = result {
+                        view.update(cx, |v, cx| {
+                            v.message = Some(error);
+                            v.close(w, cx);
+                        });
+                    }
+                    if let Some(started) = trace {
+                        eprintln!(
+                            "capture_trace phase=overlay_show_requested elapsed_ms={} visible={}",
+                            started.elapsed().as_millis(),
+                            opening.show
+                        );
+                    }
+                });
+            });
+        }
         if !self.first_frame_scheduled {
             if let Some(started) = self.entry_trace {
                 self.first_frame_scheduled = true;
                 w.on_next_frame(move |_, _| {
                     eprintln!(
-                        "capture_trace phase=first_rendered_frame elapsed_ms={}",
+                        "capture_trace phase=frame_callback elapsed_ms={}",
                         started.elapsed().as_millis()
                     );
                 });

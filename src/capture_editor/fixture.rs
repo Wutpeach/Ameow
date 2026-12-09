@@ -107,6 +107,10 @@ fn screenshot(w: &mut Window, path: &Path) {
 pub(crate) fn run(output: PathBuf) {
     let night = std::env::args().any(|a| a == "--capture-dark");
     let args = std::env::args().collect::<Vec<_>>();
+    if args.iter().any(|arg| arg == "--capture-entry-proof") {
+        super::entry_probe::run(output);
+        return;
+    }
     if args.iter().any(|arg| arg == "--capture-selection-polish") {
         super::selection_fixture::run(output, night);
         return;
