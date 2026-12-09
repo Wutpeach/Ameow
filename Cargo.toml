@@ -52,6 +52,10 @@ tar = "0.4"
 [profile.dev]
 debug = 0
 
+# Use the Windows SDK's build-time shaders for GPUI windows in local builds.
+[profile.dev.package.gpui-pre-windows]
+debug-assertions = false
+
 [build-dependencies]
 embed-resource = "=3.0.11"
 sha2 = "0.10"

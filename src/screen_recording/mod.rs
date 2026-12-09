@@ -247,6 +247,9 @@ fn record(options: &RecordingOptions, runtime: &MediaRuntime, sink: &Arc<sink::N
     if let Err(error) = capture {
         sink.fail(error);
     }
+    let settle_started = std::env::var_os("AMEOW_RECORDING_TRACE")
+        .is_some()
+        .then(Instant::now);
     sink.request_stop();
     let result = encoder
         .join()
@@ -267,7 +270,15 @@ fn record(options: &RecordingOptions, runtime: &MediaRuntime, sink: &Arc<sink::N
             None
         }
     };
+    let source_ready = source.is_some();
     sink.finish(source);
+    if let Some(started) = settle_started {
+        eprintln!(
+            "recording_trace phase=settlement_after_capture phase_ms={} source_ready={}",
+            started.elapsed().as_millis(),
+            source_ready,
+        );
+    }
 }
 impl RecordedSource {
     pub fn full_range(&self) -> TimeRange {

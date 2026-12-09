@@ -15,6 +15,8 @@ Use the repository root for Rust work. `rust-toolchain.toml` pins Rust 1.98.1. W
 
 ## Daily checks and validation before a tag
 
+Windows builds use the Windows SDK's `fxc.exe` to compile GPUI shaders at build time, including the ordinary development profile. GPUI finds the installed SDK automatically or accepts `GPUI_FXC_PATH` for a specific SDK compiler.
+
 During daily development, choose checks by the change's risk and affected behavior. Use focused static checks or tests where they answer a concrete question; build incrementally only when execution is needed. For functionality or performance fixes, retain a small number of targeted checks that demonstrate correctness and the claimed improvement. Group checks around a stable change instead of running a full build, test suite or CI after every edit. User acceptance stays on the root `main` checkout and shared `target`; prepare a dedicated package only for an actual installation or release need.
 
 Once the user says they are ready to create a tag, stabilize and push the intended changes to `main`, record its full SHA, then manually run **Rust Windows** (`.github/workflows/rust.yml`) on `main` once before creating the tag:
