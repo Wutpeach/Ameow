@@ -18,7 +18,7 @@ impl Default for SelectionOptions {
     fn default() -> Self {
         Self {
             pointer: true,
-            assist: false,
+            assist: true,
             help: false,
         }
     }
@@ -67,7 +67,7 @@ impl Default for Preferences {
             radial_layout: Default::default(),
             recording: crate::screen_recording::RecordingPreferences::default(),
             selection_pointer: true,
-            selection_assist: false,
+            selection_assist: true,
             selection_help: false,
             extra: Default::default(),
             screenshot_shortcut: chord("s", 1),
@@ -294,7 +294,10 @@ mod tests {
     #[test]
     fn expanded_preferences_reject_without_replacing_readable_original() {
         let root = tempfile::tempdir().unwrap();
-        let bytes = serde_json::to_vec(&serde_json::json!({"future": "x".repeat(16000)})).unwrap();
+        let bytes = serde_json::to_vec(
+            &serde_json::json!({"selection_assist":false,"future": "x".repeat(16000)}),
+        )
+        .unwrap();
         assert!(bytes.len() <= 16384);
         let path = root.path().join("screen-tools.json");
         std::fs::write(&path, &bytes).unwrap();
@@ -307,6 +310,18 @@ mod tests {
                 .contains("exceed 16 KiB")
         );
         assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        assert!(!Preferences::load(root.path()).unwrap().selection_assist);
+    }
+    #[test]
+    fn magnifier_defaults_on_and_saved_disable_survives_restart() {
+        let root = tempfile::tempdir().unwrap();
+        assert!(SelectionOptions::default().assist);
+        assert!(Preferences::load(root.path()).unwrap().selection_assist);
+        std::fs::write(root.path().join("screen-tools.json"), b"{}").unwrap();
+        let mut preferences = Preferences::load(root.path()).unwrap();
+        assert!(preferences.selection_assist);
+        preferences.selection_assist = false;
+        preferences.persist(root.path()).unwrap();
         assert!(!Preferences::load(root.path()).unwrap().selection_assist);
     }
     #[test]

@@ -1,0 +1,630 @@
+use super::*;
+use ameow_next::screen_capture::CaptureCandidate;
+
+fn foreground(phase: &str) -> serde_json::Value {
+    #[cfg(windows)]
+    {
+        use windows::Win32::UI::WindowsAndMessaging::{
+            GetForegroundWindow, GetWindowThreadProcessId,
+        };
+        let hwnd = unsafe { GetForegroundWindow() };
+        let mut pid = 0;
+        unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+        let value = serde_json::json!({"phase":phase,"hwnd":hwnd.0 as usize,"windowPid":pid,"fixturePid":std::process::id()});
+        eprintln!("capture_selection_foreground {value}");
+        value
+    }
+    #[cfg(not(windows))]
+    {
+        serde_json::json!({"phase":phase,"foregroundIdentity":"not measured on this platform"})
+    }
+}
+
+fn position(at: [f32; 2]) -> Point<Pixels> {
+    point(px(at[0]), px(at[1]))
+}
+fn image_position(v: &CaptureEditor, at: [f32; 2], w: &Window) -> Point<Pixels> {
+    let [x, y, _, _] = v.screen_rect(
+        Rect {
+            x: at[0],
+            y: at[1],
+            width: 1.,
+            height: 1.,
+        },
+        w,
+    );
+    let screen = position([x, y]);
+    let roundtrip = v.image_point(screen, w);
+    assert!(
+        (roundtrip.x - at[0]).abs() < 0.01 && (roundtrip.y - at[1]).abs() < 0.01,
+        "source point {at:?} did not roundtrip through current editor transform"
+    );
+    screen
+}
+fn assert_selection(v: &CaptureEditor, expected: Rect) {
+    let actual = v.doc.selection;
+    for (actual, expected) in [
+        (actual.x, expected.x),
+        (actual.y, expected.y),
+        (actual.width, expected.width),
+        (actual.height, expected.height),
+    ] {
+        assert!(
+            (actual - expected).abs() < 0.01,
+            "selection {actual} != {expected}"
+        );
+    }
+}
+fn move_to(
+    v: &mut CaptureEditor,
+    at: [f32; 2],
+    held: bool,
+    w: &mut Window,
+    cx: &mut Context<CaptureEditor>,
+) {
+    v.pointer_move(
+        &MouseMoveEvent {
+            position: image_position(v, at, w),
+            pressed_button: held.then_some(MouseButton::Left),
+            ..Default::default()
+        },
+        w,
+        cx,
+    );
+}
+fn down(v: &mut CaptureEditor, at: [f32; 2], w: &mut Window, cx: &mut Context<CaptureEditor>) {
+    v.pointer_down(
+        &MouseDownEvent {
+            button: MouseButton::Left,
+            position: image_position(v, at, w),
+            click_count: 1,
+            ..Default::default()
+        },
+        w,
+        cx,
+    );
+}
+fn up(v: &mut CaptureEditor, at: [f32; 2], w: &mut Window, cx: &mut Context<CaptureEditor>) {
+    v.pointer_up(
+        &MouseUpEvent {
+            button: MouseButton::Left,
+            position: image_position(v, at, w),
+            click_count: 1,
+            ..Default::default()
+        },
+        w,
+        cx,
+    );
+}
+fn key(v: &mut CaptureEditor, key: &str, w: &mut Window, cx: &mut Context<CaptureEditor>) {
+    v.key_down(
+        &KeyDownEvent {
+            keystroke: Keystroke {
+                key: key.into(),
+                ..Default::default()
+            },
+            is_held: false,
+            prefer_character_input: false,
+        },
+        w,
+        cx,
+    );
+}
+fn targets() -> CandidateSnapshot {
+    CandidateSnapshot {
+        candidates: [
+            (
+                PixelRect {
+                    x: -840,
+                    y: 70,
+                    width: 760,
+                    height: 470,
+                },
+                false,
+            ),
+            (
+                PixelRect {
+                    x: -790,
+                    y: 120,
+                    width: 240,
+                    height: 160,
+                },
+                true,
+            ),
+            (
+                PixelRect {
+                    x: -490,
+                    y: 150,
+                    width: 290,
+                    height: 260,
+                },
+                true,
+            ),
+        ]
+        .into_iter()
+        .map(|(bounds, is_element)| CaptureCandidate {
+            bounds,
+            label: "fixture implementation category".into(),
+            window_id: Some(1),
+            is_element,
+        })
+        .collect(),
+        warnings: Vec::new(),
+    }
+}
+enum Crop {
+    Source([f32; 4]),
+    Magnifier,
+}
+fn frame(
+    w: &mut Window,
+    cx: &mut App,
+    output: &Path,
+    started: Instant,
+    name: &str,
+    view: &Entity<CaptureEditor>,
+    crop: Crop,
+) -> serde_json::Value {
+    w.refresh();
+    let _ = w.draw(cx);
+    let draw_elapsed_ms = started.elapsed().as_millis();
+    let raster = w
+        .render_to_image()
+        .expect("hidden native editor rendered scene");
+    let v = view.read(cx);
+    let crop = match crop {
+        Crop::Source([x, y, width, height]) => v.screen_rect(
+            Rect {
+                x,
+                y,
+                width,
+                height,
+            },
+            w,
+        ),
+        Crop::Magnifier => {
+            let [x, y] = selection::panel_origin(v.pointer, v.viewport(w));
+            [x, y, selection::PANEL_SIZE[0], selection::PANEL_SIZE[1]]
+        }
+    };
+    let scale = raster.width() as f32 / w.viewport_size().width.as_f32();
+    let x = ((crop[0] * scale).round().max(0.) as u32).min(raster.width() - 1);
+    let y = ((crop[1] * scale).round().max(0.) as u32).min(raster.height() - 1);
+    let width = ((crop[2] * scale).round() as u32).min(raster.width() - x);
+    let height = ((crop[3] * scale).round() as u32).min(raster.height() - y);
+    image::imageops::crop_imm(&raster, x, y, width, height)
+        .to_image()
+        .save(output.join(format!("{name}.png")))
+        .unwrap();
+    serde_json::json!({"name":name,"drawElapsedMs":draw_elapsed_ms,"cropLogical":crop,"rasterScale":scale,"width":width,"height":height})
+}
+fn sheet(output: &Path, name: &str, frames: &[&str], columns: u32) {
+    let images = frames
+        .iter()
+        .map(|name| {
+            image::open(output.join(format!("{name}.png")))
+                .unwrap()
+                .to_rgba8()
+        })
+        .collect::<Vec<_>>();
+    let width = images.iter().map(|image| image.width()).max().unwrap();
+    let height = images.iter().map(|image| image.height()).max().unwrap();
+    let rows = (images.len() as u32).div_ceil(columns);
+    let mut combined = image::RgbaImage::new(width * columns, height * rows);
+    for (index, image) in images.iter().enumerate() {
+        image::imageops::overlay(
+            &mut combined,
+            image,
+            i64::from(index as u32 % columns * width),
+            i64::from(index as u32 / columns * height),
+        );
+    }
+    combined.save(output.join(format!("{name}.png"))).unwrap();
+}
+fn open_group_fixture(
+    owner: &mut EditorOwner,
+    source: ImageData,
+    output: &Path,
+    night: bool,
+    complete: Option<SharedSelection>,
+    cx: &mut App,
+) -> Entity<CaptureEditor> {
+    let (peers, closed) = owner.begin_overlay(complete.is_some());
+    let editor_peers = peers.clone();
+    let store = owner.store.clone();
+    let mut view = None;
+    cx.open_window(
+        WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                position([-20000., -20000.]),
+                size(px(900.), px(640.)),
+            ))),
+            show: false,
+            focus: false,
+            titlebar: None,
+            ..Default::default()
+        },
+        |w, cx| {
+            let editor = cx.new(|cx| {
+                let mut editor = CaptureEditor::new(
+                    Document::new(source).unwrap(),
+                    PixelRect {
+                        x: -900,
+                        y: 0,
+                        width: 900,
+                        height: 640,
+                    },
+                    output.to_path_buf(),
+                    store,
+                    Language::Chinese,
+                    night,
+                    true,
+                    true,
+                    None,
+                    complete,
+                    Rect {
+                        x: 0.,
+                        y: 0.,
+                        width: 900.,
+                        height: 640.,
+                    },
+                    editor_peers,
+                    Arc::new(targets()),
+                    w,
+                    cx,
+                );
+                editor.overlay_closed = closed;
+                editor.selection_controls.pointer = false;
+                editor
+            });
+            view = Some(editor.clone());
+            cx.new(|cx| gpui_component::Root::new(editor, w, cx))
+        },
+    )
+    .unwrap();
+    let view = view.unwrap();
+    owner.windows.push(view.downgrade());
+    peers.borrow_mut().push(view.downgrade());
+    view
+}
+
+pub(super) fn run(output: PathBuf, night: bool) {
+    assert!(output.is_absolute());
+    std::fs::create_dir_all(&output).unwrap();
+    let source = ImageData {
+        width: 900,
+        height: 640,
+        rgba: (0..900 * 640)
+            .flat_map(|index| {
+                let x = index % 900;
+                let y = index / 900;
+                if x >= 20 && x < 100 && y >= 500 && y < 600 {
+                    [24, 28, 36, 255]
+                } else if x > 110 && x < 350 && y > 120 && y < 280 {
+                    [220 + (x % 20) as u8, 228, 242, 255]
+                } else if x > 410 && x < 700 && y > 150 && y < 410 {
+                    [220, 236 + (y % 16) as u8, 225, 255]
+                } else {
+                    let channel = if (x / 12 + y / 12) % 2 == 0 { 248 } else { 238 };
+                    [channel, channel, channel, 255]
+                }
+            })
+            .collect(),
+    };
+    let started = Instant::now();
+    let foreground_before = foreground("beforeApplication");
+    gpui_platform::application().with_assets(crate::Assets).run(move |cx: &mut App| {
+        gpui_component::init(cx);
+        tokens::sync_kit_theme(night, cx);
+        let mut owner = EditorOwner::new(output.clone()).unwrap();
+        let store = owner.store.clone();
+        let mut view = None;
+        let new_started = Instant::now();
+        let handle = cx.open_window(WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(Bounds::new(position([-20000., -20000.]), size(px(900.), px(640.))))),
+            show: false, focus: false, titlebar: None, app_owns_titlebar_drag: true,
+            ..Default::default()
+        }, |w, cx| {
+            let entity = cx.new(|cx| CaptureEditor::new(
+                Document::new(source).unwrap(), PixelRect { x: -900, y: 0, width: 900, height: 640 },
+                output.clone(), store, Language::Chinese, night, false, true, None, None,
+                Rect { x: 0., y: 0., width: 900., height: 640. }, Rc::default(), Arc::new(targets()), w, cx,
+            ));
+            view = Some(entity.clone());
+            cx.new(|cx| gpui_component::Root::new(entity, w, cx))
+        }).unwrap();
+        let new_ms = new_started.elapsed().as_millis();
+        let view = view.unwrap();
+        owner.windows.push(view.downgrade());
+        let closed_count = Rc::new(std::cell::Cell::new(0));
+        let count = closed_count.clone();
+        owner.set_close_handler(move |_| count.set(count.get() + 1), cx);
+        let (peers, closed) = owner.begin_overlay(false);
+        view.update(cx, |v, _| {
+            v.peers = peers;
+            v.overlay_closed = closed;
+            v.selection_controls.assist = true;
+            v.selection_controls.pointer = false;
+            v.entry_trace = Some(started);
+            v.peers.borrow_mut().push(view.downgrade());
+        });
+        handle.update(cx, |_, w, cx| {
+            native::place(w, Bounds::new(position([-20000., -20000.]), size(px(900.), px(640.))), cx).unwrap();
+            let geometry = view.update(cx, |v, _| {
+                let pointer = image_position(v, [230.5, 200.5], w);
+                v.pointer = [pointer.x.as_f32(), pointer.y.as_f32()];
+                let (scale, origin, base) = v.transform(w);
+                serde_json::json!({"scaleFactor":w.scale_factor(), "viewport":v.viewport(w),
+                    "viewRect":v.view_rect, "transformScale":scale, "transformOrigin":origin, "transformBase":base,
+                    "sourceSize":[v.doc.source.width,v.doc.source.height],
+                    "sourcePointer":[230.5,200.5], "logicalPointer":v.pointer})
+            });
+            std::fs::write(output.join("geometry.json"), serde_json::to_vec_pretty(&geometry).unwrap()).unwrap();
+            eprintln!("capture_selection_geometry {geometry}");
+            w.spawn(cx, async move |cx| {
+                let mut foreground_events = vec![foreground_before, foreground("beforeFirstDraw")];
+                let mut frames = Vec::new();
+                let first = cx.update(|w, cx| {
+                    let capture = frame(w, cx, &output, started, "first-frame", &view, Crop::Magnifier);
+                    (capture, started.elapsed().as_millis())
+                }).unwrap();
+                frames.push(first.0);
+                let first_rendered_ms = first.1;
+                let input_processed_ms = cx.update(|w, cx| view.update(cx, |v, cx| {
+                    move_to(v, [230.5, 200.5], false, w, cx);
+                    assert_eq!(v.candidate.expect("source point (230.5,200.5) must hit synthetic element").width, 240.);
+                    assert_eq!(v.sample_pixel(w), ([230, 200], [230, 228, 242]));
+                    started.elapsed().as_millis()
+                })).unwrap();
+                for (name, at) in [("lens-center", [230.5, 200.5]), ("lens-top-left", [1.5, 1.5]),
+                    ("lens-bottom-right", [899., 639.])] {
+                    cx.update(|w, cx| view.update(cx, |v, cx| {
+                        move_to(v, at, false, w, cx);
+                    })).unwrap();
+                    frames.push(cx.update(|w, cx| frame(w, cx, &output, started, name, &view, Crop::Magnifier)).unwrap());
+                }
+                cx.update(|w, cx| view.update(cx, |v, cx| {
+                    move_to(v, [50.5, 550.5], false, w, cx);
+                    assert_eq!(v.sample_pixel(w), ([50, 550], [24, 28, 36]));
+                })).unwrap();
+                frames.push(cx.update(|w, cx| frame(w, cx, &output, started, "lens-dark-source", &view, Crop::Magnifier)).unwrap());
+                cx.update(|w, cx| view.update(cx, |v, cx| {
+                    move_to(v, [230., 200.], false, w, cx);
+                    v.modifiers_changed(&ModifiersChangedEvent { modifiers: Modifiers { shift: true, ..Default::default() }, ..Default::default() }, w, cx);
+                    v.modifiers_changed(&ModifiersChangedEvent::default(), w, cx);
+                    assert!(v.color_format == selection::ColorFormat::Rgb);
+                    v.modifiers_changed(&ModifiersChangedEvent { modifiers: Modifiers { shift: true, control: true, ..Default::default() }, ..Default::default() }, w, cx);
+                    v.modifiers_changed(&ModifiersChangedEvent { modifiers: Modifiers { shift: true, ..Default::default() }, ..Default::default() }, w, cx);
+                    v.modifiers_changed(&ModifiersChangedEvent::default(), w, cx);
+                    assert!(v.color_format == selection::ColorFormat::Rgb);
+                    key(v, "p", w, cx);
+                    assert!(v.relative_coordinates);
+                })).unwrap();
+                frames.push(cx.update(|w, cx| frame(w, cx, &output, started, "lens-rgb-relative", &view, Crop::Magnifier)).unwrap());
+                for reduced in [false, true] {
+                    let mode = if reduced { "reduced" } else { "normal" };
+                    cx.update(|w, cx| view.update(cx, |v, cx| {
+                        v.reduced = true;
+                        move_to(v, [230., 200.], false, w, cx);
+                        v.reduced = reduced;
+                    })).unwrap();
+                    frames.push(cx.update(|w, cx| frame(w, cx, &output, started, &format!("{mode}-candidate-before"), &view, Crop::Source([50., 50., 780., 510.]))).unwrap());
+                    let switched = cx.update(|w, cx| view.update(cx, |v, cx| {
+                        move_to(v, [550., 260.], false, w, cx);
+                        assert_eq!(v.candidate.unwrap().width, 290.);
+                        assert_eq!(v.candidate_motion.is_none(), reduced);
+                        Instant::now()
+                    })).unwrap();
+                    for (index, delay) in [0, 45, 120].into_iter().enumerate() {
+                        if delay > 0 { cx.background_executor().timer(Duration::from_millis(delay)).await; }
+                        let mut capture = cx.update(|w, cx| frame(w, cx, &output, started,
+                            &format!("{mode}-candidate-{index}"), &view, Crop::Source([50., 50., 780., 510.]))).unwrap();
+                        capture["sinceTargetMs"] = serde_json::json!(switched.elapsed().as_millis());
+                        frames.push(capture);
+                    }
+                }
+                cx.update(|_, cx| {
+                    let mut refined = targets();
+                    refined.candidates.push(CaptureCandidate { bounds: PixelRect { x: -390, y: 210, width: 100, height: 100 },
+                        label: "late element".into(), window_id: Some(1), is_element: true });
+                    owner.update_candidates(refined, cx);
+                    assert_eq!(view.read(cx).candidate.unwrap().width, 100.);
+                    owner.update_candidates(targets(), cx);
+                }).unwrap();
+                cx.update(|w, cx| view.update(cx, |v, cx| {
+                    move_to(v, [230., 200.], false, w, cx);
+                    key(v, "tab", w, cx);
+                    assert_eq!(v.candidate.unwrap().width, 760.);
+                })).unwrap();
+                cx.update(|_, cx| {
+                    let mut cumulative = targets();
+                    cumulative.candidates.push(CaptureCandidate { bounds: PixelRect { x: -700, y: 180, width: 100, height: 80 },
+                        label: "new child changes sorted index".into(), window_id: Some(1), is_element: true });
+                    cumulative.candidates.push(CaptureCandidate { bounds: PixelRect { x: -50, y: 10, width: 40, height: 40 },
+                        label: "unrelated root".into(), window_id: Some(2), is_element: false });
+                    owner.update_candidates(cumulative, cx);
+                    assert_eq!(view.read(cx).candidate.unwrap().width, 760.);
+                }).unwrap();
+                cx.update(|w, cx| view.update(cx, |v, cx| {
+                    down(v, [230., 200.], w, cx);
+                    up(v, [230., 200.], w, cx);
+                    assert_selection(v, Rect { x: 60., y: 70., width: 760., height: 470. });
+                    v.selected_area = false;
+                    v.doc = Document::new(v.doc.source.clone()).unwrap();
+                    move_to(v, [850., 600.], false, w, cx);
+                    assert!(v.candidate_choice.is_none());
+                })).unwrap();
+                cx.update(|_, cx| owner.update_candidates(targets(), cx)).unwrap();
+                cx.update(|w, cx| view.update(cx, |v, cx| {
+                    v.reduced = false;
+                    move_to(v, [230., 200.], false, w, cx);
+                    down(v, [230., 200.], w, cx);
+                    up(v, [230., 200.], w, cx);
+                    assert_selection(v, Rect { x: 110., y: 120., width: 240., height: 160. });
+                })).unwrap();
+                cx.update(|_, cx| {
+                    owner.update_candidates(CandidateSnapshot::default(), cx);
+                    assert_eq!(view.read(cx).candidates.candidates.len(), 3);
+                    assert_eq!(view.read(cx).doc.selection, Rect { x: 110., y: 120., width: 240., height: 160. });
+                }).unwrap();
+                cx.update(|w, cx| view.update(cx, |v, cx| {
+                    move_to(v, [800., 500.], false, w, cx);
+                    assert_selection(v, Rect { x: 110., y: 120., width: 240., height: 160. });
+                    down(v, [390., 200.], w, cx);
+                    up(v, [390., 200.], w, cx);
+                    assert_selection(v, Rect { x: 110., y: 120., width: 280., height: 160. });
+                    v.doc.undo();
+                    down(v, [200., 340.], w, cx);
+                    move_to(v, [200., 370.], true, w, cx);
+                    assert_selection(v, Rect { x: 110., y: 120., width: 240., height: 250. });
+                })).unwrap();
+                frames.push(cx.update(|w, cx| frame(w, cx, &output, started, "outside-y-drag", &view, Crop::Source([70., 85., 440., 360.]))).unwrap());
+                cx.update(|w, cx| view.update(cx, |v, cx| {
+                    move_to(v, [200., 200.], true, w, cx);
+                    assert_selection(v, Rect { x: 110., y: 120., width: 240., height: 160. });
+                    move_to(v, [80., 90.], true, w, cx);
+                    assert_selection(v, Rect { x: 80., y: 90., width: 270., height: 190. });
+                    up(v, [80., 90.], w, cx);
+                    v.doc.undo();
+                    assert_selection(v, Rect { x: 110., y: 120., width: 240., height: 160. });
+                    let mut a = Annotation::new(Tool::Arrow, ImagePoint::new(150., 170.), Style::default());
+                    a.points.push(ImagePoint::new(280., 230.));
+                    v.doc.add(a);
+                    let original = v.doc.objects.clone();
+                    down(v, [410., 350.], w, cx);
+                    move_to(v, [460., 390.], true, w, cx);
+                    up(v, [460., 390.], w, cx);
+                    assert_eq!(v.doc.objects, original);
+                    assert_selection(v, Rect { x: 110., y: 120., width: 350., height: 270. });
+                    v.doc.undo();
+                    assert_eq!(v.doc.objects, original);
+                    v.doc.redo();
+                    v.changed(w, cx);
+                })).unwrap();
+                frames.push(cx.update(|w, cx| frame(w, cx, &output, started, "annotated-outside-expand", &view, Crop::Source([70., 85., 510., 420.]))).unwrap());
+                cx.update(|w, cx| view.update(cx, |v, cx| {
+                    let selection = v.doc.selection;
+                    down(v, [selection.x, selection.y], w, cx);
+                    assert!(matches!(v.drag, Some(Drag::Resize { .. })));
+                    move_to(v, [selection.x - 20., selection.y - 20.], true, w, cx);
+                    key(v, "escape", w, cx);
+                    assert_selection(v, selection);
+                    down(v, [selection.x + 10., selection.y + 10.], w, cx);
+                    assert!(matches!(v.drag, Some(Drag::MoveSelection { .. })));
+                    move_to(v, [selection.x + 30., selection.y + 30.], true, w, cx);
+                    key(v, "escape", w, cx);
+                    assert_selection(v, selection);
+                    v.tool = Some(Tool::Pen);
+                    assert!(!v.magnifier_keys_active());
+                    let objects = v.doc.objects.len();
+                    down(v, [600., 450.], w, cx);
+                    move_to(v, [620., 470.], true, w, cx);
+                    up(v, [620., 470.], w, cx);
+                    assert_selection(v, selection);
+                    assert_eq!(v.doc.objects.len(), objects + 1);
+                    v.doc.undo();
+                    v.selected = None;
+                    v.tool = None;
+                    v.begin_text(None, ImagePoint::new(180., 190.), w, cx);
+                    v.input.update(cx, |i, cx| i.replace_and_mark_text_in_range(None, "zhong", Some(5..5), w, cx));
+                    key(v, "p", w, cx);
+                    assert!(v.parameters.is_none());
+                    assert!(v.text_target.is_some());
+                    assert!(!v.magnifier_visible());
+                    v.text_target = None;
+                    let original = v.doc.objects.clone();
+                    v.recording_handler = Some(Rc::new(|region, _| { assert!(region.is_some()); Ok(()) }));
+                    assert!(!w.is_visible());
+                    foreground_events.push(foreground("beforeSelectedHiddenRecord"));
+                    v.action(Action::Record, w, cx);
+                    foreground_events.push(foreground("afterSelectedHiddenRecord"));
+                    assert!(!w.is_visible());
+                    assert_eq!(v.doc.objects, original);
+                })).unwrap();
+                cx.background_executor().timer(Duration::from_millis(20)).await;
+                foreground_events.push(foreground("selectedHiddenRecordSettled"));
+                assert_eq!(closed_count.get(), 1);
+                let old_count = Rc::new(std::cell::Cell::new(0));
+                let new_handler_count = Rc::new(std::cell::Cell::new(0));
+                let region_count = Rc::new(std::cell::Cell::new(0));
+                let (old, region) = cx.update(|_, cx| {
+                    let count = old_count.clone();
+                    owner.set_close_handler(move |_| count.set(count.get() + 1), cx);
+                    let source = view.read(cx).doc.source.clone();
+                    let old = open_group_fixture(&mut owner, source.clone(), &output, night, None, cx);
+                    let old_handle = old.read(cx).handle;
+                    old_handle.update(cx, |_, w, cx| old.update(cx, |v, cx| {
+                        move_to(v, [230., 200.], false, w, cx);
+                        v.recording_handler = Some(Rc::new(|region, _| { assert!(region.is_none()); Ok(()) }));
+                        assert!(!w.is_visible());
+                        foreground_events.push(foreground("beforeUnselectedHiddenRecord"));
+                        v.action(Action::Record, w, cx);
+                        foreground_events.push(foreground("afterUnselectedHiddenRecord"));
+                        assert!(!w.is_visible());
+                        assert!(!v.selected_area && !v.closed);
+                    })).unwrap();
+                    let count = new_handler_count.clone();
+                    owner.set_close_handler(move |_| count.set(count.get() + 1), cx);
+                    let count = region_count.clone();
+                    let complete: SharedSelection = Rc::new(RefCell::new(Some(Box::new(move |_, _| count.set(count.get() + 1)))));
+                    let region = open_group_fixture(&mut owner, source, &output, night, Some(complete), cx);
+                    let region_handle = region.read(cx).handle;
+                    region_handle.update(cx, |_, w, cx| region.update(cx, |v, cx| move_to(v, [230., 200.], false, w, cx))).unwrap();
+                    let mut cumulative = targets();
+                    cumulative.candidates.push(CaptureCandidate { bounds: PixelRect { x: -700, y: 180, width: 100, height: 80 },
+                        label: "region-only child".into(), window_id: Some(1), is_element: true });
+                    owner.update_candidates(cumulative, cx);
+                    assert_eq!(region.read(cx).candidate.unwrap().width, 100.);
+                    assert_eq!(old.read(cx).candidate.unwrap().width, 240.);
+                    assert_eq!(old.read(cx).candidates.candidates.len(), 3);
+                    old_handle.update(cx, |_, w, cx| old.update(cx, |v, cx| v.close(w, cx))).unwrap();
+                    assert!(!region.read(cx).closed);
+                    assert!(region.read(cx).selection_complete.is_some());
+                    (old, region)
+                }).unwrap();
+                cx.background_executor().timer(Duration::from_millis(20)).await;
+                assert_eq!(old_count.get(), 1);
+                assert_eq!(new_handler_count.get(), 0);
+                foreground_events.push(foreground("oldScreenshotCloseSettled"));
+                assert_eq!(region_count.get(), 0);
+                cx.update(|_, cx| {
+                    assert!(old.read(cx).closed && !region.read(cx).closed);
+                    let handle = region.read(cx).handle;
+                    handle.update(cx, |_, w, cx| region.update(cx, |v, cx| v.close(w, cx))).unwrap();
+                }).unwrap();
+                cx.background_executor().timer(Duration::from_millis(20)).await;
+                assert_eq!(region_count.get(), 1);
+                assert_eq!(new_handler_count.get(), 0);
+                sheet(&output, "lens-sheet", &["lens-center", "lens-top-left", "lens-bottom-right", "lens-rgb-relative"], 4);
+                sheet(&output, "lens-source-contrast-sheet", &["lens-center", "lens-dark-source"], 2);
+                sheet(&output, "normal-switch-sheet", &["normal-candidate-before", "normal-candidate-0", "normal-candidate-1", "normal-candidate-2"], 2);
+                sheet(&output, "reduced-switch-sheet", &["reduced-candidate-before", "reduced-candidate-0", "reduced-candidate-1", "reduced-candidate-2"], 2);
+                sheet(&output, "expansion-sheet", &["outside-y-drag", "annotated-outside-expand"], 2);
+                foreground_events.push(foreground("beforeReceiptAndQuit"));
+                std::fs::write(output.join("selection-receipt.json"), serde_json::to_vec_pretty(&serde_json::json!({
+                    "source":"generated 900x640 RGBA; no desktop capture",
+                    "nativeWindow":"hidden, offscreen; GPUI draw and render_to_image",
+                    "newWindowMs":new_ms,
+                    "firstRasterCapturedMs":first_rendered_ms,
+                    "geometry":geometry,
+                    "foregroundDiagnostics":foreground_events,
+                    "firstDrawCompletedMs":frames[0]["drawElapsedMs"],
+                    "firstInputProcessedMs":input_processed_ms,
+                    "overlayCloseCallbacks":closed_count.get(),
+                    "tabChoiceSurvivedCumulativeUpdate":true,
+                    "crossGroupIsolation":{"oldScreenshotCallbacks":old_count.get(),"newOrdinaryHandlerCallbacks":new_handler_count.get(),"regionCompleteCallbacks":region_count.get()},
+                    "timingScope":"fixture start includes GPUI initialization; not production trigger latency",
+                    "events":"production pointer_down/move/up and key/modifier callbacks, synthesized messages",
+                    "checks":["frozen pixel sample and corner placement","RGB and relative coordinates",
+                        "immediate candidate truth during Normal animation","Reduced no interpolation",
+                        "click uses current target before animated display settles","manual selection survives later candidates",
+                        "X-only and Y-only expansion","drag crossing original and opposite edge",
+                        "annotation image coordinates and undo/redo retained","IME and tool priority"],
+                    "frames":frames,"physicalInput":false,"clipboardWritten":false,
+                    "userUX":"NOT VERIFIED","night":night,"platform":std::env::consts::OS
+                })).unwrap()).unwrap();
+                cx.update(|_, cx| cx.quit()).unwrap();
+            }).detach();
+        }).unwrap();
+    });
+}

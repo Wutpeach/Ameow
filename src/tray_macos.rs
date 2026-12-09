@@ -305,6 +305,14 @@ impl Tray {
             window.makeKeyAndOrderFront(None);
         }
     }
+    pub fn restore_quiet(handle: NativeHandle) {
+        if let Some(window) = handle.window() {
+            window.orderFront(None);
+        }
+    }
+    pub fn visible(handle: NativeHandle) -> bool {
+        handle.window().is_some_and(|window| window.isVisible())
+    }
 }
 
 #[cfg(test)]

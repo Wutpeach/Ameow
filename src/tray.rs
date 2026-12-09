@@ -345,6 +345,17 @@ impl Tray {
             let _ = SetForegroundWindow(hwnd);
         }
     }
+    pub fn restore_quiet(hwnd: HWND) {
+        unsafe {
+            let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+        }
+    }
+    pub fn visible(hwnd: HWND) -> bool {
+        unsafe {
+            use windows::Win32::UI::WindowsAndMessaging::{IsIconic, IsWindowVisible};
+            IsWindowVisible(hwnd).as_bool() && !IsIconic(hwnd).as_bool()
+        }
+    }
 }
 impl Drop for Tray {
     fn drop(&mut self) {

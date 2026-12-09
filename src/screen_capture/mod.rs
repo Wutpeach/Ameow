@@ -207,7 +207,7 @@ impl DisplayMapping {
 
 #[derive(Clone, Debug, Default)]
 pub struct CandidateSnapshot {
-    /// Front to back windows, then accessible children. All copied before overlays.
+    /// Front to back windows fixed before overlays, then children of those roots.
     pub candidates: Vec<CaptureCandidate>,
     /// A provider can hide its internals or time out. The editor should surface this.
     pub warnings: Vec<String>,
@@ -236,6 +236,52 @@ impl CandidateSnapshot {
         });
         matches.dedup_by(|a, b| a.bounds == b.bounds && a.window_id == b.window_id);
         matches
+    }
+}
+
+/// One capture's window roots and its optional, independently owned provider query.
+pub struct CandidatePreparation {
+    pub initial: CandidateSnapshot,
+    #[cfg(windows)]
+    pending: Option<windows::PendingCandidates>,
+}
+
+impl CandidatePreparation {
+    /// May wait on providers. Call only on a background thread after opening the editor.
+    pub fn finish(self) -> CandidateSnapshot {
+        #[cfg(windows)]
+        if let Some(pending) = self.pending {
+            return pending.finish();
+        }
+        self.initial
+    }
+
+    /// Wait for the next cumulative root batch on a background thread.
+    /// Windows keeps only the latest unread batch; None means settled or timed out.
+    pub fn next_update(&mut self) -> Option<CandidateSnapshot> {
+        #[cfg(windows)]
+        {
+            self.pending.as_mut()?.next_update()
+        }
+        #[cfg(not(windows))]
+        {
+            None
+        }
+    }
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+pub fn prepare_candidates() -> Result<CandidatePreparation, String> {
+    #[cfg(windows)]
+    {
+        windows::prepare_candidates()
+    }
+    // macOS retains its synchronous AX path; this does not establish a Mac speedup.
+    #[cfg(target_os = "macos")]
+    {
+        Ok(CandidatePreparation {
+            initial: macos::freeze_candidates()?,
+        })
     }
 }
 
