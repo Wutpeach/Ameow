@@ -245,6 +245,8 @@ fn encode_capture_inner(runtime: &MediaRuntime, sink: &Arc<NativeSink>) -> Resul
         .ok_or("Recording encoder input unavailable")?;
     let monitor = CaptureWatchdog::start(&process, sink.clone(), Duration::from_secs(15));
     let result = (|| {
+        let trace = std::env::var_os("AMEOW_RECORDING_TRACE").is_some();
+        let mut pipe_write = Duration::ZERO;
         let mut input = stdin;
         let mut frames = 0u64;
         let mut canvas = Vec::new();
@@ -268,6 +270,7 @@ fn encode_capture_inner(runtime: &MediaRuntime, sink: &Arc<NativeSink>) -> Resul
             }
             let frame_time = Duration::from_secs_f64(frames as f64 / f64::from(sink.fps));
             let frame = schedule.at(frame_time, lock(&sink.latest).clone());
+            let write_started = trace.then(Instant::now);
             if frame.width == width && frame.height == height {
                 input
                     .write_all(&frame.bgra)
@@ -276,10 +279,33 @@ fn encode_capture_inner(runtime: &MediaRuntime, sink: &Arc<NativeSink>) -> Resul
                 fit_frame(&frame, width, height, &mut canvas);
                 input.write_all(&canvas).map_err(|e| e.to_string())?;
             }
+            if let Some(write_started) = write_started {
+                pipe_write += write_started.elapsed();
+            }
             frames += 1;
         }
         drop(input);
         let wait_started = Instant::now();
+        #[cfg(windows)]
+        {
+            use std::os::windows::io::AsRawHandle;
+            use windows_sys::Win32::{
+                Foundation::{WAIT_OBJECT_0, WAIT_TIMEOUT},
+                System::Threading::WaitForSingleObject,
+            };
+
+            let handle = lock(&process.child).as_raw_handle();
+            let status = unsafe { WaitForSingleObject(handle, 15_000) };
+            if status == WAIT_TIMEOUT {
+                return Err("Recording encoder finalization timed out".into());
+            }
+            if status != WAIT_OBJECT_0 {
+                return Err(format!(
+                    "Wait for recording encoder: {}",
+                    std::io::Error::last_os_error()
+                ));
+            }
+        }
         loop {
             if let Some(status) = lock(&process.child).try_wait().map_err(|e| e.to_string())? {
                 if !status.success() {
@@ -293,6 +319,13 @@ fn encode_capture_inner(runtime: &MediaRuntime, sink: &Arc<NativeSink>) -> Resul
                 return Err("Recording encoder finalization timed out".into());
             }
             thread::sleep(Duration::from_millis(20));
+        }
+        if trace {
+            eprintln!(
+                "recording_trace phase=encoder_summary frames={frames} pipe_write_ms={} drain_ms={}",
+                pipe_write.as_millis(),
+                wait_started.elapsed().as_millis()
+            );
         }
         Ok(())
     })();
@@ -321,7 +354,7 @@ impl CaptureWatchdog {
                     sink.fail("Recording encoder stop timed out; process tree terminated and recovery files retained".into());
                     break;
                 }
-                thread::sleep(Duration::from_millis(25));
+                thread::park_timeout(Duration::from_millis(25));
             }
         });
         Self {
@@ -334,6 +367,7 @@ impl Drop for CaptureWatchdog {
     fn drop(&mut self) {
         self.done.store(true, Ordering::Release);
         if let Some(owner) = self.owner.take() {
+            owner.thread().unpark();
             let _ = owner.join();
         }
     }
@@ -763,16 +797,14 @@ fn finalize(
     } else {
         video
     };
-    let source = RecordedSource {
+    Ok(RecordedSource {
         path,
         recovery_directory: directory.into(),
         duration,
         width,
         height,
         has_system_audio: audio.is_some(),
-    };
-    write_json(&directory.join("source.json"), &source)?;
-    Ok(source)
+    })
 }
 pub(super) fn recover_capture(
     runtime: &MediaRuntime,
@@ -785,7 +817,9 @@ pub(super) fn recover_capture(
         .ok()
         .and_then(|bytes| serde_json::from_slice::<AudioFormat>(&bytes).ok())
         .filter(|_| fs::metadata(directory.join("system-audio.pcm")).is_ok_and(|m| m.len() > 0));
-    finalize(runtime, directory, audio)
+    let source = finalize(runtime, directory, audio)?;
+    write_json(&directory.join("source.json"), &source)?;
+    Ok(source)
 }
 
 pub(super) fn preview_frame(

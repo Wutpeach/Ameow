@@ -152,6 +152,8 @@ Mac 的屏幕录制权限与 AX 权限分别呈现。激活设置窗口只查询
 
 ## 验证方法与证据范围
 
+普通 Windows 开发版可从根目录以进程环境变量 `AMEOW_CAPTURE_TRACE=1` 启动，复现一次截图后查看 stderr 中的 `capture_trace` 和 `capture_serial` 行。`native_window_created` 记录每个原生窗口创建阶段，`overlay_show_requested` 记录解除遮蔽请求，`first_input_dispatch` 记录收到第一次选区输入。录屏可用 `AMEOW_RECORDING_TRACE=1` 获取 WGC 初始化、读回与复制汇总、编码管道写入及结算阶段。只在定位时启用，阶段记录仅包含数值和状态。
+
 验证使用自有窗口、独立设置与输出，保留用户原始素材和现有文件。日常先做受影响的定向检查，不因规范编辑启动 Cargo 重任务。实际需要构建时按 CONTRIBUTING 串行使用共享 target、4 jobs 和低构建优先级。普通开发入口仍为根主线 `cargo run --locked`，Mac 沿既有开发 App；先备齐匹配输入，不另造验收包。
 
 | 能力 | 需要观察的结果 | 不能替代的证据 |

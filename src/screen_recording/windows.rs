@@ -328,6 +328,7 @@ impl CaptureSource {
         device: &IDirect3DDevice,
         d3d: &ID3D11Device,
         context: &ID3D11DeviceContext,
+        timings: Option<&mut CaptureTimings>,
     ) -> Result<Option<(u32, u32, Vec<u8>)>, String> {
         if self.closed.load(Ordering::Acquire) {
             return Err(
@@ -395,10 +396,12 @@ impl CaptureSource {
                 .staging
                 .as_ref()
                 .ok_or("Native capture surface unavailable")?;
+            let readback_started = timings.as_ref().map(|_| Instant::now());
             unsafe { context.CopyResource(staging, &texture) };
             let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
             unsafe { context.Map(staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped)) }
                 .map_err(|e| format!("Map native capture frame: {e}"))?;
+            let copy_started = readback_started.map(|_| Instant::now());
             let width = size.Width as u32;
             let height = size.Height as u32;
             let row_bytes = width as usize * 4;
@@ -419,6 +422,13 @@ impl CaptureSource {
                 Ok(Some((width, height, pixels)))
             };
             unsafe { context.Unmap(staging, 0) };
+            if let (Some(timings), Some(readback_started), Some(copy_started)) =
+                (timings, readback_started, copy_started)
+            {
+                timings.readback += copy_started - readback_started;
+                timings.cpu_copy += copy_started.elapsed();
+                timings.read_frames += 1;
+            }
             result
         })();
         let _ = frame.Close();
@@ -436,7 +446,17 @@ impl CaptureSource {
     }
 }
 
+#[derive(Default)]
+struct CaptureTimings {
+    readback: Duration,
+    cpu_copy: Duration,
+    read_frames: u64,
+    polls: u64,
+}
+
 pub(super) fn capture(options: &RecordingOptions, sink: Arc<NativeSink>) -> Result<(), String> {
+    let trace = std::env::var_os("AMEOW_RECORDING_TRACE").is_some();
+    let setup_started = trace.then(Instant::now);
     let _apartment = Apartment::new()?;
     if !capture_supported()? {
         return Err("Windows Graphics Capture is unavailable on this system".into());
@@ -553,17 +573,26 @@ pub(super) fn capture(options: &RecordingOptions, sink: Arc<NativeSink>) -> Resu
         p
     });
     let started = Instant::now();
+    if let Some(setup_started) = setup_started {
+        eprintln!(
+            "recording_trace phase=wgc_setup phase_ms={}",
+            setup_started.elapsed().as_millis()
+        );
+    }
+    let mut timings = trace.then(CaptureTimings::default);
     let interval = Duration::from_secs_f64(1.0 / f64::from(options.fps));
+    let mut next_poll = started;
     while !sink.is_stopping() {
         if let RecordingTarget::Window(id) = options.target {
             if !unsafe { IsWindow(Some(HWND(id as usize as *mut _))) }.as_bool() {
                 return Err("The recorded window was closed; captured material is retained".into());
             }
         }
-        let iteration = Instant::now();
         let mut changed = false;
         for source in &mut sources {
-            if let Some((width, height, pixels)) = source.next_frame(&device, &d3d, &context)? {
+            if let Some((width, height, pixels)) =
+                source.next_frame(&device, &d3d, &context, timings.as_mut())?
+            {
                 if let (Some(region), Some(canvas), Some(bounds)) =
                     (region, canvas.as_mut(), source.bounds)
                 {
@@ -603,10 +632,27 @@ pub(super) fn capture(options: &RecordingOptions, sink: Arc<NativeSink>) -> Resu
         if started.elapsed() > Duration::from_secs(10) && sources.iter().any(|s| !s.has_frame) {
             return Err("The selected target did not provide a drawable frame; it may be minimized or protected".into());
         }
-        thread::sleep(
-            interval
-                .saturating_sub(iteration.elapsed())
-                .max(Duration::from_millis(1)),
+        if let Some(timings) = &mut timings {
+            timings.polls += 1;
+        }
+        next_poll += interval;
+        let now = Instant::now();
+        if now.saturating_duration_since(next_poll) >= interval {
+            // Resume at the current cadence after a stall instead of polling in a burst.
+            next_poll = now + Duration::from_millis(1);
+        }
+        let delay = next_poll.saturating_duration_since(now);
+        if !delay.is_zero() {
+            thread::sleep(delay);
+        }
+    }
+    if let Some(timings) = timings {
+        eprintln!(
+            "recording_trace phase=wgc_summary polls={} read_frames={} readback_ms={} cpu_copy_ms={}",
+            timings.polls,
+            timings.read_frames,
+            timings.readback.as_millis(),
+            timings.cpu_copy.as_millis()
         );
     }
     Ok(())

@@ -52,6 +52,7 @@ struct SelectionUpdate {
 }
 
 pub struct RecordingWindow {
+    window_handle: AnyWindowHandle,
     root: PathBuf,
     output: PathBuf,
     language: Language,
@@ -214,6 +215,7 @@ impl RecordingWindow {
         let saved = ameow_next::screen_tools::Preferences::load(&root);
         let preferences = saved.as_ref().map(|p| p.recording).unwrap_or_default();
         let mut this = Self {
+            window_handle: handle,
             root,
             output,
             language,
@@ -319,11 +321,34 @@ impl RecordingWindow {
     }
     pub fn stop(&mut self, cx: &mut Context<Self>) {
         self.pause_playback(cx);
-        if self.active()
-            && let Some(session) = &self.session
+        if self.page == Page::Recording
+            && let Some(session) = self.session.clone()
         {
             session.stop();
             self.page = Page::Settling;
+            let handle = self.window_handle;
+            cx.spawn(async move |this, cx| {
+                let session = cx
+                    .background_executor()
+                    .spawn(async move {
+                        session.wait();
+                        session
+                    })
+                    .await;
+                let _ = cx.update_window(handle, |_, window, cx| {
+                    let _ = this.update(cx, |view, cx| {
+                        if view.page == Page::Settling
+                            && view
+                                .session
+                                .as_ref()
+                                .is_some_and(|current| Arc::ptr_eq(current, &session))
+                        {
+                            view.poll(Some(window), cx);
+                        }
+                    });
+                });
+            })
+            .detach();
         } else if self.page == Page::Preparing {
             self.stop_pending = true;
             if let Some(control) = &self.preparation {
@@ -874,8 +899,12 @@ impl RecordingWindow {
                         Some(prepared) => prepared,
                         None => Arc::new(source.prepare_preview(tracks)?),
                     };
-                    let frame = prepared.frame(&runtime, position, 1280)?;
-                    Ok::<_, String>((frame, prepared))
+                    let mut frame = prepared.frame(&runtime, position, 1280)?;
+                    crate::capture_editor::swap_red_blue(&mut frame.rgba);
+                    let buffer = image::RgbaImage::from_raw(frame.width, frame.height, frame.rgba)
+                        .ok_or("Invalid recording preview image")?;
+                    let image = Arc::new(RenderImage::new(vec![image::Frame::new(buffer)]));
+                    Ok::<_, String>((image, prepared))
                 })
                 .await;
             let updated = this.update_in(cx, |v, window, cx| {
@@ -884,19 +913,10 @@ impl RecordingWindow {
                     return;
                 }
                 match frame {
-                    Ok((mut frame, prepared)) => {
+                    Ok((image, prepared)) => {
                         v.prepared_preview = Some(prepared);
-                        for pixel in frame.rgba.chunks_exact_mut(4) {
-                            pixel.swap(0, 2);
-                        }
-                        if let Some(buffer) =
-                            image::RgbaImage::from_raw(frame.width, frame.height, frame.rgba)
-                        {
-                            let render =
-                                Arc::new(RenderImage::new(vec![image::Frame::new(buffer)]));
-                            if let Some(previous) = v.frame.replace(render) {
-                                let _ = window.drop_image(previous);
-                            }
+                        if let Some(previous) = v.frame.replace(image) {
+                            let _ = window.drop_image(previous);
                         }
                     }
                     Err(error) => {

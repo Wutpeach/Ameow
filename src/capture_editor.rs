@@ -443,6 +443,7 @@ impl EditorOwner {
                 let show_overlay = !hidden;
                 #[cfg(windows)]
                 let mut overlay_rect = None;
+                let open_started = entry_trace.map(|_| Instant::now());
                 let _handle = cx
                     .open_window(
                         WindowOptions {
@@ -464,6 +465,13 @@ impl EditorOwner {
                             ..Default::default()
                         },
                         |w, cx| {
+                            if let (Some(trigger), Some(open_started)) = (entry_trace, open_started) {
+                                eprintln!(
+                                    "capture_trace phase=native_window_created elapsed_ms={} phase_ms={}",
+                                    trigger.elapsed().as_millis(),
+                                    open_started.elapsed().as_millis()
+                                );
+                            }
                             #[cfg(windows)]
                             let position_error = if overlay {
                                 let rect = if hidden && !cloaked_geometry {
@@ -2319,7 +2327,7 @@ fn render_image(mut image: ImageData) -> Arc<RenderImage> {
     swap_red_blue(&mut image.rgba);
     render_bgra(image)
 }
-fn swap_red_blue(bytes: &mut [u8]) {
+pub(crate) fn swap_red_blue(bytes: &mut [u8]) {
     for pixel in bytes.as_chunks_mut::<4>().0 {
         let [red, green, blue, alpha] = *pixel;
         *pixel = [blue, green, red, alpha];
