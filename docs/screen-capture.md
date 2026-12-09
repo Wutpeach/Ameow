@@ -35,7 +35,11 @@ pub fn candidates_at(x: i32, y: i32) -> Result<Vec<CaptureCandidate>, String>;
 pub fn copy_image(image: &PixelImage) -> Result<(), String>;
 ```
 
-`capture_desktop` 在本次覆盖层创建前调用，另有真实 `capture_window(window_id)`。宿主在后台调用 `freeze_candidates()`，得到包含候选和警告的 `CandidateSnapshot`，再打开覆盖层；鼠标移动只查询冻结结果。Windows 用 UIA，Mac 用 AX；查询失败保留手选和原始警告。`is_element` 表示真实内部元素来源。剪贴板返回成功才呈现复制成功。
+`capture_desktop` 在本次覆盖层创建前调用，另有真实 `capture_window(window_id)`。Windows 宿主后台以 `prepare_candidates()` 固定窗口根与一次性 UIA 查询，像素和初始窗口候选就绪后打开覆盖层，内部元素在后台补充；`freeze_candidates()` 保留同步兼容入口。鼠标移动只查询当前会话已取得的冻结结果，不重新查询覆盖层下的实时目标。Mac 保留原同步 AX 路径，不能据此声明 Mac 进入加速。查询失败保留手选和原始警告，`is_element` 表示真实内部元素来源。剪贴板返回成功才呈现复制成功。
+
+窗口根保留原始顺序、身份和边界，内部结果校验目标仍有效且边界未变；界面内部动态布局与屏幕像素没有跨 API 原子快照保证。迟到元素仅更新同一 `capture_serial` 的自动候选；人工选择及拖动后不替换范围。宿主保留 32ms 隐藏结算和 Windows `DwmFlush`，关闭或失败后按进入前实际可见性安静恢复，不打开原本隐藏的入口；退出结算拒绝后仍能恢复待还原显示。
+
+需要定位等待时设置进程环境 `AMEOW_CAPTURE_TRACE=1`，stderr 输出从触发起的隐藏、合成器结算、窗口候选、像素、覆盖层打开和元素就绪阶段。`overlay_opened` 仅表示窗口创建返回；实际首帧与可处理输入要结合原生渲染证据，不能把该日志当作屏幕已经可操作。计时不输出像素、窗口标题或桌面内容。
 
 `EditorOwner::new(root)` 建立 PIN store。`open_prepared(snapshot, candidates, output, language, night, reduced, radial, cx)` 打开编辑器，`select_region_prepared(snapshot, candidates, language, night, callback, cx)` 只选录制区域；回调以 `Option<PixelRect>` 表示完成或取消。`restore` 恢复仍打开的 PIN，`set_radial` 切换工具入口，`has_open_work` 供非交互更新判定，`settle` 保存 PIN 并拒绝丢弃未处理截图。普通 `open`/`select_region` 是自行取得候选的入口，宿主使用 prepared 路径避免主线程结构查询。图像编码启用锁定 `image` 的 PNG feature，无新增图像运行时。
 
@@ -48,6 +52,8 @@ PIN 恢复材料包含原图、可编辑对象及仍打开状态，独立于下�
 宿主将偏好原子保存至工具数据根的 `screen-tools.json`，PIN 位于 `screenshots/pins/`。截图与录屏共用启停，旧两个布尔值按 OR 读取并在成功保存时归一；开始采集全局键为 Ctrl+Alt+Shift+S，录制期间停止键为 Ctrl+Alt+Shift+R。所有键位集中在快捷键页，失焦或 Tab 保存、Esc 取消、X 清空，保留注册失败回退；圆盘的 Ctrl+Tab 只在截图编辑局部生效。现有工具组合与专属组合双向核冲突。复制或保存只把完成的文档版本标为已处理，随后编辑重新触发退出保护。
 
 `screen_tools::radial_layout::RadialLayout` 是设置与截图编辑器共用的八固定槽类型，序列从北顺时针，每槽可空；运行绘制、命中、越圈手势和局部键不得自行压缩空位。`screen_tools::SelectionOptions` 持有指针、定位辅助、帮助，`EditorOwner::set_selection_options` 通过宿主保存回调发布确认值；回调延后派发，避免保存后广播回同一编辑器时重入。`reactivate_screenshot` 返回 true 表示恢复现有文档，不再次取屏。工具内属性保存在 `capture-properties.json`，只影响后续对象；另存为直接使用现有无覆盖PNG输出。
+
+定位辅助在新配置或缺少该字段的配置中默认开启，已有保存的开关值继续生效，可用 F 在工具内切换。像素镜以冻结源图采样，显示坐标、颜色及 Shift／C／P 提示；工具、属性和 IME 输入优先。确定选区后在默认选择模式外侧点击或拖动，以原范围和当前点的并集扩框，不改变已有对象坐标。角标只显示尺寸；候选视觉过渡不延迟点击命中，减少动态直接切换。
 
 `screen-tools.json` 与标注默认值保存均先读取并校验现有文件，保留嵌套未知字段。最终编码大小在创建替换文件前受16KiB／64KiB边界约束，损坏或超限时保留原字节与确认状态。
 
@@ -160,3 +166,13 @@ Mac 的屏幕录制权限与 AX 权限分别呈现。激活设置窗口只查询
 短录与有界长录记录实际时长、输入、目的地、程序身份及资源观察方法，不给未经测量的性能承诺。Windows 与 Apple Silicon macOS 分别记录系统版本、权限、目标应用、屏幕组合和未测项。macOS 最低 13 的声明不等于所有旧系统经过验证。
 
 任务证据保留源码完整 SHA、工作树差异、程序路径及哈希、实际运行命令和失败前驱。画面证据裁到可审查范围。编译、fixture、原生采集与本人体验分别表达；只有用户明确确认的手感记为本人通过。具体运行结果不长期堆积在本页。
+
+截图选区的隔离检查使用 `screen-tools-fixture,notes-fixture` debug features。定向单测为 `cargo test --locked --bin ameow --features screen-tools-fixture,notes-fixture capture_editor::selection::tests --jobs 4`；原生夹具先用相同 features 构建，再从普通优先级进程运行生成的程序：
+
+```powershell
+ameow.exe --screen-tools-fixture <全新绝对输出目录> --capture-selection-polish
+ameow.exe --screen-tools-fixture <另一全新绝对输出目录> --capture-selection-polish --capture-dark
+ameow.exe --screen-exit-fixture <全新绝对输出目录> --case capture-selection
+```
+
+前两项用生成像素和隐藏离屏 GPUI 窗口覆盖候选、像素镜与输入仲裁；后一项覆盖宿主生命周期与自有 HWND 的安静显示原语。它们不采集私人桌面，也不代证物理输入、真实多屏、完整宿主显示恢复或普通截图冷／热首帧。Windows 库的 ignored `candidate_preparation_owned_ab` 和 `candidate_preparation_owned_geometry` 通过 `--lib` 单独运行，使用自有窗口的真实 UIA 和 GDI 区域，输出由绝对 `AMEOW_CAPTURE_PROBE_OUTPUT` 指定；其准备就绪时间不含 GPUI 首帧。

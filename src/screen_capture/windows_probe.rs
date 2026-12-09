@@ -3,14 +3,21 @@ use super::*;
 use ::windows::{
     Win32::{
         Foundation::{HWND, LPARAM, RECT, WPARAM},
-        Graphics::Gdi::{CreateBitmap, DeleteObject, HBITMAP, HGDIOBJ, UpdateWindow},
+        Graphics::{
+            Dwm::DwmFlush,
+            Gdi::{
+                CreateBitmap, DeleteObject, HBITMAP, HGDIOBJ, RDW_ALLCHILDREN, RDW_INVALIDATE,
+                RDW_UPDATENOW, RedrawWindow,
+            },
+        },
         UI::{
             HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetThreadDpiAwarenessContext},
             WindowsAndMessaging::{
                 CreateWindowExW, DestroyWindow, DispatchMessageW, GetWindowRect, MSG, PM_REMOVE,
-                PeekMessageW, STM_SETIMAGE, SW_SHOWNOACTIVATE, SendMessageW, ShowWindow,
-                TranslateMessage, WINDOW_STYLE, WS_BORDER, WS_CHILD, WS_EX_NOACTIVATE,
-                WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE,
+                PeekMessageW, STM_SETIMAGE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOSIZE,
+                SWP_NOZORDER, SendMessageW, SetWindowPos, ShowWindow, TranslateMessage,
+                WINDOW_STYLE, WS_BORDER, WS_CHILD, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+                WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE,
             },
         },
     },
@@ -180,13 +187,24 @@ fn fixture_window() {
     let blue_bitmap = marker(blue, [16, 96, 240, 255]);
     unsafe {
         let _ = ShowWindow(window.0, SW_SHOWNOACTIVATE);
-        let _ = UpdateWindow(window.0);
+        // Ready must include the bitmap children, not just the parent's WM_PAINT.
+        RedrawWindow(
+            Some(window.0),
+            None,
+            None,
+            RDW_ALLCHILDREN | RDW_UPDATENOW | RDW_INVALIDATE,
+        )
+        .ok()
+        .expect("owned fixture redraw failed");
+        DwmFlush().expect("owned fixture initial presentation failed");
     }
     let ready = serde_json::json!({
         "pid":std::process::id(), "hwnd":window.0.0 as isize,
+        "edit_hwnd":edit.0 as isize,
         "window":bounds(window.0), "button":bounds(button), "edit":bounds(edit),
         "red":bounds(red), "blue":bounds(blue),
         "no_activate":true, "mouse_input":false,
+        "ready_after":"RedrawWindow root and all children, synchronous WM_PAINT, DwmFlush",
     });
     fs::write(
         out.join("fixture-ready.tmp"),
@@ -198,7 +216,7 @@ fn fixture_window() {
         out.join("fixture-ready.json"),
     )
     .unwrap();
-    let end = Instant::now() + Duration::from_secs(20);
+    let end = Instant::now() + Duration::from_secs(60);
     while Instant::now() < end && !out.join("fixture-stop").exists() {
         let mut message = MSG::default();
         while unsafe { PeekMessageW(&mut message, None, 0, 0, PM_REMOVE) }.as_bool() {
@@ -245,10 +263,7 @@ fn sample(image: &PixelImage, bounds: PixelRect, rect: PixelRect) -> [u8; 4] {
     image.rgba[offset..offset + 4].try_into().unwrap()
 }
 
-#[test]
-#[ignore = "real desktop/UIA proof; requires AMEOW_CAPTURE_PROBE_OUTPUT, changes no clipboard"]
-fn capture_native_fixture() {
-    let out = output();
+fn start_owned_fixture(out: &std::path::Path) -> (Helper, serde_json::Value) {
     assert!(
         !out.join("fixture-ready.json").exists(),
         "choose a fresh output directory"
@@ -270,7 +285,7 @@ fn capture_native_fixture() {
         .unwrap();
     let mut helper = Helper {
         child,
-        output: out.clone(),
+        output: out.to_owned(),
     };
     let end = Instant::now() + Duration::from_secs(5);
     while !out.join("fixture-ready.json").exists() {
@@ -281,16 +296,403 @@ fn capture_native_fixture() {
         );
         thread::sleep(Duration::from_millis(10));
     }
-    let ready: serde_json::Value =
-        serde_json::from_slice(&fs::read(out.join("fixture-ready.json")).unwrap()).unwrap();
+    let ready = serde_json::from_slice(&fs::read(out.join("fixture-ready.json")).unwrap()).unwrap();
+    (helper, ready)
+}
+
+fn elapsed_ms(start: Instant) -> f64 {
+    start.elapsed().as_secs_f64() * 1000.
+}
+
+/// A/B shares the same real UIA walker and its unchanged budgets. A waits after
+/// owned pixels (legacy sequencing); B starts before pixels and publishes later.
+/// The 32 ms timer simulates host settlement; this test never hides the user's app.
+#[test]
+#[ignore = "owned NOACTIVATE window/UIA timing; AMEOW_CAPTURE_PROBE_OUTPUT must be fresh"]
+fn candidate_preparation_owned_ab() {
+    let out = output();
+    let (helper, ready) = start_owned_fixture(&out);
     let rect = |key| serde_json::from_value::<PixelRect>(ready[key].clone()).unwrap();
     let window = rect("window");
     let hwnd = ready["hwnd"].as_i64().unwrap() as isize;
+    let pid = ready["pid"].as_u64().unwrap() as u32;
+    assert_eq!(
+        pid,
+        helper.child.id(),
+        "only the owned fixture may be queried"
+    );
+    let mut rows = Vec::new();
+    for (scenario, delay) in [
+        ("native", Duration::ZERO),
+        ("controlled_slow_plus_native", Duration::from_millis(350)),
+    ] {
+        for trial in 0..6 {
+            for prepared in [false, true] {
+                let run = || -> Result<serde_json::Value, String> {
+                    let start = Instant::now();
+                    thread::sleep(Duration::from_millis(32));
+                    let settled_ms = elapsed_ms(start);
+                    let flush_start = Instant::now();
+                    unsafe { DwmFlush() }.map_err(|e| e.to_string())?;
+                    let flush_ms = elapsed_ms(flush_start);
+                    let (sender, receiver) = std::sync::mpsc::channel();
+                    let candidate_start;
+                    let candidate_prepare_ms;
+                    let initial_count;
+                    let mut preparation;
+                    let pixel_start;
+                    let pixels;
+                    if prepared {
+                        candidate_start = Instant::now();
+                        preparation =
+                            super::windows::prepare_owned_fixture(hwnd, pid, delay, sender)?;
+                        candidate_prepare_ms = elapsed_ms(candidate_start);
+                        initial_count = preparation.initial.candidates.len();
+                        pixel_start = Instant::now();
+                        pixels = capture_region(window)?;
+                    } else {
+                        pixel_start = Instant::now();
+                        pixels = capture_region(window)?;
+                        candidate_start = Instant::now();
+                        preparation =
+                            super::windows::prepare_owned_fixture(hwnd, pid, delay, sender)?;
+                        candidate_prepare_ms = elapsed_ms(candidate_start);
+                        initial_count = preparation.initial.candidates.len();
+                    }
+                    let pixels_done = Instant::now();
+                    // B can hand image + windows to the editor here, before finish.
+                    let initial_ready = Instant::now();
+                    let mut delivered_updates = 0;
+                    let mut first_internal_ms = None;
+                    let candidates = if prepared {
+                        let mut latest = preparation.initial.clone();
+                        while let Some(update) = preparation.next_update() {
+                            delivered_updates += 1;
+                            if first_internal_ms.is_none()
+                                && update.candidates.iter().any(|c| c.is_element)
+                            {
+                                first_internal_ms = Some(elapsed_ms(start));
+                            }
+                            latest = update;
+                        }
+                        latest
+                    } else {
+                        let snapshot = preparation.finish();
+                        if snapshot.candidates.iter().any(|c| c.is_element) {
+                            first_internal_ms = Some(elapsed_ms(start));
+                        }
+                        snapshot
+                    };
+                    let all_ready = Instant::now();
+                    let completion = receiver.recv_timeout(Duration::from_secs(3));
+                    let (provider_finished, provider_ms) = completion.map_err(|e| {
+                        format!(
+                            "provider completion missing: {e}; warnings={:?}",
+                            candidates.warnings
+                        )
+                    })?;
+                    let matched = |key| {
+                        candidates.candidates.iter().any(|c| {
+                            c.is_element && c.window_id == Some(hwnd) && c.bounds == rect(key)
+                        })
+                    };
+                    let red = sample(&pixels, window, rect("red"));
+                    let blue = sample(&pixels, window, rect("blue"));
+                    let elements = candidates
+                        .candidates
+                        .iter()
+                        .filter(|c| c.is_element)
+                        .count();
+                    let correct = matched("button")
+                        && matched("edit")
+                        && red == [240, 32, 16, 255]
+                        && blue == [16, 96, 240, 255]
+                        && initial_count == 1
+                        && candidates.warnings.is_empty();
+                    let ready_at = if prepared { initial_ready } else { all_ready };
+                    if trial == 0 && scenario == "native" && prepared {
+                        image::save_buffer_with_format(
+                            out.join("owned-ab-fixture.png"),
+                            &pixels.rgba,
+                            pixels.width,
+                            pixels.height,
+                            image::ColorType::Rgba8,
+                            image::ImageFormat::Png,
+                        )
+                        .map_err(|e| e.to_string())?;
+                    }
+                    Ok(serde_json::json!({
+                        "scenario":scenario, "trial":trial + 1, "path":if prepared {"prepared"} else {"legacy_sequential"},
+                        "cache_state":if trial == 0 && scenario == "native" && !prepared {"first_provider_touch_only_not_OS_cold"} else {"subsequent_provider_touch"},
+                        "sample_class":if trial == 0 {"first_pair"} else {"warm_pair"},
+                        "controlled_delay_ms":delay.as_secs_f64()*1000.,
+                        "settle_timer_actual_ms":settled_ms, "dwm_flush_ms":flush_ms,
+                        "candidate_start_from_trigger_ms":candidate_start.duration_since(start).as_secs_f64()*1000.,
+                        "candidate_prepare_ms":candidate_prepare_ms,
+                        "owned_pixels_ms":if prepared {pixels_done.duration_since(pixel_start).as_secs_f64()*1000.} else {candidate_start.duration_since(pixel_start).as_secs_f64()*1000.},
+                        "pixels_done_from_trigger_ms":if prepared {pixels_done.duration_since(start).as_secs_f64()*1000.} else {candidate_start.duration_since(start).as_secs_f64()*1000.},
+                        "initial_ready_from_trigger_ms":ready_at.duration_since(start).as_secs_f64()*1000.,
+                        "all_candidates_from_trigger_ms":all_ready.duration_since(start).as_secs_f64()*1000.,
+                        "first_internal_from_trigger_ms":first_internal_ms, "delivered_updates":delivered_updates,
+                        "provider_completion_from_trigger_ms":provider_finished.duration_since(start).as_secs_f64()*1000.,
+                        "real_provider_ms":provider_ms.as_secs_f64()*1000.,
+                        "initial_windows":initial_count, "actual_elements":elements,
+                        "button_matched":matched("button"), "edit_matched":matched("edit"),
+                        "red_rgba":red, "blue_rgba":blue, "warnings":candidates.warnings,
+                        "correct":correct
+                    }))
+                };
+                rows.push(run().unwrap_or_else(|error| serde_json::json!({"scenario":scenario,"trial":trial+1,"path":if prepared {"prepared"} else {"legacy_sequential"},"correct":false,"error":error})));
+            }
+        }
+    }
+    let failures = rows.iter().filter(|r| r["correct"] != true).count();
+    let mut summaries = Vec::new();
+    for scenario in ["native", "controlled_slow_plus_native"] {
+        for path in ["legacy_sequential", "prepared"] {
+            let mut times: Vec<f64> = rows
+                .iter()
+                .filter(|r| {
+                    r["scenario"] == scenario
+                        && r["path"] == path
+                        && r["sample_class"] == "warm_pair"
+                        && r["correct"] == true
+                })
+                .filter_map(|r| r["initial_ready_from_trigger_ms"].as_f64())
+                .collect();
+            times.sort_by(f64::total_cmp);
+            summaries.push(serde_json::json!({
+                "scenario":scenario, "path":path, "successful_warm_runs":times.len(),
+                "initial_ready_median_ms":times.get(times.len()/2),
+                "initial_ready_min_ms":times.first(), "initial_ready_max_ms":times.last(),
+            }));
+        }
+    }
+    let report = serde_json::json!({
+        "schema":1, "scope":"owned 360x220 Win32 fixture only; no full desktop, GPUI first frame or production latency claim",
+        "fixture_pid":pid, "runner_pid":std::process::id(), "fixture_hwnd":hwnd,
+        "capture_api":"capture_region(window_bounds), never desktop crop",
+        "candidate_api":"same production accessible_candidates, one explicitly owned HWND only; no EnumWindows/ElementFromPoint",
+        "baseline":"same-binary paired scheduling experiment: legacy sequential order settle, DwmFlush, pixels, UIA worker + wait versus overlapped preparation; shared hardened provider walk and unchanged budgets; not an old/new App comparison",
+        "controlled_slow":"350ms artificial pre-provider delay plus separately timed genuine UIA; not a real slow provider measurement",
+        "cold_limit":"first provider touch in runner; OS UIA service/cache is not reset; no true cold-cache claim",
+        "clipboard":"untouched", "pointer_input":false, "activation_requested":false,
+        "errors":failures, "warm_summaries":summaries, "runs":rows,
+    });
+    fs::write(
+        out.join("owned-ab-report.json"),
+        serde_json::to_vec_pretty(&report).unwrap(),
+    )
+    .unwrap();
+    drop(helper);
+    assert_eq!(failures, 0, "see owned-ab-report.json");
+}
+
+#[test]
+#[ignore = "owned native geometry/content boundary proof; fresh AMEOW_CAPTURE_PROBE_OUTPUT required"]
+fn candidate_preparation_owned_geometry() {
+    let out = output();
+    let (helper, ready) = start_owned_fixture(&out);
+    let window: PixelRect = serde_json::from_value(ready["window"].clone()).unwrap();
+    let hwnd = ready["hwnd"].as_i64().unwrap() as isize;
+    let pid = ready["pid"].as_u64().unwrap() as u32;
+    assert_eq!(pid, helper.child.id());
+    let native = HWND(hwnd as *mut std::ffi::c_void);
+    let red_rect: PixelRect = serde_json::from_value(ready["red"].clone()).unwrap();
+    let frozen = capture_region(window).unwrap();
+    let (sender, _receiver) = std::sync::mpsc::channel();
+    let preparation =
+        super::windows::prepare_owned_fixture(hwnd, pid, Duration::from_millis(350), sender)
+            .unwrap();
+    unsafe {
+        SetWindowPos(
+            native,
+            None,
+            window.x + 8,
+            window.y + 8,
+            0,
+            0,
+            SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+        )
+    }
+    .unwrap();
+    let moved = preparation.finish();
+    unsafe {
+        SetWindowPos(
+            native,
+            None,
+            window.x,
+            window.y,
+            0,
+            0,
+            SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+        )
+    }
+    .unwrap();
+    unsafe { DwmFlush() }.unwrap();
+    let root_changed_rejected = !moved.candidates.iter().any(|c| c.is_element)
+        && moved
+            .warnings
+            .iter()
+            .any(|w| w.starts_with("E_CAPTURE_ACCESSIBILITY_CHANGED"));
+    let edit_hwnd = HWND(ready["edit_hwnd"].as_i64().unwrap() as isize as *mut std::ffi::c_void);
+    let old_edit: PixelRect = serde_json::from_value(ready["edit"].clone()).unwrap();
+    let frozen_before_inner_move = capture_region(window).unwrap();
+    let (sender, _receiver) = std::sync::mpsc::channel();
+    let preparation =
+        super::windows::prepare_owned_fixture(hwnd, pid, Duration::from_millis(350), sender)
+            .unwrap();
+    unsafe {
+        SetWindowPos(
+            edit_hwnd,
+            None,
+            20,
+            165,
+            0,
+            0,
+            SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+        )
+    }
+    .unwrap();
+    let new_edit = bounds(edit_hwnd);
+    let internal_change = preparation.finish();
+    let late_inner_bounds_present = internal_change
+        .candidates
+        .iter()
+        .any(|c| c.is_element && c.bounds == new_edit);
+    assert_eq!(
+        bounds(native),
+        window,
+        "capture only the still-owned window region"
+    );
+    unsafe { DwmFlush() }.unwrap();
+    let pixels_after_inner_move = capture_region(window).unwrap();
+    let pixels_changed_with_static_root =
+        frozen_before_inner_move.rgba != pixels_after_inner_move.rgba;
+    for (name, pixels) in [
+        ("owned-before-inner-move.png", &frozen_before_inner_move),
+        ("owned-after-inner-move.png", &pixels_after_inner_move),
+    ] {
+        image::save_buffer_with_format(
+            out.join(name),
+            &pixels.rgba,
+            pixels.width,
+            pixels.height,
+            image::ColorType::Rgba8,
+            image::ImageFormat::Png,
+        )
+        .unwrap();
+    }
+    let report = serde_json::json!({
+        "schema":1, "fixture_pid":pid, "root_move_rejected":root_changed_rejected,
+        "root_move_warnings":moved.warnings, "frozen_red_rgba":sample(&frozen, window, red_rect),
+        "internal_move":{"old":old_edit, "new":new_edit, "late_inner_bounds_present":late_inner_bounds_present, "warnings":internal_change.warnings, "root_bounds_unchanged":bounds(native)==window, "pixels_changed_with_static_root":pixels_changed_with_static_root},
+        "hard_boundary":"root identity/geometry checks reject moved roots, but cannot detect in-place layout or pixel changes. Late UIA may describe later content than the frozen image. No atomic pixel/UIA guarantee.",
+        "capture_scope":"owned window region only before mutation; never recapture exposed desktop after moving fixture",
+        "clipboard":"untouched", "pointer_input":false, "activation_requested":false,
+    });
+    fs::write(
+        out.join("owned-geometry-report.json"),
+        serde_json::to_vec_pretty(&report).unwrap(),
+    )
+    .unwrap();
+    drop(helper);
+    assert!(root_changed_rejected, "see owned-geometry-report.json");
+    assert_eq!(sample(&frozen, window, red_rect), [240, 32, 16, 255]);
+    assert_ne!(old_edit, new_edit);
+    assert!(
+        pixels_changed_with_static_root,
+        "controlled internal pixel change did not occur"
+    );
+    assert!(
+        late_inner_bounds_present,
+        "dynamic boundary not observed; inspect report, do not claim atomicity"
+    );
+}
+
+// Rejected experiment: stable timing ranges overlapped; production retains extend.
+fn rejected_preallocated_bgra_to_rgba(bgra: &[u8], rgba: &mut [u8]) {
+    debug_assert_eq!(bgra.len(), rgba.len());
+    debug_assert_eq!(bgra.len() % 4, 0);
+    for (target, source) in rgba.chunks_exact_mut(4).zip(bgra.chunks_exact(4)) {
+        target.copy_from_slice(&[source[2], source[1], source[0], 255]);
+    }
+}
+
+#[test]
+#[ignore = "rejected BGRA preallocation experiment; synthetic 1080p/4K only, no desktop/UIA"]
+fn bgra_conversion_synthetic_ab() {
+    let out = output();
+    let mut rows = Vec::new();
+    let mut errors = 0;
+    for (width, height) in [(1920, 1080), (3840, 2160)] {
+        let bytes = PixelImage::byte_len(width, height).unwrap();
+        let bgra: Vec<u8> = (0..bytes)
+            .map(|i| (i.wrapping_mul(37).wrapping_add(i / 7) % 256) as u8)
+            .collect();
+        for trial in 1..=6 {
+            let start = Instant::now();
+            let input = std::hint::black_box(&bgra);
+            let mut legacy = Vec::new();
+            legacy.try_reserve_exact(bytes).unwrap();
+            for pixel in input.chunks_exact(4) {
+                legacy.extend_from_slice(&[pixel[2], pixel[1], pixel[0], 255]);
+            }
+            let legacy_ms = elapsed_ms(start);
+            std::hint::black_box(&legacy);
+            let start = Instant::now();
+            let input = std::hint::black_box(&bgra);
+            let mut preallocated = Vec::new();
+            preallocated.try_reserve_exact(bytes).unwrap();
+            preallocated.resize(bytes, 0);
+            rejected_preallocated_bgra_to_rgba(input, &mut preallocated);
+            let preallocated_ms = elapsed_ms(start);
+            std::hint::black_box(&preallocated);
+            let equal = legacy == preallocated;
+            let correct = preallocated.len() == bytes
+                && preallocated
+                    .chunks_exact(4)
+                    .zip(bgra.chunks_exact(4))
+                    .all(|(p, b)| p == [b[2], b[1], b[0], 255]);
+            errors += usize::from(!equal || !correct);
+            rows.push(serde_json::json!({
+                "width":width, "height":height, "bytes":bytes, "trial":trial,
+                "sample_class":if trial == 1 {"first_pair"} else {"warm_pair"},
+                "legacy_extend_ms":legacy_ms, "preallocated_chunks_ms":preallocated_ms,
+                "byte_equal":equal, "expected_rgba_matches":correct,
+            }));
+        }
+    }
+    fs::write(out.join("synthetic-bgra-report.json"), serde_json::to_vec_pretty(&serde_json::json!({
+        "schema":1, "scope":"synthetic allocation + BGRA-to-RGBA conversion only, no GDI, desktop, UIA or GPUI first frame",
+        "profile":if cfg!(debug_assertions) {"debug"} else {"release"},
+        "order":"A,B repeated six times per size; first pair separate, five warm pairs",
+        "allocation":"both timed; production reserves then extends, rejected probe-local alternative reserves then resizes to zero and writes chunks",
+        "decision":"rejected: stable 1080p/4K timing ranges overlapped; production retains reserve plus extend; no speedup claim",
+        "desktop_capture":false, "errors":errors, "runs":rows,
+    })).unwrap()).unwrap();
+    assert_eq!(errors, 0, "see synthetic-bgra-report.json");
+}
+
+#[test]
+#[ignore = "owned window/UIA proof; requires fresh AMEOW_CAPTURE_PROBE_OUTPUT, changes no clipboard"]
+fn capture_native_fixture() {
+    let out = output();
+    let (helper, ready) = start_owned_fixture(&out);
+    let rect = |key| serde_json::from_value::<PixelRect>(ready[key].clone()).unwrap();
+    let window = rect("window");
+    let hwnd = ready["hwnd"].as_i64().unwrap() as isize;
+    let pid = ready["pid"].as_u64().unwrap() as u32;
+    assert_eq!(pid, helper.child.id());
+    let (sender, _receiver) = std::sync::mpsc::channel();
+    let snapshot = super::windows::prepare_owned_fixture(hwnd, pid, Duration::ZERO, sender)
+        .expect("owned UIA setup failed")
+        .finish();
     let mut results = Vec::new();
     for key in ["button", "edit"] {
         let expected = rect(key);
         let (x, y) = center(expected);
-        let candidates = candidates_at(x, y).expect("native UIA lookup failed");
+        let candidates = snapshot.candidates_at(x, y);
         let matches = candidates
             .iter()
             .any(|c| c.is_element && c.window_id == Some(hwnd) && c.bounds == expected);
@@ -299,8 +701,7 @@ fn capture_native_fixture() {
         })).collect();
         results.push(serde_json::json!({"control":key, "expected":expected, "matched":matches, "candidates":evidence}));
     }
-    let snapshot = capture_desktop().expect("GDI desktop capture failed");
-    let crop = snapshot.crop(window).expect("owned window crop failed");
+    let crop = capture_region(window).expect("owned window region capture failed");
     let red = sample(&crop, window, rect("red"));
     let blue = sample(&crop, window, rect("blue"));
     let png = out.join("owned-fixture.png");
@@ -366,8 +767,8 @@ fn capture_native_fixture() {
     })).collect();
     let report = serde_json::json!({
         "schema":1, "fixture_pid":ready["pid"], "runner_pid":std::process::id(),
-        "native_source":"GDI desktop snapshot and UIAutomation8 raw view",
-        "window":window, "desktop":snapshot.bounds, "controls":results, "displays":mappings,
+        "native_source":"GDI owned-window region and UIAutomation8 raw view of owned HWND only",
+        "window":window, "controls":results, "displays":mappings, "warnings":snapshot.warnings,
         "red_rgba":red, "blue_rgba":blue, "image":png, "wgc":wgc,
         "clipboard":"untouched", "mouse_input":false, "activation_requested":false,
         "scope":"owned Win32 controls only; no browser coverage or human OS input",

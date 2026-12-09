@@ -1,0 +1,250 @@
+use crate::capture_annotation::{Point, Rect};
+use ameow_next::screen_capture::PixelRect;
+use std::time::{Duration, Instant};
+
+pub(super) const CANDIDATE_MS: u64 = 150;
+pub(super) const LENS_COLUMNS: u32 = 15;
+pub(super) const LENS_ROWS: u32 = 9;
+pub(super) const LENS_CELL: u32 = 10;
+pub(super) const PANEL_SIZE: [f32; 2] = [182., 218.];
+
+pub(super) fn pixel_bounds(
+    rect: Rect,
+    source_size: [u32; 2],
+    desktop_origin: [i32; 2],
+) -> PixelRect {
+    let r = rect.clipped(source_size[0], source_size[1]);
+    let left = r.x.floor() as u32;
+    let top = r.y.floor() as u32;
+    let right = (r.x + r.width).ceil().min(source_size[0] as f32) as u32;
+    let bottom = (r.y + r.height).ceil().min(source_size[1] as f32) as u32;
+    PixelRect {
+        x: desktop_origin[0] + left as i32,
+        y: desktop_origin[1] + top as i32,
+        width: right - left,
+        height: bottom - top,
+    }
+}
+
+pub(super) fn expand(original: Rect, pointer: Point) -> Rect {
+    let x = original.x.min(pointer.x);
+    let y = original.y.min(pointer.y);
+    Rect {
+        x,
+        y,
+        width: (original.x + original.width).max(pointer.x) - x,
+        height: (original.y + original.height).max(pointer.y) - y,
+    }
+}
+
+pub(super) fn panel_origin(pointer: [f32; 2], viewport: [f32; 2]) -> [f32; 2] {
+    std::array::from_fn(|axis| {
+        let extent = PANEL_SIZE[axis].min(viewport[axis]);
+        let after = pointer[axis] + 22.;
+        let before = pointer[axis] - 22. - extent;
+        let at = if after + extent <= viewport[axis] - 8. {
+            after
+        } else {
+            before
+        };
+        at.clamp(0., (viewport[axis] - extent - 8.).max(0.))
+    })
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum ColorFormat {
+    #[default]
+    Hex,
+    Rgb,
+}
+impl ColorFormat {
+    pub fn toggle(&mut self) {
+        *self = match self {
+            Self::Hex => Self::Rgb,
+            Self::Rgb => Self::Hex,
+        };
+    }
+    pub fn label(self, color: [u8; 3]) -> String {
+        match self {
+            Self::Hex => format!("#{:02X}{:02X}{:02X}", color[0], color[1], color[2]),
+            Self::Rgb => format!("RGB({}, {}, {})", color[0], color[1], color[2]),
+        }
+    }
+}
+
+pub(super) struct CandidateMotion {
+    from: Rect,
+    to: Rect,
+    started: Instant,
+}
+impl CandidateMotion {
+    pub fn new(from: Rect, to: Rect, now: Instant) -> Self {
+        Self {
+            from,
+            to,
+            started: now,
+        }
+    }
+    pub fn sample(&self, now: Instant) -> Rect {
+        let t = (now.saturating_duration_since(self.started).as_secs_f32()
+            / Duration::from_millis(CANDIDATE_MS).as_secs_f32())
+        .clamp(0., 1.);
+        let t = 1. - (1. - t).powi(3);
+        Rect {
+            x: self.from.x + (self.to.x - self.from.x) * t,
+            y: self.from.y + (self.to.y - self.from.y) * t,
+            width: self.from.width + (self.to.width - self.from.width) * t,
+            height: self.from.height + (self.to.height - self.from.height) * t,
+        }
+    }
+    pub fn active(&self, now: Instant) -> bool {
+        now.saturating_duration_since(self.started) < Duration::from_millis(CANDIDATE_MS)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn region() -> Rect {
+        Rect {
+            x: 100.,
+            y: 80.,
+            width: 200.,
+            height: 120.,
+        }
+    }
+    #[test]
+    fn fractional_pixel_bounds_match_export_with_negative_desktop_origin() {
+        use crate::capture_annotation::{Document, ImageData};
+        let mut doc = Document::new(ImageData {
+            width: 64,
+            height: 64,
+            rgba: vec![255; 64 * 64 * 4],
+        })
+        .unwrap();
+        doc.set_selection(Rect {
+            x: 10.75,
+            y: 20.25,
+            width: 3.5,
+            height: 4.5,
+        });
+        let physical = pixel_bounds(doc.selection, [64, 64], [-1920, -1080]);
+        let badge = pixel_bounds(doc.selection, [64, 64], [0, 0]);
+        let exported = doc.render().unwrap();
+        assert_eq!(
+            physical,
+            PixelRect {
+                x: -1910,
+                y: -1060,
+                width: 5,
+                height: 5
+            }
+        );
+        assert_eq!(
+            [badge.width, badge.height],
+            [exported.width, exported.height]
+        );
+        assert_eq!(
+            [physical.width, physical.height],
+            [exported.width, exported.height]
+        );
+        assert_eq!(
+            pixel_bounds(
+                Rect {
+                    x: -0.25,
+                    y: 63.5,
+                    width: 2.,
+                    height: 3.
+                },
+                [64, 64],
+                [-1920, -1080]
+            ),
+            PixelRect {
+                x: -1920,
+                y: -1017,
+                width: 2,
+                height: 1
+            }
+        );
+    }
+    #[test]
+    fn outside_expansion_changes_only_exceeded_axes() {
+        let r = region();
+        assert_eq!(expand(r, Point::new(350., 120.)), Rect { width: 250., ..r });
+        assert_eq!(
+            expand(r, Point::new(150., 40.)),
+            Rect {
+                y: 40.,
+                height: 160.,
+                ..r
+            }
+        );
+        assert_eq!(
+            expand(r, Point::new(50., 240.)),
+            Rect {
+                x: 50.,
+                y: 80.,
+                width: 250.,
+                height: 160.
+            }
+        );
+    }
+    #[test]
+    fn outside_drag_crossing_back_preserves_original() {
+        let r = region();
+        let expanded = expand(r, Point::new(350., 120.));
+        assert!(expanded.width > r.width);
+        assert_eq!(expand(r, Point::new(150., 120.)), r);
+        assert_eq!(
+            expand(r, Point::new(50., 120.)),
+            Rect {
+                x: 50.,
+                width: 250.,
+                ..r
+            }
+        );
+    }
+    #[test]
+    fn magnifier_flips_inside_each_viewport_corner() {
+        let viewport = [800., 600.];
+        for pointer in [[0., 0.], [799., 0.], [0., 599.], [799., 599.], [400., 300.]] {
+            let at = panel_origin(pointer, viewport);
+            for axis in 0..2 {
+                assert!(at[axis] >= 0. && at[axis] + PANEL_SIZE[axis] <= viewport[axis]);
+            }
+            assert!(
+                pointer[0] < at[0]
+                    || pointer[0] > at[0] + PANEL_SIZE[0]
+                    || pointer[1] < at[1]
+                    || pointer[1] > at[1] + PANEL_SIZE[1]
+            );
+        }
+    }
+    #[test]
+    fn candidate_motion_interrupts_from_presented_rectangle() {
+        let now = Instant::now();
+        let target = Rect {
+            x: 250.,
+            width: 100.,
+            ..region()
+        };
+        let motion = CandidateMotion::new(region(), target, now);
+        assert_eq!(motion.sample(now), region());
+        let midway = now + Duration::from_millis(60);
+        let visible = motion.sample(midway);
+        let reverse = CandidateMotion::new(visible, region(), midway);
+        assert_eq!(reverse.sample(midway), visible);
+        assert_eq!(
+            motion.sample(now + Duration::from_millis(CANDIDATE_MS)),
+            target
+        );
+        assert!(!motion.active(now + Duration::from_millis(CANDIDATE_MS)));
+    }
+    #[test]
+    fn color_format_keeps_exact_source_channels() {
+        let mut format = ColorFormat::default();
+        assert_eq!(format.label([0, 128, 255]), "#0080FF");
+        format.toggle();
+        assert_eq!(format.label([0, 128, 255]), "RGB(0, 128, 255)");
+    }
+}

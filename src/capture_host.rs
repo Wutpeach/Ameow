@@ -7,7 +7,10 @@ use crate::{
 use ameow_next::notes::lifecycle::{ExitKind, ExitRequest, ExitStatus};
 use ameow_next::{screen_capture, screen_tools::Preferences, shortcut::ShortcutPreference};
 use gpui::*;
-use std::{path::PathBuf, time::Duration};
+use std::{
+    path::PathBuf,
+    time::{Duration, Instant},
+};
 #[cfg(all(
     feature = "screen-tools-fixture",
     feature = "notes-fixture",
@@ -69,6 +72,35 @@ struct RegionSelection {
     window: WindowHandle<RecordingWindow>,
 }
 
+struct CaptureVisibility {
+    serial: u64,
+    restore_main: bool,
+    finished: bool,
+}
+
+#[derive(Clone, Copy)]
+struct CaptureTrace {
+    started: Instant,
+    enabled: bool,
+}
+
+impl CaptureTrace {
+    fn start() -> Self {
+        Self {
+            started: Instant::now(),
+            enabled: std::env::var_os("AMEOW_CAPTURE_TRACE").is_some(),
+        }
+    }
+    fn stage(self, serial: u64, stage: &str) {
+        if self.enabled {
+            eprintln!(
+                "{}",
+                serde_json::json!({"capture_serial": serial, "stage": stage, "elapsed_ms": self.started.elapsed().as_secs_f64() * 1000.})
+            );
+        }
+    }
+}
+
 pub struct ScreenTools {
     root: PathBuf,
     pub preferences: Option<Preferences>,
@@ -78,6 +110,8 @@ pub struct ScreenTools {
     listeners: Vec<Task<()>>,
     capture: Option<Task<()>>,
     capture_serial: u64,
+    capture_visibility: Option<CaptureVisibility>,
+    candidate_query: Option<Task<()>>,
     region_selection: Option<RegionSelection>,
     editor: Option<EditorOwner>,
     pins_restored: bool,
@@ -93,6 +127,12 @@ pub struct ScreenTools {
         debug_assertions
     ))]
     fixture_quiet: bool,
+    #[cfg(all(
+        feature = "screen-tools-fixture",
+        feature = "notes-fixture",
+        debug_assertions
+    ))]
+    fixture_capture_error: bool,
 }
 
 impl ScreenTools {
@@ -114,6 +154,12 @@ impl ScreenTools {
                 debug_assertions
             ))]
             fixture_quiet: false,
+            #[cfg(all(
+                feature = "screen-tools-fixture",
+                feature = "notes-fixture",
+                debug_assertions
+            ))]
+            fixture_capture_error: false,
             preferences,
             notice,
             screenshot,
@@ -121,6 +167,8 @@ impl ScreenTools {
             listeners: Vec::new(),
             capture: None,
             capture_serial: 0,
+            capture_visibility: None,
+            candidate_query: None,
             region_selection: None,
             editor: None,
             pins_restored: false,
@@ -279,6 +327,37 @@ impl ScreenTools {
 }
 
 impl Prototype {
+    fn finish_screen_capture(&mut self, serial: u64, cx: &mut Context<Self>) {
+        let Some(s) = &mut self.screens else {
+            return;
+        };
+        if !s
+            .capture_visibility
+            .as_ref()
+            .is_some_and(|state| state.serial == serial)
+        {
+            return;
+        }
+        s.capture_visibility.as_mut().unwrap().finished = true;
+        if s.capture_serial == serial {
+            s.capture_serial = s.capture_serial.wrapping_add(1);
+        }
+        s.candidate_query = None;
+        if s.exit != Exit::Open {
+            return;
+        }
+        let state = s.capture_visibility.take().unwrap();
+        if state.restore_main {
+            if let Some(native) = &self.native {
+                crate::tray::Tray::restore_quiet(native.hwnd);
+            }
+            if let Some(ui) = &mut self.downloads {
+                ui.hidden = false;
+            }
+        }
+        cx.notify();
+    }
+
     pub(super) fn start_screen_tools(&mut self, cx: &mut Context<Self>) -> Result<(), String> {
         if !self.shortcut_allowed || self.screens.is_some() {
             return Ok(());
@@ -415,6 +494,7 @@ impl Prototype {
     }
 
     fn capture_screen(&mut self, region_only: bool, cx: &mut Context<Self>) {
+        let trace = CaptureTrace::start();
         let Some(s) = &self.screens else {
             return;
         };
@@ -473,9 +553,13 @@ impl Prototype {
                 return;
             }
         };
-        self.hide_downloads(cx);
+        let restore_main = self.native.as_ref().map_or_else(
+            || self.downloads.as_ref().is_some_and(|ui| !ui.hidden),
+            |native| crate::tray::Tray::visible(native.hwnd),
+        );
         let s = self.screens.as_mut().unwrap();
         s.capture_serial = s.capture_serial.wrapping_add(1);
+        s.candidate_query = None;
         let serial = s.capture_serial;
         if region_only {
             let Some(recorder) = &s.recorder else {
@@ -501,6 +585,13 @@ impl Prototype {
                 return;
             }
         }
+        s.capture_visibility = Some(CaptureVisibility {
+            serial,
+            restore_main,
+            finished: false,
+        });
+        self.hide_downloads(cx);
+        trace.stage(serial, "host_hidden");
         self.set_notes_capture_hidden(true, cx);
         #[cfg(all(
             feature = "screen-tools-fixture",
@@ -508,10 +599,20 @@ impl Prototype {
             debug_assertions
         ))]
         let fixture_quiet = self.screens.as_ref().is_some_and(|s| s.fixture_quiet);
+        #[cfg(all(
+            feature = "screen-tools-fixture",
+            feature = "notes-fixture",
+            debug_assertions
+        ))]
+        let fixture_capture_error = self
+            .screens
+            .as_ref()
+            .is_some_and(|s| s.fixture_capture_error);
         self.screens.as_mut().unwrap().capture = Some(cx.spawn(async move |this, cx| {
             cx.background_executor()
                 .timer(Duration::from_millis(32))
                 .await;
+            trace.stage(serial, "hide_settled");
             let current = this
                 .update(cx, |m, _| {
                     m.screens
@@ -528,6 +629,11 @@ impl Prototype {
                             debug_assertions
                         ))]
                         if fixture_quiet {
+                            if fixture_capture_error {
+                                return Err(
+                                    "E_SCREEN_CAPTURE_FIXTURE: controlled capture failure".into()
+                                );
+                            }
                             return Ok((
                                 screen_capture::DesktopSnapshot {
                                     bounds: screen_capture::PixelRect {
@@ -542,10 +648,7 @@ impl Prototype {
                                         vec![255; 64 * 64 * 4],
                                     )?,
                                 },
-                                screen_capture::CandidateSnapshot {
-                                    candidates: vec![],
-                                    warnings: vec![],
-                                },
+                                None,
                             ));
                         }
                         #[cfg(target_os = "windows")]
@@ -553,15 +656,12 @@ impl Prototype {
                             windows::Win32::Graphics::Dwm::DwmFlush()
                                 .map_err(|error| format!("E_SCREEN_CAPTURE_COMPOSITOR: {error}"))?;
                         }
+                        trace.stage(serial, "compositor_settled");
+                        let candidates = screen_capture::prepare_candidates();
+                        trace.stage(serial, "window_candidates_ready");
                         let snapshot = screen_capture::capture_desktop()?;
-                        let candidates =
-                            screen_capture::freeze_candidates().unwrap_or_else(|error| {
-                                screen_capture::CandidateSnapshot {
-                                    candidates: vec![],
-                                    warnings: vec![error],
-                                }
-                            });
-                        Ok((snapshot, candidates))
+                        trace.stage(serial, "pixels_ready");
+                        Ok((snapshot, Some(candidates)))
                     })
                     .await
             } else {
@@ -576,6 +676,7 @@ impl Prototype {
                 s.capture = None;
                 m.refresh_notes_capture_visibility(cx);
                 if !current {
+                    m.finish_screen_capture(serial, cx);
                     return;
                 }
                 let s = m.screens.as_mut().unwrap();
@@ -591,7 +692,20 @@ impl Prototype {
                     }
                     return;
                 }
+                let mut pending = None;
                 let result = snapshot.and_then(|(snapshot, candidates)| {
+                    let candidates = match candidates {
+                        Some(Ok(preparation)) => {
+                            let initial = preparation.initial.clone();
+                            pending = Some(preparation);
+                            initial
+                        }
+                        Some(Err(error)) => screen_capture::CandidateSnapshot {
+                            candidates: vec![],
+                            warnings: vec![error],
+                        },
+                        None => screen_capture::CandidateSnapshot::default(),
+                    };
                     let radial = s.preferences.as_ref().is_some_and(|p| p.radial_menu);
                     let editor = s.ensure_editor(
                         output.clone(),
@@ -602,6 +716,18 @@ impl Prototype {
                         main.clone(),
                         cx,
                     )?;
+                    let close_main = main.clone();
+                    editor.set_entry_trace(trace.started);
+                    editor.set_close_handler(
+                        move |cx| {
+                            let main = close_main.clone();
+                            cx.defer(move |cx| {
+                                let _ =
+                                    main.update(cx, |m, cx| m.finish_screen_capture(serial, cx));
+                            });
+                        },
+                        cx,
+                    );
                     if region_only {
                         editor.select_region_prepared(
                             snapshot,
@@ -630,6 +756,45 @@ impl Prototype {
                         )
                     }
                 });
+                trace.stage(serial, "overlay_opened");
+                if result.is_ok()
+                    && let Some(mut preparation) = pending
+                {
+                    s.candidate_query = Some(cx.spawn(async move |this, cx| {
+                        loop {
+                            let (next, candidates) = cx
+                                .background_executor()
+                                .spawn(async move {
+                                    let candidates = preparation.next_update();
+                                    (preparation, candidates)
+                                })
+                                .await;
+                            preparation = next;
+                            let done = candidates.is_none();
+                            let current = this
+                                .update(cx, |m, cx| {
+                                    let Some(s) = &mut m.screens else {
+                                        return false;
+                                    };
+                                    if s.capture_serial != serial || s.exit != Exit::Open {
+                                        return false;
+                                    }
+                                    if let Some(candidates) = candidates {
+                                        trace.stage(serial, "element_candidates_updated");
+                                        if let Some(editor) = &mut s.editor {
+                                            editor.update_candidates(candidates, cx);
+                                        }
+                                    }
+                                    true
+                                })
+                                .unwrap_or(false);
+                            if done || !current {
+                                break;
+                            }
+                        }
+                        trace.stage(serial, "element_candidates_settled");
+                    }));
+                }
                 if result.is_ok() && !region_only {
                     if let Err(error) = s.hide_recorder(cx) {
                         s.notice = Some(error);
@@ -641,6 +806,7 @@ impl Prototype {
                     } else {
                         Ok(())
                     };
+                    m.finish_screen_capture(serial, cx);
                     m.screen_notice(
                         format!(
                             "{error}{}",
@@ -696,6 +862,7 @@ impl Prototype {
         if let Some(error) = failure {
             self.screen_notice(error, cx);
         }
+        self.finish_screen_capture(serial, cx);
         cx.notify();
     }
 
@@ -1090,6 +1257,15 @@ impl Prototype {
         }
         if let Some(error) = region_error {
             self.screen_notice(error, cx);
+        }
+        if let Some(serial) = self
+            .screens
+            .as_ref()
+            .and_then(|s| s.capture_visibility.as_ref())
+            .filter(|state| state.finished)
+            .map(|state| state.serial)
+        {
+            self.finish_screen_capture(serial, cx);
         }
         cx.notify();
     }

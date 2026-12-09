@@ -107,6 +107,10 @@ fn screenshot(w: &mut Window, path: &Path) {
 pub(crate) fn run(output: PathBuf) {
     let night = std::env::args().any(|a| a == "--capture-dark");
     let args = std::env::args().collect::<Vec<_>>();
+    if args.iter().any(|arg| arg == "--capture-selection-polish") {
+        super::selection_fixture::run(output, night);
+        return;
+    }
     if let Some(index) = args.iter().position(|a| a == "--capture-restore-from") {
         run_restore(
             output,
@@ -229,7 +233,7 @@ pub(crate) fn run(output: PathBuf) {
             let option_root=output.clone();
             cx.update(|w,cx|view.update(cx,|v,cx|{
                 v.selection_handler=Some(Rc::new(move|options,_|{let mut p=ameow_next::screen_tools::Preferences::load(&option_root)?;p.set_selection_options(options);p.persist(&option_root)}));
-                v.pointer=[350.,300.];v.pointer_stamp=Some(Arc::new(pointer::PointerStamp::generated_fixture(100,100)));
+                v.tool=None;v.selected=None;v.selection_controls.assist=false;v.pointer=[350.,300.];v.pointer_stamp=Some(Arc::new(pointer::PointerStamp::generated_fixture(100,100)));
                 let before=v.doc.source.clone();let rendered=v.render_pixels(true).unwrap();let index=(100*rendered.width as usize+100)*4;assert_eq!(&rendered.rgba[index..index+3],&[12,34,56]);assert_eq!(v.doc.source,before);
                 v.action(Action::Assist,w,cx);assert!(!v.selection_controls.assist);assert!(v.selection_saving);
             })).unwrap();frame(cx).await;
@@ -239,7 +243,7 @@ pub(crate) fn run(output: PathBuf) {
             cx.update(|_,cx|view.update(cx,|v,_|{assert!(v.selection_controls.pointer);assert!(v.message.as_ref().is_some_and(|m|m.contains("E_SCREEN_SETTINGS_READ")));})).unwrap();drop(locked);
             }
             cx.update(|w,cx|view.update(cx,|v,cx|v.action(Action::Pointer,w,cx))).unwrap();frame(cx).await;
-            cx.update(|w,cx|view.update(cx,|v,_|{assert!(!v.selection_controls.pointer);assert!(!ameow_next::screen_tools::Preferences::load(&output).unwrap().selection_pointer);let clean=v.render_pixels(true).unwrap();let original=v.doc.render_full().unwrap();assert_eq!(clean,original);})).unwrap();
+            cx.update(|_w,cx|view.update(cx,|v,_|{assert!(!v.selection_controls.pointer);assert!(!ameow_next::screen_tools::Preferences::load(&output).unwrap().selection_pointer);let clean=v.render_pixels(true).unwrap();let original=v.doc.render_full().unwrap();assert_eq!(clean,original);})).unwrap();
             cx.update(|w,_|screenshot(w,&output.join("07-selection-controls.png"))).unwrap();
             cx.update(|w,cx|view.update(cx,|v,cx|{v.action(Action::Pin,w,cx);assert!(v.pin.is_some());})).unwrap();
             for _ in 0..60{

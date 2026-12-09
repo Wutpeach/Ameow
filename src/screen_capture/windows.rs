@@ -1,6 +1,6 @@
 use super::{
-    CandidateSnapshot, CaptureCandidate, DesktopSnapshot, DisplayMapping, LogicalRect, PixelImage,
-    PixelRect,
+    CandidatePreparation, CandidateSnapshot, CaptureCandidate, DesktopSnapshot, DisplayMapping,
+    LogicalRect, PixelImage, PixelRect,
 };
 use ::windows::{
     Graphics::{
@@ -12,7 +12,7 @@ use ::windows::{
         DirectX::{Direct3D11::IDirect3DDevice, DirectXPixelFormat},
     },
     Win32::{
-        Foundation::{GlobalFree, HANDLE, HGLOBAL, HMODULE, HWND, LPARAM, RECT},
+        Foundation::{GlobalFree, HANDLE, HGLOBAL, HMODULE, HWND, LPARAM, POINT, RECT},
         Graphics::{
             Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP},
             Direct3D11::{
@@ -55,10 +55,10 @@ use ::windows::{
                 GetDpiForMonitor, MDT_EFFECTIVE_DPI, SetThreadDpiAwarenessContext,
             },
             WindowsAndMessaging::{
-                CreateWindowExW, DestroyWindow, EnumWindows, GetSystemMetrics, GetWindowRect,
-                GetWindowTextW, GetWindowThreadProcessId, HWND_MESSAGE, IsIconic, IsWindow,
-                IsWindowVisible, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
-                SM_YVIRTUALSCREEN, WS_EX_NOACTIVATE, WS_POPUP,
+                CreateWindowExW, DestroyWindow, EnumWindows, GetCursorPos, GetSystemMetrics,
+                GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, HWND_MESSAGE, IsIconic,
+                IsWindow, IsWindowVisible, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
+                SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, WS_EX_NOACTIVATE, WS_POPUP,
             },
         },
     },
@@ -70,7 +70,7 @@ use std::{
     mem::size_of,
     ptr,
     sync::{
-        OnceLock,
+        Arc, Mutex, OnceLock,
         atomic::{AtomicBool, Ordering},
         mpsc,
     },
@@ -537,7 +537,9 @@ fn capture_window_native(window_id: isize, deadline: Instant) -> Result<PixelIma
             .CreateCaptureSession(&item)
             .map_err(|e| format!("E_CAPTURE_WINDOW_SESSION: {e}"))?,
     );
-    session.0.SetIsCursorCaptureEnabled(false)
+    session
+        .0
+        .SetIsCursorCaptureEnabled(false)
         .map_err(|e| format!("E_CAPTURE_WINDOW_CURSOR_EXCLUSION: {e}"))?;
     session
         .0
@@ -690,12 +692,32 @@ pub fn capture_window(window_id: isize) -> Result<PixelImage, String> {
 
 pub fn list_windows() -> Result<Vec<CaptureCandidate>, String> {
     let _dpi = DpiAwareness::enter()?;
-    Ok(window_candidates(usize::MAX)?.candidates)
+    Ok(window_candidates(usize::MAX)?.0.candidates)
 }
 
-fn window_candidates(limit: usize) -> Result<CandidateSnapshot, String> {
+#[derive(Clone)]
+struct CandidateRoot {
+    window: CaptureCandidate,
+    pid: u32,
+    native_bounds: PixelRect,
+}
+
+impl CandidateRoot {
+    fn unchanged(&self) -> bool {
+        let hwnd = HWND(self.window.window_id.unwrap_or_default() as *mut c_void);
+        let mut pid = 0;
+        unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+        pid == self.pid
+            && pid != 0
+            && pid != std::process::id()
+            && native_window_bounds(hwnd).ok() == Some(self.native_bounds)
+    }
+}
+
+fn window_candidates(limit: usize) -> Result<(CandidateSnapshot, Vec<CandidateRoot>), String> {
     struct Windows {
         snapshot: CandidateSnapshot,
+        roots: Vec<CandidateRoot>,
         desktop: PixelRect,
         truncated: bool,
         limit: usize,
@@ -709,8 +731,8 @@ fn window_candidates(limit: usize) -> Result<CandidateSnapshot, String> {
         if pid == 0 || pid == std::process::id() {
             return BOOL(1);
         }
-        if let Ok(bounds) = native_window_bounds(hwnd)
-            && let Some(bounds) = bounds.intersection(windows.desktop)
+        if let Ok(native_bounds) = native_window_bounds(hwnd)
+            && let Some(bounds) = native_bounds.intersection(windows.desktop)
         {
             if windows.snapshot.candidates.len() >= windows.limit {
                 windows.truncated = true;
@@ -719,7 +741,7 @@ fn window_candidates(limit: usize) -> Result<CandidateSnapshot, String> {
             let mut title = [0u16; 512];
             let len = unsafe { GetWindowTextW(hwnd, &mut title) }.max(0) as usize;
             let label = String::from_utf16_lossy(&title[..len]);
-            windows.snapshot.candidates.push(CaptureCandidate {
+            let window = CaptureCandidate {
                 bounds,
                 label: if label.is_empty() {
                     "Window".into()
@@ -728,12 +750,19 @@ fn window_candidates(limit: usize) -> Result<CandidateSnapshot, String> {
                 },
                 window_id: Some(hwnd.0 as isize),
                 is_element: false,
+            };
+            windows.roots.push(CandidateRoot {
+                window: window.clone(),
+                pid,
+                native_bounds,
             });
+            windows.snapshot.candidates.push(window);
         }
         BOOL(1)
     }
     let mut windows = Windows {
         snapshot: CandidateSnapshot::default(),
+        roots: Vec::new(),
         desktop: desktop_bounds()?,
         truncated: false,
         limit,
@@ -746,7 +775,7 @@ fn window_candidates(limit: usize) -> Result<CandidateSnapshot, String> {
     } else {
         result.map_err(|e| format!("E_CAPTURE_ENUM_WINDOWS: {e}"))?;
     }
-    Ok(windows.snapshot)
+    Ok((windows.snapshot, windows.roots))
 }
 
 struct ComApartment;
@@ -773,7 +802,9 @@ fn partial_window_warning(window_id: isize, visited: usize, total: usize, reason
 
 fn accessible_candidates(
     mut snapshot: CandidateSnapshot,
+    roots: &[CandidateRoot],
     deadline: Instant,
+    publisher: &CandidatePublisher,
 ) -> Result<CandidateSnapshot, String> {
     let _dpi = DpiAwareness::enter()?;
     unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).ok() }
@@ -808,9 +839,19 @@ fn accessible_candidates(
     }
     let walker = unsafe { automation.RawViewWalker() }
         .map_err(|e| format!("E_CAPTURE_ACCESSIBILITY_TREE: {e}"))?;
-    let roots = snapshot.candidates.clone();
     let mut total = 0;
-    for window in roots {
+    for (index, anchor) in roots.iter().enumerate() {
+        if publisher.cancelled() {
+            break;
+        }
+        if index > 0 {
+            publisher.publish(Ok(snapshot.clone()), false);
+        }
+        let window = &anchor.window;
+        if !anchor.unchanged() {
+            snapshot.warnings.push(changed_root_warning(anchor));
+            continue;
+        }
         if Instant::now() >= deadline || total >= MAX_ELEMENTS {
             let reason = if Instant::now() >= deadline {
                 "time"
@@ -836,13 +877,20 @@ fn accessible_candidates(
                 continue;
             }
         };
+        if unsafe { root.CachedProcessId() }.ok() != Some(anchor.pid as i32) {
+            snapshot.warnings.push(changed_root_warning(anchor));
+            continue;
+        }
         let before = snapshot.candidates.len();
         let mut queue: VecDeque<(IUIAutomationElement, usize)> = VecDeque::from([(root, 0)]);
         let mut seen_bounds = HashSet::new();
         let mut visited = 0;
         let mut truncated = false;
         while let Some((element, depth)) = queue.pop_front() {
-            if Instant::now() >= deadline || visited >= MAX_WINDOW_ELEMENTS || total >= MAX_ELEMENTS
+            if publisher.cancelled()
+                || Instant::now() >= deadline
+                || visited >= MAX_WINDOW_ELEMENTS
+                || total >= MAX_ELEMENTS
             {
                 truncated = true;
                 break;
@@ -850,7 +898,7 @@ fn accessible_candidates(
             visited += 1;
             total += 1;
             let pid = unsafe { element.CachedProcessId() }.unwrap_or_default();
-            if pid == std::process::id() as i32 {
+            if pid != anchor.pid as i32 || pid == std::process::id() as i32 {
                 continue;
             }
             let offscreen = unsafe { element.CachedIsOffscreen() }
@@ -887,13 +935,14 @@ fn accessible_candidates(
                 truncated = true;
                 continue;
             }
-            if Instant::now() >= deadline {
+            if publisher.cancelled() || Instant::now() >= deadline {
                 truncated = true;
                 break;
             }
             let mut child = unsafe { walker.GetFirstChildElementBuildCache(&element, &cache) }.ok();
             while let Some(current) = child {
-                if Instant::now() >= deadline
+                if publisher.cancelled()
+                    || Instant::now() >= deadline
                     || visited + queue.len() >= MAX_WINDOW_ELEMENTS
                     || total + queue.len() >= MAX_ELEMENTS
                 {
@@ -903,6 +952,11 @@ fn accessible_candidates(
                 child = unsafe { walker.GetNextSiblingElementBuildCache(&current, &cache) }.ok();
                 queue.push_back((current, depth + 1));
             }
+        }
+        if !anchor.unchanged() {
+            snapshot.candidates.truncate(before);
+            snapshot.warnings.push(changed_root_warning(anchor));
+            continue;
         }
         if truncated {
             let reason = if Instant::now() >= deadline {
@@ -928,47 +982,305 @@ fn accessible_candidates(
     Ok(snapshot)
 }
 
-/// Call before overlays open; the returned snapshot never consults live providers.
-pub fn freeze_candidates() -> Result<CandidateSnapshot, String> {
-    let _dpi = DpiAwareness::enter()?;
-    let mut fallback = window_candidates(MAX_WINDOWS)?;
-    if fallback.candidates.is_empty() {
-        return Ok(fallback);
+fn changed_root_warning(root: &CandidateRoot) -> String {
+    format!(
+        "E_CAPTURE_ACCESSIBILITY_CHANGED: hwnd={} source identity or geometry changed; late elements discarded",
+        root.window.window_id.unwrap_or_default()
+    )
+}
+
+#[derive(Default)]
+struct CandidateUpdate {
+    latest: Option<Result<CandidateSnapshot, String>>,
+    complete: bool,
+}
+
+struct CandidatePublisher {
+    update: Arc<Mutex<CandidateUpdate>>,
+    cancelled: Arc<AtomicBool>,
+    sender: mpsc::SyncSender<()>,
+}
+
+impl CandidatePublisher {
+    fn cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::Acquire)
+    }
+
+    fn publish(&self, snapshot: Result<CandidateSnapshot, String>, complete: bool) {
+        if self.cancelled() {
+            return;
+        }
+        let mut update = self.update.lock().unwrap_or_else(|e| e.into_inner());
+        update.latest = Some(snapshot);
+        update.complete = complete;
+        drop(update);
+        // One cumulative snapshot replaces the unread one; a slow consumer never
+        // blocks UIA, queues root batches, or loses elements from an earlier root.
+        let _ = self.sender.try_send(());
+    }
+}
+
+pub(super) struct PendingCandidates {
+    receiver: mpsc::Receiver<()>,
+    update: Arc<Mutex<CandidateUpdate>>,
+    cancelled: Arc<AtomicBool>,
+    current: CandidateSnapshot,
+    settled: bool,
+    roots: Vec<CandidateRoot>,
+    wait_deadline: Instant,
+}
+
+impl PendingCandidates {
+    pub(super) fn next_update(&mut self) -> Option<CandidateSnapshot> {
+        if self.settled {
+            return None;
+        }
+        let result = loop {
+            let mut update = self.update.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(snapshot) = update.latest.take() {
+                self.settled = update.complete;
+                break snapshot;
+            }
+            drop(update);
+            if let Err(error) = self
+                .receiver
+                .recv_timeout(self.wait_deadline.saturating_duration_since(Instant::now()))
+            {
+                self.settled = true;
+                break Err(format!(
+                    "E_CAPTURE_ACCESSIBILITY_TIMEOUT: {error}; window and region selection are available"
+                ));
+            }
+        };
+        match result {
+            Ok(mut snapshot) => {
+                // A fast provider may finish before pixel capture or editor creation.
+                // Recheck original handles, never enumerate or hit-test the overlay.
+                let _dpi = match DpiAwareness::enter() {
+                    Ok(dpi) => dpi,
+                    Err(error) => {
+                        self.current.warnings.push(error);
+                        self.settled = true;
+                        self.cancelled.store(true, Ordering::Release);
+                        return Some(self.current.clone());
+                    }
+                };
+                for root in &self.roots {
+                    if snapshot
+                        .candidates
+                        .iter()
+                        .any(|c| c.is_element && c.window_id == root.window.window_id)
+                        && !root.unchanged()
+                    {
+                        snapshot.candidates.retain(|candidate| {
+                            !candidate.is_element || candidate.window_id != root.window.window_id
+                        });
+                        snapshot.warnings.push(changed_root_warning(root));
+                    }
+                }
+                self.current = snapshot;
+            }
+            Err(error) => {
+                self.current.warnings.push(error);
+            }
+        }
+        if self.settled {
+            self.cancelled.store(true, Ordering::Release);
+        }
+        Some(self.current.clone())
+    }
+
+    pub(super) fn finish(mut self) -> CandidateSnapshot {
+        while self.next_update().is_some() {}
+        self.current.clone()
+    }
+}
+
+impl Drop for PendingCandidates {
+    fn drop(&mut self) {
+        self.cancelled.store(true, Ordering::Release);
+    }
+}
+
+fn start_candidates(
+    mut initial: CandidateSnapshot,
+    roots: Vec<CandidateRoot>,
+    provider: impl FnOnce(
+        CandidateSnapshot,
+        &[CandidateRoot],
+        Instant,
+        &CandidatePublisher,
+    ) -> Result<CandidateSnapshot, String>
+    + Send
+    + 'static,
+) -> CandidatePreparation {
+    if initial.candidates.is_empty() {
+        return CandidatePreparation {
+            initial,
+            pending: None,
+        };
     }
     if UIA_BUSY
         .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
         .is_err()
     {
-        fallback.warnings.push("E_CAPTURE_ACCESSIBILITY_BUSY: a previous provider is still responding; window and region selection are available".into());
-        return Ok(fallback);
+        initial.warnings.push("E_CAPTURE_ACCESSIBILITY_BUSY: a previous provider is still responding; window and region selection are available".into());
+        return CandidatePreparation {
+            initial,
+            pending: None,
+        };
     }
-    let input = fallback.clone();
-    let deadline = Instant::now() + UIA_BUDGET;
+    let input = initial.clone();
+    let mut provider_roots = roots.clone();
+    // Only the provider's visit order changes. Initial candidates retain frozen Z order.
+    let mut pointer = POINT::default();
+    if unsafe { GetCursorPos(&mut pointer) }.is_ok()
+        && let Some(index) = provider_roots
+            .iter()
+            .position(|r| r.window.bounds.contains(pointer.x, pointer.y))
+    {
+        provider_roots[..=index].rotate_right(1);
+    }
+    let start = Instant::now();
     let (sender, receiver) = mpsc::sync_channel(1);
+    let update = Arc::new(Mutex::new(CandidateUpdate::default()));
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let publisher = CandidatePublisher {
+        update: update.clone(),
+        cancelled: cancelled.clone(),
+        sender,
+    };
     if let Err(e) = std::thread::Builder::new()
         .name("capture-accessibility".into())
         .spawn(move || {
             let _busy = UiaBusyGuard;
-            let _ = sender.send(accessible_candidates(input, deadline));
+            let result = provider(input, &provider_roots, start + UIA_BUDGET, &publisher);
+            drop(_busy);
+            publisher.publish(result, true);
         })
     {
         UIA_BUSY.store(false, Ordering::Release);
-        fallback
+        initial
             .warnings
             .push(format!("E_CAPTURE_ACCESSIBILITY_THREAD: {e}"));
-        return Ok(fallback);
+        return CandidatePreparation {
+            initial,
+            pending: None,
+        };
     }
-    match receiver.recv_timeout(UIA_WAIT) {
-        Ok(Ok(snapshot)) => Ok(snapshot),
-        Ok(Err(error)) => {
-            fallback.warnings.push(error);
-            Ok(fallback)
-        }
-        Err(error) => {
-            fallback.warnings.push(format!("E_CAPTURE_ACCESSIBILITY_TIMEOUT: {error}; window and region selection are available"));
-            Ok(fallback)
-        }
+    let current = initial.clone();
+    CandidatePreparation {
+        initial,
+        pending: Some(PendingCandidates {
+            receiver,
+            update,
+            cancelled,
+            current,
+            settled: false,
+            roots,
+            wait_deadline: start + UIA_WAIT,
+        }),
     }
+}
+
+/// Fix window order/identity/physical geometry before overlays and start UIA without waiting.
+/// UIA content can change in place; UIA and GDI are not an atomic snapshot.
+pub fn prepare_candidates() -> Result<CandidatePreparation, String> {
+    let _dpi = DpiAwareness::enter()?;
+    let (initial, roots) = window_candidates(MAX_WINDOWS)?;
+    Ok(start_candidates(initial, roots, accessible_candidates))
+}
+
+/// Compatibility path for callers requiring all candidates before opening overlays.
+pub fn freeze_candidates() -> Result<CandidateSnapshot, String> {
+    Ok(prepare_candidates()?.finish())
+}
+
+#[cfg(test)]
+pub(super) fn prepare_owned_fixture(
+    window_id: isize,
+    expected_pid: u32,
+    delay: Duration,
+    completed: mpsc::Sender<(Instant, Duration)>,
+) -> Result<CandidatePreparation, String> {
+    let _dpi = DpiAwareness::enter()?;
+    let hwnd = HWND(window_id as *mut c_void);
+    let mut pid = 0;
+    unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+    if pid != expected_pid || pid == 0 || pid == std::process::id() {
+        return Err("E_CAPTURE_FIXTURE_OWNER: expected a distinct owned helper process".into());
+    }
+    let native_bounds = native_window_bounds(hwnd)?;
+    let window = CaptureCandidate {
+        bounds: native_bounds,
+        label: "Owned fixture".into(),
+        window_id: Some(window_id),
+        is_element: false,
+    };
+    Ok(start_candidates(
+        CandidateSnapshot {
+            candidates: vec![window.clone()],
+            warnings: Vec::new(),
+        },
+        vec![CandidateRoot {
+            window,
+            pid,
+            native_bounds,
+        }],
+        move |input, roots, deadline, publisher| {
+            // Controlled latency is separate from the real provider duration.
+            std::thread::sleep(delay);
+            let start = Instant::now();
+            let result = accessible_candidates(input, roots, deadline, publisher);
+            let _ = completed.send((Instant::now(), start.elapsed()));
+            result
+        },
+    ))
+}
+
+#[test]
+fn candidate_batches_keep_latest_and_finish_after_partial_consumption() {
+    let (sender, receiver) = mpsc::sync_channel(1);
+    let update = Arc::new(Mutex::new(CandidateUpdate::default()));
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let publisher = CandidatePublisher {
+        update: update.clone(),
+        cancelled: cancelled.clone(),
+        sender,
+    };
+    let mut pending = PendingCandidates {
+        receiver,
+        update,
+        cancelled: cancelled.clone(),
+        current: CandidateSnapshot::default(),
+        settled: false,
+        roots: Vec::new(),
+        wait_deadline: Instant::now() + UIA_WAIT,
+    };
+    for count in [1, 2] {
+        let mut snapshot = CandidateSnapshot::default();
+        snapshot.warnings = (0..count)
+            .map(|n| format!("provider warning {n}"))
+            .collect();
+        publisher.publish(Ok(snapshot), false);
+    }
+    assert_eq!(
+        pending.next_update().unwrap().warnings.len(),
+        2,
+        "unread cumulative batches coalesce"
+    );
+    publisher.publish(
+        Ok(CandidateSnapshot {
+            candidates: Vec::new(),
+            warnings: vec!["final".into()],
+        }),
+        true,
+    );
+    assert_eq!(pending.finish().warnings, ["final"]);
+    assert!(
+        cancelled.load(Ordering::Acquire),
+        "finished receiver releases its query"
+    );
 }
 
 pub fn candidates_at(x: i32, y: i32) -> Result<Vec<CaptureCandidate>, String> {

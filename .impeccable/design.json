@@ -19,6 +19,17 @@
         "interaction": "原锚点越圈快划；图标、间隙、名称连续命中；右键和Esc逐层返回；P就近参数；表单和IME优先"
       },
       "editor": "圆盘短结果条含直接另存为，完整工具条共用原图、对象、属性与undo；属性默认自动记忆，不改旧对象；PIN保留原标注编辑与源像素",
+      "selection": {
+        "sourceFiles": ["src/capture_editor.rs", "src/capture_editor/selection.rs"],
+        "magnifier": {"width": 182, "height": 218, "columns": 15, "rows": 9, "cellSize": 10, "fontSize": 12, "lineHeight": 18, "padding": 6, "radius": 8, "pointerGap": 22},
+        "gridContrast": "网格按冻结源中心像素亮度选择黑色25%或白色35%，独立于面板明暗主题；保留黑白中心框",
+        "information": "选区角标只显示真实目标宽×高；像素镜依次为坐标、色样色值、Shift HEX/RGB、C复制颜色、P全局/相对三行提示；相对原点为当前显示器或已定选区左上角",
+        "input": "仅选择模式启用像素镜键位，文字/IME、工具、属性、圆盘优先；Ctrl/Cmd+C保留截图复制；辅助沿F及已保存偏好",
+        "candidate": {"switchMs": 150, "reducedMs": 0, "easing": "cubic ease-out", "truth": "即时真实目标与独立显示过渡，打断从呈现矩形继续，静止不请求帧，人工选区和drag不接受迟到候选"},
+        "outsideExpansion": "原框与当前指针并集，仅超出轴扩展，跨回不缩小原框；沿控制点/移动/工具/文字优先，一次手势一次undo，标注图像坐标不变",
+        "pixelBounds": "尺寸角标与区域输出共用源范围裁切后left/top floor、right/bottom ceil的整数边界，宽高取边界差，与Document导出一致；区域输出加桌面原点，支持负坐标",
+        "verification": "源码配置；隐藏合成GPUI fixture执行、物理输入、Mac及本人UX按实际证据分别记录"
+      },
       "recording": "共同采集模式；录前范围、系统声、鼠标/点击、倒计时、帧率/画质；真实暂停继续与快捷停止；控制条默认排除；停止后手动入出点与实际可用轨道选择，MP4/GIF共用来源与选段",
       "material": "tokens::Palette、NeutralMaterial和desktop_ui_font",
       "verification": "源码配置和已确认方向，真实采集、权限、系统声、原生输入及本人UX按平台证据记录"
@@ -912,6 +923,12 @@
     }
   },
   "components": [
+    {
+      "name": "截图选区像素镜与候选",
+      "kind": "custom",
+      "refersTo": "screen-capture-magnifier / screen-capture-candidate",
+      "description": "182×218px中性像素镜，15×9网格和10px像素格，中心行列高亮及原色中心双轮廓；12px字/18px行高，坐标、色样色值与Shift/C/P提示分行。角标仅宽×高；候选150ms三次缓出，真实命中即时，Reduced直接终态。外侧手势按原框并集扩展，保留标注坐标及单手势undo。来源capture_editor.rs与capture_editor/selection.rs。"
+    },
     {
       "name": "截图圆盘与结果操作",
       "kind": "custom",

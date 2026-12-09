@@ -30,6 +30,7 @@ struct Drive {
 }
 impl Drive {
     fn event(&mut self, name: &str, data: serde_json::Value) {
+        foreground_phase(name);
         self.events
             .push(serde_json::json!({"sequence":self.events.len(),"event":name,"data":data}));
     }
@@ -64,6 +65,27 @@ impl Drive {
         self.event("admissionRestored", serde_json::json!({"job":id,"downloadPreparationAttempts":0,"downloadPreparationGeneration":0,"runtimeRootIsBlockedFile":true}));
     }
 }
+
+#[cfg(windows)]
+fn foreground_phase(phase: &str) {
+    use windows::Win32::UI::WindowsAndMessaging::*;
+    let hwnd = unsafe { GetForegroundWindow() };
+    let mut pid = 0;
+    let valid = unsafe { IsWindow(Some(hwnd)) }.as_bool();
+    if valid {
+        unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+    }
+    eprintln!(
+        "{}",
+        serde_json::json!({
+            "fixtureForegroundPhase":phase, "hwnd":hwnd.0 as usize,
+            "windowPid":pid, "fixturePid":std::process::id(),
+            "isWindow":valid, "visible":valid && unsafe { IsWindowVisible(hwnd) }.as_bool()
+        })
+    );
+}
+#[cfg(not(windows))]
+fn foreground_phase(_: &str) {}
 async fn tick(d: &mut Drive, cx: &mut AsyncWindowContext) {
     cx.background_executor()
         .timer(Duration::from_millis(50))
@@ -95,6 +117,270 @@ fn editable(d: &Drive, cx: &mut App) -> bool {
     d.main.update(cx, |m, cx| {
         m.exit_fixture_edit_note("退出拒绝后仍能编辑", cx)
     })
+}
+
+#[cfg(windows)]
+fn quiet_native_visibility(d: &mut Drive) {
+    use windows::{
+        Win32::{Foundation::HWND, UI::WindowsAndMessaging::*},
+        core::w,
+    };
+    struct OwnedWindow(HWND);
+    impl Drop for OwnedWindow {
+        fn drop(&mut self) {
+            let _ = unsafe { DestroyWindow(self.0) };
+        }
+    }
+    let foreground = unsafe { GetForegroundWindow() };
+    let window = OwnedWindow(unsafe {
+        CreateWindowExW(
+            WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
+            w!("STATIC"),
+            w!("Ameow isolated visibility fixture"),
+            WS_POPUP,
+            -20000,
+            -20000,
+            64,
+            64,
+            None,
+            None,
+            None,
+            None,
+        )
+        .expect("create owned offscreen window")
+    });
+    assert!(!unsafe { IsWindowVisible(window.0) }.as_bool());
+    crate::tray::Tray::restore_quiet(window.0);
+    assert!(unsafe { IsWindowVisible(window.0) }.as_bool());
+    assert_eq!(foreground, unsafe { GetForegroundWindow() });
+    // SW_HIDE can activate a different window; the owned fixture needs quiet cleanup.
+    unsafe {
+        SetWindowPos(
+            window.0,
+            None,
+            0,
+            0,
+            0,
+            0,
+            SWP_HIDEWINDOW | SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER,
+        )
+        .expect("hide owned fixture without activation");
+    }
+    assert!(!unsafe { IsWindowVisible(window.0) }.as_bool());
+    assert_eq!(foreground, unsafe { GetForegroundWindow() });
+    d.event(
+        "ownedNativeQuietVisibility",
+        serde_json::json!({
+            "initialVisible":false, "afterRestoreVisible":true,
+        "afterQuietCleanupVisible":false, "foregroundUnchangedAtChecks":true,
+            "ownedOffscreenStatic":true
+        }),
+    );
+}
+
+// This fixture has no tray/native host. Its hidden flag is set explicitly after
+// capture starts, so these assertions cover lifecycle semantics, not HWND state.
+async fn selection(d: &mut Drive, root: &std::path::Path, cx: &mut AsyncWindowContext) {
+    foreground_phase("selectionBegin");
+    #[cfg(windows)]
+    quiet_native_visibility(d);
+    foreground_phase("nativePrimitiveDestroyed");
+    for initially_hidden in [false, true] {
+        foreground_phase("captureFailureBeforeStart");
+        cx.update(|_, cx| {
+            d.main.update(cx, |m, cx| {
+                m.downloads.as_mut().unwrap().hidden = initially_hidden;
+                let s = m.screens.as_mut().unwrap();
+                assert!(s.editor.is_none());
+                s.notice = None;
+                s.fixture_capture_error = true;
+                m.start_screenshot(cx);
+                assert!(m.screens.as_ref().unwrap().capture.is_some());
+                // This isolated host has no tray to update the semantic flag.
+                m.downloads.as_mut().unwrap().hidden = true;
+            })
+        })
+        .unwrap();
+        for _ in 0..40 {
+            tick(d, cx).await;
+            if cx
+                .update(|_, cx| d.main.read(cx).screens.as_ref().unwrap().capture.is_none())
+                .unwrap()
+            {
+                break;
+            }
+        }
+        foreground_phase("captureFailureSettled");
+        cx.update(|_, cx| {
+            d.main.update(cx, |m, _| {
+                assert_eq!(m.downloads.as_ref().unwrap().hidden, initially_hidden);
+                let s = m.screens.as_mut().unwrap();
+                assert!(s.capture.is_none());
+                assert!(s.capture_visibility.is_none());
+                assert!(s.editor.is_none());
+                assert!(
+                    s.notice
+                        .as_deref()
+                        .is_some_and(|notice| notice.contains("E_SCREEN_CAPTURE_FIXTURE"))
+                );
+                s.fixture_capture_error = false;
+            })
+        })
+        .unwrap();
+        d.event("controlledCaptureFailure", serde_json::json!({"initialHidden":initially_hidden,"restored":true,"editorCreated":false}));
+    }
+    foreground_phase("beforeHiddenEditorSetup");
+    cx.update(|_, cx| {
+        let mut editor = EditorOwner::exit_fixture_unhandled(
+            root.join("selection-editor"),
+            root.join("output"),
+            cx,
+        );
+        editor.exit_fixture_discard(cx);
+        d.main
+            .update(cx, |m, _| m.screens.as_mut().unwrap().editor = Some(editor));
+    })
+    .unwrap();
+    foreground_phase("afterHiddenEditorSetupAndClose");
+    for initially_hidden in [false, true] {
+        foreground_phase("beforeCaptureStart");
+        let serial = cx
+            .update(|_, cx| {
+                d.main.update(cx, |m, cx| {
+                    m.downloads.as_mut().unwrap().hidden = initially_hidden;
+                    m.start_screenshot(cx);
+                    let s = m.screens.as_ref().unwrap();
+                    assert!(s.capture.is_some());
+                    let state = s.capture_visibility.as_ref().unwrap();
+                    assert_eq!(state.restore_main, !initially_hidden);
+                    let serial = state.serial;
+                    m.downloads.as_mut().unwrap().hidden = true;
+                    serial
+                })
+            })
+            .unwrap();
+        for _ in 0..40 {
+            tick(d, cx).await;
+            if cx
+                .update(|_, cx| d.main.read(cx).screens.as_ref().unwrap().capture.is_none())
+                .unwrap()
+            {
+                break;
+            }
+        }
+        foreground_phase("afterCaptureSettledBeforeEditorClose");
+        cx.update(|_, cx| {
+            d.main.update(cx, |m, cx| {
+                let s = m.screens.as_mut().unwrap();
+                assert!(s.capture.is_none(), "snapshot did not finish");
+                assert_eq!(s.capture_visibility.as_ref().unwrap().serial, serial);
+                s.editor.as_mut().unwrap().exit_fixture_discard(cx);
+            });
+        })
+        .unwrap();
+        tick(d, cx).await;
+        foreground_phase("afterEditorClose");
+        cx.update(|_, cx| {
+            let m = d.main.read(cx);
+            assert_eq!(m.downloads.as_ref().unwrap().hidden, initially_hidden);
+            assert!(m.screens.as_ref().unwrap().capture_visibility.is_none());
+        })
+        .unwrap();
+        d.event(
+            "editorClosed",
+            serde_json::json!({"initialHidden":initially_hidden,"serial":serial}),
+        );
+    }
+    foreground_phase("beforeCancelSnapshot");
+    let old = cx
+        .update(|_, cx| {
+            d.main.update(cx, |m, cx| {
+                m.downloads.as_mut().unwrap().hidden = false;
+                m.start_screenshot(cx);
+                let s = m.screens.as_mut().unwrap();
+                let serial = s.capture_serial;
+                s.cancel_snapshot();
+                m.downloads.as_mut().unwrap().hidden = true;
+                serial
+            })
+        })
+        .unwrap();
+    for _ in 0..40 {
+        tick(d, cx).await;
+        if cx
+            .update(|_, cx| d.main.read(cx).screens.as_ref().unwrap().capture.is_none())
+            .unwrap()
+        {
+            break;
+        }
+    }
+    foreground_phase("cancelSnapshotSettled");
+    cx.update(|_, cx| {
+        d.main.update(cx, |m, cx| {
+            assert!(m.screens.as_ref().unwrap().capture.is_none());
+            assert!(!m.downloads.as_ref().unwrap().hidden);
+            m.start_screenshot(cx);
+            let current = m.screens.as_ref().unwrap().capture_serial;
+            assert_ne!(old, current);
+            m.downloads.as_mut().unwrap().hidden = true;
+            m.finish_screen_capture(old, cx);
+            assert!(m.downloads.as_ref().unwrap().hidden);
+            assert_eq!(
+                m.screens
+                    .as_ref()
+                    .unwrap()
+                    .capture_visibility
+                    .as_ref()
+                    .unwrap()
+                    .serial,
+                current
+            );
+        })
+    })
+    .unwrap();
+    for _ in 0..40 {
+        tick(d, cx).await;
+        if cx
+            .update(|_, cx| d.main.read(cx).screens.as_ref().unwrap().capture.is_none())
+            .unwrap()
+        {
+            break;
+        }
+    }
+    foreground_phase("replacementCaptureSettled");
+    cx.update(|_, cx| {
+        d.main.update(cx, |m, cx| {
+            let s = m.screens.as_mut().unwrap();
+            assert!(s.capture.is_none());
+            s.exit = Exit::Waiting(ExitOwner::Local);
+            s.editor.as_mut().unwrap().exit_fixture_discard(cx);
+        })
+    })
+    .unwrap();
+    tick(d, cx).await;
+    foreground_phase("exitWaitingEditorClosed");
+    cx.update(|_, cx| {
+        d.main.update(cx, |m, cx| {
+            assert!(m.downloads.as_ref().unwrap().hidden);
+            assert!(
+                m.screens
+                    .as_ref()
+                    .unwrap()
+                    .capture_visibility
+                    .as_ref()
+                    .unwrap()
+                    .finished
+            );
+            m.cancel_screen_tools_exit(cx);
+            assert!(!m.downloads.as_ref().unwrap().hidden);
+            assert!(m.screens.as_ref().unwrap().capture_visibility.is_none());
+        })
+    })
+    .unwrap();
+    d.event(
+        "cancelStaleAndExitWaiting",
+        serde_json::json!({"oldSerial":old,"restoredAfterExitCancelled":true}),
+    );
 }
 fn attach(d: &Drive, root: PathBuf, output: PathBuf, cx: &mut App) -> Entity<RecordingWindow> {
     let (window, view) = recording::exit_open(root, output, cx);
@@ -738,13 +1024,18 @@ pub(crate) fn run(args: &[String]) {
     preferences.stop_shortcut.chord = None;
     preferences.persist(&root).unwrap();
     let case = value("--case").unwrap_or_else(|| "local".into());
-    assert!(matches!(case.as_str(), "local" | "control" | "update"));
+    assert!(matches!(
+        case.as_str(),
+        "local" | "control" | "update" | "capture-selection"
+    ));
     let runtime = value("--recording-runtime-root").map(PathBuf::from);
     let recovery = value("--recording-recovery").map(PathBuf::from);
+    foreground_phase("beforeGpuiApplication");
     #[cfg(windows)]
     let foreground =
         unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() }.0 as usize;
     gpui_platform::application().with_assets(crate::Assets).run(move |cx| {
+        foreground_phase("gpuiApplicationStarted");
         gpui_component::init(cx);crate::tokens::sync_kit_theme(false,cx);
         let queue=Arc::new(DownloadCoordinator::exit_fixture_queue(&root));
         let store=Store::new(&root);
@@ -762,21 +1053,27 @@ pub(crate) fn run(args: &[String]) {
             });
             drive=Some(Drive{main,queue,commands,replies,events:Vec::new()});cx.new(|_|Blank)
         }).unwrap();
+        foreground_phase("hostAndNotesCreated");
         let mut d=drive.unwrap();
         window.update(cx,|_,w,cx| {w.spawn(cx,async move |cx| {
             match case.as_str() {
                 "local"=>local(&mut d,&root,cx).await,
                 "control"=>control(&mut d,&root,runtime.expect("warm isolated recording runtime"),cx).await,
                 "update"=>update(&mut d,&root,runtime.expect("warm isolated runtime"),recovery.expect("existing real source"),cx).await,
+                "capture-selection"=>selection(&mut d,&root,cx).await,
                 _=>unreachable!(),
             }
             d.queue.stop();
+            foreground_phase("queueStopRequested");
             for _ in 0..100 {if d.queue.snapshot().stopped{break;}cx.background_executor().timer(Duration::from_millis(30)).await;}
             assert!(d.queue.snapshot().stopped);
+            foreground_phase("beforeFinalForegroundAssertion");
             #[cfg(windows)]
             assert_eq!(foreground,unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() }.0 as usize,"fixture changed system foreground");
             std::fs::write(root.join("receipt.json"),serde_json::to_vec_pretty(&serde_json::json!({"case":case,"passed":true,
                 "productionPrototype":true,"realCoordinatorDispatcher":true,"realExitPermit":true,"controlledProductionCallbacks":true,
+                "captureSelectionHostVisibility":if case == "capture-selection" {"semantic-only; hidden state injected, no native HWND verification"} else {"not-applicable"},
+                "foregroundSameAtEnd":true,
                 "humanOSInput":false,"clipboard":false,"actualInstallerRestart":false,"events":d.events,
                 "buildCommit":option_env!("AMEOW_DEV_BUILD_COMMIT"),"buildSourceSha256":option_env!("AMEOW_DEV_BUILD_SOURCE_SHA256")})).unwrap()).unwrap();
             cx.update(|_,cx|cx.quit()).unwrap();
