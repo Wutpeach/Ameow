@@ -42,18 +42,77 @@ type OverlayPeers = Rc<RefCell<Vec<WeakEntity<CaptureEditor>>>>;
 type OverlayCloseHandler = Rc<dyn Fn(&mut App)>;
 type OverlayClosed = Rc<RefCell<Option<OverlayCloseHandler>>>;
 fn candidate_warning(candidates: &CandidateSnapshot, language: Language) -> Option<String> {
-    candidates.warnings.first().map(|warning| {
-        if warning.starts_with("E_CAPTURE_ACCESSIBILITY_PARTIAL:") {
-            language
-                .text(
-                    "部分界面元素未完整读取，可手动框选或调整",
-                    "Some elements could not be read. Select or adjust a region manually",
-                )
-                .to_owned()
-        } else {
-            warning.clone()
+    candidates
+        .warnings
+        .iter()
+        .find(|warning| !warning.starts_with("E_CAPTURE_ACCESSIBILITY_CHANGED:"))
+        .map(|warning| {
+            if warning.starts_with("E_CAPTURE_ACCESSIBILITY_PARTIAL:") {
+                language
+                    .text(
+                        "部分界面元素未完整读取，可手动框选或调整",
+                        "Some elements could not be read. Select or adjust a region manually",
+                    )
+                    .to_owned()
+            } else {
+                warning.clone()
+            }
+        })
+}
+
+#[cfg(test)]
+mod candidate_warning_tests {
+    use super::{CandidateSnapshot, Language, candidate_warning};
+
+    const CHANGED: &str = "E_CAPTURE_ACCESSIBILITY_CHANGED: hwnd=196900 source identity or geometry changed; late elements discarded";
+
+    fn snapshot(warnings: &[&str]) -> CandidateSnapshot {
+        CandidateSnapshot {
+            warnings: warnings
+                .iter()
+                .map(|warning| (*warning).to_owned())
+                .collect(),
+            ..Default::default()
         }
-    })
+    }
+
+    #[test]
+    fn changed_candidates_remain_diagnostic_without_a_visible_warning() {
+        let candidates = snapshot(&[CHANGED, CHANGED]);
+        for language in [Language::Chinese, Language::English] {
+            assert_eq!(candidate_warning(&candidates, language), None);
+        }
+        assert_eq!(candidates.warnings, [CHANGED, CHANGED]);
+    }
+
+    #[test]
+    fn changed_candidate_does_not_hide_a_later_partial_hint() {
+        let candidates = snapshot(&[CHANGED, "E_CAPTURE_ACCESSIBILITY_PARTIAL: time"]);
+        assert_eq!(
+            candidate_warning(&candidates, Language::Chinese).as_deref(),
+            Some("部分界面元素未完整读取，可手动框选或调整")
+        );
+        assert_eq!(
+            candidate_warning(&candidates, Language::English).as_deref(),
+            Some("Some elements could not be read. Select or adjust a region manually")
+        );
+    }
+
+    #[test]
+    fn actual_errors_keep_their_message_and_visible_order() {
+        let error = "E_CAPTURE_ACCESSIBILITY_TIMEOUT: provider unavailable";
+        for warnings in [vec![CHANGED, error], vec![error, CHANGED]] {
+            assert_eq!(
+                candidate_warning(&snapshot(&warnings), Language::English).as_deref(),
+                Some(error)
+            );
+        }
+        let candidates = snapshot(&[CHANGED, "E_CAPTURE_ACCESSIBILITY_PARTIAL: time", error]);
+        assert_eq!(
+            candidate_warning(&candidates, Language::English).as_deref(),
+            Some("Some elements could not be read. Select or adjust a region manually")
+        );
+    }
 }
 
 pub(crate) struct EditorOwner {
