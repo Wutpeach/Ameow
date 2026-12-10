@@ -423,14 +423,21 @@ pub(super) fn run(output: PathBuf, night: bool) {
                         frames.push(capture);
                     }
                 }
+                frames.push(cx.update(|w, cx| {
+                    frame(w, cx, &output, started, "before-element-batch", &view, Crop::Source([400., 120., 435., 440.]))
+                }).unwrap());
                 cx.update(|_, cx| {
                     let mut refined = targets();
                     refined.candidates.push(CaptureCandidate { bounds: PixelRect { x: -390, y: 210, width: 100, height: 100 },
                         label: "late element".into(), window_id: Some(1), is_element: true });
                     owner.update_candidates(refined, cx);
                     assert_eq!(view.read(cx).candidate.unwrap().width, 100.);
-                    owner.update_candidates(targets(), cx);
                 }).unwrap();
+                cx.background_executor().timer(Duration::from_millis(155)).await;
+                frames.push(cx.update(|w, cx| {
+                    frame(w, cx, &output, started, "after-element-batch", &view, Crop::Source([400., 120., 435., 440.]))
+                }).unwrap());
+                cx.update(|_, cx| owner.update_candidates(targets(), cx)).unwrap();
                 cx.update(|w, cx| view.update(cx, |v, cx| {
                     move_to(v, [230., 200.], false, w, cx);
                     key(v, "tab", w, cx);

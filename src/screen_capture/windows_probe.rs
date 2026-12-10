@@ -96,6 +96,50 @@ fn fixture_window() {
         .unwrap();
     let x = display.physical.x + 40;
     let y = display.physical.y + 60;
+    let background = if std::env::var_os("AMEOW_CAPTURE_LAYERED_FIXTURE").is_some() {
+        let back = Window(unsafe {
+            CreateWindowExW(
+                WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
+                w!("STATIC"),
+                w!("Owned background window"),
+                WS_POPUP | WS_BORDER,
+                x + 160,
+                y + 155,
+                260,
+                130,
+                None,
+                None,
+                None,
+                None,
+            )
+            .unwrap()
+        });
+        let button = |label, x, y| unsafe {
+            CreateWindowExW(
+                WS_EX_NOACTIVATE,
+                w!("BUTTON"),
+                label,
+                WS_CHILD | WS_VISIBLE,
+                x,
+                y,
+                100,
+                24,
+                Some(back.0),
+                None,
+                None,
+                None,
+            )
+            .unwrap()
+        };
+        let covered = button(w!("Covered button"), 20, 20);
+        let exposed = button(w!("Exposed button"), 138, 85);
+        unsafe {
+            let _ = ShowWindow(back.0, SW_SHOWNOACTIVATE);
+        }
+        Some((back, bounds(covered), bounds(exposed)))
+    } else {
+        None
+    };
     let window = Window(
         unsafe {
             CreateWindowExW(
@@ -115,6 +159,79 @@ fn fixture_window() {
         }
         .unwrap(),
     );
+    let priority_target = if std::env::var_os("AMEOW_CAPTURE_BRANCH_FIXTURE").is_some() {
+        let child = |parent, class, label, x, y, width, height, style| unsafe {
+            CreateWindowExW(
+                WS_EX_NOACTIVATE,
+                class,
+                label,
+                WS_CHILD | WS_VISIBLE | style,
+                x,
+                y,
+                width,
+                height,
+                Some(parent),
+                None,
+                None,
+                None,
+            )
+            .unwrap()
+        };
+        let crowded = child(
+            window.0,
+            w!("BUTTON"),
+            w!("Separate crowded group"),
+            4,
+            150,
+            134,
+            61,
+            WINDOW_STYLE(7),
+        );
+        for _ in 0..2100 {
+            child(
+                crowded,
+                w!("BUTTON"),
+                w!("Crowded group control"),
+                10,
+                19,
+                90,
+                25,
+                WINDOW_STYLE(0),
+            );
+        }
+        let target_group = child(
+            window.0,
+            w!("BUTTON"),
+            w!("Target group"),
+            178,
+            151,
+            170,
+            60,
+            WINDOW_STYLE(7),
+        );
+        let inner = child(
+            target_group,
+            w!("BUTTON"),
+            w!("Inner group"),
+            8,
+            8,
+            150,
+            48,
+            WINDOW_STYLE(7),
+        );
+        Some(bounds(child(
+            inner,
+            w!("BUTTON"),
+            w!("Priority target button"),
+            12,
+            14,
+            110,
+            23,
+            WINDOW_STYLE(0),
+        )))
+    } else {
+        None
+    };
     let button = unsafe {
         CreateWindowExW(
             WS_EX_NOACTIVATE,
@@ -187,6 +304,18 @@ fn fixture_window() {
     let blue_bitmap = marker(blue, [16, 96, 240, 255]);
     unsafe {
         let _ = ShowWindow(window.0, SW_SHOWNOACTIVATE);
+        if let Some((back, _, _)) = &background {
+            SetWindowPos(
+                back.0,
+                Some(window.0),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOACTIVATE | SWP_NOSIZE | ::windows::Win32::UI::WindowsAndMessaging::SWP_NOMOVE,
+            )
+            .unwrap();
+        }
         // Ready must include the bitmap children, not just the parent's WM_PAINT.
         RedrawWindow(
             Some(window.0),
@@ -203,6 +332,10 @@ fn fixture_window() {
         "edit_hwnd":edit.0 as isize,
         "window":bounds(window.0), "button":bounds(button), "edit":bounds(edit),
         "red":bounds(red), "blue":bounds(blue),
+        "priority_target": priority_target,
+        "background": background.as_ref().map(|(back, covered, exposed)| serde_json::json!({
+            "hwnd":back.0.0 as isize,"covered":covered,"exposed":exposed,
+        })),
         "no_activate":true, "mouse_input":false,
         "ready_after":"RedrawWindow root and all children, synchronous WM_PAINT, DwmFlush",
     });
@@ -302,6 +435,126 @@ fn start_owned_fixture(out: &std::path::Path) -> (Helper, serde_json::Value) {
 
 fn elapsed_ms(start: Instant) -> f64 {
     start.elapsed().as_secs_f64() * 1000.
+}
+
+#[test]
+#[ignore = "no-activate owned Win32 HWND with real accessibility provider, no desktop read"]
+fn candidate_priority_owned() {
+    let out = output();
+    let (helper, ready) = start_owned_fixture(&out);
+    let pid = helper.child.id();
+    assert_eq!(ready["pid"].as_u64(), Some(u64::from(pid)));
+    let hwnd = ready["hwnd"].as_i64().unwrap() as isize;
+    let target: PixelRect = serde_json::from_value(ready["priority_target"].clone()).unwrap();
+    let (x, y) = center(target);
+    let mut runs = Vec::new();
+    for attempt in 0..12 {
+        let prioritize = matches!(attempt % 4, 0 | 3);
+        let start = Instant::now();
+        let (done, completion) = std::sync::mpsc::channel();
+        let mut preparation =
+            super::windows::prepare_owned_fixture_at(hwnd, pid, Duration::ZERO, done, move || {
+                prioritize.then_some((x, y))
+            })
+            .unwrap();
+        let initial_ms = elapsed_ms(start);
+        let initial = preparation.initial.candidates_at(x, y);
+        assert_eq!(initial.len(), 1);
+        assert!(!initial[0].is_element);
+        let mut first_target_ms = None;
+        let mut updates = 0;
+        let mut last = preparation.initial.clone();
+        while let Some(snapshot) = preparation.next_update() {
+            updates += 1;
+            if snapshot
+                .candidates_at(x, y)
+                .iter()
+                .any(|c| c.is_element && c.bounds == target)
+            {
+                first_target_ms.get_or_insert_with(|| elapsed_ms(start));
+            }
+            last = snapshot;
+        }
+        completion.recv_timeout(Duration::from_secs(2)).unwrap();
+        runs.push(serde_json::json!({
+            "prioritize":prioritize,
+            "initial_ms": initial_ms, "first_target_ms": first_target_ms,
+            "settled_ms":elapsed_ms(start),"updates":updates,
+            "visible_candidates":last.candidates_at(x,y).iter().map(|c|c.bounds).collect::<Vec<_>>(),
+            "total_candidates":last.candidates.len(),"warnings":last.warnings,
+        }));
+    }
+    fs::write(
+        out.join("priority-report.json"),
+        serde_json::to_vec_pretty(&serde_json::json!({
+            "target":target,"runs":runs,"provider":"real Win32 accessibility on owned HWND",
+            "physical_input":false,"desktop_pixels":false
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    assert!(
+        runs.iter()
+            .filter(|run| run["prioritize"] == true)
+            .all(|run| run["first_target_ms"].as_f64().is_some())
+    );
+}
+
+#[test]
+#[ignore = "two no-activate owned windows, explicit test points, real accessibility provider"]
+fn candidate_priority_layered_owned() {
+    let out = output();
+    let (helper, ready) = start_owned_fixture(&out);
+    let front = ready["hwnd"].as_i64().unwrap() as isize;
+    let back = ready["background"]["hwnd"].as_i64().unwrap() as isize;
+    let covered: PixelRect =
+        serde_json::from_value(ready["background"]["covered"].clone()).unwrap();
+    let exposed: PixelRect =
+        serde_json::from_value(ready["background"]["exposed"].clone()).unwrap();
+    let (covered_x, covered_y) = center(covered);
+    let (exposed_x, exposed_y) = center(exposed);
+    let start = Instant::now();
+    let (done, completion) = std::sync::mpsc::channel();
+    let mut query = super::windows::prepare_owned_roots_at(
+        &[front, back],
+        helper.child.id(),
+        Duration::ZERO,
+        done,
+        move || Some((exposed_x, exposed_y)),
+    )
+    .unwrap();
+    assert_eq!(
+        query.initial.candidates_at(covered_x, covered_y)[0].window_id,
+        Some(front)
+    );
+    assert_eq!(
+        query.initial.candidates_at(exposed_x, exposed_y)[0].window_id,
+        Some(back)
+    );
+    let mut batches = Vec::new();
+    while let Some(snapshot) = query.next_update() {
+        let at_covered = snapshot.candidates_at(covered_x, covered_y);
+        assert!(!at_covered.is_empty());
+        assert!(at_covered.iter().all(|item| item.window_id == Some(front)));
+        let at_exposed = snapshot.candidates_at(exposed_x, exposed_y);
+        assert!(at_exposed.iter().all(|item| item.window_id == Some(back)));
+        batches.push(serde_json::json!({
+            "elapsed_ms":elapsed_ms(start), "covered_count":at_covered.len(),
+            "exposed_hit":at_exposed.first().is_some_and(|item| item.is_element && item.bounds == exposed),
+            "back_has_covered_element":snapshot.candidates.iter().any(|item| item.is_element && item.window_id == Some(back) && item.bounds == covered),
+        }));
+    }
+    completion.recv_timeout(Duration::from_secs(2)).unwrap();
+    assert!(batches.iter().any(|batch| batch["exposed_hit"] == true));
+    fs::write(
+        out.join("layered-report.json"),
+        serde_json::to_vec_pretty(&serde_json::json!({
+            "batches":batches, "covered":covered,"exposed":exposed,"physical_input":false,
+            "focus_requested":false,"initial_order":"front, back",
+        }))
+        .unwrap(),
+    )
+    .unwrap();
 }
 
 /// A/B shares the same real UIA walker and its unchanged budgets. A waits after

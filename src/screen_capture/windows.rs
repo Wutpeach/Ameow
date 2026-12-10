@@ -805,6 +805,7 @@ fn accessible_candidates(
     roots: &[CandidateRoot],
     deadline: Instant,
     publisher: &CandidatePublisher,
+    cursor: impl Fn() -> Option<(i32, i32)>,
 ) -> Result<CandidateSnapshot, String> {
     let _dpi = DpiAwareness::enter()?;
     unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).ok() }
@@ -839,12 +840,18 @@ fn accessible_candidates(
     }
     let walker = unsafe { automation.RawViewWalker() }
         .map_err(|e| format!("E_CAPTURE_ACCESSIBILITY_TREE: {e}"))?;
+    let front_at = |(x, y)| roots.iter().find(|root| root.window.bounds.contains(x, y));
     let mut total = 0;
-    for (index, anchor) in roots.iter().enumerate() {
+    let mut remaining: VecDeque<_> = roots.iter().collect();
+    while !remaining.is_empty() {
         if publisher.cancelled() {
             break;
         }
-        if index > 0 {
+        let priority = cursor()
+            .and_then(front_at)
+            .and_then(|front| remaining.iter().position(|root| std::ptr::eq(*root, front)));
+        let anchor = remaining.remove(priority.unwrap_or(0)).unwrap();
+        if remaining.len() + 1 < roots.len() {
             publisher.publish(Ok(snapshot.clone()), false);
         }
         let window = &anchor.window;
@@ -886,6 +893,11 @@ fn accessible_candidates(
         let mut seen_bounds = HashSet::new();
         let mut visited = 0;
         let mut truncated = false;
+        let mut hit_point = None;
+        let mut best_area = u64::MAX;
+        let mut unpublished_hit = false;
+        let mut next_hit_publish = Instant::now();
+        let mut published_before_breadth = false;
         while let Some((element, depth)) = queue.pop_front() {
             if publisher.cancelled()
                 || Instant::now() >= deadline
@@ -898,16 +910,28 @@ fn accessible_candidates(
             visited += 1;
             total += 1;
             let pid = unsafe { element.CachedProcessId() }.unwrap_or_default();
-            if pid != anchor.pid as i32 || pid == std::process::id() as i32 {
-                continue;
+            let same_provider = pid == anchor.pid as i32;
+            let bounds = same_provider
+                .then(|| {
+                    if unsafe { element.CachedIsOffscreen() }.ok()?.as_bool() {
+                        return None;
+                    }
+                    let rect =
+                        pixel_rect(unsafe { element.CachedBoundingRectangle() }.ok()?).ok()?;
+                    rect.intersection(window.bounds)
+                })
+                .flatten();
+            let point = cursor()
+                .filter(|&point| front_at(point).is_some_and(|front| std::ptr::eq(front, anchor)));
+            if hit_point != point {
+                hit_point = point;
+                best_area = u64::MAX;
+                unpublished_hit = false;
             }
-            let offscreen = unsafe { element.CachedIsOffscreen() }
-                .map(|v| v.as_bool())
-                .unwrap_or(true);
-            if !offscreen
-                && let Ok(native) = unsafe { element.CachedBoundingRectangle() }
-                && let Ok(bounds) = pixel_rect(native)
-                && let Some(bounds) = bounds.intersection(window.bounds)
+            let on_branch = point.is_some_and(|(x, y)| {
+                depth == 0 || bounds.is_some_and(|bounds| bounds.contains(x, y))
+            });
+            if let Some(bounds) = bounds
                 && depth > 0
                 && bounds != window.bounds
                 && seen_bounds.insert((bounds.x, bounds.y, bounds.width, bounds.height))
@@ -930,27 +954,49 @@ fn accessible_candidates(
                     window_id: window.window_id,
                     is_element: true,
                 });
-            }
-            if depth >= MAX_TREE_DEPTH {
-                truncated = true;
-                continue;
+                let area = u64::from(bounds.width) * u64::from(bounds.height);
+                if on_branch && area < best_area {
+                    best_area = area;
+                    unpublished_hit = true;
+                }
             }
             if publisher.cancelled() || Instant::now() >= deadline {
                 truncated = true;
                 break;
             }
-            let mut child = unsafe { walker.GetFirstChildElementBuildCache(&element, &cache) }.ok();
-            while let Some(current) = child {
-                if publisher.cancelled()
-                    || Instant::now() >= deadline
-                    || visited + queue.len() >= MAX_WINDOW_ELEMENTS
-                    || total + queue.len() >= MAX_ELEMENTS
-                {
-                    truncated = true;
+            let leaving_hit_branch = !on_branch && !published_before_breadth;
+            if unpublished_hit && (leaving_hit_branch || Instant::now() >= next_hit_publish) {
+                if !anchor.unchanged() {
                     break;
                 }
-                child = unsafe { walker.GetNextSiblingElementBuildCache(&current, &cache) }.ok();
-                queue.push_back((current, depth + 1));
+                publisher.publish(Ok(snapshot.clone()), false);
+                unpublished_hit = false;
+                published_before_breadth |= leaving_hit_branch;
+                next_hit_publish = Instant::now() + Duration::from_millis(25);
+            }
+            // Fetch siblings one at a time so an unrelated branch cannot spend
+            // the remaining provider budget before a discovered hit can descend.
+            if depth > 0
+                && let Ok(sibling) =
+                    unsafe { walker.GetNextSiblingElementBuildCache(&element, &cache) }
+            {
+                queue.push_front((sibling, depth));
+            }
+            if !same_provider {
+                continue;
+            }
+            if depth >= MAX_TREE_DEPTH {
+                truncated = true;
+            } else if !publisher.cancelled()
+                && Instant::now() < deadline
+                && let Ok(child) =
+                    unsafe { walker.GetFirstChildElementBuildCache(&element, &cache) }
+            {
+                if on_branch {
+                    queue.push_front((child, depth + 1));
+                } else {
+                    queue.push_back((child, depth + 1));
+                }
             }
         }
         if !anchor.unchanged() {
@@ -1131,16 +1177,7 @@ fn start_candidates(
         };
     }
     let input = initial.clone();
-    let mut provider_roots = roots.clone();
-    // Only the provider's visit order changes. Initial candidates retain frozen Z order.
-    let mut pointer = POINT::default();
-    if unsafe { GetCursorPos(&mut pointer) }.is_ok()
-        && let Some(index) = provider_roots
-            .iter()
-            .position(|r| r.window.bounds.contains(pointer.x, pointer.y))
-    {
-        provider_roots[..=index].rotate_right(1);
-    }
+    let provider_roots = roots.clone();
     let start = Instant::now();
     let (sender, receiver) = mpsc::sync_channel(1);
     let update = Arc::new(Mutex::new(CandidateUpdate::default()));
@@ -1186,9 +1223,26 @@ fn start_candidates(
 /// Fix window order/identity/physical geometry before overlays and start UIA without waiting.
 /// UIA content can change in place; UIA and GDI are not an atomic snapshot.
 pub fn prepare_candidates() -> Result<CandidatePreparation, String> {
+    prepare_candidates_for(|| {
+        let mut point = POINT::default();
+        unsafe { GetCursorPos(&mut point) }
+            .ok()
+            .map(|()| (point.x, point.y))
+    })
+}
+
+fn prepare_candidates_for(
+    cursor: impl Fn() -> Option<(i32, i32)> + Send + 'static,
+) -> Result<CandidatePreparation, String> {
     let _dpi = DpiAwareness::enter()?;
     let (initial, roots) = window_candidates(MAX_WINDOWS)?;
-    Ok(start_candidates(initial, roots, accessible_candidates))
+    Ok(start_candidates(
+        initial,
+        roots,
+        move |input, roots, deadline, publisher| {
+            accessible_candidates(input, roots, deadline, publisher, cursor)
+        },
+    ))
 }
 
 /// Compatibility path for callers requiring all candidates before opening overlays.
@@ -1203,35 +1257,60 @@ pub(super) fn prepare_owned_fixture(
     delay: Duration,
     completed: mpsc::Sender<(Instant, Duration)>,
 ) -> Result<CandidatePreparation, String> {
+    prepare_owned_fixture_at(window_id, expected_pid, delay, completed, || None)
+}
+
+#[cfg(test)]
+pub(super) fn prepare_owned_fixture_at(
+    window_id: isize,
+    expected_pid: u32,
+    delay: Duration,
+    completed: mpsc::Sender<(Instant, Duration)>,
+    cursor: impl Fn() -> Option<(i32, i32)> + Send + 'static,
+) -> Result<CandidatePreparation, String> {
+    prepare_owned_roots_at(&[window_id], expected_pid, delay, completed, cursor)
+}
+
+#[cfg(test)]
+pub(super) fn prepare_owned_roots_at(
+    window_ids: &[isize],
+    expected_pid: u32,
+    delay: Duration,
+    completed: mpsc::Sender<(Instant, Duration)>,
+    cursor: impl Fn() -> Option<(i32, i32)> + Send + 'static,
+) -> Result<CandidatePreparation, String> {
     let _dpi = DpiAwareness::enter()?;
-    let hwnd = HWND(window_id as *mut c_void);
-    let mut pid = 0;
-    unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
-    if pid != expected_pid || pid == 0 || pid == std::process::id() {
-        return Err("E_CAPTURE_FIXTURE_OWNER: expected a distinct owned helper process".into());
-    }
-    let native_bounds = native_window_bounds(hwnd)?;
-    let window = CaptureCandidate {
-        bounds: native_bounds,
-        label: "Owned fixture".into(),
-        window_id: Some(window_id),
-        is_element: false,
-    };
-    Ok(start_candidates(
-        CandidateSnapshot {
-            candidates: vec![window.clone()],
-            warnings: Vec::new(),
-        },
-        vec![CandidateRoot {
-            window,
+    let mut initial = CandidateSnapshot::default();
+    let mut roots = Vec::new();
+    for &window_id in window_ids {
+        let hwnd = HWND(window_id as *mut c_void);
+        let mut pid = 0;
+        unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+        if pid != expected_pid || pid == 0 || pid == std::process::id() {
+            return Err("E_CAPTURE_FIXTURE_OWNER: expected a distinct owned helper process".into());
+        }
+        let native_bounds = native_window_bounds(hwnd)?;
+        let window = CaptureCandidate {
+            bounds: native_bounds,
+            label: "Owned fixture".into(),
+            window_id: Some(window_id),
+            is_element: false,
+        };
+        roots.push(CandidateRoot {
+            window: window.clone(),
             pid,
             native_bounds,
-        }],
+        });
+        initial.candidates.push(window);
+    }
+    Ok(start_candidates(
+        initial,
+        roots,
         move |input, roots, deadline, publisher| {
             // Controlled latency is separate from the real provider duration.
             std::thread::sleep(delay);
             let start = Instant::now();
-            let result = accessible_candidates(input, roots, deadline, publisher);
+            let result = accessible_candidates(input, roots, deadline, publisher, cursor);
             let _ = completed.send((Instant::now(), start.elapsed()));
             result
         },
@@ -1284,7 +1363,9 @@ fn candidate_batches_keep_latest_and_finish_after_partial_consumption() {
 }
 
 pub fn candidates_at(x: i32, y: i32) -> Result<Vec<CaptureCandidate>, String> {
-    Ok(freeze_candidates()?.candidates_at(x, y))
+    Ok(prepare_candidates_for(move || Some((x, y)))?
+        .finish()
+        .candidates_at(x, y))
 }
 
 struct ClipboardOwner(HWND);
