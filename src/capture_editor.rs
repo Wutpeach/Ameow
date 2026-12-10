@@ -489,7 +489,9 @@ impl EditorOwner {
                                 if let Some(error) = position_error {
                                     editor.message = Some(error);
                                 }
-                                editor.update_candidate_at(w);
+                                if !overlay {
+                                    editor.update_candidate_at(w);
+                                }
                                 editor
                             });
                             editor = Some(view.clone());
@@ -524,6 +526,14 @@ impl EditorOwner {
                                     w.bounds_changed(cx);
                                     let focus = !hidden && native::pointer_inside(w);
                                     view.update(cx, |v, cx| {
+                                        let pointer = w.mouse_position();
+                                        v.pointer = [pointer.x.as_f32(), pointer.y.as_f32()];
+                                        let [width, height] = v.viewport(w);
+                                        if (0.0..width).contains(&v.pointer[0])
+                                            && (0.0..height).contains(&v.pointer[1])
+                                        {
+                                            v.update_candidate_at(w);
+                                        }
                                         v.overlay_opening = Some(OverlayOpening {
                                             show: show_overlay,
                                             focus,
@@ -773,8 +783,9 @@ enum Drag {
         start: ImagePoint,
         original: Rect,
     },
-    ExpandSelection {
+    ResizeFromOutside {
         original: Rect,
+        start: ImagePoint,
     },
     Draw {
         object: Annotation,
@@ -1486,9 +1497,11 @@ impl CaptureEditor {
                     original: r,
                 });
             } else {
-                self.drag = Some(Drag::ExpandSelection { original: r });
-                self.doc.selection =
-                    selection::expand(r, p).clipped(self.doc.source.width, self.doc.source.height);
+                self.drag = Some(Drag::ResizeFromOutside {
+                    original: r,
+                    start: p,
+                });
+                self.doc.selection = selection::resize_from_outside(r, p, p);
             }
         }
         cx.notify();
@@ -1556,7 +1569,7 @@ impl CaptureEditor {
             Some(
                 Drag::Resize { original, .. }
                 | Drag::MoveSelection { original, .. }
-                | Drag::ExpandSelection { original },
+                | Drag::ResizeFromOutside { original, .. },
             ) => self.doc.selection = original,
             Some(Drag::MoveObject { original, .. }) => {
                 if let Some(a) = self.doc.objects.iter_mut().find(|a| a.id == original.id) {
@@ -1614,9 +1627,8 @@ impl CaptureEditor {
                 r.y = (r.y + p.y - start.y).clamp(0., self.doc.source.height as f32 - r.height);
                 self.doc.selection = r;
             }
-            Some(Drag::ExpandSelection { original }) => {
-                self.doc.selection = selection::expand(*original, p)
-                    .clipped(self.doc.source.width, self.doc.source.height);
+            Some(Drag::ResizeFromOutside { original, start }) => {
+                self.doc.selection = selection::resize_from_outside(*original, *start, p);
             }
             Some(Drag::MoveObject { start, original }) => {
                 if let Some(a) = self.doc.objects.iter_mut().find(|a| a.id == original.id) {
@@ -1691,7 +1703,7 @@ impl CaptureEditor {
             }
             Drag::Resize { original, .. }
             | Drag::MoveSelection { original, .. }
-            | Drag::ExpandSelection { original } => {
+            | Drag::ResizeFromOutside { original, .. } => {
                 let selection = self.doc.selection;
                 self.doc.selection = original;
                 self.doc.set_selection(selection);
@@ -2255,7 +2267,7 @@ impl CaptureEditor {
             return Ok(None);
         };
         let mut document = self.doc.clone();
-        stamp.paint(&mut document.source, self.desktop);
+        stamp.paint(Arc::make_mut(&mut document.source), self.desktop);
         Ok(Some(document))
     }
     fn render_pixels(&self, full: bool) -> Result<ImageData, String> {
@@ -3929,9 +3941,10 @@ impl Render for CaptureEditor {
                     }
                     if let Some(started) = trace {
                         eprintln!(
-                            "capture_trace phase=overlay_show_requested elapsed_ms={} visible={}",
+                            "capture_trace phase=overlay_show_requested elapsed_ms={} visible={} candidate={}",
                             started.elapsed().as_millis(),
-                            opening.show
+                            opening.show,
+                            view.read(cx).candidate.is_some()
                         );
                     }
                 });

@@ -135,6 +135,39 @@ pub(super) fn run(output: std::path::PathBuf) {
                     v.doc.selection
                 }).unwrap();
                 let input_ms=started.elapsed().as_secs_f64()*1000.;
+                let mut outside_drag = Vec::new();
+                for (name, message, buttons, x, y) in [
+                    ("outside-down", WM_LBUTTONDOWN, 1, 340, 165),
+                    ("outside-out", WM_MOUSEMOVE, 1, 378, 165),
+                    ("outside-cross", WM_MOUSEMOVE, 1, 290, 165),
+                    ("outside-in", WM_MOUSEMOVE, 1, 238, 165),
+                    ("outside-up", WM_LBUTTONUP, 0, 238, 165),
+                ] {
+                    cx.update(|_,cx| {
+                        let hwnd=first.read(cx).handle.update(cx,|_,w,_|native::hwnd(w).unwrap()).unwrap();
+                        unsafe { PostMessageW(Some(hwnd),message,WPARAM(buttons),LPARAM((y << 16) | x)).unwrap(); }
+                    }).unwrap();
+                    cx.background_executor().timer(Duration::from_millis(24)).await;
+                    outside_drag.push(cx.update(|_,cx| {
+                        let v=first.read(cx);
+                        assert_eq!(v.pointer,[x as f32,y as f32],"outside drag event not received");
+                        let rect=v.doc.selection;
+                        v.handle.update(cx,|_,w,_| {
+                            let raster=w.render_to_image().unwrap();
+                            image::imageops::crop_imm(&raster, 70, 70, 352, 226).to_image()
+                                .save(output.join(format!("gesture-{name}.png"))).unwrap();
+                        }).unwrap();
+                        serde_json::json!({"phase":name,"pointer":[x,y],"rect":rect})
+                    }).unwrap());
+                }
+                assert_eq!(outside_drag[4]["rect"]["width"],118.);
+                cx.update(|_,cx| {
+                    first.update(cx,|v,_| {
+                        assert!(v.drag.is_none());
+                        assert!(v.doc.undo());
+                        assert_eq!(v.doc.selection,selection,"outside drag should undo as one step");
+                    });
+                }).unwrap();
                 cx.update(|_,cx| {
                     let hwnd=first.read(cx).handle.update(cx,|_,w,_|native::hwnd(w).unwrap()).unwrap();
                     unsafe {
@@ -238,7 +271,7 @@ pub(super) fn run(output: std::path::PathBuf) {
                     "scope":if reentry { "AsyncApp update -> production open_prepared/open_document at real monitor coordinates; shown but DWM-cloaked throughout, no focus or private capture; not visible end-to-end latency" } else { "AsyncApp update -> production open_prepared/open_document; native show offscreen without focus; not visible DWM frames" },
                     "created_ms":created_ms,"all_native_shown_observed_ms":shown_ms,"owned_input_observed_ms":input_ms,
                     "initial":before,"native_samples":samples,"first_message_drag_selection":selection,
-                    "shared_initial_image":true,"converted_pin_window":pin_state,"gesture":gesture,
+                    "shared_initial_image":true,"converted_pin_window":pin_state,"gesture":gesture,"outside_drag":outside_drag,
                     "esc_closed":true,"reopened_overlays":reopened,"recording_region":region_expected,
                     "foreground_same_at_end":foreground_same,"foreground":foreground,"physical_input":false,"private_desktop_capture":false,"async_app_borrow":true,"real_geometry_cloaked":reentry
                 })).unwrap()).unwrap();

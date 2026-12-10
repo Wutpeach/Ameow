@@ -223,7 +223,7 @@ fn sheet(output: &Path, name: &str, frames: &[&str], columns: u32) {
 }
 fn open_group_fixture(
     owner: &mut EditorOwner,
-    source: ImageData,
+    source: Arc<ImageData>,
     output: &Path,
     night: bool,
     complete: Option<SharedSelection>,
@@ -481,9 +481,9 @@ pub(super) fn run(output: PathBuf, night: bool) {
                 frames.push(cx.update(|w, cx| frame(w, cx, &output, started, "outside-y-drag", &view, Crop::Source([70., 85., 440., 360.]))).unwrap());
                 cx.update(|w, cx| view.update(cx, |v, cx| {
                     move_to(v, [200., 200.], true, w, cx);
-                    assert_selection(v, Rect { x: 110., y: 120., width: 240., height: 160. });
+                    assert_selection(v, Rect { x: 110., y: 120., width: 240., height: 80. });
                     move_to(v, [80., 90.], true, w, cx);
-                    assert_selection(v, Rect { x: 80., y: 90., width: 270., height: 190. });
+                    assert_selection(v, Rect { x: 110., y: 120., width: 240., height: 1. });
                     up(v, [80., 90.], w, cx);
                     v.doc.undo();
                     assert_selection(v, Rect { x: 110., y: 120., width: 240., height: 160. });
@@ -491,6 +491,12 @@ pub(super) fn run(output: PathBuf, night: bool) {
                     a.points.push(ImagePoint::new(280., 230.));
                     v.doc.add(a);
                     let original = v.doc.objects.clone();
+                    down(v, [410., 350.], w, cx);
+                    move_to(v, [245., 195.], true, w, cx);
+                    assert_selection(v, Rect { x: 110., y: 120., width: 135., height: 75. });
+                    key(v, "escape", w, cx);
+                    assert_selection(v, Rect { x: 110., y: 120., width: 240., height: 160. });
+                    assert_eq!(v.doc.objects, original);
                     down(v, [410., 350.], w, cx);
                     move_to(v, [460., 390.], true, w, cx);
                     up(v, [460., 390.], w, cx);

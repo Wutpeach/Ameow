@@ -220,7 +220,7 @@ struct Revision {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Document {
-    pub source: ImageData,
+    pub source: std::sync::Arc<ImageData>,
     pub selection: Rect,
     pub objects: Vec<Annotation>,
     #[serde(default)]
@@ -236,7 +236,8 @@ fn first_id() -> u64 {
 }
 
 impl Document {
-    pub fn new(source: ImageData) -> Result<Self, String> {
+    pub fn new(source: impl Into<std::sync::Arc<ImageData>>) -> Result<Self, String> {
+        let source = source.into();
         source.validate()?;
         let selection = Rect {
             x: 0.,
@@ -413,7 +414,7 @@ impl Document {
     }
     pub fn render_full(&self) -> Result<ImageData, String> {
         self.validate()?;
-        let mut image = self.source.clone();
+        let mut image = self.source.as_ref().clone();
         for object in &self.objects {
             render_object(&mut image, object)?;
         }
@@ -455,11 +456,11 @@ impl Document {
             .clipped(width, height)
         };
         let mut document = Self {
-            source: ImageData {
+            source: std::sync::Arc::new(ImageData {
                 width,
                 height,
                 rgba,
-            },
+            }),
             selection: shift_rect(self.selection),
             objects: self.objects.clone(),
             undo: self.undo.clone(),
@@ -1114,7 +1115,7 @@ mod tests {
         assert!(document.undo());
         assert_eq!(document.objects[0].id, id);
         assert_ne!(document.render_full().unwrap(), source);
-        assert_eq!(document.source, source);
+        assert_eq!(*document.source, source);
         let restored: Document =
             serde_json::from_slice(&serde_json::to_vec(&document).unwrap()).unwrap();
         restored.validate().unwrap();
@@ -1233,7 +1234,7 @@ mod tests {
         text.text = "中文 Arrow 42".into();
         let id = document.add(text);
         let before = document.render().unwrap();
-        assert_ne!(before, document.source);
+        assert_ne!(before, *document.source);
         document.update(id, |object| object.text = "修改后的文字".into());
         assert_ne!(document.render().unwrap(), before);
         assert!(document.undo());
