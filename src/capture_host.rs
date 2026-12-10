@@ -18,6 +18,8 @@ use std::{
 ))]
 pub(crate) mod exit_fixture;
 
+const CAPTURE_HIDE_SETTLE: Duration = Duration::from_millis(32);
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ToolShortcut {
     Screenshot,
@@ -111,6 +113,8 @@ pub struct ScreenTools {
     capture: Option<Task<()>>,
     capture_serial: u64,
     capture_visibility: Option<CaptureVisibility>,
+    #[cfg(windows)]
+    capture_finished_at: Option<Instant>,
     candidate_query: Option<Task<()>>,
     region_selection: Option<RegionSelection>,
     editor: Option<EditorOwner>,
@@ -168,6 +172,8 @@ impl ScreenTools {
             capture: None,
             capture_serial: 0,
             capture_visibility: None,
+            #[cfg(windows)]
+            capture_finished_at: None,
             candidate_query: None,
             region_selection: None,
             editor: None,
@@ -339,6 +345,10 @@ impl Prototype {
             return;
         }
         s.capture_visibility.as_mut().unwrap().finished = true;
+        #[cfg(windows)]
+        {
+            s.capture_finished_at = Some(Instant::now());
+        }
         if s.capture_serial == serial {
             s.capture_serial = s.capture_serial.wrapping_add(1);
         }
@@ -557,7 +567,16 @@ impl Prototype {
             || self.downloads.as_ref().is_some_and(|ui| !ui.hidden),
             |native| crate::tray::Tray::visible(native.hwnd),
         );
+        #[cfg(windows)]
+        let host_was_visible = self.native.as_ref().map_or(restore_main, |native| unsafe {
+            windows::Win32::UI::WindowsAndMessaging::IsWindowVisible(native.hwnd).as_bool()
+        });
         let s = self.screens.as_mut().unwrap();
+        #[cfg(windows)]
+        // GPUI queues the native hide of retired overlay windows.
+        let overlay_may_be_closing = s.capture_visibility.is_some()
+            || s.capture_finished_at
+                .is_some_and(|closed| closed.elapsed() < CAPTURE_HIDE_SETTLE);
         s.capture_serial = s.capture_serial.wrapping_add(1);
         s.candidate_query = None;
         let serial = s.capture_serial;
@@ -592,7 +611,15 @@ impl Prototype {
         });
         self.hide_downloads(cx);
         trace.stage(serial, "host_hidden");
-        self.set_notes_capture_hidden(true, cx);
+        let notes_hide_requested = self.set_notes_capture_hidden(true, cx);
+        #[cfg(windows)]
+        let settle =
+            region_only || host_was_visible || notes_hide_requested || overlay_may_be_closing;
+        #[cfg(not(windows))]
+        let settle = {
+            let _ = notes_hide_requested;
+            true
+        };
         #[cfg(all(
             feature = "screen-tools-fixture",
             feature = "notes-fixture",
@@ -609,9 +636,9 @@ impl Prototype {
             .as_ref()
             .is_some_and(|s| s.fixture_capture_error);
         self.screens.as_mut().unwrap().capture = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor()
-                .timer(Duration::from_millis(32))
-                .await;
+            if settle {
+                cx.background_executor().timer(CAPTURE_HIDE_SETTLE).await;
+            }
             trace.stage(serial, "hide_settled");
             let current = this
                 .update(cx, |m, _| {

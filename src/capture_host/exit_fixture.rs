@@ -185,7 +185,7 @@ async fn selection(d: &mut Drive, root: &std::path::Path, cx: &mut AsyncWindowCo
     #[cfg(windows)]
     quiet_native_visibility(d);
     foreground_phase("nativePrimitiveDestroyed");
-    for initially_hidden in [false, true] {
+    for initially_hidden in [true, false] {
         foreground_phase("captureFailureBeforeStart");
         cx.update(|_, cx| {
             d.main.update(cx, |m, cx| {
@@ -242,11 +242,18 @@ async fn selection(d: &mut Drive, root: &std::path::Path, cx: &mut AsyncWindowCo
     })
     .unwrap();
     foreground_phase("afterHiddenEditorSetupAndClose");
-    for initially_hidden in [false, true] {
+    for (initially_hidden, show_notes) in
+        [(true, false), (false, false), (true, false), (true, true)]
+    {
         foreground_phase("beforeCaptureStart");
         let serial = cx
             .update(|_, cx| {
                 d.main.update(cx, |m, cx| {
+                    if show_notes {
+                        m.summon_notes(false, cx);
+                        m.set_notes_capture_hidden(true, cx);
+                        m.set_notes_capture_hidden(false, cx);
+                    }
                     m.downloads.as_mut().unwrap().hidden = initially_hidden;
                     m.start_screenshot(cx);
                     let s = m.screens.as_ref().unwrap();
@@ -291,7 +298,7 @@ async fn selection(d: &mut Drive, root: &std::path::Path, cx: &mut AsyncWindowCo
         .unwrap();
         d.event(
             "editorClosed",
-            serde_json::json!({"initialHidden":initially_hidden,"serial":serial}),
+            serde_json::json!({"initialHidden":initially_hidden,"showOwnedNotes":show_notes,"serial":serial}),
         );
     }
     foreground_phase("beforeCancelSnapshot");
@@ -1052,7 +1059,8 @@ pub(crate) fn run(args: &[String]) {
                 m.downloads=Some(ui);m.notes_store=Some(store);m.notes_enabled=true;m.notes_hidden_fixture=true;
                 m.exit_fixture_final=Some(Rc::new(Cell::new(false)));
                 let mut tools=ScreenTools::load(root.clone());tools.fixture_quiet=true;tools.registrations_valid=false;
-                m.screens=Some(tools);m.summon_notes(false,cx);
+                m.screens=Some(tools);
+                if case != "capture-selection" { m.summon_notes(false,cx); }
             });
             drive=Some(Drive{main,queue,commands,replies,events:Vec::new()});cx.new(|_|Blank)
         }).unwrap();

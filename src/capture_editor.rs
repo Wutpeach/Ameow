@@ -127,7 +127,6 @@ pub(crate) struct EditorOwner {
     windows: Vec<WeakEntity<CaptureEditor>>,
     active_peers: OverlayPeers,
     restored: bool,
-    prepared_candidates: Option<CandidateSnapshot>,
     radial_layout: RadialLayout,
     defaults: Rc<RefCell<defaults::DefaultsStore>>,
     recording_handler: Option<RecordingHandler>,
@@ -156,7 +155,6 @@ impl EditorOwner {
             windows: Vec::new(),
             active_peers: Rc::default(),
             restored: false,
-            prepared_candidates: None,
             #[cfg(all(feature = "screen-tools-fixture", debug_assertions))]
             fixture_hidden: false,
             #[cfg(all(feature = "screen-tools-fixture", debug_assertions))]
@@ -165,42 +163,6 @@ impl EditorOwner {
             fixture_cloaked_geometry: false,
         })
     }
-    pub fn open(
-        &mut self,
-        snapshot: DesktopSnapshot,
-        output_dir: PathBuf,
-        language: Language,
-        night: bool,
-        reduced: bool,
-        radial: bool,
-        cx: &mut App,
-    ) -> Result<(), String> {
-        self.windows
-            .retain(|v| v.upgrade().is_some_and(|v| !v.read(cx).closed));
-        if let Some(editor) = self
-            .windows
-            .iter()
-            .filter_map(|v| v.upgrade())
-            .find(|v| v.read(cx).pin.is_none() && v.read(cx).selection_complete.is_none())
-        {
-            editor
-                .read(cx)
-                .handle
-                .update(cx, |_, w, _| native::activate_overlay(w))
-                .map_err(|e| e.to_string())??;
-            return Ok(());
-        }
-        let bounds = snapshot.bounds;
-        let doc = Document::new(ImageData {
-            width: snapshot.image.width,
-            height: snapshot.image.height,
-            rgba: snapshot.image.rgba,
-        })?;
-        self.open_document(
-            doc, bounds, output_dir, language, night, reduced, radial, None, None, cx,
-        )
-    }
-    #[allow(clippy::too_many_arguments)]
     pub fn open_prepared(
         &mut self,
         snapshot: DesktopSnapshot,
@@ -212,10 +174,18 @@ impl EditorOwner {
         radial: bool,
         cx: &mut App,
     ) -> Result<(), String> {
-        self.prepared_candidates = Some(candidates);
-        let result = self.open(snapshot, output_dir, language, night, reduced, radial, cx);
-        self.prepared_candidates = None;
-        result
+        if self.reactivate_screenshot(cx)? {
+            return Ok(());
+        }
+        let bounds = snapshot.bounds;
+        let doc = Document::new(ImageData {
+            width: snapshot.image.width,
+            height: snapshot.image.height,
+            rgba: snapshot.image.rgba,
+        })?;
+        self.open_document(
+            doc, bounds, candidates, output_dir, language, night, reduced, radial, None, None, cx,
+        )
     }
     pub fn restore(
         &mut self,
@@ -249,6 +219,7 @@ impl EditorOwner {
             if let Err(e) = self.open_document(
                 pin.document,
                 rect,
+                CandidateSnapshot::default(),
                 output_dir.clone(),
                 language,
                 night,
@@ -268,9 +239,10 @@ impl EditorOwner {
             Err(errors.join("\n"))
         }
     }
-    pub fn select_region(
+    pub fn select_region_prepared(
         &mut self,
         snapshot: DesktopSnapshot,
+        candidates: CandidateSnapshot,
         language: Language,
         night: bool,
         complete: SelectionComplete,
@@ -285,6 +257,7 @@ impl EditorOwner {
         self.open_document(
             doc,
             bounds,
+            candidates,
             PathBuf::new(),
             language,
             night,
@@ -295,24 +268,11 @@ impl EditorOwner {
             cx,
         )
     }
-    pub fn select_region_prepared(
-        &mut self,
-        snapshot: DesktopSnapshot,
-        candidates: CandidateSnapshot,
-        language: Language,
-        night: bool,
-        complete: SelectionComplete,
-        cx: &mut App,
-    ) -> Result<(), String> {
-        self.prepared_candidates = Some(candidates);
-        let result = self.select_region(snapshot, language, night, complete, cx);
-        self.prepared_candidates = None;
-        result
-    }
     fn open_document(
         &mut self,
         doc: Document,
         desktop: PixelRect,
+        candidates: CandidateSnapshot,
         output_dir: PathBuf,
         language: Language,
         night: bool,
@@ -336,22 +296,7 @@ impl EditorOwner {
         };
         let complete = complete.map(|f| Rc::new(RefCell::new(Some(f))));
         let mapping = screen_capture::displays()?;
-        let candidates = Arc::new(if pin.is_none() {
-            match self
-                .prepared_candidates
-                .take()
-                .map(Ok)
-                .unwrap_or_else(screen_capture::freeze_candidates)
-            {
-                Ok(c) => c,
-                Err(e) => CandidateSnapshot {
-                    candidates: Vec::new(),
-                    warnings: vec![e],
-                },
-            }
-        } else {
-            CandidateSnapshot::default()
-        });
+        let candidates = Arc::new(candidates);
         let (pointer_stamp, pointer_error) = if pin.is_none() && complete.is_none() {
             match pointer::capture() {
                 Ok(stamp) => (stamp.map(Arc::new), None),
@@ -3679,7 +3624,11 @@ impl Render for CaptureEditor {
             {
                 self.candidate_motion = None;
             }
-            let r = if self.selected_area || self.drag.is_some() {
+            let manual_preview = self.selected_area
+                || (self.drag.is_some()
+                    && self.doc.selection.width >= 1.
+                    && self.doc.selection.height >= 1.);
+            let r = if manual_preview {
                 Some(self.doc.selection)
             } else {
                 if self.candidate_motion.is_some() {
@@ -3712,7 +3661,7 @@ impl Render for CaptureEditor {
                             .bg(black().opacity(0.32)),
                     );
                 }
-                let information = if self.selected_area || self.drag.is_some() {
+                let information = if manual_preview {
                     self.doc.selection
                 } else {
                     self.candidate.unwrap_or(r)

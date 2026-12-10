@@ -37,11 +37,11 @@ pub fn copy_image(image: &PixelImage) -> Result<(), String>;
 
 `capture_desktop` 在本次覆盖层创建前调用，另有真实 `capture_window(window_id)`。Windows 宿主后台以 `prepare_candidates()` 固定窗口根与一次性 UIA 查询，像素和初始窗口候选就绪后打开覆盖层，内部元素在后台补充；`freeze_candidates()` 保留同步兼容入口。鼠标移动只查询当前会话已取得的冻结结果，不重新查询覆盖层下的实时目标。Mac 保留原同步 AX 路径，不能据此声明 Mac 进入加速。查询失败保留手选和原始警告，`is_element` 表示真实内部元素来源。剪贴板返回成功才呈现复制成功。
 
-窗口根保留原始顺序、身份和边界，内部结果校验目标仍有效且边界未变；界面内部动态布局与屏幕像素没有跨 API 原子快照保证。迟到元素仅更新同一 `capture_serial` 的自动候选；人工选择及拖动后不替换范围。宿主保留 32ms 隐藏结算和 Windows `DwmFlush`，关闭或失败后按进入前实际可见性安静恢复，不打开原本隐藏的入口；退出结算拒绝后仍能恢复待还原显示。
+窗口根保留原始顺序、身份和边界，内部结果校验目标仍有效且边界未变。界面内部动态布局与屏幕像素没有跨 API 原子快照保证。迟到元素仅更新同一 `capture_serial` 的自动候选，手选和拖动优先。Windows 采集前仍调用 `DwmFlush`。需要隐藏宿主或便签、刚关闭选区及录屏区域选择时，先保留 32 ms 的显隐结算。截图关闭或失败后按进入前可见性安静恢复，退出结算拒绝后仍能恢复待还原显示。
 
 需要定位等待时设置进程环境 `AMEOW_CAPTURE_TRACE=1`，stderr 输出从触发起的隐藏、合成器结算、窗口候选、像素、覆盖层打开和元素就绪阶段。`overlay_opened` 仅表示窗口创建返回；实际首帧与可处理输入要结合原生渲染证据，不能把该日志当作屏幕已经可操作。计时不输出像素、窗口标题或桌面内容。
 
-`EditorOwner::new(root)` 建立 PIN store。`open_prepared(snapshot, candidates, output, language, night, reduced, radial, cx)` 打开编辑器，`select_region_prepared(snapshot, candidates, language, night, callback, cx)` 只选录制区域；回调以 `Option<PixelRect>` 表示完成或取消。`restore` 恢复仍打开的 PIN，`set_radial` 切换工具入口，`has_open_work` 供非交互更新判定，`settle` 保存 PIN 并拒绝丢弃未处理截图。普通 `open`/`select_region` 是自行取得候选的入口，宿主使用 prepared 路径避免主线程结构查询。图像编码启用锁定 `image` 的 PNG feature，无新增图像运行时。
+`EditorOwner::new(root)` 建立 PIN store。`open_prepared(snapshot, candidates, output, language, night, reduced, radial, cx)` 打开编辑器，`select_region_prepared(snapshot, candidates, language, night, callback, cx)` 只选录制区域。两个入口都显式接收宿主备好的初始候选。录制区域回调用 `Option<PixelRect>` 表示完成或取消。`restore` 恢复仍打开的 PIN，`set_radial` 切换工具入口，`has_open_work` 供非交互更新判定，`settle` 保存 PIN 并拒绝丢弃未处理截图。图像编码启用锁定 `image` 的 PNG feature，无新增图像运行时。
 
 Windows 覆盖窗创建返回后，在前台执行器中释放 App 借用再进行原生样式、摆位和 cloak 下的显示准备。`SetWindowPos` 可同步回调显示器变更，不能从 `open_window` 构造回调或 App update 内直接调用这段准备；之后重新进入窗口 update 同步边界并安排首图呈现。排队准备前已关闭或转为 PIN 的窗口不再处理。回归应从异步 App update 呼出，并覆盖实际显示器坐标；仅在 Application 初始回调内创建离屏窗口不能覆盖这类重入。
 
