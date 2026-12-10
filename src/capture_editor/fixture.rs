@@ -51,6 +51,13 @@ impl EditorOwner {
     }
 
     #[cfg(windows)]
+    pub(crate) fn exit_fixture_has_host_marker(&self, cx: &App) -> bool {
+        self.active_peers.borrow().iter().filter_map(|view| view.upgrade()).any(|view| {
+            view.read(cx).doc.source.rgba.starts_with(&[231, 84, 70, 255])
+        })
+    }
+
+    #[cfg(windows)]
     pub(crate) fn exit_fixture_snap_raster(&self, output: &Path, cx: &mut App) {
         let editor = self.windows.iter().filter_map(|view| view.upgrade())
             .find(|view| view.read(cx).candidate.is_some())
@@ -264,10 +271,27 @@ pub(crate) fn run(output: PathBuf) {
             cx.update(|w,cx|view.update(cx,|v,cx|{
                 v.selection_handler=Some(Rc::new(move|options,_|{let mut p=ameow_next::screen_tools::Preferences::load(&option_root)?;p.set_selection_options(options);p.persist(&option_root)}));
                 v.tool=None;v.selected=None;v.selection_controls.assist=false;v.pointer=[350.,300.];v.pointer_stamp=Some(Arc::new(pointer::PointerStamp::generated_fixture(100,100)));
-                let before=v.doc.source.clone();let rendered=v.render_pixels(true).unwrap();let index=(100*rendered.width as usize+100)*4;assert_eq!(&rendered.rgba[index..index+3],&[12,34,56]);assert_eq!(v.doc.source,before);
+                assert!(!v.selection_controls.pointer);
+                let clean=v.render_pixels(false).unwrap();
+                assert_eq!(clean,v.doc.render().unwrap());
+                write_png(&clean,&output.join("pointer-default-off.png")).unwrap();
                 v.action(Action::Assist,w,cx);assert!(!v.selection_controls.assist);assert!(v.selection_saving);
             })).unwrap();frame(cx).await;
             cx.update(|w,cx|view.update(cx,|v,cx|{assert!(v.selection_controls.assist);assert!(ameow_next::screen_tools::Preferences::load(&output).unwrap().selection_assist);assert_eq!(v.magnifier_cache.as_ref().unwrap().0,[350,300]);v.action(Action::Help,w,cx);})).unwrap();frame(cx).await;
+            cx.update(|w,cx|view.update(cx,|v,cx|v.action(Action::Pointer,w,cx))).unwrap();frame(cx).await;
+            cx.update(|_,cx|view.update(cx,|v,_|{
+                assert!(v.selection_controls.pointer);
+                assert!(ameow_next::screen_tools::Preferences::load(&output).unwrap().selection_pointer);
+                let rendered=v.render_pixels(false).unwrap();
+                let path=output.join("pointer-explicit-on.png");
+                write_png(&rendered,&path).unwrap();
+                let x=100-v.doc.selection.x.floor() as u32;
+                let y=100-v.doc.selection.y.floor() as u32;
+                let png=image::open(path).unwrap().into_rgba8();
+                let clean=image::open(output.join("pointer-default-off.png")).unwrap().into_rgba8();
+                assert_eq!(png.get_pixel(x,y).0,[12,34,56,255]);
+                assert_ne!(clean.get_pixel(x,y),png.get_pixel(x,y));
+            })).unwrap();
             #[cfg(windows)] {
             let locked=cx.update(|w,cx|{use std::os::windows::fs::OpenOptionsExt;let lock=std::fs::OpenOptions::new().read(true).share_mode(0).open(output.join("screen-tools.json")).unwrap();view.update(cx,|v,cx|v.action(Action::Pointer,w,cx));lock}).unwrap();frame(cx).await;
             cx.update(|_,cx|view.update(cx,|v,_|{assert!(v.selection_controls.pointer);assert!(v.message.as_ref().is_some_and(|m|m.contains("E_SCREEN_SETTINGS_READ")));})).unwrap();drop(locked);
