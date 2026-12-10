@@ -85,14 +85,50 @@ pub(super) fn run(output: std::path::PathBuf) {
                 }
                 let first = views[0].clone();
                 cx.update(|_,cx| {
-                    let hwnd=first.read(cx).handle.update(cx,|_,w,_|native::hwnd(w).unwrap()).unwrap();
-                    unsafe {
-                        PostMessageW(Some(hwnd),WM_LBUTTONDOWN,WPARAM(1),LPARAM((120 << 16) | 120)).unwrap();
-                        PostMessageW(Some(hwnd),WM_MOUSEMOVE,WPARAM(1),LPARAM((240 << 16) | 300)).unwrap();
-                        PostMessageW(Some(hwnd),WM_LBUTTONUP,WPARAM(0),LPARAM((240 << 16) | 300)).unwrap();
-                    }
+                    let v=first.read(cx);
+                    let bounds=PixelRect { x:v.desktop.x+v.view_rect.x as i32+72,
+                        y:v.desktop.y+v.view_rect.y as i32+72,width:360,height:250 };
+                    owner.update_candidates(CandidateSnapshot {
+                        candidates:vec![screen_capture::CaptureCandidate {
+                            bounds,label:"Owned candidate".into(),window_id:None,is_element:false,
+                        }],warnings:Vec::new(),
+                    },cx);
                 }).unwrap();
-                cx.background_executor().timer(Duration::from_millis(60)).await;
+                let mut gesture = Vec::new();
+                for (name, message, buttons, x, y) in [
+                    ("candidate", WM_MOUSEMOVE, 0, 120, 120),
+                    ("pressed", WM_LBUTTONDOWN, 1, 120, 120),
+                    ("dragging", WM_MOUSEMOVE, 1, 300, 240),
+                    ("selected", WM_LBUTTONUP, 0, 300, 240),
+                ] {
+                    cx.update(|_,cx| {
+                        let hwnd=first.read(cx).handle.update(cx,|_,w,_|native::hwnd(w).unwrap()).unwrap();
+                        unsafe { PostMessageW(Some(hwnd),message,WPARAM(buttons),LPARAM((y << 16) | x)).unwrap(); }
+                    }).unwrap();
+                    cx.background_executor().timer(Duration::from_millis(35)).await;
+                    gesture.push(cx.update(|_,cx| {
+                        let v=first.read(cx);
+                        let selection=v.doc.selection;
+                        let candidate=v.candidate;
+                        assert!(candidate.is_some(), "directed pointer missed the owned candidate");
+                        v.handle.update(cx,|_,w,_| {
+                            let raster=w.render_to_image().unwrap();
+                            image::imageops::crop_imm(&raster, 48, 44, 420, 316).to_image()
+                                .save(output.join(format!("gesture-{name}.png"))).unwrap();
+                            serde_json::json!({"phase":name,"selection":selection,"candidate":candidate,
+                                "candidateInterior":raster.get_pixel(100,130).0,
+                                "dragInterior":raster.get_pixel(178,150).0})
+                        }).unwrap()
+                    }).unwrap());
+                    if name == "dragging" {
+                        cx.update(|_,cx| owner.update_candidates(CandidateSnapshot::default(),cx)).unwrap();
+                    }
+                }
+                let source_color = serde_json::json!([29,79,131,255]);
+                assert_eq!(gesture[0]["candidateInterior"],source_color);
+                assert_eq!(gesture[1]["candidateInterior"],source_color,"mouse down darkened the candidate before the drag");
+                assert_eq!(gesture[2]["dragInterior"],source_color);
+                assert_eq!(gesture[3]["dragInterior"],source_color);
                 let selection = cx.update(|_,cx| {
                     let v=first.read(cx);
                     assert!(v.selected_area,"first owned HWND drag was lost");
@@ -105,16 +141,68 @@ pub(super) fn run(output: std::path::PathBuf) {
                         for _ in 0..2 { PostMessageW(Some(hwnd),WM_KEYDOWN,WPARAM(0x1b),LPARAM(0)).unwrap(); }
                     }
                 }).unwrap();
-                cx.background_executor().timer(Duration::from_millis(60)).await;
-                cx.update(|_,cx| { assert!(first.read(cx).closed,"owned Esc did not close selection"); }).unwrap();
+                let mut reopened = None;
+                for _ in 0..90 {
+                    cx.background_executor().timer(Duration::from_millis(1)).await;
+                    reopened = cx.update(|_,cx| {
+                        if !first.read(cx).closed { return None; }
+                        owner.open_prepared(repeat_snapshot(first.read(cx)),CandidateSnapshot::default(),
+                            output.clone(),Language::Chinese,false,false,true,cx).unwrap();
+                        let reopened = owner.windows.iter().filter_map(|v|v.upgrade()).collect::<Vec<_>>();
+                        assert_eq!(reopened.len(),views.len());
+                        assert!(reopened.iter().all(|v| !views.contains(v)));
+                        #[cfg(feature = "notes-fixture")]
+                        owner.exit_fixture_discard(cx);
+                        Some(reopened.len())
+                    }).unwrap();
+                    if reopened.is_some() { break; }
+                }
+                let reopened = reopened.expect("owned Esc did not close selection before re-entry");
+                let selected_region = Rc::new(RefCell::new(None));
+                let region = cx.update(|_,cx| {
+                    let mut region_owner = EditorOwner::new(output.join("region-proof")).unwrap();
+                    region_owner.fixture_hidden = true;
+                    region_owner.fixture_show_overlay = !reentry;
+                    region_owner.fixture_cloaked_geometry = reentry;
+                    let selected = selected_region.clone();
+                    region_owner.select_region_prepared(
+                        repeat_snapshot(first.read(cx)), CandidateSnapshot::default(), Language::Chinese,
+                        false, Box::new(move |rect,_| *selected.borrow_mut()=Some(rect)), cx,
+                    ).unwrap();
+                    region_owner.windows[0].upgrade().unwrap()
+                }).unwrap();
+                let mut region_ready = false;
+                for _ in 0..90 {
+                    cx.background_executor().timer(Duration::from_millis(16)).await;
+                    region_ready = cx.update(|_,cx| {
+                        region.read(cx).handle.update(cx, |_,w,_| window_state(w)["visible"]==true).unwrap()
+                    }).unwrap();
+                    if region_ready { break; }
+                }
+                assert!(region_ready,"owned recording region overlay did not prime");
+                let region_expected = cx.update(|_,cx| {
+                    let v=region.read(cx);
+                    let expected = PixelRect { x:v.desktop.x+v.view_rect.x as i32+120,
+                        y:v.desktop.y+v.view_rect.y as i32+120,width:180,height:120 };
+                    let hwnd=v.handle.update(cx,|_,w,_|native::hwnd(w).unwrap()).unwrap();
+                    unsafe {
+                        PostMessageW(Some(hwnd),WM_LBUTTONDOWN,WPARAM(1),LPARAM((120 << 16) | 120)).unwrap();
+                        PostMessageW(Some(hwnd),WM_MOUSEMOVE,WPARAM(1),LPARAM((240 << 16) | 300)).unwrap();
+                        PostMessageW(Some(hwnd),WM_LBUTTONUP,WPARAM(0),LPARAM((240 << 16) | 300)).unwrap();
+                        PostMessageW(Some(hwnd),WM_KEYDOWN,WPARAM(0x0d),LPARAM(0)).unwrap();
+                    }
+                    expected
+                }).unwrap();
+                for _ in 0..90 {
+                    if selected_region.borrow().is_some() { break; }
+                    cx.background_executor().timer(Duration::from_millis(10)).await;
+                }
+                assert_eq!(*selected_region.borrow(),Some(Some(region_expected)));
                 let pin = cx.update(|_,cx| {
                     let mut pins = EditorOwner::new(output.join("pin-proof")).unwrap();
                     pins.fixture_hidden = true;
                     pins.selection_controls.pointer = false;
-                    let original = first.read(cx);
-                    let snapshot = DesktopSnapshot { bounds: original.desktop, image: PixelImage::new(
-                        original.doc.source.width,original.doc.source.height,original.doc.source.rgba.clone()).unwrap() };
-                    pins.open_prepared(snapshot,CandidateSnapshot::default(),output.clone(),Language::Chinese,
+                    pins.open_prepared(repeat_snapshot(first.read(cx)),CandidateSnapshot::default(),output.clone(),Language::Chinese,
                         false,true,true,cx).unwrap();
                     let pin=pins.windows[0].upgrade().unwrap();
                     pin.read(cx).handle.update(cx,|_,w,cx| {
@@ -150,14 +238,27 @@ pub(super) fn run(output: std::path::PathBuf) {
                     "scope":if reentry { "AsyncApp update -> production open_prepared/open_document at real monitor coordinates; shown but DWM-cloaked throughout, no focus or private capture; not visible end-to-end latency" } else { "AsyncApp update -> production open_prepared/open_document; native show offscreen without focus; not visible DWM frames" },
                     "created_ms":created_ms,"all_native_shown_observed_ms":shown_ms,"owned_input_observed_ms":input_ms,
                     "initial":before,"native_samples":samples,"first_message_drag_selection":selection,
-                    "shared_initial_image":true,"converted_pin_window":pin_state,
-                    "esc_closed":true,"foreground_same_at_end":foreground_same,"foreground":foreground,"physical_input":false,"private_desktop_capture":false,"async_app_borrow":true,"real_geometry_cloaked":reentry
+                    "shared_initial_image":true,"converted_pin_window":pin_state,"gesture":gesture,
+                    "esc_closed":true,"reopened_overlays":reopened,"recording_region":region_expected,
+                    "foreground_same_at_end":foreground_same,"foreground":foreground,"physical_input":false,"private_desktop_capture":false,"async_app_borrow":true,"real_geometry_cloaked":reentry
                 })).unwrap()).unwrap();
                 cx.update(|_,cx|cx.quit()).unwrap();
             }).detach();
         }).unwrap();
         }); }).detach();
     });
+
+    fn repeat_snapshot(original: &CaptureEditor) -> DesktopSnapshot {
+        DesktopSnapshot {
+            bounds: original.desktop,
+            image: PixelImage::new(
+                original.doc.source.width,
+                original.doc.source.height,
+                original.doc.source.rgba.clone(),
+            )
+            .unwrap(),
+        }
+    }
 
     fn window_state(window: &Window) -> serde_json::Value {
         let hwnd = super::native::hwnd(window).unwrap();

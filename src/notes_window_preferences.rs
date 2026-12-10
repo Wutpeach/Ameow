@@ -142,22 +142,28 @@ impl NotesWindow {
         cx.notify();
         Ok(())
     }
-    fn capture_visibility(&mut self, active: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if active && self.reading.hide_during_capture {
-            if self.visible {
-                self.capture_restore = true;
-                self.visible = false;
-                self.save_now(cx);
-                native::hide(window);
-                self.tooltips.hide(cx);
-            }
-        } else if self.capture_restore {
+    fn capture_visibility(
+        &mut self,
+        active: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let hide_during_capture = active && self.reading.hide_during_capture;
+        let hiding = hide_during_capture && self.visible;
+        if hiding {
+            self.capture_restore = true;
+            self.visible = false;
+            self.save_now(cx);
+            native::hide(window);
+            self.tooltips.hide(cx);
+        } else if !hide_during_capture && self.capture_restore {
             self.capture_restore = false;
             self.visible = true;
             native::restore_quiet(window);
             window.refresh();
         }
         cx.notify();
+        hiding
     }
     pub(super) fn start_retention(&mut self, cx: &mut Context<Self>) {
         self.retention_task = None;
@@ -303,15 +309,23 @@ impl Prototype {
         }
         Ok(())
     }
-    pub(crate) fn set_notes_capture_hidden(&mut self, active: bool, cx: &mut Context<Self>) {
+    pub(crate) fn set_notes_capture_hidden(
+        &mut self,
+        active: bool,
+        cx: &mut Context<Self>,
+    ) -> bool {
         if cx.try_global::<CaptureState>().is_none() {
             cx.set_global(CaptureState::default());
         }
         cx.global_mut::<CaptureState>().active = active;
-        if let (Some(handle), Some(view)) = (self.notes_window, self.notes_view.clone()) {
-            let _ = handle.update(cx, |_, w, cx| {
-                view.update(cx, |v, cx| v.capture_visibility(active, w, cx))
-            });
+        match (self.notes_window, self.notes_view.clone()) {
+            (Some(handle), Some(view)) => handle
+                .update(cx, |_, w, cx| {
+                    view.update(cx, |v, cx| v.capture_visibility(active, w, cx))
+                })
+                .unwrap_or(true),
+            (None, None) => false,
+            _ => true,
         }
     }
     pub(super) fn notes_capture_blocks_summon(&self, cx: &App) -> bool {
