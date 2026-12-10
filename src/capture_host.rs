@@ -763,7 +763,28 @@ impl Prototype {
                             candidates: vec![],
                             warnings: vec![error],
                         },
-                        None => screen_capture::CandidateSnapshot::default(),
+                        None => {
+                            #[cfg(all(
+                                windows,
+                                feature = "screen-tools-fixture",
+                                feature = "notes-fixture",
+                                debug_assertions
+                            ))]
+                            if fixture_quiet
+                                && std::env::args().any(|arg| arg == "--capture-toolbar-proof")
+                            {
+                                exit_fixture::toolbar_candidates(&snapshot)
+                            } else {
+                                screen_capture::CandidateSnapshot::default()
+                            }
+                            #[cfg(not(all(
+                                windows,
+                                feature = "screen-tools-fixture",
+                                feature = "notes-fixture",
+                                debug_assertions
+                            )))]
+                            screen_capture::CandidateSnapshot::default()
+                        }
                     };
                     let radial = s.preferences.as_ref().is_some_and(|p| p.radial_menu);
                     let editor = s.ensure_editor(

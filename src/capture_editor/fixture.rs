@@ -49,6 +49,27 @@ impl EditorOwner {
                 .unwrap();
         }
     }
+
+    #[cfg(windows)]
+    pub(crate) fn exit_fixture_snap_raster(&self, output: &Path, cx: &mut App) {
+        let editor = self.windows.iter().filter_map(|view| view.upgrade())
+            .find(|view| view.read(cx).candidate.is_some())
+            .expect("initial window candidate on the pointer's display");
+        let view = editor.read(cx);
+        let candidate = view.candidate.unwrap();
+        view.handle.update(cx, |_, window, cx| {
+            let view = editor.read(cx);
+            let [x, y, width, height] = view.screen_rect(candidate, window);
+            let scale = window.scale_factor();
+            let raster = window.render_to_image().unwrap();
+            let left = ((x - 16.) * scale).clamp(0., (raster.width() - 1) as f32) as u32;
+            let top = ((y - 32.) * scale).clamp(0., (raster.height() - 1) as f32) as u32;
+            let right = ((x + width + 16.) * scale).clamp((left + 1) as f32, raster.width() as f32) as u32;
+            let bottom = ((y + height + 16.) * scale).clamp((top + 1) as f32, raster.height() as f32) as u32;
+            image::imageops::crop_imm(&raster, left, top, right - left, bottom - top)
+                .to_image().save(output).unwrap();
+        }).unwrap();
+    }
 }
 
 fn mouse(position: [f32; 2]) -> Point<Pixels> {

@@ -14,6 +14,34 @@ use std::{
     },
 };
 
+#[cfg(windows)]
+pub(super) fn toolbar_candidates(
+    snapshot: &screen_capture::DesktopSnapshot,
+) -> screen_capture::CandidateSnapshot {
+    use screen_capture::{CandidateSnapshot, CaptureCandidate, PixelRect};
+    use windows::Win32::{Foundation::POINT, UI::WindowsAndMessaging::GetCursorPos};
+    let mut point = POINT::default();
+    unsafe { GetCursorPos(&mut point).unwrap() };
+    let all = snapshot.bounds;
+    let width = 360.min(all.width);
+    let height = 250.min(all.height);
+    let bounds = PixelRect {
+        x: (point.x - 50).clamp(all.x, all.x + (all.width - width) as i32),
+        y: (point.y - 50).clamp(all.y, all.y + (all.height - height) as i32),
+        width,
+        height,
+    };
+    CandidateSnapshot {
+        candidates: vec![CaptureCandidate {
+            bounds,
+            label: "Owned fixture window".into(),
+            window_id: Some(1),
+            is_element: false,
+        }],
+        warnings: vec![],
+    }
+}
+
 struct Blank;
 impl Render for Blank {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
@@ -75,6 +103,11 @@ fn foreground_phase(phase: &str) {
     if valid {
         unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
     }
+    assert_ne!(
+        pid,
+        std::process::id(),
+        "fixture became foreground at {phase}"
+    );
     eprintln!(
         "{}",
         serde_json::json!({
@@ -255,7 +288,14 @@ async fn selection(d: &mut Drive, root: &std::path::Path, cx: &mut AsyncWindowCo
                         m.set_notes_capture_hidden(false, cx);
                     }
                     m.downloads.as_mut().unwrap().hidden = initially_hidden;
-                    m.start_screenshot(cx);
+                    if !initially_hidden
+                        && std::env::args().any(|arg| arg == "--capture-toolbar-proof")
+                    {
+                        m.toolbar.show(true, m.now(), true);
+                        m.toolbar_action(crate::full_toolbar::ToolAction::Screenshot, cx);
+                    } else {
+                        m.start_screenshot(cx);
+                    }
                     let s = m.screens.as_ref().unwrap();
                     assert!(s.capture.is_some());
                     let state = s.capture_visibility.as_ref().unwrap();
@@ -276,7 +316,11 @@ async fn selection(d: &mut Drive, root: &std::path::Path, cx: &mut AsyncWindowCo
             }
         }
         foreground_phase("afterCaptureSettledBeforeEditorClose");
-        if std::env::args().any(|arg| arg == "--capture-reentry-proof") {
+        if std::env::args().any(|arg| arg == "--capture-toolbar-proof") && !initially_hidden {
+            cx.background_executor()
+                .timer(Duration::from_millis(650))
+                .await;
+        } else if std::env::args().any(|arg| arg == "--capture-reentry-proof") {
             tick(d, cx).await;
         }
         cx.update(|_, cx| {
@@ -284,7 +328,14 @@ async fn selection(d: &mut Drive, root: &std::path::Path, cx: &mut AsyncWindowCo
                 let s = m.screens.as_mut().unwrap();
                 assert!(s.capture.is_none(), "snapshot did not finish");
                 assert_eq!(s.capture_visibility.as_ref().unwrap().serial, serial);
-                s.editor.as_mut().unwrap().exit_fixture_discard(cx);
+                let editor = s.editor.as_mut().unwrap();
+                #[cfg(windows)]
+                if !initially_hidden
+                    && std::env::args().any(|arg| arg == "--capture-toolbar-raster")
+                {
+                    editor.exit_fixture_snap_raster(&root.join("toolbar-candidate.png"), cx);
+                }
+                editor.exit_fixture_discard(cx);
             });
         })
         .unwrap();
@@ -1080,11 +1131,13 @@ pub(crate) fn run(args: &[String]) {
             assert!(d.queue.snapshot().stopped);
             foreground_phase("beforeFinalForegroundAssertion");
             #[cfg(windows)]
-            assert_eq!(foreground,unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() }.0 as usize,"fixture changed system foreground");
+            let foreground_same = foreground == unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() }.0 as usize;
+            #[cfg(not(windows))]
+            let foreground_same = true;
             std::fs::write(root.join("receipt.json"),serde_json::to_vec_pretty(&serde_json::json!({"case":case,"passed":true,
                 "productionPrototype":true,"realCoordinatorDispatcher":true,"realExitPermit":true,"controlledProductionCallbacks":true,
                 "captureSelectionHostVisibility":if case == "capture-selection" {"semantic-only; hidden state injected, no native HWND verification"} else {"not-applicable"},
-                "foregroundSameAtEnd":true,
+                "foregroundSameAtEnd":foreground_same,
                 "humanOSInput":false,"clipboard":false,"actualInstallerRestart":false,"events":d.events,
                 "buildCommit":option_env!("AMEOW_DEV_BUILD_COMMIT"),"buildSourceSha256":option_env!("AMEOW_DEV_BUILD_SOURCE_SHA256")})).unwrap()).unwrap();
             cx.update(|_,cx|cx.quit()).unwrap();

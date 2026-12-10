@@ -26,14 +26,25 @@ pub(super) fn pixel_bounds(
     }
 }
 
-pub(super) fn expand(original: Rect, pointer: Point) -> Rect {
-    let x = original.x.min(pointer.x);
-    let y = original.y.min(pointer.y);
+pub(super) fn resize_from_outside(original: Rect, start: Point, pointer: Point) -> Rect {
+    fn axis(low: f32, size: f32, start: f32, pointer: f32) -> (f32, f32) {
+        let high = low + size;
+        if start < low {
+            let edge = pointer.min(high - 1.);
+            (edge, high - edge)
+        } else if start > high {
+            (low, pointer.max(low + 1.) - low)
+        } else {
+            (low, size)
+        }
+    }
+    let (x, width) = axis(original.x, original.width, start.x, pointer.x);
+    let (y, height) = axis(original.y, original.height, start.y, pointer.y);
     Rect {
         x,
         y,
-        width: (original.x + original.width).max(pointer.x) - x,
-        height: (original.y + original.height).max(pointer.y) - y,
+        width,
+        height,
     }
 }
 
@@ -168,11 +179,17 @@ mod tests {
         );
     }
     #[test]
-    fn outside_expansion_changes_only_exceeded_axes() {
+    fn outside_resize_tracks_only_axes_chosen_on_press() {
         let r = region();
-        assert_eq!(expand(r, Point::new(350., 120.)), Rect { width: 250., ..r });
+        let right = Point::new(350., 120.);
+        let top = Point::new(150., 40.);
+        let corner = Point::new(50., 240.);
         assert_eq!(
-            expand(r, Point::new(150., 40.)),
+            resize_from_outside(r, right, right),
+            Rect { width: 250., ..r }
+        );
+        assert_eq!(
+            resize_from_outside(r, top, Point::new(350., 40.)),
             Rect {
                 y: 40.,
                 height: 160.,
@@ -180,7 +197,7 @@ mod tests {
             }
         );
         assert_eq!(
-            expand(r, Point::new(50., 240.)),
+            resize_from_outside(r, corner, corner),
             Rect {
                 x: 50.,
                 y: 80.,
@@ -188,20 +205,27 @@ mod tests {
                 height: 160.
             }
         );
+        assert_eq!(
+            resize_from_outside(r, corner, Point::new(175., 150.)),
+            Rect {
+                x: 175.,
+                y: 80.,
+                width: 125.,
+                height: 70.
+            }
+        );
     }
     #[test]
-    fn outside_drag_crossing_back_preserves_original() {
+    fn outside_resize_crosses_old_edge_and_stops_short_of_fixed_edge() {
         let r = region();
-        let expanded = expand(r, Point::new(350., 120.));
-        assert!(expanded.width > r.width);
-        assert_eq!(expand(r, Point::new(150., 120.)), r);
+        let start = Point::new(350., 120.);
         assert_eq!(
-            expand(r, Point::new(50., 120.)),
-            Rect {
-                x: 50.,
-                width: 250.,
-                ..r
-            }
+            resize_from_outside(r, start, Point::new(150., 120.)),
+            Rect { width: 50., ..r }
+        );
+        assert_eq!(
+            resize_from_outside(r, start, Point::new(50., 120.)),
+            Rect { width: 1., ..r }
         );
     }
     #[test]
