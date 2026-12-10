@@ -28,7 +28,7 @@
         "pointerIncludedByDefault": false,
         "information": "选区角标只显示真实目标宽×高；像素镜依次为坐标、色样色值、Shift HEX/RGB、C复制颜色、P全局/相对三行提示；相对原点为当前显示器或已定选区左上角",
         "input": "仅选择模式启用像素镜键位，文字/IME、工具、属性、圆盘优先；Ctrl/Cmd+C保留截图复制；辅助沿F及已保存偏好",
-        "candidate": {"switchMs": 150, "reducedMs": 0, "easing": "cubic ease-out", "truth": "Windows 后台优先光标下的冻结窗口分支，细选区可先到达。即时真实目标与独立显示过渡，打断从呈现矩形继续，静止不请求帧，人工选区和drag不接受迟到候选"},
+        "candidate": {"switchMs": 150, "reducedMs": 0, "easing": "cubic ease-out", "truth": "Windows 后台优先光标下的冻结窗口分支，补充经边界和遮挡复核的可见跨进程原生子窗，细选区可先到达。即时真实目标与独立显示过渡，打断从呈现矩形继续，静止不请求帧，人工选区和drag不接受迟到候选"},
         "outsideExpansion": "外侧按下锁定超出的边，拖动可跨旧边界内缩，相对边固定，最小一像素。沿控制点/移动/工具/文字优先，一次手势一次撤销，标注图像坐标保留",
         "pixelBounds": "尺寸角标与区域输出共用源范围裁切后left/top floor、right/bottom ceil的整数边界，宽高取边界差，与Document导出一致；区域输出加桌面原点，支持负坐标",
         "verification": "源码配置；隐藏合成GPUI fixture执行、物理输入、Mac及本人UX按实际证据分别记录"
