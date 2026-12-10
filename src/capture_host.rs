@@ -503,6 +503,26 @@ impl Prototype {
         self.capture_screen(false, cx);
     }
 
+    fn hide_capture_host(&mut self, cx: &mut Context<Self>) -> bool {
+        let restore = self.native.as_ref().map_or_else(
+            || self.downloads.as_ref().is_some_and(|ui| !ui.hidden),
+            |native| crate::tray::Tray::visible(native.hwnd),
+        );
+        self.hide_downloads(cx);
+        #[cfg(all(
+            feature = "screen-tools-fixture",
+            feature = "notes-fixture",
+            debug_assertions
+        ))]
+        if self.screens.as_ref().is_some_and(|s| s.fixture_quiet)
+            && self.native.is_none()
+            && let Some(ui) = &mut self.downloads
+        {
+            ui.hidden = true;
+        }
+        restore
+    }
+
     fn capture_screen(&mut self, region_only: bool, cx: &mut Context<Self>) {
         let trace = CaptureTrace::start();
         let Some(s) = &self.screens else {
@@ -563,14 +583,7 @@ impl Prototype {
                 return;
             }
         };
-        let restore_main = self.native.as_ref().map_or_else(
-            || self.downloads.as_ref().is_some_and(|ui| !ui.hidden),
-            |native| crate::tray::Tray::visible(native.hwnd),
-        );
-        #[cfg(windows)]
-        let host_was_visible = self.native.as_ref().map_or(restore_main, |native| unsafe {
-            windows::Win32::UI::WindowsAndMessaging::IsWindowVisible(native.hwnd).as_bool()
-        });
+        let defer_host_hide = cfg!(windows) && !region_only;
         let s = self.screens.as_mut().unwrap();
         #[cfg(windows)]
         // GPUI queues the native hide of retired overlay windows.
@@ -604,17 +617,22 @@ impl Prototype {
                 return;
             }
         }
-        s.capture_visibility = Some(CaptureVisibility {
+        let restore_main = if defer_host_hide {
+            trace.stage(serial, "host_preserved");
+            false
+        } else {
+            let restore_main = self.hide_capture_host(cx);
+            trace.stage(serial, "host_hidden");
+            restore_main
+        };
+        self.screens.as_mut().unwrap().capture_visibility = Some(CaptureVisibility {
             serial,
             restore_main,
             finished: false,
         });
-        self.hide_downloads(cx);
-        trace.stage(serial, "host_hidden");
         let notes_hide_requested = self.set_notes_capture_hidden(true, cx);
         #[cfg(windows)]
-        let settle =
-            region_only || host_was_visible || notes_hide_requested || overlay_may_be_closing;
+        let settle = region_only || restore_main || notes_hide_requested || overlay_may_be_closing;
         #[cfg(not(windows))]
         let settle = {
             let _ = notes_hide_requested;
@@ -626,6 +644,12 @@ impl Prototype {
             debug_assertions
         ))]
         let fixture_quiet = self.screens.as_ref().is_some_and(|s| s.fixture_quiet);
+        #[cfg(all(
+            feature = "screen-tools-fixture",
+            feature = "notes-fixture",
+            debug_assertions
+        ))]
+        let fixture_host_visible = self.downloads.as_ref().is_some_and(|ui| !ui.hidden);
         #[cfg(all(
             feature = "screen-tools-fixture",
             feature = "notes-fixture",
@@ -662,6 +686,13 @@ impl Prototype {
                                 );
                             }
                             if std::env::args().any(|arg| arg == "--capture-reentry-proof") {
+                                #[cfg(windows)]
+                                if std::env::args().any(|arg| arg == "--capture-toolbar-proof") {
+                                    unsafe { windows::Win32::Graphics::Dwm::DwmFlush() }.map_err(
+                                        |error| format!("E_SCREEN_CAPTURE_COMPOSITOR: {error}"),
+                                    )?;
+                                    trace.stage(serial, "compositor_settled");
+                                }
                                 let displays = screen_capture::displays()?;
                                 let x = displays.iter().map(|d| d.physical.x).min().unwrap();
                                 let y = displays.iter().map(|d| d.physical.y).min().unwrap();
@@ -676,6 +707,11 @@ impl Prototype {
                                     .max()
                                     .unwrap();
                                 let (width, height) = ((right - x) as u32, (bottom - y) as u32);
+                                let mut rgba = [29, 79, 131, 255].repeat((width * height) as usize);
+                                if fixture_host_visible {
+                                    rgba[..4].copy_from_slice(&[231, 84, 70, 255]);
+                                }
+                                trace.stage(serial, "pixels_ready");
                                 return Ok((
                                     screen_capture::DesktopSnapshot {
                                         bounds: screen_capture::PixelRect {
@@ -685,9 +721,7 @@ impl Prototype {
                                             height,
                                         },
                                         image: screen_capture::PixelImage::new(
-                                            width,
-                                            height,
-                                            [29, 79, 131, 255].repeat((width * height) as usize),
+                                            width, height, rgba,
                                         )?,
                                     },
                                     None,
@@ -894,6 +928,16 @@ impl Prototype {
                         ),
                         cx,
                     );
+                } else if defer_host_hide {
+                    let restore_main = m.hide_capture_host(cx);
+                    m.screens
+                        .as_mut()
+                        .unwrap()
+                        .capture_visibility
+                        .as_mut()
+                        .unwrap()
+                        .restore_main = restore_main;
+                    trace.stage(serial, "host_hidden");
                 }
                 cx.notify();
             });

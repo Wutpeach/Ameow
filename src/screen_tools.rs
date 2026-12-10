@@ -17,7 +17,7 @@ pub struct SelectionOptions {
 impl Default for SelectionOptions {
     fn default() -> Self {
         Self {
-            pointer: true,
+            pointer: false,
             assist: true,
             help: false,
         }
@@ -60,15 +60,16 @@ fn chord(key: &str, mac_code: u16) -> ShortcutPreference {
 }
 impl Default for Preferences {
     fn default() -> Self {
+        let selection = SelectionOptions::default();
         Self {
             screenshot_enabled: true,
             recording_enabled: true,
             radial_menu: true,
             radial_layout: Default::default(),
             recording: crate::screen_recording::RecordingPreferences::default(),
-            selection_pointer: true,
-            selection_assist: true,
-            selection_help: false,
+            selection_pointer: selection.pointer,
+            selection_assist: selection.assist,
+            selection_help: selection.help,
             extra: Default::default(),
             screenshot_shortcut: chord("s", 1),
             stop_shortcut: chord("r", 15),
@@ -311,6 +312,26 @@ mod tests {
         );
         assert_eq!(std::fs::read(&path).unwrap(), bytes);
         assert!(!Preferences::load(root.path()).unwrap().selection_assist);
+    }
+    #[test]
+    fn screenshot_pointer_defaults_off_and_saved_values_survive() {
+        let root = tempfile::tempdir().unwrap();
+        assert!(!SelectionOptions::default().pointer);
+        assert!(!Preferences::load(root.path()).unwrap().selection_pointer);
+        std::fs::write(root.path().join("screen-tools.json"), b"{}").unwrap();
+        let mut preferences = Preferences::load(root.path()).unwrap();
+        assert!(!preferences.selection_pointer);
+        for pointer in [true, false] {
+            preferences.set_selection_options(SelectionOptions {
+                pointer,
+                ..Default::default()
+            });
+            preferences.persist(root.path()).unwrap();
+            assert_eq!(
+                Preferences::load(root.path()).unwrap().selection_pointer,
+                pointer
+            );
+        }
     }
     #[test]
     fn magnifier_defaults_on_and_saved_disable_survives_restart() {

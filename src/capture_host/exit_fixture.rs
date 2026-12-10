@@ -211,9 +211,10 @@ fn quiet_native_visibility(d: &mut Drive) {
     );
 }
 
-// This fixture has no tray/native host. Its hidden flag is set explicitly after
-// capture starts, so these assertions cover lifecycle semantics, not HWND state.
+// The fixture uses the host's semantic visibility and owns no desktop pixel source.
 async fn selection(d: &mut Drive, root: &std::path::Path, cx: &mut AsyncWindowContext) {
+    let toolbar_proof = std::env::args().any(|arg| arg == "--capture-toolbar-proof");
+    let expect_host_in_frame = cfg!(windows);
     foreground_phase("selectionBegin");
     #[cfg(windows)]
     quiet_native_visibility(d);
@@ -229,8 +230,9 @@ async fn selection(d: &mut Drive, root: &std::path::Path, cx: &mut AsyncWindowCo
                 s.fixture_capture_error = true;
                 m.start_screenshot(cx);
                 assert!(m.screens.as_ref().unwrap().capture.is_some());
-                // This isolated host has no tray to update the semantic flag.
-                m.downloads.as_mut().unwrap().hidden = true;
+                if expect_host_in_frame {
+                    assert_eq!(m.downloads.as_ref().unwrap().hidden, initially_hidden);
+                }
             })
         })
         .unwrap();
@@ -288,9 +290,7 @@ async fn selection(d: &mut Drive, root: &std::path::Path, cx: &mut AsyncWindowCo
                         m.set_notes_capture_hidden(false, cx);
                     }
                     m.downloads.as_mut().unwrap().hidden = initially_hidden;
-                    if !initially_hidden
-                        && std::env::args().any(|arg| arg == "--capture-toolbar-proof")
-                    {
+                    if !initially_hidden && toolbar_proof {
                         m.toolbar.show(true, m.now(), true);
                         m.toolbar_action(crate::full_toolbar::ToolAction::Screenshot, cx);
                     } else {
@@ -299,10 +299,11 @@ async fn selection(d: &mut Drive, root: &std::path::Path, cx: &mut AsyncWindowCo
                     let s = m.screens.as_ref().unwrap();
                     assert!(s.capture.is_some());
                     let state = s.capture_visibility.as_ref().unwrap();
-                    assert_eq!(state.restore_main, !initially_hidden);
-                    let serial = state.serial;
-                    m.downloads.as_mut().unwrap().hidden = true;
-                    serial
+                    if expect_host_in_frame {
+                        assert!(!state.restore_main);
+                        assert_eq!(m.downloads.as_ref().unwrap().hidden, initially_hidden);
+                    }
+                    state.serial
                 })
             })
             .unwrap();
@@ -316,7 +317,7 @@ async fn selection(d: &mut Drive, root: &std::path::Path, cx: &mut AsyncWindowCo
             }
         }
         foreground_phase("afterCaptureSettledBeforeEditorClose");
-        if std::env::args().any(|arg| arg == "--capture-toolbar-proof") && !initially_hidden {
+        if toolbar_proof && !initially_hidden {
             cx.background_executor()
                 .timer(Duration::from_millis(650))
                 .await;
@@ -327,8 +328,18 @@ async fn selection(d: &mut Drive, root: &std::path::Path, cx: &mut AsyncWindowCo
             d.main.update(cx, |m, cx| {
                 let s = m.screens.as_mut().unwrap();
                 assert!(s.capture.is_none(), "snapshot did not finish");
-                assert_eq!(s.capture_visibility.as_ref().unwrap().serial, serial);
+                let visibility = s.capture_visibility.as_ref().unwrap();
+                assert_eq!(visibility.serial, serial);
+                assert_eq!(visibility.restore_main, !initially_hidden);
+                assert!(m.downloads.as_ref().unwrap().hidden);
                 let editor = s.editor.as_mut().unwrap();
+                #[cfg(windows)]
+                if !initially_hidden && toolbar_proof {
+                    assert_eq!(
+                        editor.exit_fixture_has_host_marker(cx),
+                        expect_host_in_frame
+                    );
+                }
                 #[cfg(windows)]
                 if !initially_hidden
                     && std::env::args().any(|arg| arg == "--capture-toolbar-raster")
@@ -339,7 +350,9 @@ async fn selection(d: &mut Drive, root: &std::path::Path, cx: &mut AsyncWindowCo
             });
         })
         .unwrap();
-        tick(d, cx).await;
+        if initially_hidden || !toolbar_proof {
+            tick(d, cx).await;
+        }
         foreground_phase("afterEditorClose");
         cx.update(|_, cx| {
             let m = d.main.read(cx);
@@ -361,7 +374,6 @@ async fn selection(d: &mut Drive, root: &std::path::Path, cx: &mut AsyncWindowCo
                 let s = m.screens.as_mut().unwrap();
                 let serial = s.capture_serial;
                 s.cancel_snapshot();
-                m.downloads.as_mut().unwrap().hidden = true;
                 serial
             })
         })
@@ -383,9 +395,8 @@ async fn selection(d: &mut Drive, root: &std::path::Path, cx: &mut AsyncWindowCo
             m.start_screenshot(cx);
             let current = m.screens.as_ref().unwrap().capture_serial;
             assert_ne!(old, current);
-            m.downloads.as_mut().unwrap().hidden = true;
             m.finish_screen_capture(old, cx);
-            assert!(m.downloads.as_ref().unwrap().hidden);
+            assert_eq!(m.downloads.as_ref().unwrap().hidden, !expect_host_in_frame);
             assert_eq!(
                 m.screens
                     .as_ref()
