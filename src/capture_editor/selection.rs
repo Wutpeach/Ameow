@@ -6,7 +6,17 @@ pub(super) const CANDIDATE_MS: u64 = 150;
 pub(super) const LENS_COLUMNS: u32 = 15;
 pub(super) const LENS_ROWS: u32 = 9;
 pub(super) const LENS_CELL: u32 = 10;
-pub(super) const PANEL_SIZE: [f32; 2] = [182., 218.];
+pub(super) const PANEL_SIZE: [f32; 2] = [168., 144.];
+pub(super) const BADGE_HEIGHT: f32 = 22.;
+
+pub(super) fn badge_anchor([x, y, _, height]: [f32; 4], viewport_height: f32) -> [f32; 2] {
+    let top = if y >= BADGE_HEIGHT + 6. {
+        y - BADGE_HEIGHT - 4.
+    } else {
+        (y + height + 4.).min((viewport_height - BADGE_HEIGHT - 8.).max(0.))
+    };
+    [x.max(8.), top]
+}
 
 pub(super) fn pixel_bounds(
     rect: Rect,
@@ -48,17 +58,72 @@ pub(super) fn resize_from_outside(original: Rect, start: Point, pointer: Point) 
     }
 }
 
-pub(super) fn panel_origin(pointer: [f32; 2], viewport: [f32; 2]) -> [f32; 2] {
-    std::array::from_fn(|axis| {
-        let extent = PANEL_SIZE[axis].min(viewport[axis]);
-        let after = pointer[axis] + 22.;
-        let before = pointer[axis] - 22. - extent;
-        let at = if after + extent <= viewport[axis] - 8. {
-            after
+pub(super) fn panel_origin(
+    pointer: [f32; 2],
+    viewport: [f32; 2],
+    selection: Option<[f32; 4]>,
+) -> [f32; 2] {
+    const GAP: f32 = 22.;
+    let sides = |axis: usize| {
+        let after = pointer[axis] + GAP;
+        let before = pointer[axis] - GAP - PANEL_SIZE[axis];
+        let limit = viewport[axis] - PANEL_SIZE[axis] - 8.;
+        if after <= limit {
+            [after, before]
         } else {
-            before
+            [before, after]
+        }
+    };
+    let [x, alternate_x] = sides(0);
+    let [y, alternate_y] = sides(1);
+    let preferred = [x, y];
+    if let Some([left, top, width, height]) = selection {
+        let [w, h] = PANEL_SIZE;
+        let [right, bottom] = [left + width, top + height];
+        let clears = |[x, y]: [f32; 2]| {
+            x >= 8.
+                && y >= 8.
+                && x + w <= viewport[0] - 8.
+                && y + h <= viewport[1] - 8.
+                && (x + w <= left || x >= right || y + h <= top || y >= bottom)
         };
-        at.clamp(0., (viewport[axis] - extent - 8.).max(0.))
+        let corners = [
+            preferred,
+            [alternate_x, y],
+            [x, alternate_y],
+            [alternate_x, alternate_y],
+        ];
+        if let Some(at) = corners.into_iter().find(|&at| clears(at)) {
+            return at;
+        }
+        if let Some((_, at)) = corners
+            .into_iter()
+            .flat_map(|[x, y]| {
+                let edge_x = if x < pointer[0] {
+                    x.min(left - w - 4.)
+                } else {
+                    x.max(right + 4.)
+                };
+                let edge_y = if y < pointer[1] {
+                    y.min(top - h - 4.)
+                } else {
+                    y.max(bottom + 4.)
+                };
+                [
+                    ((edge_x - x).abs(), [edge_x, y]),
+                    ((edge_y - y).abs(), [x, edge_y]),
+                ]
+            })
+            .filter(|(distance, at)| *distance <= GAP * 2. && clears(*at))
+            .min_by(|(a, _), (b, _)| a.total_cmp(b))
+        {
+            return at;
+        }
+    }
+    std::array::from_fn(|axis| {
+        let room = (viewport[axis] - PANEL_SIZE[axis]).max(0.);
+        let margin = (room / 2.).min(8.);
+        preferred[axis].clamp(margin, room - margin)
     })
 }
 
@@ -232,7 +297,7 @@ mod tests {
     fn magnifier_flips_inside_each_viewport_corner() {
         let viewport = [800., 600.];
         for pointer in [[0., 0.], [799., 0.], [0., 599.], [799., 599.], [400., 300.]] {
-            let at = panel_origin(pointer, viewport);
+            let at = panel_origin(pointer, viewport, None);
             for axis in 0..2 {
                 assert!(at[axis] >= 0. && at[axis] + PANEL_SIZE[axis] <= viewport[axis]);
             }
@@ -243,6 +308,14 @@ mod tests {
                     || pointer[1] > at[1] + PANEL_SIZE[1]
             );
         }
+    }
+    #[test]
+    fn magnifier_prefers_a_quadrant_clear_of_the_target() {
+        let at = panel_origin([350., 240.], [900., 640.], Some([300., 64., 500., 500.]));
+        assert!(at[0] + PANEL_SIZE[0] <= 300.);
+        assert_eq!(at[1], 262.);
+        let tiny = panel_origin([80., 70.], [175., 148.], None);
+        assert!(tiny[0] >= 0. && tiny[1] >= 0.);
     }
     #[test]
     fn candidate_motion_interrupts_from_presented_rectangle() {
