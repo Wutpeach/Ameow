@@ -21,6 +21,10 @@ use std::{
 mod defaults;
 #[cfg(any(test, all(feature = "screen-tools-fixture", debug_assertions)))]
 mod entry_probe;
+#[cfg(windows)]
+mod monitor_overlay;
+#[cfg(all(windows, feature = "screen-tools-fixture", debug_assertions))]
+mod monitor_probe;
 pub(crate) mod native;
 mod pointer;
 pub(crate) mod radial;
@@ -47,6 +51,7 @@ type OverlayClosed = Rc<RefCell<Option<OverlayCloseHandler>>>;
 struct OverlayOpening {
     show: bool,
     focus: bool,
+    revision: Option<u64>,
 }
 fn candidate_warning(candidates: &CandidateSnapshot, language: Language) -> Option<String> {
     candidates
@@ -140,6 +145,8 @@ pub(crate) struct EditorOwner {
     fixture_show_overlay: bool,
     #[cfg(all(feature = "screen-tools-fixture", debug_assertions))]
     fixture_cloaked_geometry: bool,
+    #[cfg(all(windows, feature = "screen-tools-fixture", debug_assertions))]
+    fixture_starting_display: Option<u64>,
 }
 impl EditorOwner {
     pub fn new(root: PathBuf) -> Result<Self, String> {
@@ -161,6 +168,8 @@ impl EditorOwner {
             fixture_show_overlay: false,
             #[cfg(all(feature = "screen-tools-fixture", debug_assertions))]
             fixture_cloaked_geometry: false,
+            #[cfg(all(windows, feature = "screen-tools-fixture", debug_assertions))]
+            fixture_starting_display: None,
         })
     }
     pub fn open_prepared(
@@ -296,6 +305,23 @@ impl EditorOwner {
         };
         let complete = complete.map(|f| Rc::new(RefCell::new(Some(f))));
         let mapping = screen_capture::displays()?;
+        #[cfg(all(feature = "screen-tools-fixture", debug_assertions))]
+        let hidden = self.fixture_hidden;
+        #[cfg(not(all(feature = "screen-tools-fixture", debug_assertions)))]
+        let hidden = false;
+        #[cfg(windows)]
+        let starting_display = if pin.is_none() && complete.is_none() {
+            self.starting_display(&mapping, desktop, hidden)?
+        } else {
+            None
+        };
+        #[cfg(windows)]
+        if let Some(id) = starting_display {
+            if !displays.iter().any(|display| u64::from(display.id()) == id) {
+                return Err("Screenshot pointer display disconnected; retry capture".into());
+            }
+            displays.sort_by_key(|display| u64::from(display.id()) != id);
+        }
         let candidates = Arc::new(candidates);
         let (pointer_stamp, pointer_error) = if pin.is_none() && complete.is_none() {
             match pointer::capture() {
@@ -337,10 +363,6 @@ impl EditorOwner {
                     .map(|(_, p)| recover_bounds(p.bounds, p.display, cx))
                     .unwrap_or_else(|| display.bounds());
                 #[cfg(all(feature = "screen-tools-fixture", debug_assertions))]
-                let hidden = self.fixture_hidden;
-                #[cfg(not(all(feature = "screen-tools-fixture", debug_assertions)))]
-                let hidden = false;
-                #[cfg(all(feature = "screen-tools-fixture", debug_assertions))]
                 let cloaked_geometry = self.fixture_cloaked_geometry;
                 #[cfg(not(all(feature = "screen-tools-fixture", debug_assertions)))]
                 let cloaked_geometry = false;
@@ -354,6 +376,8 @@ impl EditorOwner {
                 } else {
                     display_source_rect(display.as_ref(), desktop, &mapping)?
                 };
+                #[cfg(windows)]
+                let passive = starting_display.is_some_and(|id| id != u64::from(display.id()));
                 if view_rect.width < 1. || view_rect.height < 1. {
                     continue;
                 }
@@ -419,7 +443,7 @@ impl EditorOwner {
                             }
                             #[cfg(windows)]
                             let position_error = if overlay {
-                                let rect = if hidden && !cloaked_geometry {
+                                let rect = if hidden && !cloaked_geometry && starting_display.is_none() {
                                     let scale = w.scale_factor();
                                     PixelRect {
                                         x: (bounds.origin.x.as_f32() * scale) as i32,
@@ -428,11 +452,16 @@ impl EditorOwner {
                                         height: (bounds.size.height.as_f32() * scale) as u32,
                                     }
                                 } else {
-                                    mapping
+                                    let mut physical = mapping
                                         .iter()
                                         .find(|m| m.id == u64::from(display.id()))
                                         .expect("display_source_rect verified mapping")
-                                        .physical
+                                        .physical;
+                                    if hidden && !cloaked_geometry {
+                                        physical.x = -20000 + physical.x - desktop.x;
+                                        physical.y = -20000 + physical.y - desktop.y;
+                                    }
+                                    physical
                                 };
                                 overlay_rect = Some(rect);
                                 None
@@ -477,6 +506,15 @@ impl EditorOwner {
                                 editor.selection_controls = selection_controls;
                                 editor.selection_handler = selection_handler;
                                 editor.overlay_closed = overlay_closed;
+                                #[cfg(windows)]
+                                if starting_display.is_some() {
+                                    editor.monitor_selection = true;
+                                    if passive {
+                                        editor.overlay_follower = Some(Default::default());
+                                    } else {
+                                        editor.watch_capture_displays(cx);
+                                    }
+                                }
                                 if let Some(image) = initial_image {
                                     editor.image = Some(image);
                                     editor.image_dirty = false;
@@ -520,12 +558,21 @@ impl EditorOwner {
                         else {
                             return;
                         };
-                        let result = native::prepare_overlay(hwnd, rect).and_then(|()| {
+                        let result = native::prepare_overlay(hwnd, rect, passive).and_then(|()| {
                             _handle
                                 .update(cx, |_, w, cx| {
                                     w.bounds_changed(cx);
-                                    let focus = !hidden && native::pointer_inside(w);
+                                    let focus = !hidden
+                                        && (starting_display.is_some()
+                                            || native::pointer_inside(w));
                                     view.update(cx, |v, cx| {
+                                        if let Some(follower) = &mut v.overlay_follower {
+                                            follower.prepared = true;
+                                            if follower.requested {
+                                                v.request_follower_frame(w, cx);
+                                            }
+                                            return;
+                                        }
                                         let pointer = w.mouse_position();
                                         v.pointer = [pointer.x.as_f32(), pointer.y.as_f32()];
                                         let [width, height] = v.viewport(w);
@@ -537,12 +584,13 @@ impl EditorOwner {
                                         v.overlay_opening = Some(OverlayOpening {
                                             show: show_overlay,
                                             focus,
+                                            revision: None,
                                         });
                                         cx.notify();
                                     });
                                 })
                                 .map_err(|error| error.to_string())?;
-                            if show_overlay || cloaked_geometry {
+                            if !passive && (show_overlay || cloaked_geometry) {
                                 native::prime_overlay(hwnd)?;
                             }
                             Ok(())
@@ -623,7 +671,12 @@ impl EditorOwner {
             .filter_map(|v| v.upgrade())
         {
             view.update(cx, |v, cx| {
-                if v.closed || v.pin.is_some() || v.selected_area || v.drag.is_some() {
+                if v.closed
+                    || !v.has_controls()
+                    || v.pin.is_some()
+                    || v.selected_area
+                    || v.drag.is_some()
+                {
                     return;
                 }
                 let previous_warning = candidate_warning(&v.candidates, v.language);
@@ -683,7 +736,7 @@ impl EditorOwner {
             .retain(|v| v.upgrade().is_some_and(|v| !v.read(cx).closed));
         let Some(view) = self.windows.iter().filter_map(|v| v.upgrade()).find(|v| {
             let v = v.read(cx);
-            v.pin.is_none() && v.selection_complete.is_none()
+            v.has_controls() && v.pin.is_none() && v.selection_complete.is_none()
         }) else {
             return Ok(false);
         };
@@ -706,6 +759,7 @@ impl EditorOwner {
         if let Some(view) = windows.iter().find(|v| {
             let v = v.read(cx);
             !v.closed
+                && v.has_controls()
                 && (v.busy
                     || (v.selection_complete.is_none()
                         && v.pin.is_none()
@@ -762,6 +816,7 @@ impl EditorOwner {
         self.windows.iter().filter_map(|v| v.upgrade()).any(|v| {
             let v = v.read(cx);
             !v.closed
+                && v.has_controls()
                 && (v.busy
                     || v.text_target.is_some()
                     || v.pin_task.is_some()
@@ -835,6 +890,10 @@ struct CaptureEditor {
     first_frame_scheduled: bool,
     #[cfg(windows)]
     overlay_opening: Option<OverlayOpening>,
+    #[cfg(windows)]
+    monitor_selection: bool,
+    #[cfg(windows)]
+    overlay_follower: Option<monitor_overlay::OverlayFollower>,
     candidates: Arc<CandidateSnapshot>,
     language: Language,
     night: bool,
@@ -929,7 +988,7 @@ impl CaptureEditor {
             }),
             cx.observe_window_activation(w, |v, w, cx| {
                 if !w.is_window_active() {
-                    v.cancel_drag();
+                    v.cancel_drag(w, cx);
                     v.shift_color_pending = false;
                     v.shift_color_down = false;
                     cx.notify();
@@ -958,6 +1017,10 @@ impl CaptureEditor {
             first_frame_scheduled: false,
             #[cfg(windows)]
             overlay_opening: None,
+            #[cfg(windows)]
+            monitor_selection: false,
+            #[cfg(windows)]
+            overlay_follower: None,
             message: candidate_warning(&candidates, language),
             candidates,
             language,
@@ -1033,6 +1096,12 @@ impl CaptureEditor {
             w.viewport_size().height.as_f32(),
         ]
     }
+    fn has_controls(&self) -> bool {
+        #[cfg(windows)]
+        return self.overlay_follower.is_none();
+        #[cfg(not(windows))]
+        true
+    }
     fn transform(&self, w: &Window) -> (f32, [f32; 2], Rect) {
         let r = if self.pin.is_some() {
             self.doc.selection
@@ -1053,6 +1122,15 @@ impl CaptureEditor {
         )
     }
     fn image_point(&self, p: Point<Pixels>, w: &Window) -> ImagePoint {
+        #[cfg(windows)]
+        if self.monitor_selection && self.pin.is_none() {
+            return monitor_overlay::physical_source_point(
+                p,
+                w.scale_factor(),
+                self.view_rect,
+                [self.doc.source.width, self.doc.source.height],
+            );
+        }
         let (s, o, r) = self.transform(w);
         ImagePoint::new(
             ((p.x.as_f32() - o[0]) / s + r.x).clamp(0., self.doc.source.width as f32),
@@ -1194,6 +1272,10 @@ impl CaptureEditor {
             }
             let _ = handle.update(cx, |_, w, cx| {
                 peer.update(cx, |v, _| {
+                    #[cfg(windows)]
+                    if v.overlay_follower.as_ref().is_some_and(|f| f.requested) {
+                        let _ = native::cloak_overlay(w, true);
+                    }
                     v.selection_complete = None;
                     v.closed = true;
                     w.remove_window();
@@ -1564,7 +1646,12 @@ impl CaptureEditor {
         self.candidate_point = Some(at);
         self.refresh_candidate();
     }
-    fn cancel_drag(&mut self) {
+    fn cancel_drag(&mut self, _w: &Window, _cx: &mut Context<Self>) {
+        #[cfg(windows)]
+        if self.monitor_selection && matches!(self.drag, Some(Drag::Select { .. })) {
+            self.update_followers(None, _cx);
+            native::release_overlay_capture(_w);
+        }
         match self.drag.take() {
             Some(
                 Drag::Resize { original, .. }
@@ -1610,6 +1697,8 @@ impl CaptureEditor {
             Some(Drag::Select { start }) => {
                 self.doc.selection = Rect::from_points(*start, p)
                     .clipped(self.doc.source.width, self.doc.source.height);
+                #[cfg(windows)]
+                self.update_followers(Some(self.doc.selection), cx);
             }
             Some(Drag::Resize { original, handle }) => {
                 let r = *original;
@@ -1723,6 +1812,9 @@ impl CaptureEditor {
                     self.doc.selection.width >= 1. && self.doc.selection.height >= 1.;
                 if self.selected_area {
                     self.close_peers(cx);
+                } else {
+                    #[cfg(windows)]
+                    self.update_followers(None, cx);
                 }
             }
         }
@@ -1878,7 +1970,7 @@ impl CaptureEditor {
         }
         if key == "escape" {
             if self.drag.is_some() {
-                self.cancel_drag();
+                self.cancel_drag(w, cx);
                 cx.stop_propagation();
                 cx.notify();
                 return;
@@ -2505,13 +2597,23 @@ impl CaptureEditor {
         Some(bar.into_any_element())
     }
     fn magnifier_visible(&self) -> bool {
-        self.pin.is_none()
+        self.has_controls()
+            && self.pin.is_none()
             && self.selection_controls.assist
             && self.menu.is_none()
             && self.parameters.is_none()
             && self.text_target.is_none()
             && self.tool.is_none()
             && self.selected.is_none()
+    }
+    fn magnifier_inside_view(&self, _w: &Window) -> bool {
+        #[cfg(windows)]
+        if self.monitor_selection {
+            let [width, height] = self.viewport(_w);
+            return (0.0..width).contains(&self.pointer[0])
+                && (0.0..height).contains(&self.pointer[1]);
+        }
+        true
     }
     fn magnifier_keys_active(&self) -> bool {
         self.magnifier_visible() && !self.busy
@@ -3706,6 +3808,10 @@ impl Render for CaptureEditor {
             );
         }
         let mut size_badge = None;
+        #[cfg(windows)]
+        if self.monitor_selection && self.has_controls() {
+            root = root.child(self.track_cross_screen_motion(cx));
+        }
         if self.pin.is_none() {
             let now = Instant::now();
             if self.reduced
@@ -3720,7 +3826,9 @@ impl Render for CaptureEditor {
                 || (self.drag.is_some()
                     && self.doc.selection.width >= 1.
                     && self.doc.selection.height >= 1.);
-            let r = if manual_preview {
+            let r = if !self.has_controls() {
+                (self.doc.selection.width > 0.).then_some(self.doc.selection)
+            } else if manual_preview {
                 Some(self.doc.selection)
             } else {
                 if self.candidate_motion.is_some() {
@@ -3784,17 +3892,27 @@ impl Render for CaptureEditor {
                         );
                     }
                 }
-                if self.shows_size_badge() {
+                if self.has_controls() && self.shows_size_badge() {
                     let [badge_x, badge_y] = selection::badge_anchor([x, y, rw, rh], height);
-                    let dimensions = self.source_dimensions(if manual_preview { r } else { self.candidate.unwrap_or(r) });
+                    let dimensions = self.source_dimensions(if manual_preview {
+                        r
+                    } else {
+                        self.candidate.unwrap_or(r)
+                    });
                     size_badge = Some(
                         anchored()
                             .position(point(px(badge_x), px(badge_y)))
                             .snap_to_window_with_margin(Edges::all(px(8.)))
                             .child(
-                                div().px(px(7.)).py(px(2.)).rounded(px(6.))
-                                    .bg(m.menu_fill()).border_1().border_color(m.control_edge())
-                                    .text_size(px(12.)).line_height(px(16.))
+                                div()
+                                    .px(px(7.))
+                                    .py(px(2.))
+                                    .rounded(px(6.))
+                                    .bg(m.menu_fill())
+                                    .border_1()
+                                    .border_color(m.control_edge())
+                                    .text_size(px(12.))
+                                    .line_height(px(16.))
                                     .child(dimensions),
                             ),
                     );
@@ -3859,23 +3977,34 @@ impl Render for CaptureEditor {
                     )),
             );
         }
-        if self.magnifier_visible() {
+        if self.magnifier_visible() && self.magnifier_inside_view(w) {
             root = root.child(self.magnifier(w));
         }
         root = root.children(size_badge);
         if self.selected_area && self.selection_complete.is_none() {
             root = root.child(self.toolbar(w, cx));
         }
-        if let Some(controls) = self.capture_controls(cx) {
+        if self.has_controls()
+            && let Some(controls) = self.capture_controls(cx)
+        {
             root = root.child(controls);
         }
-        if self.pin.is_none() && self.selection_controls.help {
+        if self.has_controls() && self.pin.is_none() && self.selection_controls.help {
             let lang = self.language;
             root = root.child(
-                div().absolute().top(px(54.)).left(px(12.))
+                div()
+                    .absolute()
+                    .top(px(54.))
+                    .left(px(12.))
                     .max_w(px((width - 24.).min(432.).max(0.)))
-                    .px(px(10.)).py(px(7.)).rounded(px(8.)).bg(m.menu_fill())
-                    .border_1().border_color(m.control_edge()).text_size(px(12.)).line_height(px(19.))
+                    .px(px(10.))
+                    .py(px(7.))
+                    .rounded(px(8.))
+                    .bg(m.menu_fill())
+                    .border_1()
+                    .border_color(m.control_edge())
+                    .text_size(px(12.))
+                    .line_height(px(19.))
                     .child(div().child(lang.text(
                         "F 定位辅助 · I 指针 · F1 帮助 · Esc 返回",
                         "F Magnifier · I Pointer · F1 Help · Esc Back",
@@ -3954,7 +4083,9 @@ impl Render for CaptureEditor {
                     .on_click(cx.listener(|v, _, _, cx| v.parameters(v.group(), false, cx))),
             );
         }
-        if let Some(message) = &self.message {
+        if self.has_controls()
+            && let Some(message) = &self.message
+        {
             root = root.child(
                 div()
                     .absolute()
@@ -4014,7 +4145,9 @@ impl Render for CaptureEditor {
                     let Some(view) = view.upgrade() else {
                         return;
                     };
-                    if view.read(cx).closed || view.read(cx).pin.is_some() {
+                    let editor = view.read(cx);
+                    if editor.closed || editor.pin.is_some()
+                        || opening.revision.is_some_and(|revision| !editor.requests_follower_frame(revision)) {
                         return;
                     }
                     let result = if opening.show {

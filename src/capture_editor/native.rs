@@ -17,7 +17,11 @@ unsafe extern "system" fn overlay_hit_test(
         UI::{Shell::*, WindowsAndMessaging::*},
     };
     if message == WM_NCHITTEST {
-        return LRESULT(HTCLIENT as isize);
+        return if unsafe { GetWindowLongPtrW(hwnd, GWL_STYLE) } as u32 & WS_DISABLED.0 != 0 {
+            LRESULT(HTTRANSPARENT as isize)
+        } else {
+            LRESULT(HTCLIENT as isize)
+        };
     }
     if message == WM_SHOWWINDOW && std::env::var_os("AMEOW_CAPTURE_TRACE").is_some() {
         let mut rect = windows::Win32::Foundation::RECT::default();
@@ -58,6 +62,7 @@ pub(super) fn hwnd(window: &Window) -> Result<windows::Win32::Foundation::HWND, 
 pub(crate) fn prepare_overlay(
     hwnd: windows::Win32::Foundation::HWND,
     rect: ameow_next::screen_capture::PixelRect,
+    passive: bool,
 ) -> Result<(), String> {
     use windows::Win32::{
         Graphics::Dwm::*,
@@ -86,11 +91,17 @@ pub(crate) fn prepare_overlay(
         if !SetWindowSubclass(hwnd, Some(overlay_hit_test), OVERLAY_HIT_TEST, 0).as_bool() {
             return Err("Screenshot overlay input boundary could not be installed".into());
         }
-        let style = WS_POPUP | WS_CLIPCHILDREN | WS_CLIPSIBLINGS;
+        let mut style = WS_POPUP | WS_CLIPCHILDREN | WS_CLIPSIBLINGS;
+        if passive {
+            style |= WS_DISABLED;
+        }
         SetWindowLongPtrW(hwnd, GWL_STYLE, style.0 as isize);
-        let extended = (GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32 & !WS_EX_APPWINDOW.0)
+        let mut extended = (GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32 & !WS_EX_APPWINDOW.0)
             | WS_EX_TOOLWINDOW.0
             | WS_EX_TOPMOST.0;
+        if passive {
+            extended |= WS_EX_NOACTIVATE.0;
+        }
         SetWindowLongPtrW(hwnd, GWL_EXSTYLE, extended as isize);
         if GetWindowLongPtrW(hwnd, GWL_STYLE) as u32 != style.0
             || GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32 != extended
@@ -189,21 +200,27 @@ pub(crate) fn activate_overlay(window: &Window) -> Result<(), String> {
 #[cfg(windows)]
 pub(crate) fn show_overlay(window: &Window, focus: bool) -> Result<(), String> {
     use windows::Win32::Graphics::Dwm::*;
+    unsafe { DwmFlush() }.map_err(|error| format!("Submit screenshot composition: {error}"))?;
+    cloak_overlay(window, false)?;
+    if focus {
+        activate_overlay(window)?;
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+pub(super) fn cloak_overlay(window: &Window, hidden: bool) -> Result<(), String> {
+    use windows::Win32::Graphics::Dwm::*;
+    let cloak = windows::core::BOOL(i32::from(hidden));
     unsafe {
-        DwmFlush().map_err(|error| format!("Submit screenshot composition: {error}"))?;
-        let cloak = windows::core::BOOL(0);
         DwmSetWindowAttribute(
             hwnd(window)?,
             DWMWA_CLOAK,
             &cloak as *const _ as *const _,
             std::mem::size_of_val(&cloak) as u32,
         )
-        .map_err(|error| format!("Reveal screenshot composition: {error}"))?;
     }
-    if focus {
-        activate_overlay(window)?;
-    }
-    Ok(())
+    .map_err(|error| format!("Set screenshot composition visibility: {error}"))
 }
 
 #[cfg(windows)]
@@ -212,6 +229,9 @@ pub(crate) fn prime_overlay(hwnd: windows::Win32::Foundation::HWND) -> Result<()
     // GPUI parks hidden HWNDs. A shown-but-cloaked HWND receives frame requests
     // without exposing its surface or consuming the backend's cached placement.
     unsafe {
+        if IsWindowVisible(hwnd).as_bool() {
+            return Ok(());
+        }
         SetWindowPos(
             hwnd,
             Some(HWND_TOPMOST),
@@ -224,6 +244,42 @@ pub(crate) fn prime_overlay(hwnd: windows::Win32::Foundation::HWND) -> Result<()
         .map_err(|error| format!("Start hidden screenshot composition: {error}"))?;
     }
     Ok(())
+}
+
+#[cfg(windows)]
+pub(super) fn park_overlay(hwnd: windows::Win32::Foundation::HWND) -> Result<(), String> {
+    use windows::Win32::UI::WindowsAndMessaging::*;
+    unsafe {
+        SetWindowPos(
+            hwnd,
+            None,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_HIDEWINDOW,
+        )
+    }
+    .map_err(|error| format!("Park screenshot overlay: {error}"))
+}
+
+#[cfg(windows)]
+pub(super) fn cursor_position() -> Result<(i32, i32), String> {
+    use windows::Win32::{Foundation::POINT, UI::WindowsAndMessaging::GetCursorPos};
+    let mut point = POINT::default();
+    unsafe { GetCursorPos(&mut point) }
+        .map_err(|error| format!("Read screenshot pointer: {error}"))?;
+    Ok((point.x, point.y))
+}
+
+#[cfg(windows)]
+pub(super) fn release_overlay_capture(window: &Window) {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetCapture, ReleaseCapture};
+    if let Ok(hwnd) = hwnd(window)
+        && unsafe { GetCapture() } == hwnd
+    {
+        let _ = unsafe { ReleaseCapture() };
+    }
 }
 
 #[cfg(windows)]

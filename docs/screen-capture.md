@@ -41,7 +41,7 @@ pub fn copy_image(image: &PixelImage) -> Result<(), String>;
 
 需要定位等待时设置进程环境 `AMEOW_CAPTURE_TRACE=1`，stderr 输出从触发起的隐藏、合成器结算、窗口候选、像素、覆盖层打开和元素就绪阶段。`overlay_opened` 仅表示窗口创建返回；实际首帧与可处理输入要结合原生渲染证据，不能把该日志当作屏幕已经可操作。计时不输出像素、窗口标题或桌面内容。
 
-`EditorOwner::new(root)` 建立 PIN store。`open_prepared(snapshot, candidates, output, language, night, reduced, radial, cx)` 打开编辑器，`select_region_prepared(snapshot, candidates, language, night, callback, cx)` 只选录制区域。两个入口都显式接收宿主备好的初始候选。录制区域回调用 `Option<PixelRect>` 表示完成或取消。`restore` 恢复仍打开的 PIN，`set_radial` 切换工具入口，`has_open_work` 供非交互更新判定，`settle` 保存 PIN 并拒绝丢弃未处理截图。图像编码启用锁定 `image` 的 PNG feature，无新增图像运行时。
+`EditorOwner::new(root)` 建立 PIN store。`open_prepared(snapshot, candidates, output, language, night, reduced, radial, cx)` 打开编辑器，`select_region_prepared(snapshot, candidates, language, night, callback, cx)` 只选录制区域。两个入口都显式接收宿主备好的初始候选。Windows 普通截图在起始指针屏打开交互覆盖窗，按下后由该窗持续接收跨屏拖动。其他参与屏共享原图和选区，只显示拖动预览，离开选区后隐藏；松手在起始窗保留完整物理选区。录制区域回调用 `Option<PixelRect>` 表示完成或取消。`restore` 恢复仍打开的 PIN，`set_radial` 切换工具入口，`has_open_work` 供非交互更新判定，`settle` 保存 PIN 并拒绝丢弃未处理截图。图像编码启用锁定 `image` 的 PNG feature，无新增图像运行时。
 
 Windows 覆盖窗创建返回后，在前台执行器中释放 App 借用再进行原生样式、摆位和 cloak 下的显示准备。`SetWindowPos` 可同步回调显示器变更，不能从 `open_window` 构造回调或 App update 内直接调用这段准备；之后重新进入窗口 update 同步边界并安排首图呈现。排队准备前已关闭或转为 PIN 的窗口不再处理。回归应从异步 App update 呼出，并覆盖实际显示器坐标；仅在 Application 初始回调内创建离屏窗口不能覆盖这类重入。
 
@@ -178,6 +178,9 @@ ameow.exe --screen-tools-fixture <全新绝对输出目录> --capture-selection-
 ameow.exe --screen-tools-fixture <另一全新绝对输出目录> --capture-selection-polish --capture-dark
 ameow.exe --screen-exit-fixture <全新绝对输出目录> --case capture-selection
 ameow.exe --screen-tools-fixture <全新绝对输出目录> --capture-entry-proof
+ameow.exe --screen-tools-fixture <全新绝对输出目录> --capture-monitor-proof
 ```
 
 前两项用生成像素和隐藏离屏 GPUI 窗口覆盖候选、像素镜与输入仲裁；第三项覆盖宿主生命周期与自有 HWND 的安静显示原语。第四项使用生成的虚拟桌面尺寸像素与离屏自有窗口，经过生产 open_prepared、正常 GPUI 帧循环及 cloak 解除，核真实 HWND 边界、样式、首个消息拖框、Esc 和 PIN 转换；它不采集私人桌面，也不代证物理显示首帧或完整触发时延。Windows 库的 ignored `candidate_preparation_owned_ab` 和 `candidate_preparation_owned_geometry` 通过 `--lib` 单独运行，使用自有窗口的真实 UIA 和 GDI 区域，输出由绝对 `AMEOW_CAPTURE_PROBE_OUTPUT` 指定；其准备就绪时间不含 GPUI 首帧。
+
+第五项要求横向相邻的双屏。用实际映射、生成的双色底图和离屏 HWND 核查单屏起始、跨屏显示、跨回隐藏、两向拖动与 PNG 裁切。读取真实 DWM cloak、窗口命中状态和起始窗鼠标抓取，输入只定向发送到夹具自己的窗口。

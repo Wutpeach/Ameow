@@ -140,6 +140,11 @@ fn screenshot(w: &mut Window, path: &Path) {
 pub(crate) fn run(output: PathBuf) {
     let night = std::env::args().any(|a| a == "--capture-dark");
     let args = std::env::args().collect::<Vec<_>>();
+    #[cfg(windows)]
+    if args.iter().any(|arg| arg == "--capture-monitor-proof") {
+        super::monitor_probe::run(output, night);
+        return;
+    }
     if args.iter().any(|arg| arg == "--capture-entry-proof") {
         super::entry_probe::run(output);
         return;
