@@ -2523,6 +2523,71 @@ impl CaptureEditor {
         let at = (y as usize * self.doc.source.width as usize + x as usize) * 4;
         ([x, y], self.doc.source.rgba[at..at + 3].try_into().unwrap())
     }
+    fn shows_size_badge(&self) -> bool {
+        !self.selected_area
+            || self.selection_complete.is_some()
+            || matches!(
+                self.drag,
+                Some(
+                    Drag::Resize { .. }
+                        | Drag::ResizeFromOutside { .. }
+                        | Drag::MoveSelection { .. }
+                )
+            )
+    }
+    fn magnifier_origin(&self, w: &Window) -> [f32; 2] {
+        let viewport = self.viewport(w);
+        let selection = if self.selected_area || matches!(self.drag, Some(Drag::Select { .. })) {
+            Some(self.doc.selection)
+        } else {
+            self.candidate
+        };
+        let selection_rect = selection.map(|r| self.screen_rect(r, w));
+        let avoid = selection.zip(selection_rect).map(|(r, rect)| {
+            if !self.shows_size_badge() {
+                return rect;
+            }
+            let [x, y, width, height] = rect;
+            let [badge_x, badge_top] = selection::badge_anchor(rect, viewport[1]);
+            let dimensions = self.source_dimensions(r);
+            let badge_width = dimensions.chars().count() as f32 * 8. + 16.;
+            let badge_left = badge_x.min((viewport[0] - badge_width - 8.).max(8.));
+            let left = x.min(badge_left);
+            let top = y.min(badge_top);
+            [
+                left,
+                top,
+                (x + width).max(badge_left + badge_width) - left,
+                (y + height).max(badge_top + selection::BADGE_HEIGHT) - top,
+            ]
+        });
+        let mut at = selection::panel_origin(self.pointer, viewport, avoid);
+        if let Some(rect) =
+            selection_rect.filter(|_| self.selected_area && self.selection_complete.is_none())
+        {
+            let (below, y, height) = self.overlay_toolbar_position(rect, viewport);
+            let top = if below { y } else { y - height };
+            let bottom = top + height;
+            let panel_height = selection::PANEL_SIZE[1];
+            if at[1] < bottom && at[1] + panel_height > top {
+                let before = top - panel_height - 4.;
+                let after = bottom + 4.;
+                if let Some(clear) = [before, after]
+                    .into_iter()
+                    .filter(|y| *y >= 8. && *y + panel_height <= viewport[1] - 8.)
+                    .min_by(|a, b| (a - at[1]).abs().total_cmp(&(b - at[1]).abs()))
+                {
+                    at[1] = clear;
+                }
+            }
+        }
+        at
+    }
+    fn source_dimensions(&self, r: Rect) -> String {
+        let bounds =
+            selection::pixel_bounds(r, [self.doc.source.width, self.doc.source.height], [0, 0]);
+        format!("{} × {}", bounds.width, bounds.height)
+    }
     fn magnifier(&mut self, w: &mut Window) -> AnyElement {
         use selection::{LENS_CELL, LENS_COLUMNS, LENS_ROWS, PANEL_SIZE};
         let p = Palette::new(self.night);
@@ -2546,7 +2611,17 @@ impl CaptureEditor {
                         .clamp(0, i64::from(self.doc.source.height) - 1)
                         as usize;
                     let at = (sy * self.doc.source.width as usize + sx) * 4;
-                    rgba.extend_from_slice(&self.doc.source.rgba[at..at + 4]);
+                    let mut pixel: [u8; 4] = self.doc.source.rgba[at..at + 4].try_into().unwrap();
+                    if col % LENS_CELL == 0 || row % LENS_CELL == 0 {
+                        let luminance = u32::from(pixel[0]) * 299
+                            + u32::from(pixel[1]) * 587
+                            + u32::from(pixel[2]) * 114;
+                        let guide = if luminance >= 128_000 { 0 } else { 255 };
+                        for channel in &mut pixel[..3] {
+                            *channel = ((u16::from(*channel) * 3 + guide) / 4) as u8;
+                        }
+                    }
+                    rgba.extend_from_slice(&pixel);
                 }
             }
             if let Some((_, previous)) = self.magnifier_cache.take() {
@@ -2578,76 +2653,17 @@ impl CaptureEditor {
                 i64::from(self.desktop.y) + i64::from(y),
             ]
         };
-        let [left, top] = selection::panel_origin(self.pointer, [width, height]);
+        let [left, top] = self.magnifier_origin(w);
         let lens_width = (LENS_COLUMNS * LENS_CELL) as f32;
         let lens_height = (LENS_ROWS * LENS_CELL) as f32;
-        let mut lens = div().relative().w(px(lens_width)).h(px(lens_height)).child(
-            img(self.magnifier_cache.as_ref().unwrap().1.clone())
-                .w(px(lens_width))
-                .h(px(lens_height)),
-        );
-        let luminance =
-            u32::from(color[0]) * 299 + u32::from(color[1]) * 587 + u32::from(color[2]) * 114;
-        let grid_color = if luminance >= 128_000 {
-            black().opacity(0.25)
-        } else {
-            white().opacity(0.35)
-        };
-        for col in 0..=LENS_COLUMNS {
-            lens = lens.child(
-                div()
-                    .absolute()
-                    .left(px((col * LENS_CELL) as f32))
-                    .top_0()
-                    .w(px(1.))
-                    .h_full()
-                    .bg(grid_color),
-            );
-        }
-        for row in 0..=LENS_ROWS {
-            lens = lens.child(
-                div()
-                    .absolute()
-                    .top(px((row * LENS_CELL) as f32))
-                    .left_0()
-                    .h(px(1.))
-                    .w_full()
-                    .bg(grid_color),
-            );
-        }
         let center_x = (LENS_COLUMNS / 2 * LENS_CELL) as f32;
         let center_y = (LENS_ROWS / 2 * LENS_CELL) as f32;
-        lens = lens
-            .child(
-                div()
-                    .absolute()
-                    .left(px(center_x))
-                    .top_0()
-                    .w(px(LENS_CELL as f32))
-                    .h_full()
-                    .bg(p.blue.opacity(0.3)),
-            )
-            .child(
-                div()
-                    .absolute()
-                    .top(px(center_y))
-                    .left_0()
-                    .h(px(LENS_CELL as f32))
-                    .w_full()
-                    .bg(p.blue.opacity(0.3)),
-            )
-            .child(
-                div()
-                    .absolute()
-                    .left(px(center_x))
-                    .top(px(center_y))
-                    .size(px(LENS_CELL as f32))
-                    .bg(rgb((u32::from(color[0]) << 16)
-                        | (u32::from(color[1]) << 8)
-                        | u32::from(color[2])))
-                    .border_1()
-                    .border_color(black()),
-            )
+        let swatch = rgb(u32::from_be_bytes([0, color[0], color[1], color[2]]));
+        let lens = div()
+            .relative()
+            .w(px(lens_width))
+            .h(px(lens_height))
+            .child(img(self.magnifier_cache.as_ref().unwrap().1.clone()).size_full())
             .child(
                 div()
                     .absolute()
@@ -2656,8 +2672,23 @@ impl CaptureEditor {
                     .size(px(LENS_CELL as f32 + 2.))
                     .border_1()
                     .border_color(white()),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .left(px(center_x))
+                    .top(px(center_y))
+                    .size(px(LENS_CELL as f32))
+                    .bg(swatch)
+                    .border_1()
+                    .border_color(black()),
             );
-        let hint = |text: String| div().h(px(18.)).text_color(p.neutral).child(text);
+        let coordinate_space = if self.relative_coordinates {
+            self.language.text("相对", "Relative")
+        } else {
+            self.language.text("屏幕", "Screen")
+        };
+        let copied = self.color_copied_at.is_some();
         div()
             .absolute()
             .left(px(left))
@@ -2665,13 +2696,9 @@ impl CaptureEditor {
             .w(px(PANEL_SIZE[0].min(width)))
             .h(px(PANEL_SIZE[1].min(height)))
             .overflow_hidden()
-            .p(px(6.))
-            .flex()
-            .flex_col()
-            .items_center()
-            .gap(px(4.))
+            .p(px(8.))
             .text_size(px(12.))
-            .line_height(px(18.))
+            .line_height(px(16.))
             .rounded(px(8.))
             .bg(m.menu_fill())
             .border_1()
@@ -2680,12 +2707,34 @@ impl CaptureEditor {
             .child(lens)
             .child(
                 div()
-                    .h(px(18.))
-                    .child(format!("({}, {})", coordinates[0], coordinates[1])),
+                    .mt(px(4.))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(5.))
+                            .child(div().text_color(p.neutral).child(coordinate_space))
+                            .child(format!("{}, {}", coordinates[0], coordinates[1])),
+                    )
+                    .child(
+                        div()
+                            .px(px(4.))
+                            .rounded(px(4.))
+                            .bg(m.well())
+                            .text_size(px(11.))
+                            .text_color(if copied { p.primary_text() } else { p.neutral })
+                            .child(if copied {
+                                self.language.text("已复制", "Copied")
+                            } else {
+                                "F1"
+                            }),
+                    ),
             )
             .child(
                 div()
-                    .h(px(18.))
                     .flex()
                     .items_center()
                     .gap(px(6.))
@@ -2693,36 +2742,11 @@ impl CaptureEditor {
                         div()
                             .size(px(12.))
                             .border_1()
-                            .border_color(m.control_edge())
-                            .bg(rgb((u32::from(color[0]) << 16)
-                                | (u32::from(color[1]) << 8)
-                                | u32::from(color[2]))),
+                            .border_color(p.control_border())
+                            .bg(swatch),
                     )
                     .child(self.color_format.label(color)),
             )
-            .child(hint(
-                self.language
-                    .text("Shift: 切换颜色格式", "Shift: Color format")
-                    .into(),
-            ))
-            .child(hint(
-                if self.color_copied_at.is_some() {
-                    self.language.text("C: 已复制颜色", "C: Color copied")
-                } else {
-                    self.language.text("C: 复制颜色值", "C: Copy color")
-                }
-                .into(),
-            ))
-            .child(hint(
-                if self.relative_coordinates {
-                    self.language
-                        .text("P: 相对 / 全局坐标", "P: Relative / global")
-                } else {
-                    self.language
-                        .text("P: 全局 / 相对坐标", "P: Global / relative")
-                }
-                .into(),
-            ))
             .into_any_element()
     }
     fn button(
@@ -2734,6 +2758,7 @@ impl CaptureEditor {
     ) -> Stateful<Div> {
         let p = Palette::new(self.night);
         let m = NeutralMaterial::new(self.night);
+        let copy = self.pin.is_none() && matches!(action, Action::Copy);
         div()
             .id(id)
             .h(px(30.))
@@ -2745,7 +2770,7 @@ impl CaptureEditor {
             .text_size(px(12.))
             .text_color(p.primary_text())
             .cursor_pointer()
-            .hover(move |s| s.bg(m.well()))
+            .hover(move |s| s.bg(if copy { m.control_hover() } else { m.well() }))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_scroll(|_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(move |v, _, w, cx| v.action(action, w, cx)))
@@ -2792,40 +2817,25 @@ impl CaptureEditor {
         let p = Palette::new(self.night);
         let m = NeutralMaterial::new(self.night);
         let [width, height] = self.viewport(w);
-        let r = self.screen_rect(self.doc.selection, w);
-        let full = if self.pin.is_some() {
-            self.pin_tools
-        } else {
-            !self.radial
-        };
-        let bar_width = if full {
-            700.
-        } else if self.pin.is_some() {
-            180.
-        } else {
-            340.
-        };
-        let left = (r[0] + r[2] - bar_width).clamp(8., (width - bar_width - 8.).max(8.));
-        let top = if self.pin.is_some() {
-            if full { 38. } else { (height - 46.).max(38.) }
-        } else if r[1] + r[3] + 46. < height {
-            r[1] + r[3] + 10.
-        } else {
-            (r[1] - 46.).max(8.)
+        let [x, y, selection_width, selection_height] = self.screen_rect(self.doc.selection, w);
+        let pinned = self.pin.is_some();
+        let full = if pinned { self.pin_tools } else { !self.radial };
+        let lang = self.language;
+        let button = |id, label, action, cx: &mut Context<Self>| self.button(id, label, action, cx);
+        let style = |cx: &mut Context<Self>| {
+            button(
+                "capture-properties",
+                lang.text("属性", "Style"),
+                Action::Parameters,
+                cx,
+            )
         };
         let mut bar = div()
             .id("capture-toolbar")
-            .absolute()
-            .left(px(left))
-            .top(px(top))
             .flex()
             .flex_wrap()
-            .when(full, |s| {
-                s.w(px(bar_width.min((width - left - 8.).max(160.))))
-            })
-            .max_w(px((width - left - 8.).max(160.)))
             .items_center()
-            .gap(px(2.))
+            .gap(px(if pinned { 2. } else { 8. }))
             .p(px(4.))
             .rounded(px(12.))
             .bg(m.settings_film())
@@ -2834,79 +2844,148 @@ impl CaptureEditor {
             .shadow(m.menu_shadow())
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation());
+        let mut annotation = div().flex().flex_wrap().items_center().gap(px(2.));
         if full {
-            for g in Group::ALL {
-                bar = bar.child(self.tool_button(g, cx));
+            for group in Group::ALL {
+                let tool = self.tool_button(group, cx);
+                if pinned {
+                    bar = bar.child(tool);
+                } else {
+                    annotation = annotation.child(tool);
+                }
             }
-            bar = bar.child(self.button(
-                "capture-properties",
-                self.language.text("属性", "Style"),
-                Action::Parameters,
-                cx,
-            ));
+            if pinned {
+                bar = bar.child(style(cx));
+            } else {
+                annotation = annotation.child(style(cx));
+            }
+        } else if !pinned && self.selected.is_some() {
+            annotation = annotation.child(style(cx));
         }
-        bar = bar.child(self.button(
-            "capture-copy",
-            self.language.text("复制", "Copy"),
-            Action::Copy,
+        let close = button(
+            "capture-close",
+            lang.text("关闭", "Close"),
+            Action::Close,
             cx,
-        ));
-        if self.pin.is_none() {
-            bar = bar.child(self.button("capture-pin", "PIN", Action::Pin, cx));
-        }
-        bar = bar
-            .child(self.button(
-                "capture-save",
-                self.language.text("保存", "Save"),
-                Action::Save,
-                cx,
-            ))
-            .child(self.button(
-                "capture-close",
-                self.language.text("关闭", "Close"),
-                Action::Close,
-                cx,
-            ));
-        bar = bar.child(self.button(
+        );
+        let copy = button("capture-copy", lang.text("复制", "Copy"), Action::Copy, cx);
+        let save = button("capture-save", lang.text("保存", "Save"), Action::Save, cx);
+        let save_as = button(
             "capture-save-as",
-            self.language.text("另存", "Save as"),
+            lang.text(if pinned { "另存" } else { "另存为" }, "Save as"),
             Action::SaveAs,
             cx,
-        ));
-        if !full && self.selected.is_some() {
-            bar = bar.child(self.button(
-                "capture-properties",
-                self.language.text("属性", "Style"),
-                Action::Parameters,
-                cx,
-            ));
-        }
-        if full && self.doc.can_undo() {
-            bar = bar.child(self.button(
+        );
+        let history = [
+            (
+                self.doc.can_undo(),
                 "capture-undo",
-                self.language.text("撤销", "Undo"),
+                lang.text("撤销", "Undo"),
                 Action::Undo,
-                cx,
-            ));
-        }
-        if full && self.doc.can_redo() {
-            bar = bar.child(self.button(
+            ),
+            (
+                self.doc.can_redo(),
                 "capture-redo",
-                self.language.text("重做", "Redo"),
+                lang.text("重做", "Redo"),
                 Action::Redo,
-                cx,
-            ));
-        }
-        if full && self.selected.is_some() {
-            bar = bar.child(self.button(
+            ),
+            (
+                self.selected.is_some(),
                 "capture-delete",
-                self.language.text("删除", "Delete"),
+                lang.text("删除", "Delete"),
                 Action::Delete,
-                cx,
-            ));
+            ),
+        ];
+        if pinned {
+            let bar_width = if full { 700. } else { 180. };
+            let left =
+                (x + selection_width - bar_width).clamp(8., (width - bar_width - 8.).max(8.));
+            return bar
+                .absolute()
+                .left(px(left))
+                .top(px(if full { 38. } else { (height - 46.).max(38.) }))
+                .when(full, |bar| {
+                    bar.w(px(bar_width.min((width - left - 8.).max(160.))))
+                })
+                .max_w(px((width - left - 8.).max(160.)))
+                .child(copy)
+                .child(save)
+                .child(close)
+                .child(save_as)
+                .when(!full && self.selected.is_some(), |bar| bar.child(style(cx)))
+                .children(
+                    history
+                        .into_iter()
+                        .filter(|(show, ..)| full && *show)
+                        .map(|(_, id, label, action)| button(id, label, action, cx)),
+                )
+                .into_any_element();
         }
-        let _ = p;
-        bar.into_any_element()
+        if full || self.selected.is_some() {
+            bar = bar.child(annotation);
+        }
+        if full && history.iter().any(|(show, ..)| *show) {
+            bar = bar.child(
+                div().flex().flex_wrap().gap(px(2.)).children(
+                    history
+                        .into_iter()
+                        .filter(|(show, ..)| *show)
+                        .map(|(_, id, label, action)| button(id, label, action, cx)),
+                ),
+            );
+        }
+        let output = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(px(2.))
+            .child(copy.bg(m.well()).font_weight(FontWeight::SEMIBOLD))
+            .child(button("capture-pin", "PIN", Action::Pin, cx))
+            .child(save)
+            .child(save_as)
+            .child(div().mx(px(3.)).w(px(1.)).h(px(18.)).bg(m.control_edge()))
+            .child(close.text_color(p.neutral));
+        let (below, anchor_y, _) = self
+            .overlay_toolbar_position([x, y, selection_width, selection_height], [width, height]);
+        anchored()
+            .anchor(if below {
+                Anchor::TopRight
+            } else {
+                Anchor::BottomRight
+            })
+            .position(point(
+                px((x + selection_width).clamp(8., (width - 8.).max(8.))),
+                px(anchor_y),
+            ))
+            .snap_to_window_with_margin(Edges::all(px(8.)))
+            .child(bar.max_w(px((width - 16.).max(0.))).child(output))
+            .into_any_element()
+    }
+    fn overlay_toolbar_position(
+        &self,
+        [_, y, _, selection_height]: [f32; 4],
+        [width, height]: [f32; 2],
+    ) -> (bool, f32, f32) {
+        let full = !self.radial;
+        let room = width - 16.;
+        let rows = if room >= if full { 800. } else { 310. } {
+            1.
+        } else if room >= 600. || (!full && room >= 250.) {
+            2.
+        } else if room >= 400. {
+            3.
+        } else {
+            4.
+        };
+        let bar_height = 10. + 32. * rows + 8. * (rows - 1.);
+        let below = y + selection_height + 8.;
+        if below + bar_height <= height - 8. {
+            (true, below, bar_height)
+        } else if y - 8. - bar_height >= 8. {
+            (false, y - 8., bar_height)
+        } else {
+            (false, height - 8., bar_height)
+        }
     }
     fn radial_view(&mut self, w: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let menu = self.menu.as_ref().unwrap();
@@ -3626,6 +3705,7 @@ impl Render for CaptureEditor {
                     .h(px(image_size[1] * scale)),
             );
         }
+        let mut size_badge = None;
         if self.pin.is_none() {
             let now = Instant::now();
             if self.reduced
@@ -3673,27 +3753,19 @@ impl Render for CaptureEditor {
                             .bg(black().opacity(0.32)),
                     );
                 }
-                let information = if manual_preview {
-                    self.doc.selection
-                } else {
-                    self.candidate.unwrap_or(r)
-                };
-                let information = selection::pixel_bounds(
-                    information,
-                    [self.doc.source.width, self.doc.source.height],
-                    [0, 0],
-                );
-                let info_width = 146_f32.min(width);
-                root = root.child(
-                    div()
-                        .absolute()
-                        .left(px(x))
-                        .top(px(y))
-                        .w(px(rw))
-                        .h(px(rh))
-                        .border_1()
-                        .border_color(p.blue),
-                );
+                let outset = if rw <= 2. || rh <= 2. { 1. } else { 0. };
+                for (offset, color) in [(outset + 1., black().opacity(0.70)), (outset, p.blue)] {
+                    root = root.child(
+                        div()
+                            .absolute()
+                            .left(px(x - offset))
+                            .top(px(y - offset))
+                            .w(px(rw + 2. * offset))
+                            .h(px(rh + 2. * offset))
+                            .border_1()
+                            .border_color(color),
+                    );
+                }
                 if self.selected_area {
                     for (index, (hx, hy)) in [(x, y), (x + rw, y), (x + rw, y + rh), (x, y + rh)]
                         .into_iter()
@@ -3712,23 +3784,21 @@ impl Render for CaptureEditor {
                         );
                     }
                 }
-                root = root.child(
-                    div()
-                        .absolute()
-                        .left(px(x.clamp(0., (width - info_width).max(0.))))
-                        .top(px(if y >= 28. {
-                            y - 28.
-                        } else {
-                            (y + 8.).clamp(0., (height - 24.).max(0.))
-                        }))
-                        .max_w(px(info_width))
-                        .px(px(8.))
-                        .py(px(3.))
-                        .rounded(px(6.))
-                        .bg(m.menu_fill())
-                        .text_size(px(12.))
-                        .child(format!("{} × {}", information.width, information.height)),
-                );
+                if self.shows_size_badge() {
+                    let [badge_x, badge_y] = selection::badge_anchor([x, y, rw, rh], height);
+                    let dimensions = self.source_dimensions(if manual_preview { r } else { self.candidate.unwrap_or(r) });
+                    size_badge = Some(
+                        anchored()
+                            .position(point(px(badge_x), px(badge_y)))
+                            .snap_to_window_with_margin(Edges::all(px(8.)))
+                            .child(
+                                div().px(px(7.)).py(px(2.)).rounded(px(6.))
+                                    .bg(m.menu_fill()).border_1().border_color(m.control_edge())
+                                    .text_size(px(12.)).line_height(px(16.))
+                                    .child(dimensions),
+                            ),
+                    );
+                }
             }
         }
         if let Some(id) = self.selected {
@@ -3789,19 +3859,38 @@ impl Render for CaptureEditor {
                     )),
             );
         }
+        if self.magnifier_visible() {
+            root = root.child(self.magnifier(w));
+        }
+        root = root.children(size_badge);
         if self.selected_area && self.selection_complete.is_none() {
             root = root.child(self.toolbar(w, cx));
         }
         if let Some(controls) = self.capture_controls(cx) {
             root = root.child(controls);
         }
-        if self.magnifier_visible() {
-            root = root.child(self.magnifier(w));
-        }
         if self.pin.is_none() && self.selection_controls.help {
-            root=root.child(div().absolute().top(px(54.)).left(px(12.)).px(px(10.)).py(px(7.)).rounded(px(8.)).bg(m.menu_fill()).border_1().border_color(m.control_edge()).text_size(px(12.)).child(self.language.text(
-                "Ctrl+Tab 圆盘 · 1–8 固定方向 · 标注时 P 属性 · F 定位辅助 · I 指针 · F1 帮助 · Esc 返回",
-                "Ctrl+Tab radial · 1–8 directions · P annotation properties · F magnifier · I pointer · F1 help · Esc back")));
+            let lang = self.language;
+            root = root.child(
+                div().absolute().top(px(54.)).left(px(12.))
+                    .max_w(px((width - 24.).min(432.).max(0.)))
+                    .px(px(10.)).py(px(7.)).rounded(px(8.)).bg(m.menu_fill())
+                    .border_1().border_color(m.control_edge()).text_size(px(12.)).line_height(px(19.))
+                    .child(div().child(lang.text(
+                        "F 定位辅助 · I 指针 · F1 帮助 · Esc 返回",
+                        "F Magnifier · I Pointer · F1 Help · Esc Back",
+                    )))
+                    .child(div().child(lang.text(
+                        "定位辅助：Shift 切换 HEX / RGB · C 复制颜色 · P 切换坐标",
+                        "Magnifier: Shift HEX / RGB · C Copy color · P Coordinate space",
+                    )))
+                    .when(self.selection_complete.is_none() && self.radial, |panel| {
+                        panel.child(div().child(lang.text(
+                            "Ctrl+Tab 圆盘 · 1–8 固定方向 · 标注时 P 属性",
+                            "Ctrl+Tab Radial · 1–8 Directions · P Annotation style",
+                        )))
+                    }),
+            );
         }
         if self.selection_complete.is_some() {
             root = root.child(

@@ -183,7 +183,7 @@ fn frame(
             w,
         ),
         Crop::Magnifier => {
-            let [x, y] = selection::panel_origin(v.pointer, v.viewport(w));
+            let [x, y] = v.magnifier_origin(w);
             [x, y, selection::PANEL_SIZE[0], selection::PANEL_SIZE[1]]
         }
     };
@@ -300,6 +300,9 @@ pub(super) fn run(output: PathBuf, night: bool) {
                 let y = index / 900;
                 if x >= 20 && x < 100 && y >= 500 && y < 600 {
                     [24, 28, 36, 255]
+                } else if x >= 735 && y >= 470 {
+                    [[25, 31, 42, 255], [244, 244, 242, 255], [9, 128, 244, 255]]
+                        [((x / 4 + y / 8) % 3) as usize]
                 } else if x > 110 && x < 350 && y > 120 && y < 280 {
                     [220 + (x % 20) as u8, 228, 242, 255]
                 } else if x > 410 && x < 700 && y > 150 && y < 410 {
@@ -608,6 +611,268 @@ pub(super) fn run(output: PathBuf, night: bool) {
                 cx.background_executor().timer(Duration::from_millis(20)).await;
                 assert_eq!(region_count.get(), 1);
                 assert_eq!(new_handler_count.get(), 0);
+                let edge = cx
+                    .update(|_, cx| {
+                        let mut edge_owner = EditorOwner::new(output.clone()).unwrap();
+                        let edge = open_group_fixture(
+                            &mut edge_owner,
+                            view.read(cx).doc.source.clone(),
+                            &output,
+                            night,
+                            None,
+                            cx,
+                        );
+                        let preferences_root = output.clone();
+                        edge.update(cx, |v, _| {
+                            v.language = if night {
+                                Language::English
+                            } else {
+                                Language::Chinese
+                            };
+                            v.selection_handler = Some(Rc::new(move |options, _| {
+                                let mut preferences =
+                                    ameow_next::screen_tools::Preferences::load(&preferences_root)?;
+                                preferences.set_selection_options(options);
+                                preferences.persist(&preferences_root)
+                            }));
+                            v.selection_controls = SelectionOptions {
+                                pointer: false,
+                                assist: true,
+                                help: false,
+                            };
+                            v.pointer_stamp =
+                                Some(Arc::new(pointer::PointerStamp::generated_fixture(400, 300)));
+                        });
+                        edge
+                    })
+                    .unwrap();
+                let edge_window = cx.update(|_, cx| edge.read(cx).handle).unwrap();
+                let narrow = Rect {
+                    x: 887.,
+                    y: 551.,
+                    width: 1.,
+                    height: 79.,
+                };
+                let edge_roi = [190., 330., 710., 310.];
+                let dispatch_key = |key: &str, modifiers, w: &mut Window, cx: &mut App| {
+                    w.dispatch_event(
+                        KeyDownEvent {
+                            keystroke: Keystroke {
+                                key: key.into(),
+                                modifiers,
+                                ..Default::default()
+                            },
+                            is_held: false,
+                            prefer_character_input: false,
+                        }
+                        .to_platform_input(),
+                        cx,
+                    );
+                };
+                cx.update(|_, cx| {
+                    edge_window
+                        .update(cx, |_, w, cx| {
+                            native::place(
+                                w,
+                                Bounds::new(position([-20000., -20000.]), size(px(900.), px(640.))),
+                                cx,
+                            )
+                            .unwrap();
+                            let focus = edge.read(cx).focus.clone();
+                            w.focus(&focus, cx);
+                            let _ = w.draw(cx);
+                            let start = image_position(edge.read(cx), [887., 551.], w);
+                            let end = image_position(edge.read(cx), [888., 630.], w);
+                            w.dispatch_event(
+                                MouseDownEvent {
+                                    button: MouseButton::Left,
+                                    position: start,
+                                    click_count: 1,
+                                    ..Default::default()
+                                }
+                                .to_platform_input(),
+                                cx,
+                            );
+                            w.dispatch_event(
+                                MouseMoveEvent {
+                                    position: end,
+                                    pressed_button: Some(MouseButton::Left),
+                                    ..Default::default()
+                                }
+                                .to_platform_input(),
+                                cx,
+                            );
+                            assert_selection(edge.read(cx), narrow);
+                            frames.push(frame(
+                                w,
+                                cx,
+                                &output,
+                                started,
+                                "edge-first-drag",
+                                &edge,
+                                Crop::Source(edge_roi),
+                            ));
+                            w.dispatch_event(
+                                MouseUpEvent {
+                                    button: MouseButton::Left,
+                                    position: end,
+                                    click_count: 1,
+                                    ..Default::default()
+                                }
+                                .to_platform_input(),
+                                cx,
+                            );
+                            assert!(edge.read(cx).selected_area);
+                            assert_selection(edge.read(cx), narrow);
+                            frames.push(frame(
+                                w,
+                                cx,
+                                &output,
+                                started,
+                                "edge-short-toolbar",
+                                &edge,
+                                Crop::Source(edge_roi),
+                            ));
+                            edge.update(cx, |v, cx| {
+                                v.radial = false;
+                                cx.notify();
+                            });
+                            frames.push(frame(
+                                w,
+                                cx,
+                                &output,
+                                started,
+                                "edge-full-toolbar",
+                                &edge,
+                                Crop::Source(edge_roi),
+                            ));
+                            assert!(!edge.read(cx).selection_controls.pointer);
+                            dispatch_key("i", Modifiers::default(), w, cx);
+                        })
+                        .unwrap()
+                })
+                .unwrap();
+                cx.update(|_, cx| {
+                    edge_window
+                        .update(cx, |_, w, cx| {
+                            assert!(edge.read(cx).selection_controls.pointer);
+                            dispatch_key("f", Modifiers::default(), w, cx);
+                        })
+                        .unwrap()
+                })
+                .unwrap();
+                cx.update(|_, cx| {
+                    edge_window
+                        .update(cx, |_, w, cx| {
+                            assert!(!edge.read(cx).magnifier_visible());
+                            assert!(
+                                !ameow_next::screen_tools::Preferences::load(&output)
+                                    .unwrap()
+                                    .selection_assist
+                            );
+                            dispatch_key("f1", Modifiers::default(), w, cx);
+                        })
+                        .unwrap()
+                })
+                .unwrap();
+                cx.update(|_, cx| {
+                    edge_window
+                        .update(cx, |_, w, cx| {
+                            assert!(edge.read(cx).selection_controls.help);
+                            frames.push(frame(
+                                w,
+                                cx,
+                                &output,
+                                started,
+                                "shortcut-help",
+                                &edge,
+                                Crop::Source([0., 0., 460., 130.]),
+                            ));
+                            dispatch_key("f", Modifiers::default(), w, cx);
+                        })
+                        .unwrap()
+                })
+                .unwrap();
+                cx.update(|_, cx| {
+                    edge_window
+                        .update(cx, |_, w, cx| {
+                            assert!(edge.read(cx).magnifier_visible());
+                            edge.update(cx, |v, _| {
+                                v.color_copied_at = Some(Instant::now());
+                            });
+                            frames.push(frame(
+                                w,
+                                cx,
+                                &output,
+                                started,
+                                "lens-copy-feedback",
+                                &edge,
+                                Crop::Magnifier,
+                            ));
+                            let start = image_position(edge.read(cx), [899., 600.], w);
+                            let end = image_position(edge.read(cx), [898., 600.], w);
+                            w.dispatch_event(
+                                MouseDownEvent {
+                                    button: MouseButton::Left,
+                                    position: start,
+                                    click_count: 1,
+                                    ..Default::default()
+                                }
+                                .to_platform_input(),
+                                cx,
+                            );
+                            w.dispatch_event(
+                                MouseMoveEvent {
+                                    position: end,
+                                    pressed_button: Some(MouseButton::Left),
+                                    ..Default::default()
+                                }
+                                .to_platform_input(),
+                                cx,
+                            );
+                            assert!(edge.read(cx).doc.selection.width > narrow.width);
+                            dispatch_key("escape", Modifiers::default(), w, cx);
+                            assert_selection(edge.read(cx), narrow);
+                            dispatch_key(
+                                "s",
+                                Modifiers {
+                                    control: cfg!(windows),
+                                    platform: cfg!(target_os = "macos"),
+                                    ..Default::default()
+                                },
+                                w,
+                                cx,
+                            );
+                        })
+                        .unwrap()
+                })
+                .unwrap();
+                for _ in 0..30 {
+                    if cx.update(|_, cx| edge.read(cx).saved.is_some()).unwrap() {
+                        break;
+                    }
+                    cx.background_executor()
+                        .timer(Duration::from_millis(15))
+                        .await;
+                }
+                let edge_export = cx.update(|_, cx| edge_window.update(cx, |_, w, cx| {
+                    let v = edge.read(cx);
+                    let path = v.saved.as_ref().expect("keyboard Save wrote PNG");
+                    let image = image::open(path).unwrap().to_rgba8();
+                    let bounds = v.physical_selection();
+                    assert_eq!(image.dimensions(), (bounds.width, bounds.height));
+                    assert_eq!(image.as_raw(), &v.doc.render().unwrap().rgba);
+                    let export = serde_json::json!({"name":path.file_name().unwrap(),"size":image.dimensions()});
+                    edge.update(cx, |v, cx| { v.radial = true; cx.notify(); });
+                    let _ = w.draw(cx);
+                    let [x, y, width, _] = edge.read(cx).screen_rect(narrow, w);
+                    let close = position([x + width - 24., y - 28.]);
+                    w.dispatch_event(MouseDownEvent { button: MouseButton::Left, position: close, click_count: 1, ..Default::default() }.to_platform_input(), cx);
+                    w.dispatch_event(MouseUpEvent { button: MouseButton::Left, position: close, click_count: 1, ..Default::default() }.to_platform_input(), cx);
+                    assert!(edge.read(cx).closed, "the close button at the clamped toolbar edge must receive the click");
+                    export
+                }).unwrap()).unwrap();
+                foreground_events.push(foreground("edgeFixtureSettled"));
                 sheet(&output, "lens-sheet", &["lens-center", "lens-top-left", "lens-bottom-right", "lens-rgb-relative"], 4);
                 sheet(&output, "lens-source-contrast-sheet", &["lens-center", "lens-dark-source"], 2);
                 sheet(&output, "normal-switch-sheet", &["normal-candidate-before", "normal-candidate-0", "normal-candidate-1", "normal-candidate-2"], 2);
@@ -633,6 +898,9 @@ pub(super) fn run(output: PathBuf, night: bool) {
                         "click uses current target before animated display settles","manual selection survives later candidates",
                         "X-only and Y-only expansion","drag crossing original and opposite edge",
                         "annotation image coordinates and undo/redo retained","IME and tool priority"],
+                    "edgeUi":{"firstManualSelection":[887,551,1,79],"keyboardPreferences":["I","F","F1"],
+                        "escapeRestoredSelection":true,"keyboardSavedPng":edge_export,"toolbarCloseClick":true,
+                        "copyFeedback":"rendered using fixture state"},
                     "frames":frames,"physicalInput":false,"clipboardWritten":false,
                     "userUX":"NOT VERIFIED","night":night,"platform":std::env::consts::OS
                 })).unwrap()).unwrap();
