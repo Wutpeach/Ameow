@@ -35,7 +35,7 @@ pub fn candidates_at(x: i32, y: i32) -> Result<Vec<CaptureCandidate>, String>;
 pub fn copy_image(image: &PixelImage) -> Result<(), String>;
 ```
 
-`capture_desktop` 在本次覆盖层创建前调用，另有真实 `capture_window(window_id)`。Windows 宿主后台以 `prepare_candidates()` 固定窗口根与一次性 UIA 查询，像素和初始窗口候选就绪后打开覆盖层，内部元素在后台补充；`freeze_candidates()` 保留同步兼容入口。鼠标移动只查询当前会话已取得的冻结结果，不重新查询覆盖层下的实时目标。Mac 保留原同步 AX 路径，不能据此声明 Mac 进入加速。查询失败保留手选和原始警告，`is_element` 表示真实内部元素来源。剪贴板返回成功才呈现复制成功。
+`capture_desktop` 在本次覆盖层创建前调用，另有真实 `capture_window(window_id)`。Windows 宿主后台以 `prepare_candidates()` 固定窗口根并启动一次性后台查询，像素和初始窗口候选就绪后打开覆盖层。后台补充 UIA 元素及查询起点最前窗口内通过身份、几何和遮挡校验的可见跨进程原生子窗；`freeze_candidates()` 保留同步兼容入口。鼠标移动只查询当前会话已取得的冻结结果，不重新查询覆盖层下的实时目标。Mac 保留原同步 AX 路径，不能据此声明 Mac 进入加速。查询失败保留手选和原始警告，`is_element` 表示真实内部元素来源。剪贴板返回成功才呈现复制成功。
 
 窗口根保留原始顺序、身份和边界，内部结果校验目标仍有效且边界未变。界面内部动态布局与屏幕像素没有跨 API 原子快照保证。Windows 后台从冻结的 Z 序窗口查找光标目标，优先下钻光标所在分支，逐步发布更细的候选。候选仍按当前指针命中，手选和拖动优先。迟到元素仅更新同一 `capture_serial`。Windows 采集前仍调用 `DwmFlush`。Windows 普通截图允许宿主与外置工具栏入镜，快照和选区创建成功后收起宿主。需要隐藏便签、刚关闭选区及录屏区域选择时，先保留 32 ms 的显隐结算。截图关闭或失败后按进入前可见性安静恢复，退出结算拒绝后仍能恢复待还原显示。
 

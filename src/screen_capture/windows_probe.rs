@@ -438,6 +438,260 @@ fn elapsed_ms(start: Instant) -> f64 {
 }
 
 #[test]
+#[ignore = "fixture process for an embedded child owned by a distinct PID"]
+fn fixture_embedded_child() {
+    use ::windows::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId;
+
+    let out = output();
+    let parent = HWND(
+        std::env::var("AMEOW_CAPTURE_FIXTURE_PARENT")
+            .unwrap()
+            .parse::<isize>()
+            .unwrap() as *mut _,
+    );
+    let expected_pid: u32 = std::env::var("AMEOW_CAPTURE_FIXTURE_PARENT_PID")
+        .unwrap()
+        .parse()
+        .unwrap();
+    let mut pid = 0;
+    unsafe { GetWindowThreadProcessId(parent, Some(&mut pid)) };
+    assert_eq!(pid, expected_pid);
+    assert_ne!(pid, std::process::id());
+    let dpi = unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+    assert!(!dpi.0.is_null());
+    let create = |label, x| {
+        Window(unsafe {
+            CreateWindowExW(
+                WS_EX_NOACTIVATE,
+                w!("EDIT"),
+                label,
+                WS_VISIBLE | WS_CHILD | WS_BORDER,
+                x,
+                152,
+                95,
+                28,
+                Some(parent),
+                None,
+                None,
+                None,
+            )
+            .unwrap()
+        })
+    };
+    let first = create(w!("Owned embedded edit A"), 20);
+    let second = create(w!("Owned embedded edit B"), 139);
+    let ready = serde_json::json!({
+        "pid": std::process::id(), "first":bounds(first.0), "second":bounds(second.0),
+        "first_hwnd":first.0.0 as isize, "second_hwnd":second.0.0 as isize,
+    });
+    fs::write(
+        out.join("embedded.tmp"),
+        serde_json::to_vec(&ready).unwrap(),
+    )
+    .unwrap();
+    fs::rename(out.join("embedded.tmp"), out.join("embedded.json")).unwrap();
+    let end = Instant::now() + Duration::from_secs(25);
+    while Instant::now() < end && !out.join("fixture-stop").exists() {
+        let mut message = MSG::default();
+        while unsafe { PeekMessageW(&mut message, None, 0, 0, PM_REMOVE) }.as_bool() {
+            unsafe {
+                let _ = TranslateMessage(&message);
+                DispatchMessageW(&message);
+            }
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    drop((first, second));
+    unsafe {
+        let _ = SetThreadDpiAwarenessContext(dpi);
+    }
+}
+
+#[test]
+#[ignore = "owned no-activate Win32 host and separate embedded control process"]
+fn candidate_embedded_child_owned() {
+    use ::windows::Win32::UI::WindowsAndMessaging::{
+        GetForegroundWindow, GetWindowThreadProcessId, HWND_TOP, IsChild,
+    };
+
+    let out = output();
+    let mut foreground = vec![unsafe { GetForegroundWindow() }];
+    let (host, ready) = start_owned_fixture(&out);
+    let hwnd = ready["hwnd"].as_i64().unwrap() as isize;
+    let embedded_path = out.join("embedded");
+    fs::create_dir(&embedded_path).unwrap();
+    let child = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "screen_capture::windows_probe::fixture_embedded_child",
+            "--ignored",
+        ])
+        .env("AMEOW_CAPTURE_PROBE_OUTPUT", &embedded_path)
+        .env("AMEOW_CAPTURE_FIXTURE_PARENT", hwnd.to_string())
+        .env(
+            "AMEOW_CAPTURE_FIXTURE_PARENT_PID",
+            host.child.id().to_string(),
+        )
+        .creation_flags(0x08000000)
+        .spawn()
+        .unwrap();
+    let mut embedded = Helper {
+        child,
+        output: embedded_path.clone(),
+    };
+    let ready_path = embedded_path.join("embedded.json");
+    let end = Instant::now() + Duration::from_secs(5);
+    while !ready_path.exists() {
+        assert!(
+            embedded.child.try_wait().unwrap().is_none(),
+            "embedded helper exited early"
+        );
+        assert!(Instant::now() < end, "embedded helper did not become ready");
+        thread::sleep(Duration::from_millis(10));
+    }
+    let controls: serde_json::Value =
+        serde_json::from_slice(&fs::read(ready_path).unwrap()).unwrap();
+    assert_eq!(
+        controls["pid"].as_u64(),
+        Some(u64::from(embedded.child.id()))
+    );
+    for key in ["first_hwnd", "second_hwnd"] {
+        let child_id = controls[key].as_i64().unwrap() as isize;
+        let child = HWND(child_id as *mut _);
+        assert!(unsafe { IsChild(HWND(hwnd as *mut _), child) }.as_bool());
+        let mut pid = 0;
+        unsafe { GetWindowThreadProcessId(child, Some(&mut pid)) };
+        assert_eq!(pid, embedded.child.id());
+    }
+    let first: PixelRect = serde_json::from_value(controls["first"].clone()).unwrap();
+    let second: PixelRect = serde_json::from_value(controls["second"].clone()).unwrap();
+    let point = center(first);
+    let mut runs = Vec::new();
+    for _ in 0..6 {
+        let start = Instant::now();
+        let (done, completion) = std::sync::mpsc::channel();
+        let mut query = super::windows::prepare_owned_fixture_at(
+            hwnd,
+            host.child.id(),
+            Duration::ZERO,
+            done,
+            move || Some(point),
+        )
+        .unwrap();
+        let window_ms = elapsed_ms(start);
+        let initial = query.initial.candidates_at(point.0, point.1);
+        assert_eq!(initial.len(), 1);
+        assert!(!initial[0].is_element);
+        let mut final_snapshot = query.initial.clone();
+        let mut first_ms = None;
+        let mut second_ms = None;
+        let (x, y) = center(second);
+        while let Some(snapshot) = query.next_update() {
+            if snapshot
+                .candidates_at(point.0, point.1)
+                .iter()
+                .any(|c| c.is_element && c.bounds == first)
+            {
+                first_ms.get_or_insert_with(|| elapsed_ms(start));
+            }
+            if snapshot
+                .candidates_at(x, y)
+                .first()
+                .is_some_and(|c| c.is_element && c.bounds == second && c.window_id == Some(hwnd))
+            {
+                second_ms.get_or_insert_with(|| elapsed_ms(start));
+            }
+            final_snapshot = snapshot;
+        }
+        completion.recv_timeout(Duration::from_secs(2)).unwrap();
+        let uia_only = query.pending.as_ref().unwrap().provider_snapshot();
+        let uia_hits = |(x, y), bounds| {
+            uia_only
+                .candidates_at(x, y)
+                .iter()
+                .any(|candidate| candidate.is_element && candidate.bounds == bounds)
+        };
+        foreground.push(unsafe { GetForegroundWindow() });
+        runs.push(serde_json::json!({
+            "window_ms":window_ms, "first_ms":first_ms, "second_ms":second_ms,
+            "settled_ms":elapsed_ms(start),
+            "uia_same_hwnd": [uia_hits(point, first), uia_hits((x, y), second)],
+            "first_candidates": final_snapshot.candidates_at(point.0, point.1).iter().map(|c| c.bounds).collect::<Vec<_>>(),
+            "second_candidates": final_snapshot.candidates_at(x, y).iter().map(|c| c.bounds).collect::<Vec<_>>(),
+            "warnings":final_snapshot.warnings,
+        }));
+    }
+    let new_query = || {
+        let (done, completion) = std::sync::mpsc::channel();
+        let query = super::windows::prepare_owned_fixture_at(
+            hwnd,
+            host.child.id(),
+            Duration::ZERO,
+            done,
+            move || Some(point),
+        )
+        .unwrap();
+        (query, completion)
+    };
+    let has_target = |snapshot: &CandidateSnapshot, rect| {
+        snapshot
+            .candidates
+            .iter()
+            .any(|c| c.is_element && c.bounds == rect && c.window_id == Some(hwnd))
+    };
+    let (mut stale, completion) = new_query();
+    let target_seen = stale.next_update().is_some_and(|s| has_target(&s, first));
+    let first_id = controls["first_hwnd"].as_i64().unwrap() as isize;
+    let first_hwnd = HWND(first_id as *mut _);
+    unsafe {
+        SetWindowPos(
+            first_hwnd,
+            Some(HWND_TOP),
+            120,
+            152,
+            0,
+            0,
+            SWP_NOACTIVATE | SWP_NOSIZE,
+        )
+        .unwrap();
+    }
+    let moved = bounds(first_hwnd);
+    assert_ne!(moved, first);
+    assert!(moved.intersection(second).is_some());
+    let settled = stale.finish();
+    completion.recv_timeout(Duration::from_secs(2)).unwrap();
+    let stale_rejected = !has_target(&settled, first) && !has_target(&settled, moved);
+    let (covered, completion) = new_query();
+    let covered = covered.finish();
+    completion.recv_timeout(Duration::from_secs(2)).unwrap();
+    let covered_rejected = !has_target(&covered, second);
+    foreground.push(unsafe { GetForegroundWindow() });
+    for &window in &foreground {
+        let mut pid = 0;
+        unsafe { GetWindowThreadProcessId(window, Some(&mut pid)) };
+        assert!(![host.child.id(), embedded.child.id(), std::process::id()].contains(&pid));
+    }
+    fs::write(
+        out.join("embedded-report.json"),
+        serde_json::to_vec_pretty(&serde_json::json!({
+            "first":first, "second":second, "runs":runs, "parent_pid":host.child.id(),
+            "child_pid":embedded.child.id(), "foreground_unchanged_at_checkpoints":foreground.windows(2).all(|pair| pair[0] == pair[1]),
+            "own_pid_foreground_at_checkpoints":false,
+            "motion_check":{"first_batch_had_original":target_seen,"stale_rejected":stale_rejected,
+                "moved":moved,"covered_rejected":covered_rejected,
+                "front_still_found":has_target(&covered, moved)},
+            "physical_input":false, "desktop_pixels":false,
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    assert!(runs.iter().all(|run| run["first_ms"].is_number()
+        && run["second_ms"].is_number()
+        && run["uia_same_hwnd"] == serde_json::json!([false, false])));
+    assert!(target_seen && stale_rejected && covered_rejected && has_target(&covered, moved));
+}
+
+#[test]
 #[ignore = "no-activate owned Win32 HWND with real accessibility provider, no desktop read"]
 fn candidate_priority_owned() {
     let out = output();

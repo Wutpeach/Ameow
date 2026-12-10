@@ -55,10 +55,12 @@ use ::windows::{
                 GetDpiForMonitor, MDT_EFFECTIVE_DPI, SetThreadDpiAwarenessContext,
             },
             WindowsAndMessaging::{
-                CreateWindowExW, DestroyWindow, EnumWindows, GetCursorPos, GetSystemMetrics,
+                CreateWindowExW, DestroyWindow, EnumWindows, GA_PARENT, GW_HWNDNEXT, GetAncestor,
+                GetCursorPos, GetSystemMetrics, GetTopWindow, GetWindow, GetWindowInfo,
                 GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, HWND_MESSAGE, IsIconic,
                 IsWindow, IsWindowVisible, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
-                SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, WS_EX_NOACTIVATE, WS_POPUP,
+                SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, WINDOWINFO, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+                WS_EX_TRANSPARENT, WS_POPUP,
             },
         },
     },
@@ -81,6 +83,7 @@ const MAX_WINDOWS: usize = 128;
 const MAX_ELEMENTS: usize = 4096;
 const MAX_WINDOW_ELEMENTS: usize = 2048;
 const MAX_TREE_DEPTH: usize = 32;
+const MAX_NATIVE_CHILDREN: usize = 64;
 const UIA_BUDGET: Duration = Duration::from_millis(1400);
 const UIA_WAIT: Duration = Duration::from_millis(2000);
 static UIA_BUSY: AtomicBool = AtomicBool::new(false);
@@ -714,6 +717,99 @@ impl CandidateRoot {
     }
 }
 
+#[derive(Clone, PartialEq, Eq)]
+struct NativeChild {
+    id: isize,
+    parent: isize,
+    pid: u32,
+    window_bounds: PixelRect,
+    visible_bounds: PixelRect,
+}
+
+fn window_info(hwnd: HWND) -> Option<WINDOWINFO> {
+    let mut info = WINDOWINFO {
+        cbSize: size_of::<WINDOWINFO>() as u32,
+        ..Default::default()
+    };
+    unsafe { GetWindowInfo(hwnd, &mut info) }.ok()?;
+    Some(info)
+}
+
+fn native_children(root: &CandidateRoot, point: (i32, i32)) -> Vec<NativeChild> {
+    let Some(id) = root.window.window_id else {
+        return Vec::new();
+    };
+    let hwnd = HWND(id as *mut c_void);
+    let Some(client) = window_info(hwnd)
+        .and_then(|info| pixel_rect(info.rcClient).ok())
+        .and_then(|bounds| bounds.intersection(root.window.bounds))
+    else {
+        return Vec::new();
+    };
+    let mut found = Vec::new();
+    let mut parents = VecDeque::from([(hwnd, client)]);
+    let mut remaining = MAX_NATIVE_CHILDREN;
+    while let Some((parent, clip)) = parents.pop_front() {
+        let mut sibling = unsafe { GetTopWindow(Some(parent)) };
+        let mut higher = Vec::<PixelRect>::new();
+        while let Ok(child) = sibling {
+            if remaining == 0 {
+                return found;
+            }
+            remaining -= 1;
+            if unsafe { GetAncestor(child, GA_PARENT) } != parent {
+                break;
+            }
+            sibling = unsafe { GetWindow(child, GW_HWNDNEXT) };
+            if !unsafe { IsWindowVisible(child) }.as_bool() {
+                continue;
+            }
+            let Some(info) = window_info(child) else {
+                break;
+            };
+            let Ok(window_bounds) = pixel_rect(info.rcWindow) else {
+                continue;
+            };
+            let Some(visible_bounds) = window_bounds.intersection(clip) else {
+                continue;
+            };
+            // A rectangular snap must not select a child through a higher sibling.
+            let covered = higher
+                .iter()
+                .any(|front| front.intersection(visible_bounds).is_some());
+            higher.push(visible_bounds);
+            if covered || (info.dwExStyle & (WS_EX_LAYERED | WS_EX_TRANSPARENT)).0 != 0 {
+                continue;
+            }
+            let mut pid = 0;
+            unsafe { GetWindowThreadProcessId(child, Some(&mut pid)) };
+            if pid == 0 || pid == std::process::id() {
+                continue;
+            }
+            if pid != root.pid && visible_bounds != root.window.bounds {
+                found.push(NativeChild {
+                    id: child.0 as isize,
+                    parent: parent.0 as isize,
+                    pid,
+                    window_bounds,
+                    visible_bounds,
+                });
+            }
+            if let Some(client) = pixel_rect(info.rcClient)
+                .ok()
+                .and_then(|rect| rect.intersection(visible_bounds))
+            {
+                if client.contains(point.0, point.1) {
+                    parents.push_front((child, client));
+                } else {
+                    parents.push_back((child, client));
+                }
+            }
+        }
+    }
+    found
+}
+
 fn window_candidates(limit: usize) -> Result<(CandidateSnapshot, Vec<CandidateRoot>), String> {
     struct Windows {
         snapshot: CandidateSnapshot,
@@ -808,6 +904,26 @@ fn accessible_candidates(
     cursor: impl Fn() -> Option<(i32, i32)>,
 ) -> Result<CandidateSnapshot, String> {
     let _dpi = DpiAwareness::enter()?;
+    let front_at = |(x, y)| roots.iter().find(|root| root.window.bounds.contains(x, y));
+    // The UIA tree is scoped to the top-level PID. Native children hosted by another
+    // process have independent geometry even when that provider supplies no useful node.
+    if !publisher.cancelled()
+        && let Some(point) = cursor()
+        && let Some(root) = front_at(point)
+        && root.unchanged()
+    {
+        let children = native_children(root, point);
+        if !children.is_empty() && root.unchanged() {
+            publisher.publish_native(
+                NativeChildren {
+                    root_id: root.window.window_id.unwrap_or_default(),
+                    point,
+                    children: children.into(),
+                },
+                snapshot.clone(),
+            );
+        }
+    }
     unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).ok() }
         .map_err(|e| format!("E_CAPTURE_ACCESSIBILITY_COM: {e}"))?;
     let _com = ComApartment;
@@ -840,7 +956,6 @@ fn accessible_candidates(
     }
     let walker = unsafe { automation.RawViewWalker() }
         .map_err(|e| format!("E_CAPTURE_ACCESSIBILITY_TREE: {e}"))?;
-    let front_at = |(x, y)| roots.iter().find(|root| root.window.bounds.contains(x, y));
     let mut total = 0;
     let mut remaining: VecDeque<_> = roots.iter().collect();
     while !remaining.is_empty() {
@@ -1035,10 +1150,18 @@ fn changed_root_warning(root: &CandidateRoot) -> String {
     )
 }
 
+#[derive(Clone)]
+struct NativeChildren {
+    root_id: isize,
+    point: (i32, i32),
+    children: Arc<[NativeChild]>,
+}
+
 #[derive(Default)]
 struct CandidateUpdate {
     latest: Option<Result<CandidateSnapshot, String>>,
     complete: bool,
+    native: Option<NativeChildren>,
 }
 
 struct CandidatePublisher {
@@ -1064,6 +1187,14 @@ impl CandidatePublisher {
         // blocks UIA, queues root batches, or loses elements from an earlier root.
         let _ = self.sender.try_send(());
     }
+
+    fn publish_native(&self, children: NativeChildren, base: CandidateSnapshot) {
+        if self.cancelled() {
+            return;
+        }
+        self.update.lock().unwrap_or_else(|e| e.into_inner()).native = Some(children);
+        self.publish(Ok(base), false);
+    }
 }
 
 pub(super) struct PendingCandidates {
@@ -1077,6 +1208,51 @@ pub(super) struct PendingCandidates {
 }
 
 impl PendingCandidates {
+    #[cfg(test)]
+    pub(super) fn provider_snapshot(&self) -> &CandidateSnapshot {
+        &self.current
+    }
+
+    fn snapshot(&self) -> CandidateSnapshot {
+        let mut snapshot = self.current.clone();
+        let native = self
+            .update
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .native
+            .clone();
+        if let Some(frozen) = native
+            && let Ok(_dpi) = DpiAwareness::enter()
+            && let Some(root) = self
+                .roots
+                .iter()
+                .find(|root| root.window.window_id == Some(frozen.root_id))
+            && root.unchanged()
+        {
+            let current = native_children(root, frozen.point);
+            if root.unchanged() {
+                for child in frozen
+                    .children
+                    .iter()
+                    .filter(|child| current.contains(child))
+                {
+                    if !snapshot.candidates.iter().any(|candidate| {
+                        candidate.window_id == root.window.window_id
+                            && candidate.bounds == child.visible_bounds
+                    }) {
+                        snapshot.candidates.push(CaptureCandidate {
+                            bounds: child.visible_bounds,
+                            label: "Control".into(),
+                            window_id: root.window.window_id,
+                            is_element: true,
+                        });
+                    }
+                }
+            }
+        }
+        snapshot
+    }
+
     pub(super) fn next_update(&mut self) -> Option<CandidateSnapshot> {
         if self.settled {
             return None;
@@ -1133,12 +1309,12 @@ impl PendingCandidates {
         if self.settled {
             self.cancelled.store(true, Ordering::Release);
         }
-        Some(self.current.clone())
+        Some(self.snapshot())
     }
 
     pub(super) fn finish(mut self) -> CandidateSnapshot {
         while self.next_update().is_some() {}
-        self.current.clone()
+        self.snapshot()
     }
 }
 
