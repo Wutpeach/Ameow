@@ -110,6 +110,13 @@ impl PreferenceKind {
             ],
         }
     }
+    pub(super) fn blocked_by_save(self, pending: bool) -> bool {
+        match self {
+            Self::NoteSize | Self::NoteFont | Self::NoteLine | Self::NoteRetention | Self::CaptureMode => false,
+            Self::Theme | Self::Language | Self::TrayIcon | Self::Encoding | Self::Quality
+            | Self::Concurrent | Self::Connections | Self::RateLimit => pending,
+        }
+    }
     pub fn selected(self, p: &Projection) -> Option<usize> {
         Some(match self {
             Self::CaptureMode => usize::from(!p.screen.as_ref()?.radial_menu),
@@ -536,6 +543,15 @@ impl SettingsWindow {
 mod tests {
     use core::prelude::v1::test;
     use super::*;
+    #[test]
+    fn pending_download_save_does_not_block_independent_preferences() {
+        for kind in PreferenceKind::ALL {
+            assert!(!kind.blocked_by_save(false));
+            let independent = matches!(kind, PreferenceKind::NoteSize | PreferenceKind::NoteFont
+                | PreferenceKind::NoteLine | PreferenceKind::NoteRetention | PreferenceKind::CaptureMode);
+            assert_eq!(kind.blocked_by_save(true), !independent, "{}", kind.id());
+        }
+    }
     #[test]
     fn note_size_menu_keeps_the_persisted_order() {
         for language in [Language::Chinese, Language::English] {

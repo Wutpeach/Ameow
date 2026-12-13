@@ -903,8 +903,12 @@ impl SettingsWindow {
             .child(self.notice_bar("general_page", status))
             .into_any_element()
     }
+    fn preference_available(&self, kind: PreferenceKind) -> bool {
+        !self.passive.get() && !self.picker_pending && !kind.blocked_by_save(self.projection.pending)
+            && kind.selected(&self.projection).is_some()
+    }
     fn set_preference_open(&mut self, index: usize, open: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if open && (self.projection.pending || self.picker_pending || self.selects[index].kind.selected(&self.projection).is_none()) { return; }
+        if open && !self.preference_available(self.selects[index].kind) { return; }
         for (other, select) in self.selects.iter_mut().enumerate() {
             if other != index { select.open = false; }
         }
@@ -919,6 +923,7 @@ impl SettingsWindow {
         let select = &self.selects[index];
         let (kind, cursor) = (select.kind, select.cursor);
         self.set_preference_open(index, false, window, cx);
+        if !self.preference_available(kind) { return; }
         if matches!(kind, PreferenceKind::RateLimit) && cursor == 5 { self.open_rate_limit(window,cx); return; }
         self.select_option(kind, cursor, cx);
         // Base Select focuses its content after Confirm; restore the trigger after that dispatch.
@@ -930,7 +935,7 @@ impl SettingsWindow {
     }
     fn preference_select(&self, index: usize, label: &'static str, enabled: bool, cx: &mut Context<Self>) -> AnyElement {
         let select = &self.selects[index];
-        let enabled = enabled && !self.passive.get();
+        let enabled = enabled && self.preference_available(select.kind);
         let p = Palette::new(self.projection.night);
         let material = tokens::NeutralMaterial::new(p.night);
         let labels = select.kind.labels(self.projection.language);
@@ -1009,7 +1014,7 @@ impl SettingsWindow {
         container.w(px(tokens::SETTINGS_CONTROL_WIDTH)).child(root).into_any_element()
     }
     fn select_option(&mut self, kind: PreferenceKind, index: usize, cx: &mut Context<Self>) {
-        if index >= kind.labels(self.projection.language).len() || self.projection.pending || self.picker_pending { cx.notify(); return; }
+        if index >= kind.labels(self.projection.language).len() || !self.preference_available(kind) { cx.notify(); return; }
         if self.select_additional_option(kind, index, cx) { return; }
         if matches!(kind, PreferenceKind::Quality) {
             let next = [Quality::Highest, Quality::Balanced, Quality::Saver][index];
