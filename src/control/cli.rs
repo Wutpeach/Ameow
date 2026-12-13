@@ -759,6 +759,7 @@ fn wait_saved_application_with(
         };
         if instance != expected { return Err(ControlError::new("E_INSTANCE_CHANGED", "Operation belongs to a different desktop instance").into()); }
         let mut connected_owner = None;
+        let mut receipt_error = None;
         if installation && operation["done"] != true {
             if let Ok(greeting) = hello(path).and_then(response_ok) {
                 let state = greeting.result.as_ref().unwrap_or(&serde_json::Value::Null);
@@ -768,11 +769,13 @@ fn wait_saved_application_with(
                         if reply.instance_id != expected {
                             return Err(ControlError::new("E_INSTANCE_CHANGED", "Desktop changed during status query").into());
                         }
-                        if let Some(current) = reply.result.and_then(|result| result.get("operation").cloned()).filter(|current| !current.is_null()) {
-                            if current["id"] != id {
-                                return Err(ControlError::new("E_OPERATION_CHANGED", "A newer installation replaced this operation").into());
+                        if let Some(result) = reply.result {
+                            if let Some(current) = result.get("operation")
+                                .filter(|current| current["action"] == "install" && current["id"] == id)
+                            {
+                                operation = current.clone();
+                                receipt_error = result.get("receipt_error").filter(|error| !error.is_null()).cloned();
                             }
-                            operation = current;
                         }
                     }
                 } else if state["startup_pending"] == false && state["commands_allowed"] == true {
@@ -792,6 +795,8 @@ fn wait_saved_application_with(
             }
             if saved.operation["done"] == true {
                 operation = saved.operation;
+            } else if let Some(error) = receipt_error {
+                return Err(ControlError::new("E_OPERATION_UNCONFIRMED", format!("Installation operation {id} result could not be retained: {error}")).into());
             }
         }
         let done = operation["done"].as_bool().ok_or_else(|| ControlError::new("E_PROTOCOL", "Operation omitted completion state"))?;

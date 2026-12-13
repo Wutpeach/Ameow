@@ -1,6 +1,7 @@
 use super::*;
 use super::super::maintenance::{InstallReceipt, read_install, create_install, update_install};
 use serde_json::json;
+use super::super::maintenance::receipt_tests::{followup_owner, followup_tracked};
 
 fn receipt(id: char, instance: char) -> InstallReceipt {
     InstallReceipt { instance_id: instance.to_string().repeat(32), operation: json!({
@@ -367,6 +368,121 @@ fn receipt_real_read_and_atomic_replace_failures_preserve_existing_file() {
             drop(held);
             assert_eq!(std::fs::read(&path).unwrap(),bytes);
             assert_eq!(std::fs::read_dir(root.path()).unwrap().count(),2);
+        }
+    }
+}
+
+#[test]
+fn receipt_followup_rejected_install_preserves_the_accepted_operation() {
+    let root = tempfile::tempdir().unwrap();
+    let (mut owner,updates,old,queue) = followup_owner(root.path());
+    let path = root.path().join("app-install-receipt.json");
+    let original = std::fs::read(&path).unwrap();
+    let error = owner.app_action(&queue,"install",true).unwrap_err();
+    assert_eq!(std::fs::read(&path).unwrap(),original,"rejected B replaced accepted A");
+    assert_eq!(error.code,"E_APP_UPDATE_BUSY");
+    updates.set_tracked_for_receipt_test(followup_tracked(true));
+    let current = owner.app_action(&queue,"status",true).unwrap();
+    assert_eq!(current["operation"]["id"],old.operation["id"]);
+    assert_eq!(current["operation"]["done"],true);
+    let (offline,code) = wait_saved_application_with(&options(true),root.path(),old.operation["id"].as_str().unwrap(),
+        &old.instance_id, |_| panic!("completed result is offline"),|_, _| panic!("completed result is offline"))
+        .map_err(|error|error.error).unwrap();
+    assert_eq!(code,4);
+    assert_eq!(offline.result.unwrap()["operation"]["error"],"E_INSTALL_FAILED");
+}
+
+#[test]
+fn receipt_followup_unrelated_actions_do_not_replace_installation_results() {
+    for wait in [false,true] {
+        for finished in [false,true] {
+            for (action,same_id) in ["save","check","download","quit","restart"].into_iter()
+                .flat_map(|action| [(action,false),(action,true)]) {
+                let root = tempfile::tempdir().unwrap();
+                let old = receipt('a','b');
+                create_install(root.path(),&old).unwrap();
+                let mut expected = old.clone();
+                if finished {
+                    expected.operation["done"] = true.into();
+                    expected.operation["success"] = false.into();
+                    expected.operation["error"] = "E_INSTALL_FAILED".into();
+                }
+                let mut opts = options(wait);
+                if let Action::WaitMaintenance {timeout,..} = &mut opts.action { *timeout=Some(Duration::ZERO); }
+                let result = wait_saved_application_with(&opts,root.path(),old.operation["id"].as_str().unwrap(),&old.instance_id,
+                    |_| Ok(greeting(&old.instance_id)),|_, _| {
+                        if finished {update_install(root.path(),&expected).unwrap();}
+                        Ok(status(&old.instance_id,json!({"id":if same_id {old.operation["id"].clone()} else {json!("other-operation")},
+                            "action":action,"done":true,"success":true})))
+                    });
+                if wait && !finished {assert_eq!(result.unwrap_err().error.code,"E_WAIT_TIMEOUT","{action}");} else {
+                    let (reply,code) = result.map_err(|error|error.error).unwrap();
+                    assert_eq!(code,if wait {4} else {0},"{action}");
+                    assert_eq!(reply.result.unwrap()["operation"],expected.operation,"{action}");
+                }
+                assert_eq!(read_install(root.path(),old.operation["id"].as_str().unwrap()).unwrap().operation,expected.operation);
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn receipt_followup_cli_surfaces_real_maintenance_receipt_failure() {
+    use std::os::windows::fs::OpenOptionsExt;
+    for (wait,success) in [(false,false),(false,true),(true,false),(true,true)] {
+        let root = tempfile::tempdir().unwrap();
+        let (mut owner,updates,old,queue) = followup_owner(root.path());
+        let mut finished = followup_tracked(true);
+        finished.success=Some(success);
+        if success {finished.phase="completed".into();finished.error=None;}
+        updates.set_tracked_for_receipt_test(finished);
+        let path = root.path().join("app-install-receipt.json");
+        let original = std::fs::read(&path).unwrap();
+        let held = std::fs::OpenOptions::new().read(true).share_mode(1).open(&path).unwrap();
+        let result = wait_saved_application_with(&options(wait),root.path(),old.operation["id"].as_str().unwrap(),&old.instance_id,
+            |_| Ok(greeting(&old.instance_id)),|_, _| {
+                let state = owner.app_action(&queue,"status",true).unwrap();
+                assert_eq!(state["operation"]["done"],true);
+                assert_eq!(state["receipt_error"]["code"],"E_REQUEST_REJECTED");
+                Ok(Response::from_result(&request(Command::AppAction {action:"status".into()},Some(old.instance_id.clone()),None).unwrap(),
+                    &old.instance_id,Ok(state)))
+            });
+        let error = result.unwrap_err().error;
+        assert_eq!(error.code,"E_OPERATION_UNCONFIRMED");
+        assert!(error.message.contains("E_REQUEST_REJECTED"));
+        assert_eq!(std::fs::read(&path).unwrap(),original);
+        drop(held);
+        let retained = owner.app_action(&queue,"status",true).unwrap();
+        assert!(retained["receipt_error"].is_null());
+        assert_eq!(read_install(root.path(),old.operation["id"].as_str().unwrap()).unwrap().operation["done"],true);
+    }
+}
+
+#[test]
+fn receipt_followup_receipt_reread_decides_changed_install_and_stale_errors() {
+    for wait in [false,true] {
+        for persisted in [false,true] {
+            let root = tempfile::tempdir().unwrap();
+            let old = receipt('a','b');
+            create_install(root.path(),&old).unwrap();
+            let mut finished = old.clone();
+            finished.operation["done"]=true.into();finished.operation["success"]=false.into();
+            finished.operation["error"]="E_RETAINED_FAILURE".into();
+            let mut opts = options(wait);
+            if let Action::WaitMaintenance {timeout,..} = &mut opts.action { *timeout=Some(Duration::ZERO); }
+            let result = wait_saved_application_with(&opts,root.path(),old.operation["id"].as_str().unwrap(),&old.instance_id,
+                |_| Ok(greeting(&old.instance_id)),|_, _| {
+                    if persisted {update_install(root.path(),&finished).unwrap();}
+                    let mut reply = status(&old.instance_id,if persisted {old.operation.clone()} else {receipt('c','b').operation});
+                    reply.result.as_mut().unwrap()["receipt_error"] = json!({"code":"E_STALE_FAILURE","message":"earlier response"});
+                    Ok(reply)
+                });
+            if wait && !persisted {assert_eq!(result.unwrap_err().error.code,"E_WAIT_TIMEOUT");} else {
+                let (reply,code) = result.map_err(|error|error.error).unwrap();
+                assert_eq!(code,if wait {4} else {0});
+                assert_eq!(reply.result.unwrap()["operation"],if persisted {finished.operation} else {old.operation});
+            }
         }
     }
 }

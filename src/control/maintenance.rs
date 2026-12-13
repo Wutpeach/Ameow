@@ -277,6 +277,7 @@ impl Maintenance {
             } else {
                 preferences.notify_updates = enabled;
             }
+            self.retain_install_before_action()?;
             updates
                 .send_tracked(Action::Save(preferences))
                 .map_err(rejected)?;
@@ -608,6 +609,7 @@ impl Maintenance {
                     "Wait for the current application maintenance operation first",
                 ));
             }
+            self.retain_install_before_action()?;
             self.lifecycle.request(action, allowed, queue)?;
             return Ok(self.app_status(queue));
         }
@@ -632,6 +634,7 @@ impl Maintenance {
                 ));
             }
         };
+        self.retain_install_before_action()?;
         if action == "install" {
             let id = super::nonce()?;
             let instance_id = self
@@ -643,6 +646,7 @@ impl Maintenance {
                 operation: json!({"id":id,"action":"install","phase":"pending","done":false,"success":null,"error":null,"target_version":updates.snapshot().update.version}),
             };
             receipt = create_install(&self.root, &receipt)?;
+            self.install_receipt = None;
             match updates.send_tracked(command) {
                 Ok(tracked_id) => receipt.operation["tracked_id"] = json!(tracked_id),
                 Err(error) => {
@@ -677,6 +681,21 @@ impl Maintenance {
         result["queue_stopped"] = json!(queue.snapshot().stopped);
         result
     }
+    fn retain_install_before_action(&self) -> Result<(), ControlError> {
+        if let Some(operation) = self.updates.as_ref().and_then(Handle::tracked)
+            .filter(|operation| operation.action == "install")
+        {
+            if !operation.done {
+                return Err(ControlError::new("E_APP_UPDATE_BUSY", "Wait for the accepted installation first"));
+            }
+            let mut result = json!({"operation":operation});
+            self.retain_install_status(&mut result);
+            if let Some(error) = result.get("receipt_error") {
+                return Err(ControlError::new("E_OPERATION_UNCONFIRMED", format!("Installation result could not be retained: {error}")));
+            }
+        }
+        Ok(())
+    }
     fn retain_install_status(&self, result: &mut Value) {
         if let Some(receipt) = &self.install_receipt {
             if result["operation"]["action"] == "install"
@@ -699,4 +718,4 @@ impl Maintenance {
 
 #[cfg(test)]
 #[path = "maintenance_receipt_tests.rs"]
-mod receipt_tests;
+pub(super) mod receipt_tests;
