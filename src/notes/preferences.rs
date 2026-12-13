@@ -85,8 +85,10 @@ impl Default for Preferences {
     }
 }
 impl Preferences {
+    pub const FONT_SIZES: [u8; 4] = [13, 15, 17, 19];
+
     pub fn validate(&self) -> Result<()> {
-        if ![13, 15, 17, 19].contains(&self.font_size) {
+        if !Self::FONT_SIZES.contains(&self.font_size) {
             return Err("Invalid Notes font size".into());
         }
         Ok(())
@@ -176,6 +178,29 @@ mod tests {
         fs::write(&path, invalid).unwrap();
         assert!(store.save_preferences(&Preferences::default()).is_err());
         assert_eq!(fs::read(path).unwrap(), invalid);
+    }
+    #[test]
+    fn font_sizes_round_trip_without_losing_legacy_fields_or_overwriting_on_error() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Store::new(tmp.path());
+        fs::create_dir_all(&store.root).unwrap();
+        let path = store.root.join("preferences.json");
+        fs::write(&path, br#"{"future":42}"#).unwrap();
+        let mut prefs = store.preferences().unwrap();
+        assert_eq!(prefs.font_size, 15);
+        for size in [13, 15, 17, 19] {
+            prefs.font_size = size;
+            store.save_preferences(&prefs).unwrap();
+            let reopened = Store::new(tmp.path()).preferences().unwrap();
+            assert_eq!(reopened.font_size, size);
+            assert_eq!(reopened.extra["future"], 42);
+        }
+        let before = fs::read(&path).unwrap();
+        for size in [0, 12, 14, 16, 18, 20, u8::MAX] {
+            prefs.font_size = size;
+            assert!(store.save_preferences(&prefs).is_err());
+            assert_eq!(fs::read(&path).unwrap(), before);
+        }
     }
     #[test]
     fn retention_uses_delete_age_and_manual_never_expires() {

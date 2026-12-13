@@ -83,7 +83,15 @@ impl PreferenceKind {
                 "10 MB/s",
                 l.text("自定…", "Custom…"),
             ],
-            Self::NoteSize => vec!["13 px", "15 px", "17 px", "19 px"],
+            Self::NoteSize => {
+                static LABELS: std::sync::LazyLock<Vec<String>> = std::sync::LazyLock::new(|| {
+                    NotesPreferences::FONT_SIZES
+                        .iter()
+                        .map(|size| format!("{size} px"))
+                        .collect()
+                });
+                LABELS.iter().map(String::as_str).collect()
+            }
             Self::NoteFont => vec![
                 l.text("系统字体", "System"),
                 l.text("等宽字体", "Monospace"),
@@ -135,7 +143,7 @@ impl PreferenceKind {
             }
             Self::NoteSize => {
                 let value = p.notes.as_ref()?.font_size;
-                [13, 15, 17, 19].iter().position(|v| *v == value)?
+                NotesPreferences::FONT_SIZES.iter().position(|v| *v == value)?
             }
             Self::NoteFont => match p.notes.as_ref()?.reading_font {
                 ReadingFont::System => 0,
@@ -357,7 +365,9 @@ impl SettingsWindow {
                 }
             }
             PreferenceKind::NoteSize => {
-                self.save_note_change(|p| p.font_size = [13, 15, 17, 19][index], cx)
+                if let Some(&size) = NotesPreferences::FONT_SIZES.get(index) {
+                    self.save_note_change(|p| p.font_size = size, cx);
+                }
             }
             PreferenceKind::NoteFont => self.save_note_change(
                 |p| {
@@ -532,6 +542,15 @@ impl SettingsWindow {
 mod tests {
     use core::prelude::v1::test;
     use super::*;
+    #[test]
+    fn note_size_menu_keeps_the_persisted_order() {
+        for language in [Language::Chinese, Language::English] {
+            assert_eq!(
+                PreferenceKind::NoteSize.labels(language),
+                ["13 px", "15 px", "17 px", "19 px"]
+            );
+        }
+    }
     #[test]
     fn custom_limit_preserves_tenths_and_rejects_out_of_range_or_extra_precision() {
         assert_eq!(parse_rate("0.1"), Ok(100_000));
