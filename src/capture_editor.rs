@@ -1385,6 +1385,7 @@ impl CaptureEditor {
         }
     }
     fn parameters(&mut self, g: Group, from_menu: bool, cx: &mut Context<Self>) {
+        if self.parameter_drag.is_some() { return; }
         if g != self.group() || (self.selected.is_none() && self.tool.is_none()) {
             self.selected = None;
             self.tool = Some(match g {

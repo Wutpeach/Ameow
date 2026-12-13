@@ -495,3 +495,26 @@ fn slider_switch_tool_settles_the_original_target_before_release_or_deactivation
         }
     }
 }
+
+#[test]
+fn slider_active_drag_cannot_retarget_another_parameter_panel() {
+    for from_menu in [false, true] {
+        across_deactivation(
+            |view, window, cx| {
+                begin_slider(view, false, window, cx);
+                move_pointer(view, 150., 40., true, window, cx);
+                view.parameters(Group::Arrow, from_menu, cx);
+                move_pointer(view, 300., 40., true, window, cx);
+            },
+            |view, window, cx| {
+                view.pointer_up(&Default::default(), window, cx);
+                assert_eq!(view.edit_revision, 1);
+                assert_eq!(view.defaults.as_ref().unwrap().borrow().value.styles[Tool::Arrow as usize].width, 3.);
+                assert_eq!(view.defaults.as_ref().unwrap().borrow().value.styles[Tool::Pen as usize].width, 32.);
+                view.parameters(Group::Arrow, from_menu, cx);
+                assert_eq!(view.tool, Some(Tool::Arrow));
+                assert_eq!(view.style.width, 3.);
+            },
+        );
+    }
+}
