@@ -53,6 +53,12 @@ pub enum JobPhase {
     Failure,
     Cancelled,
 }
+impl JobSnapshot {
+    pub fn owner_lost(&self) -> bool {
+        self.slot_owned && self.events.iter().any(|event|
+            event.attempt == self.attempt && event.kind == "unverified-owner-held")
+    }
+}
 impl JobPhase {
     pub fn terminal(&self) -> bool {
         matches!(self, Self::Inspected | Self::Success | Self::Partial | Self::Failure | Self::Cancelled)
@@ -110,6 +116,233 @@ mod preparation_fixture;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn settlement_latest_terminal_waits_for_outer_owner_and_releases_once() {
+        let root = tempfile::tempdir().unwrap();
+        let backend = DownloadCoordinator::update_test_queue(root.path());
+        let job = backend.submit("https://youtu.be/00000000001".into()).unwrap();
+        let runner = Arc::new(Coordinator::with_services(composition::services(root.path().into())));
+        {
+            let mut state = lock(&runner.state);
+            state.snapshot.job_id = job; state.snapshot.attempt = 1; state.snapshot.revision = 1;
+            state.snapshot.phase = Phase::Downloading; state.snapshot.resources_released = false;
+            state.publish();
+        }
+        let (finish, finishing) = std::sync::mpsc::channel();
+        let (exit, exiting) = std::sync::mpsc::channel();
+        let worker = runner.clone();
+        let owner = thread::spawn(move || {
+            finishing.recv_timeout(Duration::from_secs(2)).unwrap();
+            super::super::terminal(&worker.state, job, 1, Phase::Success, "late valid terminal".into());
+            exiting.recv_timeout(Duration::from_secs(2)).unwrap();
+        });
+        {
+            let mut model = lock(&backend.shared.model); assert_eq!(model.launch(), Some(job));
+            model.records.get_mut(&job).unwrap().running = Some(RunningAttempt { runner: runner.clone(), owner, seen_revision: 0, seen_settlements: 0 });
+        }
+        let dispatcher = backend.update_test_start_owner();
+        assert!(settlement_wait(|| backend.snapshot().jobs[0].phase == JobPhase::Downloading));
+        finish.send(()).unwrap();
+        assert!(settlement_wait(|| runner.snapshot().phase == Phase::Success));
+        let live = backend.snapshot();
+        assert_eq!(live.active_slots, 1); assert_eq!(live.jobs[0].terminal_count, 0);
+        assert!(!live.jobs[0].owner_lost());
+        exit.send(()).unwrap();
+        let settled = settlement_wait(|| backend.snapshot().jobs[0].phase == JobPhase::Success);
+        backend.stop();
+        let stopped = settlement_wait(|| backend.snapshot().stopped);
+        backend.update_test_stop_owner(); dispatcher.join().unwrap();
+        assert!(settled && stopped);
+        let view = backend.snapshot();
+        assert_eq!(view.active_slots, 0); assert_eq!(view.jobs[0].terminal_count, 1);
+        assert!(view.jobs[0].resources_released && !view.jobs[0].owner_lost());
+    }
+    #[test]
+    fn settlement_wrong_identity_or_missing_release_cannot_settle_even_with_full_history() {
+        for mode in 0..4 {
+            let root = tempfile::tempdir().unwrap();
+            let backend = DownloadCoordinator::update_test_queue(root.path());
+            let job = backend.submit("https://youtu.be/00000000001".into()).unwrap();
+            let runner = Arc::new(Coordinator::with_services(composition::services(root.path().into())));
+            {
+                let mut state = lock(&runner.state);
+                state.snapshot.job_id = if mode == 0 { job + 1 } else { job };
+                state.snapshot.attempt = if mode == 1 { 2 } else { 1 };
+                state.snapshot.revision = 1; state.snapshot.phase = Phase::Success;
+                state.snapshot.resources_released = mode != 2; state.publish();
+            }
+            let owner = thread::spawn(move || { if mode == 3 { panic!("controlled unwind after synthetic terminal"); } });
+            assert!(settlement_wait(|| owner.is_finished()));
+            {
+                let mut model = lock(&backend.shared.model); assert_eq!(model.launch(), Some(job));
+                for _ in 0..100 { model.event(job, "synthetic-history"); }
+                model.records.get_mut(&job).unwrap().running = Some(RunningAttempt { runner: runner.clone(), owner, seen_revision: 0, seen_settlements: 0 });
+            }
+            let dispatcher = backend.update_test_start_owner();
+            let classified = settlement_wait(|| backend.snapshot().jobs[0].owner_lost());
+            backend.stop(); backend.update_test_stop_owner(); dispatcher.join().unwrap();
+            let view = backend.snapshot();
+            assert!(classified); assert_eq!(view.active_slots, 1);
+            assert!(!view.stopped && !view.jobs[0].resources_released);
+            assert_eq!(view.jobs[0].terminal_count, 0); assert_eq!(view.jobs[0].events.len(), 96);
+            assert!(Arc::ptr_eq(lock(&backend.shared.model).records[&job].unverified_owner.as_ref().unwrap(), &runner));
+        }
+    }
+    #[test]
+    fn settlement_workspace_old_retry_does_not_cross_barriers_or_spin() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let root = tempfile::tempdir().unwrap();
+        let backend = DownloadCoordinator::update_test_queue(root.path());
+        let job = backend.submit("https://youtu.be/00000000001".into()).unwrap();
+        let runner = Arc::new(Coordinator::with_services(composition::services(root.path().into())));
+        let path = root.path().join("workspace"); fs::create_dir(&path).unwrap();
+        let control = {
+            let mut state = lock(&runner.state); state.snapshot.job_id = job; state.snapshot.attempt = 1;
+            state.snapshot.phase = Phase::Held; state.snapshot.resources_released = false;
+            state.snapshot.workspace = Some(path.clone()); state.publish(); state.control.clone()
+        };
+        control.retry_cleanup(); // The preceding barrier already consumed this signal.
+        let (entered, reached) = std::sync::mpsc::channel();
+        let calls = Arc::new(AtomicUsize::new(0)); let count = calls.clone(); let worker = runner.clone();
+        let owner = thread::spawn(move || {
+            super::super::settle_workspace(&worker.state, &control, job, 1, &path, |path| {
+                let call = count.fetch_add(1, Ordering::SeqCst) + 1;
+                if call <= 2 { entered.send(call).unwrap(); Err(std::io::Error::other("controlled barrier")) }
+                else { fs::remove_dir_all(path) }
+            });
+            super::super::terminal(&worker.state, job, 1, Phase::Failure, "controlled completed cleanup".into());
+        });
+        {
+            let mut model = lock(&backend.shared.model); assert_eq!(model.launch(), Some(job));
+            model.records.get_mut(&job).unwrap().running = Some(RunningAttempt { runner, owner, seen_revision: 0, seen_settlements: 0 });
+        }
+        let dispatcher = backend.update_test_start_owner();
+        assert_eq!(reached.recv_timeout(Duration::from_secs(2)).unwrap(), 1);
+        assert!(reached.recv_timeout(Duration::from_millis(100)).is_err());
+        assert_eq!(calls.load(Ordering::SeqCst), 1); assert_eq!(backend.snapshot().active_slots, 1);
+        assert!(backend.retry_cleanup(job));
+        assert_eq!(reached.recv_timeout(Duration::from_secs(2)).unwrap(), 2);
+        assert!(reached.recv_timeout(Duration::from_millis(100)).is_err());
+        assert_eq!(calls.load(Ordering::SeqCst), 2); assert!(!backend.snapshot().jobs[0].resources_released);
+        assert!(backend.retry_cleanup(job));
+        let settled = settlement_wait(|| backend.snapshot().jobs[0].phase == JobPhase::Failure);
+        backend.stop(); let stopped = settlement_wait(|| backend.snapshot().stopped);
+        backend.update_test_stop_owner(); dispatcher.join().unwrap();
+        assert!(settled && stopped); assert_eq!(calls.load(Ordering::SeqCst), 3);
+        assert_eq!(backend.snapshot().jobs[0].terminal_count, 1);
+        // Normal removal has no retry requirement.
+        let clean = root.path().join("normal"); fs::create_dir(&clean).unwrap();
+        let coordinator = Coordinator::with_services(composition::services(root.path().into()));
+        super::super::settle_workspace(&coordinator.state, &Control::default(), 1, 1, &clean, |path| fs::remove_dir_all(path));
+        assert!(!clean.exists());
+    }
+    fn settlement_wait(check: impl Fn() -> bool) -> bool {
+        let until = Instant::now() + Duration::from_secs(2);
+        while !check() {
+            if Instant::now() >= until { return false; }
+            thread::sleep(Duration::from_millis(5));
+        }
+        true
+    }
+    #[test]
+    fn settlement_finished_owner_without_proof_is_retained_and_not_actionable() {
+        for panic in [false, true] {
+            let root = tempfile::tempdir().unwrap();
+            let backend = DownloadCoordinator::update_test_queue(root.path());
+            let job = backend.submit("https://youtu.be/00000000001".into()).unwrap();
+            let runner = Arc::new(Coordinator::with_services(composition::services(root.path().into())));
+            {
+                let mut state = lock(&runner.state);
+                state.snapshot.job_id = job; state.snapshot.attempt = 1;
+                state.snapshot.revision = 1; state.snapshot.phase = Phase::Downloading;
+                state.snapshot.resources_released = false;
+                let workspace = root.path().join("retained-workspace");
+                fs::create_dir(&workspace).unwrap();
+                fs::write(workspace.join("synthetic-evidence"), b"retained").unwrap();
+                state.snapshot.workspace = Some(workspace);
+                state.publish();
+            }
+            let owner = thread::spawn(move || { if panic { panic!("controlled finished owner without settlement"); } });
+            assert!(settlement_wait(|| owner.is_finished()));
+            {
+                let mut model = lock(&backend.shared.model);
+                assert_eq!(model.launch(), Some(job));
+                model.records.get_mut(&job).unwrap().running = Some(RunningAttempt {
+                    runner: runner.clone(), owner, seen_revision: 0, seen_settlements: 0,
+                });
+            }
+            let dispatch = backend.update_test_start_owner();
+            let observed = settlement_wait(|| backend.snapshot().jobs[0].events.iter().any(|e| e.kind == "unverified-owner-held"));
+            assert_eq!(backend.cancel_outcome(job), CancelOutcome::OwnerUnavailable);
+            assert!(!backend.retry_cleanup(job));
+            assert!(backend.retry(job).is_err());
+            backend.stop();
+            backend.update_test_stop_owner();
+            dispatch.join().unwrap();
+            let view = backend.snapshot();
+            assert_eq!(view.active_slots, 1);
+            assert!(view.stopping && !view.stopped);
+            assert!(!view.jobs[0].resources_released);
+            assert_eq!(view.jobs[0].terminal_count, 0);
+            assert_eq!(fs::read(runner.snapshot().workspace.as_ref().unwrap().join("synthetic-evidence")).unwrap(), b"retained");
+            println!("controlled owner panic={panic} classified={observed} slots={} terminal={} released={}", view.active_slots, view.jobs[0].terminal_count, view.jobs[0].resources_released);
+            assert!(observed, "real dispatcher did not classify the finished unverified owner");
+            assert_eq!(view.jobs[0].phase, JobPhase::Held);
+            assert_eq!(view.jobs[0].events.iter().filter(|e| e.kind == "unverified-owner-held").count(), 1);
+        }
+    }
+    #[test]
+    fn settlement_workspace_single_retry_during_removal_advances() {
+        let root = tempfile::tempdir().unwrap();
+        let backend = DownloadCoordinator::update_test_queue(root.path());
+        let job = backend.submit("https://youtu.be/00000000001".into()).unwrap();
+        let runner = Arc::new(Coordinator::with_services(composition::services(root.path().into())));
+        let path = root.path().join("workspace"); fs::create_dir(&path).unwrap();
+        let control = {
+            let mut state = lock(&runner.state);
+            state.snapshot.job_id = job; state.snapshot.attempt = 1; state.snapshot.revision = 1;
+            state.snapshot.phase = Phase::Held; state.snapshot.resources_released = false;
+            state.publish(); state.control.clone()
+        };
+        let (entered, at_remove) = std::sync::mpsc::channel();
+        let (release, wait) = std::sync::mpsc::channel();
+        let (done, result) = std::sync::mpsc::channel();
+        let worker = runner.clone(); let cleanup_control = control.clone();
+        let owner = thread::spawn(move || {
+            let mut calls = 0;
+            super::super::settle_workspace(&worker.state, &cleanup_control, job, 1, &path, |path| {
+                calls += 1;
+                if calls == 1 {
+                    entered.send(()).unwrap(); wait.recv_timeout(Duration::from_secs(2)).unwrap();
+                    Err(std::io::Error::other("controlled removal failure"))
+                } else { fs::remove_dir_all(path) }
+            });
+            done.send(calls).unwrap();
+            super::super::terminal(&worker.state, job, 1, Phase::Failure, "controlled workspace removed".into());
+        });
+        {
+            let mut model = lock(&backend.shared.model); assert_eq!(model.launch(), Some(job));
+            model.records.get_mut(&job).unwrap().running = Some(RunningAttempt { runner, owner, seen_revision: 0, seen_settlements: 0 });
+        }
+        let dispatcher = backend.update_test_start_owner();
+        at_remove.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert!(settlement_wait(|| backend.snapshot().jobs[0].phase == JobPhase::Held));
+        assert!(backend.retry_cleanup(job));
+        release.send(()).unwrap();
+        let first = result.recv_timeout(Duration::from_millis(250));
+        if first.is_err() { control.retry_cleanup(); }
+        let calls = first.as_ref().copied().unwrap_or_else(|_| result.recv_timeout(Duration::from_secs(2)).unwrap());
+        let settled = settlement_wait(|| backend.snapshot().jobs[0].phase == JobPhase::Failure);
+        backend.stop(); let stopped = settlement_wait(|| backend.snapshot().stopped);
+        backend.update_test_stop_owner(); dispatcher.join().unwrap();
+        assert!(settled && stopped);
+        assert_eq!(backend.snapshot().jobs[0].terminal_count, 1);
+        println!("single retry received during remove advanced={} calls={calls}", first.is_ok());
+        assert!(first.is_ok(), "one accepted cleanup retry was swallowed");
+        assert_eq!(calls, 2);
+    }
+
     #[test]
     fn download_preferences_control_fifo_admission_and_preserve_owners_when_lowered() -> Result<(), String> {
         let root = tempfile::tempdir().unwrap();
@@ -3301,6 +3534,7 @@ struct RunningAttempt {
 struct Record {
     view: JobSnapshot,
     running: Option<RunningAttempt>,
+    unverified_owner: Option<Arc<Coordinator>>,
     frozen_identity: Option<String>,
     pending_backend: Option<super::PendingBackend>,
     history: Vec<Failure>,
@@ -3574,6 +3808,7 @@ impl Model {
                     events: Vec::new(),
                 },
                 running: None,
+                unverified_owner: None,
                 frozen_identity: frozen,
                 pending_backend: None,
                 history: Vec::new(),
@@ -4752,6 +4987,8 @@ fn dispatch(shared: Arc<Shared>) {
             let jobs: Vec<_> = model.records.keys().copied().collect();
             let mut finished = Vec::new();
             for job in jobs {
+                let ready = model.records.get(&job).and_then(|r| r.running.as_ref())
+                    .is_some_and(|r| r.owner.is_finished());
                 let snapshot = model
                     .records
                     .get(&job)
@@ -4759,28 +4996,26 @@ fn dispatch(shared: Arc<Shared>) {
                     .map(|attempt| attempt.runner.snapshot());
                 if let Some(snapshot) = snapshot {
                     project_attempt(&mut model, job, &snapshot);
-                    let ready = (snapshot.phase.terminal() || snapshot.pending_backend.is_some())
-                        && snapshot.resources_released
-                        && model
-                            .records
-                            .get(&job)
-                            .and_then(|r| r.running.as_ref())
-                            .is_some_and(|r| r.owner.is_finished());
                     if ready
                         && let Some(attempt) =
                             model.records.get_mut(&job).and_then(|r| r.running.take())
                     {
-                        finished.push((job, attempt, snapshot));
+                        finished.push((job, attempt));
                     }
                 }
             }
             shared.publish(&model);
             finished
         };
-        for (job, attempt, snapshot) in finished {
+        for (job, attempt) in finished {
             let joined = attempt.owner.join();
+            let snapshot = attempt.runner.snapshot();
             let mut model = lock(&shared.model);
-            if joined.is_ok() {
+            let verified = model.records.get(&job).is_some_and(|record|
+                snapshot.job_id == job && snapshot.attempt == u64::from(record.view.attempt)
+                    && snapshot.resources_released
+                    && (snapshot.phase.terminal() || snapshot.pending_backend.is_some()));
+            if joined.is_ok() && verified {
                 if snapshot.pending_backend.is_some() && !model.stopping && !model.records[&job].cancelled {
                     if let Some(pending) = attempt.runner.take_pending_backend() {
                         if pending.valid() {
@@ -4808,7 +5043,13 @@ fn dispatch(shared: Arc<Shared>) {
                 // Unexpected unwind outside the ownership boundary cannot prove release.
                 if let Some(record) = model.records.get_mut(&job) {
                     record.view.phase = JobPhase::Held;
-                    record.view.message = "Attempt owner failed outside verified settlement".into();
+                    record.view.message = "Attempt owner ended; cleanup unconfirmed; safe exit blocked".into();
+                    record.view.resources_released = false;
+                    record.view.transfer_progress = None;
+                    record.view.gallery_progress = None;
+                    record.unverified_owner = Some(attempt.runner);
+                    // Preserve the non-actionable classification even when history is full.
+                    if record.view.events.len() >= 96 { record.view.events.remove(0); }
                 }
                 model.event(job, "unverified-owner-held");
             }

@@ -1007,7 +1007,7 @@ impl DownloadUi {
     }
     fn cancel_allowed(&self, id: u64) -> bool {
         self.snapshot.as_ref().is_some_and(|s| s.jobs.iter().any(|job| job.job_id == id
-            && !job.phase.terminal() && !job.cancellation_requested && !self.cancel_pending.contains_key(&id)
+            && !job.phase.terminal() && !job.owner_lost() && !job.cancellation_requested && !self.cancel_pending.contains_key(&id)
             && self.cancel_blocked.get(&id).is_none_or(|attempt| *attempt < job.attempt)
             && (!s.preparation_owner_lost || job.slot_owned)))
     }
@@ -1464,6 +1464,7 @@ struct QueueActionFocus {
     handle: FocusHandle,
 }
 fn queue_row_icons(job: &JobSnapshot, preparation_held: bool) -> &'static [QueueIcon] {
+    if job.owner_lost() { return &[]; }
     match job.phase {
         JobPhase::Failure | JobPhase::Partial => &[QueueIcon::Retry, QueueIcon::Copy, QueueIcon::Clear],
         JobPhase::Success | JobPhase::Cancelled => &[],
@@ -1586,7 +1587,7 @@ impl DownloadUi {
             QueueIcon::Retry | QueueIcon::Copy | QueueIcon::Clear =>
                 matches!(job.phase, JobPhase::Failure | JobPhase::Partial) && !self.retry_pending.contains(&id),
             QueueIcon::Cancel => self.cancel_allowed(id),
-            QueueIcon::Cleanup => job.phase == JobPhase::Held
+            QueueIcon::Cleanup => job.phase == JobPhase::Held && !job.owner_lost()
                 && !self.cancel_pending.get(&id).is_some_and(|(_, feedback)| *feedback == CancelFeedback::Sending) &&
                 (job.slot_owned || snapshot.preparation_held && !snapshot.preparation_owner_lost),
         }
@@ -3026,14 +3027,14 @@ fn cleanup_targets(snapshot: &QueueSnapshot) -> Vec<u64> {
     }
     targets.extend(
         snapshot.jobs.iter().filter_map(|job| {
-            (job.phase == JobPhase::Held && job.slot_owned).then_some(job.job_id)
+            (job.phase == JobPhase::Held && job.slot_owned && !job.owner_lost()).then_some(job.job_id)
         }),
     );
     targets
 }
 pub(super) fn exit_issue(snapshot: &QueueSnapshot) -> Option<ExitIssue> {
     if snapshot.stopped { None }
-    else if snapshot.preparation_owner_lost { Some(ExitIssue::OwnerLost) }
+    else if snapshot.preparation_owner_lost || snapshot.jobs.iter().any(|job| job.owner_lost()) { Some(ExitIssue::OwnerLost) }
     else if !cleanup_targets(snapshot).is_empty() { Some(ExitIssue::Cleanup) }
     else { None }
 }
@@ -3668,6 +3669,31 @@ mod tests {
         ui.request_quality(Quality::Saver,101);
         let QueueCommand::SaveSettings(requested)=receiver.try_recv().unwrap() else{panic!("expected settings action")};
         assert_eq!(requested.output_dir,newer.output_dir);assert_eq!(requested.quality,Quality::Saver);
+    }
+
+    #[test]
+    fn settlement_lost_attempt_hides_cleanup_cancel_and_exit_retry() {
+        use super::*;
+        let (mut ui, receiver) = row_ui(JobPhase::Held, true);
+        let snapshot = Arc::make_mut(ui.snapshot.as_mut().unwrap());
+        let job = &mut snapshot.jobs[0];
+        job.events.push(ameow_next::download::queue::JobEvent {
+            timestamp_ms: 1, attempt: job.attempt, kind: "unverified-owner-held".into(),
+            active_slots: 1, start_order: job.start_order,
+        });
+        assert!(queue_row_icons(job, false).is_empty());
+        assert!(cleanup_targets(snapshot).is_empty());
+        assert_eq!(exit_issue(snapshot), Some(ExitIssue::OwnerLost));
+        assert!(!ui.cancel_allowed(5));
+        assert!(!ui.row_action_allowed(5, QueueIcon::Cleanup, 0));
+        ui.activate_row_action(5, QueueIcon::Cleanup, 0);
+        ui.activate_row_action(5, QueueIcon::Cancel, 0);
+        assert!(receiver.try_recv().is_err());
+        let snapshot = Arc::make_mut(ui.snapshot.as_mut().unwrap());
+        snapshot.jobs[0].events[0].attempt += 1;
+        assert!(!snapshot.jobs[0].owner_lost(), "another attempt's event cannot disable this job");
+        assert_eq!(cleanup_targets(snapshot), vec![5]);
+        assert_eq!(queue_row_icons(&snapshot.jobs[0], false), &[QueueIcon::Cancel, QueueIcon::Cleanup]);
     }
     fn row_ui(phase: super::JobPhase, slot: bool) -> (super::DownloadUi, super::Receiver<super::QueueCommand>) {
         use super::*;
