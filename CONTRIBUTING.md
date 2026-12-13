@@ -7,8 +7,6 @@ Use the repository root for Rust work. `rust-toolchain.toml` pins Rust 1.98.1. W
 - `distribution/`: license material and release packaging guidance.
 - `scripts/`: retained native validation/capture tools and packaging entry.
 - `site/`: independent Astro/Starlight site and lockfile.
-- `openspec/specs/`: the only active formal contracts; start at [OpenSpec](openspec/README.md).
-- [Spec maintenance](docs/spec-maintenance.md): update rules and validation scope.
 - [Engineering guides](docs/README.md): preview tools and platform packaging.
 - [Ameow execution and delivery Skill](.agents/skills/ameow-release-prep/SKILL.md): project execution, public documentation, experience acceptance and release preparation.
 - [Development CLI](docs/developer-cli.md): isolated finite runs, offline scenarios, evidence and tool replacements.
@@ -17,9 +15,11 @@ Use the repository root for Rust work. `rust-toolchain.toml` pins Rust 1.98.1. W
 
 Windows builds use the Windows SDK's `fxc.exe` to compile GPUI shaders at build time, including the ordinary development profile. GPUI finds the installed SDK automatically or accepts `GPUI_FXC_PATH` for a specific SDK compiler.
 
-Run `python -B scripts/pr_checks.py --base main` with Python 3.11+ to check your changes, including untracked files. The PR workflow uses the same command against the merge commit's first parent. License checks fetch locked Windows dependencies without compiling them. Spec checks use OpenSpec or fetch version 2.0.0 through npx.
+Run `python -B scripts/pr_checks.py --base main` with Python 3.11+ to check your changes, including untracked files. The PR workflow uses the same command against the merge commit's first parent. License checks fetch locked Windows dependencies without compiling them.
 
 Add focused tests for affected behavior and measure performance fixes. Group local builds around stable changes. Use the root `main` checkout and shared `target` for user acceptance. Prepare a package only for installation or release.
+
+Use isolated settings, output folders and caches for live checks. Ordinary startup can download components. For offline tests, seed a matching cache and restrict fallback only in the test process. Use `AMEOW_PROCESS_EVIDENCE_ROOT` for per-run process evidence and `AMEOW_RUNTIME_TEST_ROOT` for tests requiring a genuine tool cache. Record skipped cases separately. Synthetic input cannot establish physical input, display timing or user acceptance.
 
 Once the user says they are ready to create a tag, stabilize and push the intended changes to `main`, record its full SHA, then manually run **Rust Windows** (`.github/workflows/rust.yml`) on `main` once before creating the tag:
 

@@ -18,7 +18,7 @@ cargo test --locked
 
 Exercise the affected workflow in the application after a UI change; builds and unit tests alone do not prove UI behavior.
 
-macOS native testing covers windows, menu bar, download components, and full-app updates on Apple Silicon; see the [macos-native spec](https://github.com/Wutpeach/Ameow/blob/main/openspec/specs/macos-native/spec.md).
+On Apple Silicon, check windows, the menu bar, download components and app updates on macOS. Record the OS version and any steps skipped. Windows results cannot verify these paths.
 
 See [UI_REGRESSION.md](https://github.com/Wutpeach/Ameow/blob/main/scripts/UI_REGRESSION.md) for Windows screenshot tools and dependencies, and [distribution/packaging.md](https://github.com/Wutpeach/Ameow/blob/main/distribution/packaging.md) for build, signing, and release checks.
 

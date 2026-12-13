@@ -74,12 +74,12 @@ def known_non_input(path):
                      'scripts/check_release_readiness.py', 'scripts/test_release_readiness.py',
                      'scripts/docs-sync.mjs', 'scripts/docs-sync.test.mjs',
                      'scripts/schedule-checks/ameow-docs-sync.mjs')
-            or under(path, ('docs', 'openspec', '.agents/skills', 'site'))
+            or under(path, ('docs', '.agents/skills', 'site'))
             or path.startswith('distribution/') and path.endswith('.md'))
 
 
 def release_doc(path):
-    return (under(path, ('site', 'docs', 'openspec'))
+    return (under(path, ('site', 'docs'))
             or path in ('README.md', 'README.en.md', 'CONTRIBUTING.md', 'DESIGN.md', '.impeccable/design.json',
                         '.github/workflows/deploy-docs.yml')
             or path.startswith('distribution/') and path.endswith('.md'))

@@ -2,8 +2,6 @@
 import argparse
 import json
 from pathlib import Path
-import re
-import shutil
 import subprocess
 import sys
 
@@ -38,21 +36,6 @@ def checks(paths):
         yield [sys.executable, '-B', 'scripts/test_compact_licenses.py']
         yield ['cargo', 'fetch', '--locked', '--target', receipts.WINDOWS]
         yield [sys.executable, '-B', 'scripts/compact_licenses.py', '--check-graph']
-    if core or any(path.startswith('openspec/') for path in paths):
-        yield from spec_checks(paths)
-
-
-def spec_checks(paths):
-    installed = shutil.which('openspec')
-    cli = [installed] if installed else [shutil.which('npx') or 'npx', '--yes', '@fission-ai/openspec@2.0.0']
-    flags = ['--strict', '--no-interactive']
-    yield [*cli, 'validate', '--specs', *flags]
-    changes = {path.split('/')[2] for path in paths if path.startswith('openspec/changes/')}
-    for change in sorted(changes - {'archive'}):
-        if not re.fullmatch('[a-zA-Z0-9][a-zA-Z0-9_-]*', change):
-            raise ValueError(f'Unexpected OpenSpec change name: {change!r}')
-        if (ROOT / 'openspec/changes' / change).is_dir():
-            yield [*cli, 'validate', change, '--type', 'change', *flags]
 
 
 def main():

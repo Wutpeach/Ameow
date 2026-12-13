@@ -1,6 +1,6 @@
 # Ameow 执行
 
-接手仓库研究、实现或修复时读取。先读根 AGENTS、[CONTRIBUTING](../../../../CONTRIBUTING.md) 和相关差异；文件与内容搜索使用项目的 fff 工具。按本次行为读取相关 OpenSpec 能力，不把全部规范作为每次任务的前置。需求变化使用项目现有 OpenSpec Skills；符合现有规范的实现修复不另造空洞 change。协作派发、授权边界和回传方式沿用共享 Ship。
+接手仓库研究、实现或修复时读取。先读根 AGENTS、[CONTRIBUTING](../../../../CONTRIBUTING.md) 和相关差异；文件与内容搜索使用项目的 fff 工具。从用户决定和相关 Issue 确认预期，沿调用方核对实现与行为测试。协作派发、授权边界和回传方式沿用共享 Ship。
 
 ## 上下文与工具
 
@@ -15,7 +15,7 @@ Cindy 的项目记忆按实际工作目录归属，可能存于宿主管理目�
 | 本轮需要 | 现有入口 |
 | --- | --- |
 | 环境、源码启动与本地负载 | 根 CONTRIBUTING；Windows 根目录 `cargo run --locked`，Mac 复用同主线固定开发 App |
-| 实际任务、设置、组件与生命周期操作 | `docs/cli.md` 与正式 desktop-control 规范；核实际 App/CLI/Host 身份及实例归属 |
+| 实际任务、设置、组件与生命周期操作 | `docs/cli.md`；核实际 App/CLI/Host 身份及实例归属 |
 | 隔离展示与界面捕获 | `docs/preview.md`；合成状态与真实设置、下载的证据范围分别记录 |
 | 媒体与资源结算 | `tests/download_contracts.rs`、现有下载/进程定向用例，以及兼容 MP4 脚本；按受影响阶段与平台选择 |
 | 安装、打包与签发 | 本 Skill 的 release/evidence reference、`distribution/packaging.md` 及其关联指南和既有脚本 |

@@ -8,6 +8,8 @@ adaptive
 
 Ameow 是 Windows x64/MSVC 与 Apple Silicon macOS 的 Rust 桌面应用。这里的 adaptive 指两端遵守所属系统的输入、窗口和快捷键惯例；不是移动端范围。
 
+macOS 默认从菜单栏运行，不显示 Dock 图标。Compact 跟随普通 Spaces，但不覆盖其他应用的全屏空间；该约定不扩展到 Full 或设置窗口。Mac 粘贴使用 Command+V，Windows 使用 Ctrl+V。
+
 桌面宿主与新增工具界面采用 Rust/GPUI，不引入 WebView 或另一套界面运行时。平台采集、编码等后端可以复用适合的系统 API 与组件，技术方向不要求重写所有依赖。
 
 ## Users
@@ -32,6 +34,8 @@ Notes 启用与打开不依赖下载引擎准备成功。隐藏窗口与停用�
 
 Notes 集中管理窗口已取消。首版不做云同步、外部 Markdown 目录双向编辑、知识库结构、AI、提醒、表格、嵌入块、新截图工具或 OCR。生产编辑层采用 Rust/GPUI；具体文档模型和内部格式通过真实原生输入/保存试验决定。
 
+macOS 下载组件由应用验证和准备，不要求用户另装 Homebrew 或 Python；Rust 数据与旧 Electron 数据隔离，不自动迁移。应用更新完整替换 `.app`，支持 `/Applications` 与 `~/Applications`，依据安装位置及父目录实际替换、备份和恢复权限决定是否请求系统授权。取消授权保留当前应用与数据，主应用和下载不长期提权。安装前须真实结算资源，候选或恢复版本须取得绑定实际版本、进程、窗口与下载 owner 的 Ready；仅启动进程或权限前端成功交接不算完成。失败保留旧包和恢复材料，不承诺成功启动后的连续崩溃回滚或用户数据逆迁移。
+
 ## Brand Commitments
 
 保留 Ameow 已确认猫咪与现行桌面设计体系。Raycast Notes 是便笺使用体验参考，Pane 固定源码仅作实现研究；不补齐参考产品的全部能力。
@@ -47,4 +51,4 @@ Notes 集中管理窗口已取消。首版不做云同步、外部 Markdown 目�
 
 ## Evidence on Hand
 
-已批准的 Notes 首版计划与批准回执位于 `D:/Ameow-handoffs/notes-v1-implementation-20261202/`；当前行为合同在 OpenSpec，真实设计值见 DESIGN.md 关联 Rust 源码。历史 Demo、其他平台检查及构建成功不能充当本次原生 UX 验收。
+已批准的 Notes 首版计划与批准回执位于 `D:/Ameow-handoffs/notes-v1-implementation-20261202/`；产品意图见本文及 [Notes 工程指南](docs/notes.md)，真实设计值见 DESIGN.md 关联 Rust 源码。历史 Demo、其他平台检查及构建成功不能充当本次原生 UX 验收。#111 的标题加修改时间、正文继续可搜及移除半透明偏好是已批准但尚未合入本基线的后续决定，仍须跟进整合与对应原生体验。

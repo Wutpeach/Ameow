@@ -63,7 +63,7 @@ Mac zsh/bash 的文件名不带 `.exe`：
 
 这些都是 **synthetic-adapter-core**：使用固定 Data Adapter、正式协调器/Runner/验证发布，生成真实小文件；不执行原生下载器或联网。
 held 的异常在正式核心的 owner panic 捕获边界产生，保留本次 runtime/workspace；它不证明 Windows Job/macOS fork 的原生清理路径。
-原生进程 Held 的证据仍来自 [process-ownership](../openspec/specs/process-ownership/spec.md) 对应测试，不能用合成场景替换。
+原生进程 Held 的证据仍来自 Windows 的 [进程监督测试](../tests/windows_process_supervisor.rs)、[取消测试](../tests/windows_cancel_managed.rs) 和 macOS 的 [取消测试](../tests/test_macos_transfer_cancellation.py)，不能用合成场景替换。
 
 ## 真实任务
 

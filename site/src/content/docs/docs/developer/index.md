@@ -3,7 +3,7 @@ title: 开发资料
 description: Rust / GPUI 工具链、启动与数据路径。
 ---
 
-本节面向贡献者。安装应用请使用[下载页面](../downloads/)；项目行为要求见仓库 [OpenSpec](https://github.com/Wutpeach/Ameow/blob/main/openspec/README.md)，贡献约定见 [CONTRIBUTING](https://github.com/Wutpeach/Ameow/blob/main/CONTRIBUTING.md)。
+本节面向贡献者。安装应用请使用[下载页面](../downloads/)。贡献约定见 [CONTRIBUTING](https://github.com/Wutpeach/Ameow/blob/main/CONTRIBUTING.md)。
 
 ## 工具链与启动
 

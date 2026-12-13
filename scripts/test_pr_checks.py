@@ -14,29 +14,19 @@ class PullRequestChecks(unittest.TestCase):
             ({'src/main.rs'}, {'receipt'}),
             ({'scripts/compact_licenses.py'}, {'licenses'}),
             ({'Cargo.lock'}, {'receipt', 'licenses'}),
-            ({'openspec/specs/floating-notes/spec.md'}, {'specs'}),
-            ({'openspec/changes/archive/old/tasks.md'}, {'specs'}),
-            ({'Cargo.toml', 'openspec/config.yaml', 'docs/notes.md'}, {'receipt', 'licenses', 'specs'}),
-            ({'.github/workflows/pr-checks.yml'}, {'receipt', 'licenses', 'specs', 'routing'}),
+            ({'Cargo.toml', 'docs/notes.md'}, {'receipt', 'licenses'}),
+            ({'.github/workflows/pr-checks.yml'}, {'receipt', 'licenses', 'routing'}),
         ]
         for paths, expected in cases:
             with self.subTest(paths=paths):
                 commands = list(pr_checks.checks(paths))
                 arguments = [arg for command in commands for arg in command]
                 markers = {'receipt': 'test_release_readiness.py', 'licenses': '--check-graph',
-                           'specs': '--specs', 'routing': 'test_pr_checks.py'}
+                           'routing': 'test_pr_checks.py'}
                 self.assertEqual({key for key, marker in markers.items()
                                   if any(arg.endswith(marker) for arg in arguments)}, expected)
                 self.assertEqual('fetch' in arguments, 'licenses' in expected)
                 self.assertEqual(len(commands), len(expected) + 2 * ('licenses' in expected))
-
-    def test_only_changed_active_changes_are_validated(self):
-        with patch.object(pr_checks.Path, 'is_dir', return_value=True):
-            commands = list(pr_checks.checks({'openspec/changes/sample/tasks.md',
-                                              'openspec/changes/sample/proposal.md'}))
-        self.assertEqual(len(commands), 2)
-        self.assertIn('sample', commands[1])
-        self.assertIn('--strict', commands[1])
 
     def test_failure_reaches_the_caller(self):
         with (
