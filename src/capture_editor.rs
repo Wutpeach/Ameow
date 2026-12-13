@@ -19,6 +19,8 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 mod defaults;
+#[cfg(all(test, feature = "screen-tools-fixture"))]
+mod gesture_tests;
 #[cfg(any(test, all(feature = "screen-tools-fixture", debug_assertions)))]
 mod entry_probe;
 #[cfg(windows)]
@@ -989,6 +991,10 @@ impl CaptureEditor {
             cx.observe_window_activation(w, |v, w, cx| {
                 if !w.is_window_active() {
                     v.cancel_drag(w, cx);
+                    if v.menu.as_ref().is_some_and(|menu| menu.held) {
+                        v.menu = None;
+                    }
+                    v.finish_parameter_drag(w, cx);
                     v.shift_color_pending = false;
                     v.shift_color_down = false;
                     cx.notify();
@@ -1752,10 +1758,16 @@ impl CaptureEditor {
         }
         cx.notify();
     }
+    fn finish_parameter_drag(&mut self, w: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.parameter_drag.take().is_none() {
+            return false;
+        }
+        self.remember_properties();
+        self.changed(w, cx);
+        true
+    }
     fn pointer_up(&mut self, e: &MouseUpEvent, w: &mut Window, cx: &mut Context<Self>) {
-        if self.parameter_drag.take().is_some() {
-            self.remember_properties();
-            self.changed(w, cx);
+        if self.finish_parameter_drag(w, cx) {
             return;
         }
         if self.drag.is_some() {
