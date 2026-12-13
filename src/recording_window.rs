@@ -2,6 +2,7 @@ use crate::{
     tokens::{self, Palette},
     ui_text::Language,
 };
+use ameow_next::download::process_supervisor::Control as Preparation;
 use ameow_next::screen_recording::{self as recording, *};
 use gpui::{prelude::*, *};
 use std::{
@@ -13,6 +14,27 @@ use std::{
 };
 #[cfg(all(feature = "screen-tools-fixture", debug_assertions))]
 pub(crate) mod fixture;
+
+fn stop_requested(exiting: bool, preparation: Option<&Preparation>) -> bool {
+    exiting || preparation.is_some_and(Preparation::is_cancelled)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Preparation, stop_requested};
+
+    #[test]
+    fn late_recording_start_honors_stop_even_after_exit_is_withdrawn() {
+        let preparation = Preparation::default();
+        let background = preparation.clone();
+        assert!(!background.is_cancelled());
+        assert!(stop_requested(true, Some(&preparation)));
+        preparation.cancel();
+        assert!(stop_requested(false, Some(&background)));
+        let next = Preparation::default();
+        assert!(!stop_requested(false, Some(&next)));
+    }
+}
 
 pub enum RecordingEvent {
     Active(bool),
@@ -69,7 +91,7 @@ pub struct RecordingWindow {
     tracks: ExportTracks,
     prepared_preview: Option<Arc<PreparedPreview>>,
     session: Option<Arc<RecordingSession>>,
-    preparation: Option<ameow_next::download::process_supervisor::Control>,
+    preparation: Option<Preparation>,
     runtime: Option<MediaRuntime>,
     snapshot: Option<RecordingSnapshot>,
     source: Option<RecordedSource>,
@@ -99,7 +121,6 @@ pub struct RecordingWindow {
     picker_pending: bool,
     preserve_picker_export: bool,
     picker_export_error: Option<String>,
-    stop_pending: bool,
     compact: bool,
     exiting: bool,
     _poll: Task<()>,
@@ -262,7 +283,6 @@ impl RecordingWindow {
             picker_pending: false,
             preserve_picker_export: false,
             picker_export_error: None,
-            stop_pending: false,
             compact: false,
             exiting: false,
             _poll: poll,
@@ -298,7 +318,6 @@ impl RecordingWindow {
         self.exiting = false;
         self.preserve_picker_export = false;
         self.picker_export_error = None;
-        self.stop_pending = false;
         cx.notify();
     }
     pub fn set_stop_label(&mut self, label: String, cx: &mut Context<Self>) {
@@ -350,7 +369,6 @@ impl RecordingWindow {
             })
             .detach();
         } else if self.page == Page::Preparing {
-            self.stop_pending = true;
             if let Some(control) = &self.preparation {
                 control.cancel();
             }
@@ -498,7 +516,7 @@ impl RecordingWindow {
             return;
         }
         let root = self.root.clone();
-        let control = ameow_next::download::process_supervisor::Control::default();
+        let control = Preparation::default();
         self.preparation = Some(control.clone());
         self.page = Page::Preparing;
         self.notice = None;
@@ -555,11 +573,10 @@ impl RecordingWindow {
         let countdown = self.preferences.countdown;
         cx.emit(RecordingEvent::CaptureStateChanged);
         let root = self.root.clone();
-        let control = ameow_next::download::process_supervisor::Control::default();
+        let control = Preparation::default();
         self.preparation = Some(control.clone());
         self.page = Page::Preparing;
         self.notice = None;
-        self.stop_pending = false;
         self._work = Some(cx.spawn(async move |this, cx| {
             let prepared = cx
                 .background_executor()
@@ -601,14 +618,14 @@ impl RecordingWindow {
                 }
             };
             let _ = this.update(cx, |v, cx| {
-                v.preparation = None;
+                let preparation = v.preparation.take();
                 match result {
                     Ok((runtime, session)) => {
                         v.runtime = Some(runtime);
                         v.session = Some(session);
                         v.page = Page::Recording;
                         cx.emit(RecordingEvent::Active(true));
-                        if v.exiting || v.stop_pending {
+                        if stop_requested(v.exiting, preparation.as_ref()) {
                             v.stop(cx);
                         }
                     }
@@ -1581,7 +1598,7 @@ impl RecordingWindow {
                         s.child(self.button(
                             "record-cancel-preparation",
                             l.text("取消", "Cancel"),
-                            !self.stop_pending,
+                            !stop_requested(self.exiting, self.preparation.as_ref()),
                             cx,
                             |v, _, cx| v.stop(cx),
                         ))
