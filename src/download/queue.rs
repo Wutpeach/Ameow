@@ -247,6 +247,85 @@ mod tests {
     }
     #[cfg(windows)]
     #[test]
+    fn cancelled_inspection_cannot_lend_its_runtime_to_a_download() -> Result<(), String> {
+        let root = tempfile::tempdir().unwrap();
+        let backend = fake_backend(root.path());
+        let inspection = backend.inspect("https://youtu.be/00000000001".into(), Quality::Saver)?;
+        let download = backend.submit("https://youtu.be/00000000002".into())?;
+        assert!(backend.cancel(inspection));
+        publish_available(&backend.shared, RuntimeManager::fixture_lease(&root.path().join("partial"), &["yt-dlp.exe"]));
+        let mut model = lock(&backend.shared.model);
+        assert!(model.launch_available(&backend.shared, None).is_none());
+        assert_eq!(model.records[&download].view.attempt, 0);
+        assert_eq!(model.active(), 0);
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    fn cancelled_ready_and_missing_component(cancel_first: bool) -> Result<(), String> {
+        use super::super::runtime::TrustedRuntimeRequirements;
+        let root = tempfile::tempdir().unwrap();
+        let mut backend = fake_backend(root.path());
+        let shared = Arc::get_mut(&mut backend.shared).unwrap();
+        shared.services.adapter = Arc::new(ReadinessFixture {
+            requirements: TrustedRuntimeRequirements::compiled(&[("ffprobe.exe", &["-version"]), ("gallery-dl.exe", &["--version"])], &[]),
+            inner: super::super::neutral_tests::DataAdapter {
+                requirements: TrustedRuntimeRequirements::empty(),
+                mode: Arc::new(std::sync::atomic::AtomicU8::new(0)),
+            },
+        });
+        shared.services.verifiers = Arc::new(super::super::verification::VerifierRegistry::data());
+        lock(&shared.model).preparation_requested = false;
+        let video_url = "https://youtu.be/jNQXAC9IVRw";
+        let gallery_url = "https://example.com/waiting";
+        let (video, gallery) = if cancel_first {
+            (backend.submit(video_url.into())?, backend.submit(gallery_url.into())?)
+        } else {
+            let gallery = backend.submit(gallery_url.into())?;
+            (backend.submit(video_url.into())?, gallery)
+        };
+        assert!(backend.cancel(video));
+        publish_available(&backend.shared, RuntimeManager::fixture_lease(&root.path().join("video"), &["ffprobe.exe"]));
+        let owner = backend.update_test_start_owner();
+        let result = (|| -> Result<(), String> {
+            let observed = wait_until(&backend, |snapshot| snapshot.jobs.iter().any(|row| {
+                row.job_id == gallery && (row.slot_owned || row.phase == JobPhase::Preparing)
+            }))?;
+            let waiting = observed.jobs.iter().find(|row| row.job_id == gallery).unwrap();
+            if waiting.slot_owned || waiting.attempt != 0 {
+                return Err(format!("Missing gallery component consumed a slot: {:?}, attempt {}", waiting.phase, waiting.attempt));
+            }
+            publish_available(&backend.shared, RuntimeManager::fixture_lease(&root.path().join("gallery"), &["gallery-dl.exe"]));
+            let completed = wait_until(&backend, |snapshot| snapshot.jobs.iter().all(|row| row.phase.terminal()))?;
+            let done = completed.jobs.iter().find(|row| row.job_id == gallery).unwrap();
+            assert_eq!(done.phase, JobPhase::Success);
+            assert_eq!((done.attempt, done.terminal_count), (1, 1));
+            assert!(done.resources_released && !done.slot_owned);
+            let cancelled = completed.jobs.iter().find(|row| row.job_id == video).unwrap();
+            assert_eq!((cancelled.phase.clone(), cancelled.attempt), (JobPhase::Cancelled, 0));
+            backend.stop();
+            assert_eq!(wait_until(&backend, |snapshot| snapshot.stopped)?.active_slots, 0);
+            Ok(())
+        })();
+        backend.update_test_stop_owner();
+        owner.join().map_err(|_| "dispatcher panic")?;
+        result
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn cancelled_ready_before_waiting_job_preserves_the_slot() -> Result<(), String> {
+        cancelled_ready_and_missing_component(true)
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn cancelled_ready_after_waiting_job_preserves_the_slot() -> Result<(), String> {
+        cancelled_ready_and_missing_component(false)
+    }
+
+    #[cfg(windows)]
+    #[test]
     fn full_slots_do_not_reorder_waiters_and_next_runnable_keeps_fifo_place() -> Result<(), String> {
         let root = tempfile::tempdir().unwrap();
         let mut backend = fake_backend(root.path());
