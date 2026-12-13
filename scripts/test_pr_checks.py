@@ -26,7 +26,62 @@ class PullRequestChecks(unittest.TestCase):
                 self.assertEqual({key for key, marker in markers.items()
                                   if any(arg.endswith(marker) for arg in arguments)}, expected)
                 self.assertEqual('fetch' in arguments, 'licenses' in expected)
-                self.assertEqual(len(commands), len(expected) + 2 * ('licenses' in expected))
+                rust = sys.platform == 'win32' and bool(paths & {
+                    'Cargo.lock', 'Cargo.toml', '.github/workflows/pr-checks.yml'})
+                self.assertEqual(len(commands), len(expected) + 2 * ('licenses' in expected) + rust)
+
+    def test_affected_rust_checks_select_both_targets_once(self):
+        cases = [
+            ('src/download/queue.rs', 'download::queue::tests::cancelled_ready_'),
+            ('src/download/runtime.rs', 'download::queue::tests::prestart_identity_loss_'),
+            ('src/control/cli.rs', 'control::cli::receipt_tests::'),
+            ('src/app_update/service.rs', 'control::maintenance::receipt_tests::'),
+            ('src/notes/export.rs', 'notes_window::export_tests::'),
+            ('src/notes_window.rs', 'notes_window::export_tests::'),
+            ('src/capture_editor/radial.rs', 'capture_editor::gesture_tests::'),
+        ]
+        with patch.object(sys, 'platform', 'win32'):
+            for path, prefix in cases:
+                with self.subTest(path=path):
+                    commands = [cmd for cmd in pr_checks.checks({path}) if cmd[:2] == ['cargo', 'test']]
+                    self.assertEqual(len(commands), 1)
+                    self.assertTrue(any(arg.startswith(prefix) for arg in commands[0]))
+                    self.assertIn('--locked', commands[0])
+                    self.assertEqual('--features' in commands[0], prefix.startswith(('notes_', 'capture_')))
+            combined = [cmd for cmd in pr_checks.checks({path for path, _ in cases}) if cmd[:2] == ['cargo', 'test']]
+            self.assertEqual(len(combined), 1)
+            self.assertIn('--lib', combined[0])
+            self.assertIn('--bin', combined[0])
+            self.assertIn('screen-tools-fixture,notes-fixture', combined[0])
+
+    def test_filtered_success_must_include_each_required_test(self):
+        command = ['cargo', 'test', '--lib', '--', '--exact', 'case_one', 'case_two']
+        for output, code in [('', 1), ('test case_one ... ok\ntest case_two ... ignored\n', 1),
+                             ('test case_one ... ok\ntest case_two ... ok\n', 0)]:
+            with (
+                self.subTest(output=output),
+                patch.object(sys, 'argv', ['pr_checks.py']),
+                patch.object(pr_checks, 'changed_paths', return_value=set()),
+                patch.object(pr_checks, 'checks', return_value=[command]),
+                patch.object(subprocess, 'run', return_value=subprocess.CompletedProcess(command, 0, output)),
+                patch('builtins.print'),
+            ):
+                self.assertEqual(pr_checks.main(), code)
+
+    def test_workflow_prepares_cargo_only_for_rust_or_license_checks(self):
+        for path, expected in [('docs/cli.md', 'false'), ('src/notes_window.rs', 'true'),
+                               ('scripts/test_compact_licenses.py', 'true')]:
+            with (
+                self.subTest(path=path),
+                patch.object(sys, 'platform', 'win32'),
+                patch.object(sys, 'argv', ['pr_checks.py', '--needs-rust']),
+                patch.object(pr_checks, 'changed_paths', return_value={path}),
+                patch.object(subprocess, 'run') as run,
+                patch('builtins.print') as output,
+            ):
+                self.assertEqual(pr_checks.main(), 0)
+                output.assert_called_once_with(expected)
+                run.assert_not_called()
 
     def test_failure_reaches_the_caller(self):
         with (

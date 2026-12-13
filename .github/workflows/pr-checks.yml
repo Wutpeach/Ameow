@@ -12,10 +12,22 @@ concurrency:
 jobs:
   checks:
     runs-on: windows-2025
-    timeout-minutes: 15
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v5
         with:
           fetch-depth: 2
           persist-credentials: false
+      - name: Check whether Cargo is needed
+        id: scope
+        shell: pwsh
+        run: |
+          $needed = python -B scripts/pr_checks.py --base HEAD~1 --needs-rust
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "rust=$needed" >> $env:GITHUB_OUTPUT
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: steps.scope.outputs.rust == 'true'
+        with:
+          key: windows-pr-tests
+          cache-bin: false
       - run: python -B scripts/pr_checks.py --base HEAD~1

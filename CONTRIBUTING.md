@@ -17,6 +17,8 @@ Windows builds use the Windows SDK's `fxc.exe` to compile GPUI shaders at build 
 
 Run `python -B scripts/pr_checks.py --base main` with Python 3.11+ to check your changes, including untracked files. The PR workflow uses the same command against the merge commit's first parent. License checks fetch locked Windows dependencies without compiling them.
 
+On Windows, changes to queue ownership, installation receipts, Notes or capture select focused Rust tests by path. The command runs the selected library and desktop tests together, using in-memory windows for export and gesture checks. It fails if a required test fails, disappears or is ignored. Update the exact test names in `scripts/pr_checks.py` when renaming those tests. Documentation-only changes skip Rust builds.
+
 Add focused tests for affected behavior and measure performance fixes. Group local builds around stable changes. Use the root `main` checkout and shared `target` for user acceptance. Prepare a package only for installation or release.
 
 Use isolated settings, output folders and caches for live checks. Ordinary startup can download components. For offline tests, seed a matching cache and restrict fallback only in the test process. Use `AMEOW_PROCESS_EVIDENCE_ROOT` for per-run process evidence and `AMEOW_RUNTIME_TEST_ROOT` for tests requiring a genuine tool cache. Record skipped cases separately. Synthetic input cannot establish physical input, display timing or user acceptance.

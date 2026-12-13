@@ -20,6 +20,87 @@ def changed_paths(base):
         'ls-files', '--others', '--exclude-standard', '-z')
 
 
+def behavior_check(paths, core):
+    if sys.platform != 'win32':
+        return
+    shared = core or paths & {'Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', 'build.rs'}
+
+    def affected(*prefixes):
+        return shared or any(path.startswith(prefixes) for path in paths)
+
+    library, desktop = [], []
+    if affected('src/download/queue', 'src/download/mod.rs', 'src/download/runtime', 'src/download_ui'):
+        library.extend([
+            'download::queue::tests::cancelled_ready_after_waiting_job_preserves_the_slot',
+            'download::queue::tests::cancelled_ready_before_waiting_job_preserves_the_slot',
+            'download::queue::tests::cancelled_inspection_cannot_lend_its_runtime_to_a_download',
+            'download::queue::tests::prestart_identity_loss_preserves_fifo_and_first_attempt_until_components_return',
+            'download::queue::tests::prestart_identity_loss_preserves_pending_backend_and_attempt_until_components_return',
+            'download::queue::tests::retry_of_unstarted_gallery_queues_behind_existing_waiters',
+            'download::queue::tests::settlement_finished_owner_without_proof_is_retained_and_not_actionable',
+            'download::queue::tests::settlement_latest_terminal_waits_for_outer_owner_and_releases_once',
+            'download::queue::tests::settlement_workspace_old_retry_does_not_cross_barriers_or_spin',
+            'download::queue::tests::settlement_workspace_single_retry_during_removal_advances',
+            'download::queue::tests::settlement_wrong_identity_or_missing_release_cannot_settle_even_with_full_history',
+        ])
+    if affected('src/control/', 'src/app_update/service.rs'):
+        library.extend([
+            'control::cli::receipt_tests::receipt_new_operation_survives_old_wait_and_status',
+            'control::cli::receipt_tests::receipt_terminal_result_survives_old_wait',
+            'control::cli::receipt_tests::receipt_all_writers_obey_the_cross_process_file_lock',
+            'control::cli::receipt_tests::receipt_new_install_recovers_invalid_legacy_records_without_old_queries_repairing_them',
+            'control::cli::receipt_tests::receipt_long_errors_remain_readable',
+            'control::maintenance::receipt_tests::receipt_maintenance_late_status_preserves_new_operations_and_completed_results',
+            'control::cli::receipt_tests::receipt_followup_cli_surfaces_real_maintenance_receipt_failure',
+            'control::cli::receipt_tests::receipt_followup_rejected_install_preserves_the_accepted_operation',
+            'control::cli::receipt_tests::receipt_followup_unrelated_actions_do_not_replace_installation_results',
+            'control::maintenance::receipt_tests::receipt_followup_rejected_replacement_retires_the_previous_local_binding',
+            'control::maintenance::receipt_tests::receipt_followup_terminal_is_retained_before_another_tracked_request',
+        ])
+    if affected('src/download/queue', 'src/download_ui'):
+        desktop.append('download_ui::tests::settlement_lost_attempt_hides_cleanup_cancel_and_exit_retry')
+    if affected('src/notes', 'src/capture_host', 'src/download_ui'):
+        desktop.extend([
+            'notes_window::export_tests::notes_export_picker_defers_control_permit_until_cancel',
+            'notes_window::export_tests::notes_export_write_defers_control_permit_until_output_acknowledged',
+            'notes_window::export_tests::notes_export_disable_failure_keeps_persisted_enabled_and_retry_can_disable',
+            'notes_window::export_tests::notes_export_final_control_and_committed_local_exit_recheck_owned_write',
+            'notes_window::export_tests::notes_export_rejected_quit_keeps_the_pending_disable_locked',
+            'notes_window::export_tests::notes_export_cancel_after_duplicate_keeps_unrelated_error',
+        ])
+    if affected('src/capture_editor', 'src/capture_annotation', 'src/capture_host'):
+        desktop.extend([
+            'capture_editor::gesture_tests::slider_active_drag_cannot_retarget_another_parameter_panel',
+            'capture_editor::gesture_tests::slider_switch_tool_settles_the_original_target_before_release_or_deactivation',
+            'capture_editor::gesture_tests::menu_missing_release_does_not_select_on_plain_tab',
+            'capture_editor::gesture_tests::slider_missing_release_settles_and_ignores_buttonless_move',
+            'capture_editor::gesture_tests::slider_late_release_does_not_settle_twice_and_can_undo_redo',
+        ])
+    if library or desktop:
+        command = ['cargo', 'test', '--locked']
+        if library:
+            command.append('--lib')
+        if desktop:
+            command.extend(['--bin', 'ameow'])
+            if any(name.startswith(('notes_window::', 'capture_editor::')) for name in desktop):
+                command.extend(['--features', 'screen-tools-fixture,notes-fixture'])
+        yield command + ['--', '--test-threads=1', '--color', 'never', '--exact', *library, *desktop]
+
+
+def run_behavior(command):
+    result = subprocess.run(command, cwd=ROOT, stdout=subprocess.PIPE, encoding='utf-8', errors='replace')
+    print(result.stdout, end='')
+    if result.returncode:
+        return result.returncode
+    expected = command[command.index('--exact') + 1:]
+    lines = set(result.stdout.splitlines())
+    missing = [name for name in expected if f'test {name} ... ok' not in lines]
+    if missing:
+        print('Required Rust tests did not pass:', *missing, sep='\n', file=sys.stderr)
+        return 1
+    return 0
+
+
 def checks(paths):
     core = paths & {'scripts/pr_checks.py', 'scripts/test_pr_checks.py', '.github/workflows/pr-checks.yml'}
     if core:
@@ -36,20 +117,26 @@ def checks(paths):
         yield [sys.executable, '-B', 'scripts/test_compact_licenses.py']
         yield ['cargo', 'fetch', '--locked', '--target', receipts.WINDOWS]
         yield [sys.executable, '-B', 'scripts/compact_licenses.py', '--check-graph']
+    yield from behavior_check(paths, core)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--base', default='main')
+    parser.add_argument('--needs-rust', action='store_true', help='print whether the selected checks use Cargo')
     args = parser.parse_args()
     commands = list(checks(changed_paths(args.base)))
+    if args.needs_rust:
+        print('true' if any(command[0] == 'cargo' for command in commands) else 'false')
+        return 0
     if not commands:
         print('No affected checks.')
     for command in commands:
         print('+', *command, flush=True)
-        result = subprocess.run(command, cwd=ROOT)
-        if result.returncode:
-            return result.returncode
+        code = (run_behavior(command) if command[:2] == ['cargo', 'test']
+                else subprocess.run(command, cwd=ROOT).returncode)
+        if code:
+            return code
     return 0
 
 
