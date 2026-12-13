@@ -739,6 +739,16 @@ fn finish_files(
 }
 
 fn wait_saved_application(options: &Options, path: &Path, id: &str, expected: &str) -> Result<(Response, i32), CliError> {
+    wait_saved_application_with(options, path, id, expected, hello, |path, expected| {
+        rpc(path, &request(Command::AppAction { action: "status".into() }, Some(expected.into()), None)?)
+    })
+}
+
+fn wait_saved_application_with(
+    options: &Options, path: &Path, id: &str, expected: &str,
+    mut hello: impl FnMut(&Path) -> Result<Response, ControlError>,
+    mut status: impl FnMut(&Path, &str) -> Result<Response, ControlError>,
+) -> Result<(Response, i32), CliError> {
     let timeout = match options.action { Action::WaitMaintenance { timeout, .. } => timeout, _ => None };
     let waiting = matches!(options.action, Action::WaitMaintenance { .. });
     let started = Instant::now();
@@ -754,17 +764,34 @@ fn wait_saved_application(options: &Options, path: &Path, id: &str, expected: &s
                 let state = greeting.result.as_ref().unwrap_or(&serde_json::Value::Null);
                 connected_owner = Some(owner_summary(&greeting));
                 if greeting.instance_id == expected {
-                    if let Ok(reply) = rpc(path, &request(Command::AppAction { action:"status".into() }, Some(expected.into()), None)?).and_then(response_ok) {
-                        if let Some(current) = reply.result.and_then(|result| result.get("operation").cloned()).filter(|current| current["id"] == id) { operation = current; }
+                    if let Ok(reply) = status(path, expected).and_then(response_ok) {
+                        if reply.instance_id != expected {
+                            return Err(ControlError::new("E_INSTANCE_CHANGED", "Desktop changed during status query").into());
+                        }
+                        if let Some(current) = reply.result.and_then(|result| result.get("operation").cloned()).filter(|current| !current.is_null()) {
+                            if current["id"] != id {
+                                return Err(ControlError::new("E_OPERATION_CHANGED", "A newer installation replaced this operation").into());
+                            }
+                            operation = current;
+                        }
                     }
                 } else if state["startup_pending"] == false && state["commands_allowed"] == true {
                     let success = state["app_version"] == operation["target_version"] && state["installed_version"] == operation["target_version"] && operation["target_version"].is_string();
                     operation["done"] = true.into(); operation["success"] = success.into();
                     operation["phase"] = if success {"replacement_owner"} else {"failed"}.into();
                     operation["error"] = if success {serde_json::Value::Null} else {"E_INSTALL_VERSION_MISMATCH".into()};
-                    operation["new_instance_id"] = greeting.instance_id.into();
+                    operation["new_instance_id"] = greeting.instance_id.clone().into();
+                    operation = super::maintenance::update_install(path, &super::maintenance::InstallReceipt {
+                        instance_id: instance.clone(), operation,
+                    })?.operation;
                 }
-                super::maintenance::save_install(path, &super::maintenance::InstallReceipt { instance_id:instance.clone(), operation:operation.clone() })?;
+            }
+            let saved = super::maintenance::read_install(path, id)?;
+            if saved.instance_id != expected {
+                return Err(ControlError::new("E_INSTANCE_CHANGED", "Operation belongs to a different desktop instance").into());
+            }
+            if saved.operation["done"] == true {
+                operation = saved.operation;
             }
         }
         let done = operation["done"].as_bool().ok_or_else(|| ControlError::new("E_PROTOCOL", "Operation omitted completion state"))?;
@@ -1180,7 +1207,7 @@ fn application_receipt_can_be_read_after_owner_exit_and_rejects_wrong_identity()
     let id = "a".repeat(32);
     let instance = "b".repeat(32);
     let receipt = super::maintenance::InstallReceipt { instance_id:instance.clone(), operation:serde_json::json!({"id":id,"action":"install","done":true,"success":false,"error":"E_TEST_REJECTED","target_version":"9.0.1"}) };
-    super::maintenance::save_install(root.path(), &receipt).unwrap();
+    super::maintenance::create_install(root.path(), &receipt).unwrap();
     let args = vec!["--json".into(),"--instance-root".into(),root.path().display().to_string(),"--instance-id".into(),instance,"--operation-id".into(),id,"app".into(),"wait".into()];
     let options = parse(args.clone()).unwrap();
     let (reply, code) = execute(&options).map_err(|failure| failure.error).unwrap();
@@ -1488,3 +1515,7 @@ mod tests {
         assert!(next_page(&serde_json::json!({"next_after":50}), "next_after", 50).is_err());
     }
 }
+
+#[cfg(test)]
+#[path = "receipt_tests.rs"]
+mod receipt_tests;
