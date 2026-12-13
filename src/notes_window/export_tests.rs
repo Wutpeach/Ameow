@@ -152,7 +152,10 @@ fn notes_export_repeated_actions_are_rejected_then_retry_and_reclaim() {
         if write { h.choose(Some(h.root.path().to_path_buf())); }
         h.action(FormatAction::ExportMarkdown);
         h.app.read(|cx| {
-            assert_eq!(h.view.read(cx).message.as_deref(), Some("Finish the current export first"));
+            let notes = h.view.read(cx);
+            assert!(!notes.format_enabled(FormatAction::ExportText));
+            assert!(!notes.format_enabled(FormatAction::ExportMarkdown));
+            assert!(notes.message.is_none());
         });
         assert_eq!(h.app.did_prompt_for_paths(), !write);
         if write { h.finish(); h.check_output(); } else { h.choose(None); }
@@ -467,4 +470,47 @@ fn notes_export_final_control_and_committed_local_exit_recheck_owned_write() {
     }));
     assert!(gate.current().is_none());
     h.check_idle();
+}
+
+#[cfg(feature = "notes-fixture")]
+#[::core::prelude::v1::test]
+fn notes_export_rejected_quit_keeps_the_pending_disable_locked() {
+    let mut harness = Harness::new();
+    let main = harness.host();
+    harness.action(FormatAction::ExportText);
+    harness.choose(Some(harness.root.path().to_path_buf()));
+    harness.app.update(|cx| main.update(cx, |host, cx| host.set_notes_enabled(false, cx)));
+    harness.app.run_until_parked();
+    harness.app.read(|cx| assert!(harness.view.read(cx).current.editor.is_locked()));
+    harness.app.update(|cx| main.update(cx, |host, cx| assert!(!host.settle_notes_before_stop(cx))));
+    harness.app.run_until_parked();
+    harness.app.read(|cx| {
+        let notes = harness.view.read(cx);
+        assert!(matches!(notes.settle, Some(Settle::Disable)));
+        assert!(notes.current.editor.is_locked(), "rejected quit must not unlock disable");
+        assert!(main.read(cx).notes_quit == QuitState::Open);
+    });
+    harness.finish();
+    harness.check_output();
+    harness.app.read(|cx| {
+        assert!(!harness.view.read(cx).store.workspace().unwrap().enabled);
+        assert!(main.read(cx).notes_window.is_none());
+    });
+}
+
+#[::core::prelude::v1::test]
+fn notes_export_cancel_after_duplicate_keeps_unrelated_error() {
+    let mut harness = Harness::new();
+    harness.action(FormatAction::ExportText);
+    harness.app.update(|cx| harness.view.update(cx, |notes, _| {
+        notes.message = Some("unrelated save failure".into());
+    }));
+    harness.action(FormatAction::ExportMarkdown);
+    harness.choose(None);
+    harness.check_idle();
+    harness.app.read(|cx| {
+        let notes = harness.view.read(cx);
+        assert_eq!(notes.message.as_deref(), Some("unrelated save failure"));
+        assert!(notes.format_enabled(FormatAction::ExportText));
+    });
 }

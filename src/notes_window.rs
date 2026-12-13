@@ -1325,11 +1325,6 @@ impl NotesWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.export_task.is_some() {
-            self.message = Some(self.language.text("请先完成当前导出", "Finish the current export first").into());
-            cx.notify();
-            return;
-        }
         let snapshot = match self.current.snapshot() {
             Ok(e) => e,
             Err(e) => {
@@ -1387,6 +1382,7 @@ impl NotesWindow {
                 cx.notify();
             });
         }));
+        cx.notify();
     }
     fn delete_current(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Err(e) = self.current.set_deleted(true) {
@@ -1638,7 +1634,7 @@ impl NotesWindow {
                 self.selected_image().is_some()
             }
             FormatAction::ExportText | FormatAction::ExportMarkdown => {
-                self.current.editor.state.doc.byte_len() > 0
+                self.export_task.is_none() && self.current.editor.state.doc.byte_len() > 0
             }
             FormatAction::Bold | FormatAction::Italic | FormatAction::Link => {
                 self.selected_image().is_none()
@@ -2346,8 +2342,10 @@ impl Prototype {
         self.cancel_screen_tools_exit(cx);
         if let Some(view) = &self.notes_view {
             view.update(cx, |v, _| {
-                if matches!(v.settle, Some(Settle::Quit)) { v.settle = None; }
-                v.lock_editing(false);
+                if matches!(v.settle, None | Some(Settle::Quit)) {
+                    v.settle = None;
+                    v.lock_editing(false);
+                }
             });
         }
         self.start_notes_listener(cx);
