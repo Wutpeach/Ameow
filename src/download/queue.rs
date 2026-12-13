@@ -402,6 +402,15 @@ mod tests {
         Ok(())
     }
     #[test]
+    fn attempt_terminals_never_publish_before_owner_join() {
+        for phase in [Phase::Inspected, Phase::Success, Phase::Partial, Phase::Failure, Phase::Cancelled] {
+            assert_eq!(live_attempt(&phase, false), None);
+        }
+        assert_eq!(live_attempt(&Phase::Held, true).unwrap().0, JobPhase::Held);
+        assert_eq!(live_attempt(&Phase::Resolving, true).unwrap().1, "Trying alternate downloader");
+        assert_eq!(live_attempt(&Phase::Preparing, true).unwrap().1, "Resolving one accepted video");
+    }
+    #[test]
     fn cancelled_held_job_waits_for_cleanup_and_outer_join_without_stopping_another_job() -> Result<(), String> {
         let root = tempfile::tempdir().map_err(|e| e.to_string())?;
         let backend = fake_backend(root.path());
@@ -4223,6 +4232,19 @@ fn admit_identity(shared: &Shared, job: u64, proof: &IdentityAttestation) -> Res
     shared.publish(&model);
     Ok(())
 }
+fn live_attempt(phase: &Phase, fallback: bool) -> Option<(JobPhase, &'static str)> {
+    Some(match phase {
+        Phase::Resolving if fallback => (JobPhase::Resolving, "Trying alternate downloader"),
+        Phase::Idle | Phase::Accepted | Phase::Preparing | Phase::Resolving => {
+            (JobPhase::Resolving, "Resolving one accepted video")
+        }
+        Phase::Downloading => (JobPhase::Downloading, "Downloading or merging selected video/audio"),
+        Phase::Validating => (JobPhase::Validating, "Verifying delivered media"),
+        Phase::Publishing => (JobPhase::Publishing, "Saving verified media without overwrite"),
+        Phase::Held => (JobPhase::Held, "Ownership retained; retry cleanup to continue"),
+        Phase::Inspected | Phase::Success | Phase::Partial | Phase::Failure | Phase::Cancelled => return None,
+    })
+}
 fn project_attempt(model: &mut Model, job: u64, snapshot: &Snapshot) {
     let Some(record) = model.records.get_mut(&job) else {
         return;
@@ -4260,25 +4282,9 @@ fn project_attempt(model: &mut Model, job: u64, snapshot: &Snapshot) {
         .collect();
     running.seen_settlements = snapshot.settlements.len();
     // Internal attempt terminal never leaks as a logical terminal before the actual owner join.
-    if !snapshot.phase.terminal() {
-        record.view.phase = match snapshot.phase {
-            Phase::Resolving => JobPhase::Resolving,
-            Phase::Downloading => JobPhase::Downloading,
-            Phase::Validating => JobPhase::Validating,
-            Phase::Publishing => JobPhase::Publishing,
-            Phase::Held => JobPhase::Held,
-            _ => JobPhase::Resolving,
-        };
-        record.view.message = if snapshot.fallback && snapshot.phase == Phase::Resolving {
-            "Trying alternate downloader"
-        } else { match snapshot.phase {
-            Phase::Held => "Ownership retained; retry cleanup to continue",
-            Phase::Downloading => "Downloading or merging selected video/audio",
-            Phase::Validating => "Verifying delivered media",
-            Phase::Publishing => "Saving verified media without overwrite",
-            _ => "Resolving one accepted video",
-        } }
-        .into();
+    if let Some((phase, message)) = live_attempt(&snapshot.phase, snapshot.fallback) {
+        record.view.phase = phase;
+        record.view.message = message.into();
     }
     if let Some(identity) = &snapshot.identity {
         record.view.identity = Some(identity.clone());

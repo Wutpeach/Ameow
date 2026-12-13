@@ -583,12 +583,14 @@ fn terminal_exit(phase: &str, resources_released: bool) -> Option<i32> {
     if !resources_released {
         return None;
     }
-    match phase {
-        "Success" | "Inspected" => Some(0),
-        "Partial" => Some(3),
-        "Failure" => Some(4),
-        "Cancelled" => Some(5),
-        _ => None,
+    use crate::download::queue::JobPhase;
+    match serde_json::from_value::<JobPhase>(phase.into()).ok()? {
+        JobPhase::Success | JobPhase::Inspected => Some(0),
+        JobPhase::Partial => Some(3),
+        JobPhase::Failure => Some(4),
+        JobPhase::Cancelled => Some(5),
+        JobPhase::Queued | JobPhase::Preparing | JobPhase::Resolving | JobPhase::Downloading
+        | JobPhase::Validating | JobPhase::Publishing | JobPhase::Held => None,
     }
 }
 
@@ -1427,16 +1429,31 @@ mod tests {
 
     #[test]
     fn wait_reports_only_settled_terminal_outcomes() {
+        use crate::download::queue::{DownloadCoordinator, JobPhase};
+        let root = tempfile::tempdir().unwrap();
+        let queue = DownloadCoordinator::update_test_queue(root.path());
+        queue.submit("https://youtu.be/00000000001".into()).unwrap();
+        let mut job = queue.snapshot().jobs.remove(0);
         for (phase, code) in [
-            ("Success", 0),
-            ("Partial", 3),
-            ("Failure", 4),
-            ("Cancelled", 5),
+            (JobPhase::Success, Some(0)),
+            (JobPhase::Inspected, Some(0)),
+            (JobPhase::Partial, Some(3)),
+            (JobPhase::Failure, Some(4)),
+            (JobPhase::Cancelled, Some(5)),
+            (JobPhase::Held, None),
+            (JobPhase::Downloading, None),
         ] {
-            assert_eq!(terminal_exit(phase, false), None);
-            assert_eq!(terminal_exit(phase, true), Some(code));
+            job.phase = phase;
+            for released in [false, true] {
+                job.resources_released = released;
+                let view = super::super::job_view("instance_current", &job);
+                assert_eq!(
+                    terminal_exit(view["phase"].as_str().unwrap(), view["resources_released"].as_bool().unwrap()),
+                    if released { code } else { None }
+                );
+            }
         }
-        assert_eq!(terminal_exit("Downloading", true), None);
+        assert_eq!(terminal_exit("Unknown", true), None);
     }
 
     #[test]
