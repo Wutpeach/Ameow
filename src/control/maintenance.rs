@@ -654,7 +654,7 @@ impl Maintenance {
                     receipt.operation["success"] = json!(false);
                     receipt.operation["error"] = json!(error);
                     receipt.operation["phase"] = json!("failed");
-                    update_install(&self.root, &receipt)?;
+                    self.install_receipt = Some(update_install(&self.root, &receipt)?);
                     return Err(rejected(error));
                 }
             }
@@ -698,9 +698,12 @@ impl Maintenance {
     }
     fn retain_install_status(&self, result: &mut Value) {
         if let Some(receipt) = &self.install_receipt {
-            if result["operation"]["action"] == "install"
-                && result["operation"]["id"] == receipt.operation["tracked_id"]
-            {
+            if result["operation"]["action"] != "install" {
+                return;
+            }
+            if receipt.operation["done"] == true {
+                result["operation"] = receipt.operation.clone();
+            } else if result["operation"]["id"] == receipt.operation["tracked_id"] {
                 result["operation"]["tracked_id"] = result["operation"]["id"].clone();
                 result["operation"]["id"] = receipt.operation["id"].clone();
                 let updated = InstallReceipt {

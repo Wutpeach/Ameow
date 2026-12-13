@@ -138,7 +138,8 @@ fn receipt_followup_rejected_replacement_retires_the_previous_local_binding() {
     assert_eq!(updates.tracked().unwrap().id,"1");
     assert_eq!(owner.app_action(&queue,"check",true).unwrap_err().code,"E_REQUEST_REJECTED",
         "retired A must not report an unconfirmed write over B");
-    owner.app_action(&queue,"status",true).unwrap();
+    let status = owner.app_action(&queue,"status",true).unwrap();
+    assert_eq!(status["operation"], replacement.operation);
     assert_eq!(std::fs::read(root.path().join("app-install-receipt.json")).unwrap(),bytes);
     assert_eq!(owner.app_action(&queue,"install",true).unwrap_err().code,"E_REQUEST_REJECTED");
     let next = load_install(root.path()).unwrap();
