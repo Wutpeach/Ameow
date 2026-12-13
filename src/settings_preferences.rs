@@ -263,13 +263,7 @@ impl SettingsWindow {
             .notes_root
             .as_ref()
             .ok_or_else(|| "Notes data location unavailable".to_owned())
-            .and_then(|root| {
-                let store = ameow_next::notes::store::Store::new(root);
-                let mut next = store.preferences()?;
-                change(&mut next);
-                store.save_preferences(&next)?;
-                Ok(next)
-            });
+            .and_then(|root| ameow_next::notes::store::Store::new(root).update_preferences(change));
         match result {
             Ok(next) => {
                 self.projection.notes = Some(next);

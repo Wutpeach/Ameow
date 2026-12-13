@@ -119,6 +119,21 @@ impl Store {
             ),
         }
     }
+    pub fn update_preferences(&self, change: impl FnOnce(&mut Preferences)) -> Result<Preferences> {
+        let mut current = self.preferences()?;
+        change(&mut current);
+        self.save_preferences(&current)?;
+        Ok(current)
+    }
+    pub fn cycle_sort_order(&self) -> Result<Preferences> {
+        self.update_preferences(|current| {
+            current.sort_order = match current.sort_order {
+                SortOrder::Modified => SortOrder::Created,
+                SortOrder::Created => SortOrder::Title,
+                SortOrder::Title => SortOrder::Modified,
+            };
+        })
+    }
     pub fn save_preferences(&self, value: &Preferences) -> Result<()> {
         value.validate()?;
         let mut value = value.clone();
@@ -136,6 +151,33 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn sorting_preserves_settings_saved_since_the_window_was_loaded() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Store::new(tmp.path());
+        let stale = store.preferences().unwrap();
+        let mut current = stale.clone();
+        current.font_size = 19;
+        current.auto_height = true;
+        store.save_preferences(&current).unwrap();
+        let saved = store.cycle_sort_order().unwrap();
+        current.sort_order = SortOrder::Created;
+        assert_eq!(saved, current);
+        assert_eq!(store.preferences().unwrap(), current);
+        assert_eq!(
+            store.cycle_sort_order().unwrap().sort_order,
+            SortOrder::Title
+        );
+        assert_eq!(
+            store.cycle_sort_order().unwrap().sort_order,
+            SortOrder::Modified
+        );
+        let path = store.root.join("preferences.json");
+        fs::write(&path, b"truncated").unwrap();
+        assert!(store.cycle_sort_order().is_err());
+        assert_eq!(fs::read(path).unwrap(), b"truncated");
+    }
+
     #[test]
     fn old_workspace_and_documents_keep_their_defaults_and_bytes() {
         let tmp = tempfile::tempdir().unwrap();
