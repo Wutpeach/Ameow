@@ -15,7 +15,8 @@ MAC = 'aarch64-apple-darwin'
 # Keep aligned with package_portable.ps1 Source-Inventory and Mac/installer inputs.
 SOURCE_ROOTS = ('Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', 'vendor/accesskit_windows',
                 'build.rs', 'build_support', 'THIRD_PARTY_NOTICES.md', 'LICENSE', 'src',
-                'assets', 'browser-extension', 'distribution/notices', 'distribution/license-inputs.json')
+                'assets', 'browser-extension', 'distribution/notices', 'distribution/license-inputs.json',
+                'distribution/legacy-windows-0.5.1.json')
 MAC_SOURCE_ROOTS = ('Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', 'build.rs', 'build_support',
                     'src', 'assets', 'browser-extension', 'distribution/macos-license-inputs.json')
 EXTRA_INPUTS = ('scripts/package_portable.ps1', 'scripts/package_windows.ps1',
@@ -281,10 +282,14 @@ class Check:
         required_packaging = ({'scripts/package_portable.ps1', '.github/workflows/rust.yml', 'rust-toolchain.toml'}
                               if platform == 'windows' else {'scripts/package_macos.sh', 'site/public/ameow-logo.png',
                                                             'distribution/macos-license-inputs.json'})
-        require(required_packaging <= paths, f'{platform} receipt omits packaging inputs')
+        missing = sorted(required_packaging - paths)
+        require(not missing, f'{platform} receipt omits packaging inputs: {missing}; '
+                'regenerate the input receipt from the selected product commit')
         roots = SOURCE_ROOTS if platform == 'windows' else MAC_SOURCE_ROOTS
         expected = set(run(['git', 'ls-tree', '-r', '--name-only', self.args.commit, '--', *roots], self.repo).splitlines())
-        require(expected <= {r['path'] for r in sources}, 'Input receipt omits source/resource files')
+        missing = sorted(expected - {r['path'] for r in sources})
+        require(not missing, f'{platform} receipt omits source/resource files: {missing}; '
+                'regenerate the input receipt from the selected product commit')
         blobs = git_blobs(self.repo, self.args.commit, sorted(paths))
         for record in records:
             require(source_match(record, blobs[record['path']]), f'Input differs from product source: {record["path"]}')
