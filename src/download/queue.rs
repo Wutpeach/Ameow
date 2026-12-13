@@ -53,12 +53,8 @@ pub enum JobPhase {
     Failure,
     Cancelled,
 }
-impl JobSnapshot {
-    pub fn owner_lost(&self) -> bool {
-        self.slot_owned && self.events.iter().any(|event|
-            event.attempt == self.attempt && event.kind == "unverified-owner-held")
-    }
-}
+const JOB_EVENT_LIMIT: usize = 96;
+
 impl JobPhase {
     pub fn terminal(&self) -> bool {
         matches!(self, Self::Inspected | Self::Success | Self::Partial | Self::Failure | Self::Cancelled)
@@ -103,6 +99,8 @@ pub struct JobSnapshot {
     pub collection: Option<super::contract::CollectionState>,
     #[serde(default)]
     pub gallery_progress: Option<(usize, Option<usize>)>,
+    #[serde(default)]
+    pub owner_lost: bool,
     pub slot_owned: bool,
     pub resources_released: bool,
     pub start_order: Option<u64>,
@@ -147,7 +145,7 @@ mod tests {
         assert!(settlement_wait(|| runner.snapshot().phase == Phase::Success));
         let live = backend.snapshot();
         assert_eq!(live.active_slots, 1); assert_eq!(live.jobs[0].terminal_count, 0);
-        assert!(!live.jobs[0].owner_lost());
+        assert!(!live.jobs[0].owner_lost);
         exit.send(()).unwrap();
         let settled = settlement_wait(|| backend.snapshot().jobs[0].phase == JobPhase::Success);
         backend.stop();
@@ -156,7 +154,7 @@ mod tests {
         assert!(settled && stopped);
         let view = backend.snapshot();
         assert_eq!(view.active_slots, 0); assert_eq!(view.jobs[0].terminal_count, 1);
-        assert!(view.jobs[0].resources_released && !view.jobs[0].owner_lost());
+        assert!(view.jobs[0].resources_released && !view.jobs[0].owner_lost);
     }
     #[test]
     fn settlement_wrong_identity_or_missing_release_cannot_settle_even_with_full_history() {
@@ -180,12 +178,16 @@ mod tests {
                 model.records.get_mut(&job).unwrap().running = Some(RunningAttempt { runner: runner.clone(), owner, seen_revision: 0, seen_settlements: 0 });
             }
             let dispatcher = backend.update_test_start_owner();
-            let classified = settlement_wait(|| backend.snapshot().jobs[0].owner_lost());
+            let classified = settlement_wait(|| backend.snapshot().jobs[0].owner_lost);
             backend.stop(); backend.update_test_stop_owner(); dispatcher.join().unwrap();
             let view = backend.snapshot();
             assert!(classified); assert_eq!(view.active_slots, 1);
             assert!(!view.stopped && !view.jobs[0].resources_released);
             assert_eq!(view.jobs[0].terminal_count, 0); assert_eq!(view.jobs[0].events.len(), 96);
+            assert!(view.jobs[0].events.iter().any(|event| event.kind == "unverified-owner-held"));
+            let mut without_history = view.jobs[0].clone();
+            without_history.events.clear();
+            assert!(without_history.owner_lost, "diagnostics cannot decide owner liveness");
             assert!(Arc::ptr_eq(lock(&backend.shared.model).records[&job].unverified_owner.as_ref().unwrap(), &runner));
         }
     }
@@ -3690,7 +3692,7 @@ impl Model {
         let active_slots = self.active();
         if let Some(record) = self.records.get_mut(&job) {
             record.view.revision += 1;
-            if record.view.events.len() < 96 {
+            if record.view.events.len() < JOB_EVENT_LIMIT {
                 record.view.events.push(JobEvent {
                     timestamp_ms: timestamp(),
                     attempt: record.view.attempt,
@@ -3703,7 +3705,10 @@ impl Model {
         self.revision += 1;
     }
     fn snapshot(&self) -> QueueSnapshot {
-        let jobs: Vec<_> = self.records.values().map(|r| r.view.clone()).collect();
+        let jobs: Vec<_> = self.records.values().map(|record| JobSnapshot {
+            owner_lost: record.unverified_owner.is_some(),
+            ..record.view.clone()
+        }).collect();
         QueueSnapshot {
             browser_sessions: self.browser_sessions.clone(),
             revision: self.revision,
@@ -3801,6 +3806,7 @@ impl Model {
                     delivered: None,
                     collection: None,
                     gallery_progress: None,
+                    owner_lost: false,
                     slot_owned: false,
                     resources_released: true,
                     start_order: None,
@@ -5048,8 +5054,7 @@ fn dispatch(shared: Arc<Shared>) {
                     record.view.transfer_progress = None;
                     record.view.gallery_progress = None;
                     record.unverified_owner = Some(attempt.runner);
-                    // Preserve the non-actionable classification even when history is full.
-                    if record.view.events.len() >= 96 { record.view.events.remove(0); }
+                    if record.view.events.len() >= JOB_EVENT_LIMIT { record.view.events.remove(0); }
                 }
                 model.event(job, "unverified-owner-held");
             }
