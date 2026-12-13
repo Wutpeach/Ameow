@@ -528,6 +528,8 @@ pub struct RuntimeLease {
     pub digest: String,
     _guards: Vec<File>,
     sources: Vec<Arc<RuntimeLease>>,
+    #[cfg(test)]
+    test_identity_revoked: std::sync::atomic::AtomicBool,
 }
 impl RuntimeLease {
     pub(crate) fn satisfies(&self, requirements: &TrustedRuntimeRequirements) -> bool {
@@ -550,6 +552,8 @@ impl RuntimeLease {
             #[cfg(target_os = "macos")]
             identities: Vec::new(),
             _guards: Vec::new(), sources,
+            #[cfg(test)]
+            test_identity_revoked: Default::default(),
         })
     }
     #[cfg(target_os = "macos")]
@@ -559,7 +563,13 @@ impl RuntimeLease {
         for source in &self.sources { guards.extend(source.execution_guards()?); }
         Ok(guards)
     }
+    #[cfg(test)]
+    pub(crate) fn revoke_test_identity(&self) {
+        self.test_identity_revoked.store(true, std::sync::atomic::Ordering::Release);
+    }
     pub(crate) fn validate_identity(&self) -> Result<(), String> {
+        #[cfg(test)]
+        if self.test_identity_revoked.load(std::sync::atomic::Ordering::Acquire) { return Err("Synthetic lease identity revoked".into()); }
         for source in &self.sources { source.validate_identity()?; }
         #[cfg(target_os = "macos")]
         for identity in &self.identities { identity.validate()?; }
@@ -586,6 +596,7 @@ fn execution_guards_use_current_lease_hashes_and_reject_changed_files() {
             files: BTreeMap::from([("yt-dlp".into(), path.clone())]),
             identities: vec![identity::PathIdentity::capture(&path).unwrap()],
             versions: Vec::new(), digest: String::new(), _guards: vec![guard], sources: Vec::new(),
+            test_identity_revoked: Default::default(),
         };
         assert_eq!(lease.execution_guards().unwrap().len(), 1);
         fs::write(&path, b"changed executable").unwrap();
@@ -844,6 +855,8 @@ impl RuntimeManager {
                 digest: hash(b"empty-trusted-set".as_slice())
                     .map_err(|_| fail(S::Cache, E::Unknown))?,
                 _guards: Vec::new(), sources: Vec::new(),
+                #[cfg(test)]
+                test_identity_revoked: Default::default(),
             })));
         }
         if let Some(lease) = self.ready(requirements) { return Ok(Some(lease)); }
@@ -1466,6 +1479,8 @@ fn runtime_lease(
             .collect(),
         digest,
         _guards: verified.guards, sources: Vec::new(),
+        #[cfg(test)]
+        test_identity_revoked: Default::default(),
     })
 }
 pub(crate) fn typed_safe_existing_dir(
