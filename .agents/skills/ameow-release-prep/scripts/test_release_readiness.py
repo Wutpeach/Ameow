@@ -240,9 +240,10 @@ class ReleaseReadinessTests(unittest.TestCase):
 
     def test_docs_tools_can_follow_product_but_inputs_cannot(self):
         self.write(self.repo/'.agents/skills/ameow-release-prep/scripts/check_release_readiness.py', b'# tool\n')
-        for path in ('scripts/docs-sync.mjs', 'scripts/docs-sync.test.mjs',
+        for path in ('.github/workflows/pr-checks.yml', 'scripts/pr_checks.py', 'scripts/test_pr_checks.py',
+                     'scripts/docs-sync.mjs', 'scripts/docs-sync.test.mjs',
                      'scripts/schedule-checks/ameow-docs-sync.mjs'):
-            self.write(self.repo/path, b'# retired documentation tool\n')
+            self.write(self.repo/path, b'# non-product tool\n')
         self.write(self.repo/'docs/guide.md', b'Updated guide\n')
         self.commit()
         self.assertFalse(checker.Check(self.args).followups()['rebuildRequired'])

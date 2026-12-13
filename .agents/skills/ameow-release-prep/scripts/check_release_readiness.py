@@ -70,6 +70,7 @@ def known_non_input(path):
     # Historical moved/retired tool paths stay non-inputs for existing evidence.
     return (path in ('AGENTS.md', '.ameow-docs-reviewed-state.json', 'DESIGN.md',
                      '.impeccable/design.json', 'CONTRIBUTING.md', 'README.md', 'README.en.md',
+                     '.github/workflows/pr-checks.yml', 'scripts/pr_checks.py', 'scripts/test_pr_checks.py',
                      'scripts/check_release_readiness.py', 'scripts/test_release_readiness.py',
                      'scripts/docs-sync.mjs', 'scripts/docs-sync.test.mjs',
                      'scripts/schedule-checks/ameow-docs-sync.mjs')
