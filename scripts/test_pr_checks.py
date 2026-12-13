@@ -34,6 +34,7 @@ class PullRequestChecks(unittest.TestCase):
         cases = [
             ('src/download/queue.rs', 'download::queue::tests::cancelled_ready_'),
             ('src/download/runtime.rs', 'download::queue::tests::prestart_identity_loss_'),
+            ('src/download/process_supervisor.rs', 'download::queue::tests::settlement_workspace_single_retry_'),
             ('src/control/cli.rs', 'control::cli::receipt_tests::'),
             ('src/app_update/service.rs', 'control::maintenance::receipt_tests::'),
             ('src/notes/export.rs', 'notes_window::export_tests::'),
@@ -50,6 +51,8 @@ class PullRequestChecks(unittest.TestCase):
                     self.assertEqual('--features' in commands[0], prefix.startswith(('notes_', 'capture_')))
             combined = [cmd for cmd in pr_checks.checks({path for path, _ in cases}) if cmd[:2] == ['cargo', 'test']]
             self.assertEqual(len(combined), 1)
+            self.assertIn('download_ui::tests::settlement_diagnostics_cannot_disable_a_live_cleanup', combined[0])
+            self.assertIn('download_ui::tests::settlement_task_details_follow_visible_lost_jobs_not_retry_targets', combined[0])
             self.assertIn('--lib', combined[0])
             self.assertIn('--bin', combined[0])
             self.assertIn('screen-tools-fixture,notes-fixture', combined[0])

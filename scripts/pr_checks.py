@@ -29,7 +29,8 @@ def behavior_check(paths, core):
         return shared or any(path.startswith(prefixes) for path in paths)
 
     library, desktop = [], []
-    if affected('src/download/queue', 'src/download/mod.rs', 'src/download/runtime', 'src/download_ui'):
+    if affected('src/download/queue', 'src/download/mod.rs', 'src/download/runtime',
+                'src/download/process_supervisor', 'src/download_ui'):
         library.extend([
             'download::queue::tests::cancelled_ready_after_waiting_job_preserves_the_slot',
             'download::queue::tests::cancelled_ready_before_waiting_job_preserves_the_slot',
@@ -58,7 +59,11 @@ def behavior_check(paths, core):
             'control::maintenance::receipt_tests::receipt_followup_terminal_is_retained_before_another_tracked_request',
         ])
     if affected('src/download/queue', 'src/download_ui'):
-        desktop.append('download_ui::tests::settlement_lost_attempt_hides_cleanup_cancel_and_exit_retry')
+        desktop.extend([
+            'download_ui::tests::settlement_lost_attempt_hides_cleanup_cancel_and_exit_retry',
+            'download_ui::tests::settlement_diagnostics_cannot_disable_a_live_cleanup',
+            'download_ui::tests::settlement_task_details_follow_visible_lost_jobs_not_retry_targets',
+        ])
     if affected('src/notes', 'src/capture_host', 'src/download_ui'):
         desktop.extend([
             'notes_window::export_tests::notes_export_picker_defers_control_permit_until_cancel',
