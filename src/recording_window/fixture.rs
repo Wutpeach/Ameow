@@ -84,6 +84,10 @@ pub(crate) fn exit_retry_selection(view: &Entity<RecordingWindow>, cx: &mut App)
 pub(crate) fn exit_picker_begin(view: &Entity<RecordingWindow>, cx: &mut App) {
     view.update(cx, |v, cx| assert!(v.begin_save_picker(cx)));
 }
+#[cfg(all(test, feature = "notes-fixture"))]
+pub(crate) fn exit_picker_fail(view: &Entity<RecordingWindow>, cx: &mut App) {
+    view.update(cx, |v, cx| v.finish_save_picker(Err("picker failed".into()), cx));
+}
 #[cfg(feature = "notes-fixture")]
 pub(crate) fn exit_picker_complete(
     view: &Entity<RecordingWindow>,

@@ -17,6 +17,13 @@ use std::{
     debug_assertions
 ))]
 pub(crate) mod exit_fixture;
+#[cfg(all(
+    test,
+    feature = "screen-tools-fixture",
+    feature = "notes-fixture",
+    debug_assertions
+))]
+mod tests;
 
 const CAPTURE_HIDE_SETTLE: Duration = Duration::from_millis(32);
 
@@ -309,11 +316,35 @@ impl ScreenTools {
         Ok(())
     }
 
+    fn cleanup_notice(&self, error: String) -> String {
+        if self
+            .preferences
+            .as_ref()
+            .is_none_or(Preferences::capture_enabled)
+        {
+            return error;
+        }
+        match &self.notice {
+            Some(previous) if previous.lines().any(|line| line == error) => previous.clone(),
+            Some(previous) => format!("{previous}\n{error}"),
+            None => error,
+        }
+    }
+
     fn restore_region_window(&mut self, cx: &mut App) -> Result<(), String> {
         let Some(selection) = &self.region_selection else {
             return Ok(());
         };
         let restored = selection.window.update(cx, |view, window, cx| {
+            #[cfg(all(
+                test,
+                feature = "screen-tools-fixture",
+                feature = "notes-fixture",
+                debug_assertions
+            ))]
+            if let Some(result) = cx.try_global::<tests::Restore>() {
+                return result.0.clone();
+            }
             view.set_region_selection_visible(true, window, cx)
         });
         let restored = match restored {
@@ -959,6 +990,10 @@ impl Prototype {
         if selection.serial != serial {
             return;
         }
+        if s.preferences.as_ref().is_some_and(|p| !p.capture_enabled()) {
+            self.finish_screen_capture(serial, cx);
+            return;
+        }
         let mut failure = None;
         if s.exit == Exit::Open {
             if let Some(region) = region {
@@ -1168,36 +1203,7 @@ impl Prototype {
             .clone();
         let next = Preferences::load(&root)?;
         next.validate(&self.screen_other_shortcuts()?)?;
-        let s = self.screens.as_mut().unwrap();
-        s.restore_region_window(cx)?;
-        s.preferences = Some(next.clone());
-        s.registrations_valid = true;
-        s.notice = None;
-        s.sync_shortcuts();
-        s.sync_editor_options(cx.weak_entity(), cx);
-        if let Some(recorder) = &s.recorder {
-            let label = next
-                .stop_shortcut
-                .chord
-                .as_ref()
-                .map(|c| c.label())
-                .unwrap_or_default();
-            recorder
-                .view
-                .update(cx, |v, cx| v.set_stop_label(label, cx));
-        }
-        if !next.capture_enabled() {
-            s.cancel_snapshot();
-            if let Some(editor) = &mut s.editor {
-                editor.settle(cx)?;
-            }
-            s.editor = None;
-            s.pins_restored = false;
-        }
-        if !next.capture_enabled() && s.recorder.is_some() {
-            self.start_screen_settlement(cx);
-        }
-        cx.notify();
+        self.apply_screen_preferences(next, true, cx);
         Ok(())
     }
 
@@ -1272,17 +1278,44 @@ impl Prototype {
             }
             return Err(error);
         }
-        s.preferences = Some(next.clone());
+        self.apply_screen_preferences(next, false, cx);
+        Ok(())
+    }
+
+    fn apply_screen_preferences(
+        &mut self,
+        next: Preferences,
+        reload: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let s = self.screens.as_mut().unwrap();
+        let enabled = next.capture_enabled();
+        let previous = s.preferences.replace(next.clone());
         s.registrations_valid = true;
-        s.notice = None;
-        s.screenshot.observe(&next.screenshot_shortcut);
-        s.stop.observe(&next.stop_shortcut);
-        s.restore_shortcuts();
-        if !next.capture_enabled() {
+        if reload {
+            s.sync_shortcuts();
+        } else {
+            s.screenshot.observe(&next.screenshot_shortcut);
+            s.stop.observe(&next.stop_shortcut);
+            s.restore_shortcuts();
+        }
+        if !enabled {
             s.cancel_snapshot();
-            s.restore_region_window(cx)?;
+        }
+        if reload || !enabled || previous.is_some_and(|p| !p.capture_enabled()) {
+            s.notice = s.restore_region_window(cx).err();
+        } else if s.region_selection.is_none() {
+            s.notice = None;
         }
         s.sync_editor_options(cx.weak_entity(), cx);
+        if !enabled && let Some(editor) = &mut s.editor {
+            if let Err(error) = editor.settle(cx) {
+                s.notice = Some(s.cleanup_notice(error));
+            } else {
+                s.editor = None;
+                s.pins_restored = false;
+            }
+        }
         if let Some(recorder) = &s.recorder {
             let label = next
                 .stop_shortcut
@@ -1290,34 +1323,20 @@ impl Prototype {
                 .as_ref()
                 .map(|c| c.label())
                 .unwrap_or_default();
+            let settle = !enabled || recorder.window_missing;
             recorder.view.update(cx, |v, cx| {
                 v.set_stop_label(label, cx);
-                if next.capture_enabled() {
+                if settle {
+                    v.prepare_exit(cx);
+                } else if s.exit == Exit::Open {
                     v.cancel_exit(cx);
                 }
             });
-        }
-        if !next.capture_enabled() {
-            s.cancel_snapshot();
-            if let Some(editor) = &mut s.editor {
-                if let Err(error) = editor.settle(cx) {
-                    s.notice = Some(error);
-                } else {
-                    s.editor = None;
-                    s.pins_restored = false;
-                }
+            if settle {
+                self.start_screen_settlement(cx);
             }
-        }
-        if !next.capture_enabled() && s.recorder.is_some() {
-            if let Some(r) = &s.recorder {
-                r.view.update(cx, |v, cx| {
-                    v.prepare_exit(cx);
-                });
-            }
-            self.start_screen_settlement(cx);
         }
         cx.notify();
-        Ok(())
     }
 
     pub(super) fn screen_shortcut_error(&self) -> Option<&str> {
@@ -1563,6 +1582,7 @@ impl Prototype {
                         .as_ref()
                         .and_then(|r| r.view.read(cx).exit_error())
                     {
+                        let error = s.cleanup_notice(error);
                         s.settlement = None;
                         if quitting {
                             m.cancel_notes_quit(cx);
@@ -1579,6 +1599,12 @@ impl Prototype {
                         return false;
                     }
                     if let Err(error) = Self::close_screen_recorder(s, cx) {
+                        let error = s.cleanup_notice(error);
+                        if disabled && s.recorder.as_ref().is_some_and(|r| r.window_missing) {
+                            s.notice = Some(error);
+                            cx.notify();
+                            return false;
+                        }
                         s.settlement = None;
                         m.screen_notice(error, cx);
                         return true;
