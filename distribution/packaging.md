@@ -72,11 +72,11 @@ per material set and mapped from their components; different copyright notices
 remain intact. Every referenced text is contiguous and readable offline.
 
 `distribution/notices/license-compaction-inputs.json` pins the original source
-bytes. Reproduce or check the generated material with Python 3:
+bytes. Reproduce or check the generated material with Python 3.11 or later:
 
 ```powershell
 python scripts/compact_licenses.py --write
-python scripts/compact_licenses.py
+python scripts/compact_licenses.py --check-graph
 python -m unittest discover -s scripts -p test_compact_licenses.py
 ```
 
@@ -84,8 +84,20 @@ The generator verifies each original dependency license body against its SHA256,
 keeps component mappings and every non-whitespace word in order, and converts the
 standard library's official HTML into plain text while retaining notices, source
 links and complete licenses. It rejects changed inputs, missing bodies and unknown
-HTML tags. After intentional source updates, refresh the source manifest and
-regenerate, then update `distribution/license-inputs.json` hashes.
+HTML tags. `--check-graph` additionally compares Windows x64 normal/build graph
+membership, source identities and literal license declarations with offline Cargo
+tree/metadata; it does not compile. The generator also checks inventoried package
+identities/checksums and license archive checksums against Cargo.lock.
+
+After intentional lock/source updates, recheck that selected graph and its source
+checksums before refreshing the lock pin. A change to all-platform or development
+dependencies alone does not establish a missing Windows distribution dependency.
+Verify changed license-source archive/member bytes or pinned upstream material,
+retain supplementary-source disclosures, and record declarations as supplied
+(including legacy `MIT/Apache-2.0` spelling). Then refresh the inventory and source
+manifest, regenerate, update `distribution/license-inputs.json` hashes, and rerun
+the graph check and compact-license tests together. Updating only the lock digest
+does not establish that this audit is current.
 
 The full dependency/source JSON inventory, raw standard-library HTML and provenance,
 MSVC host context and separately acquired runtime review remain in the matching

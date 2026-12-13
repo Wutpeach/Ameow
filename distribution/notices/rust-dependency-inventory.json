@@ -5,7 +5,7 @@
   "packageCount": 452,
   "textBodyCount": 320,
   "cargoLockHashMode": "crlf-to-lf",
-  "cargoLockSha256": "462b8b5bb8bf2784ebb2f5668c556b2ceeb067c659887e60fe720b2fc284459d",
+  "cargoLockSha256": "c7ad759958be2dc1780389f2e8cc186240b2054febe4a291c4ae7c1b6dc2acba",
   "packageTextGaps": [],
   "packages": [
     {
@@ -7436,7 +7436,7 @@
     {
       "name": "psl",
       "version": "2.1.258",
-      "licenseExpression": "MIT OR Apache-2.0",
+      "licenseExpression": "MIT/Apache-2.0",
       "registrySource": "registry+https://github.com/rust-lang/crates.io-index",
       "cargoLockChecksum": "3dd856c90936a531c75647b54c4222b4745ceedf60d0a0f14853bb9458d69af9",
       "texts": [
@@ -7458,7 +7458,7 @@
     {
       "name": "psl-types",
       "version": "2.0.11",
-      "licenseExpression": "MIT OR Apache-2.0",
+      "licenseExpression": "MIT/Apache-2.0",
       "registrySource": "registry+https://github.com/rust-lang/crates.io-index",
       "cargoLockChecksum": "33cb294fe86a74cbcf50d4445b37da762029549ebeea341421c7c70370f86cac",
       "texts": [

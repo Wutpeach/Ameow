@@ -1,5 +1,7 @@
 """Checks preservation of legal words and rejection of corrupt source material."""
 import json
+import hashlib
+import copy
 from pathlib import Path
 import shutil
 import tempfile
@@ -9,6 +11,59 @@ import compact_licenses as notices
 
 
 class CompactLicenses(unittest.TestCase):
+    def test_distribution_material_hashes_match_shipped_sources(self):
+        materials = json.loads((notices.ROOT / 'distribution/license-inputs.json').read_text('utf-8'))
+        for material in materials['materials']:
+            with self.subTest(source=material['source']):
+                self.assertEqual(hashlib.sha256((notices.ROOT / material['source']).read_bytes()).hexdigest(),
+                                 material['sha256'].lower())
+
+    def test_repinning_lock_cannot_hide_changed_package_or_license_archive_sources(self):
+        inputs = json.loads((notices.ROOT / notices.INPUTS).read_text())
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for source in [notices.INPUTS, 'Cargo.lock'] + [r['path'] for r in inputs['sources']]:
+                destination = root / source
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(notices.ROOT / source, destination)
+            original = json.loads((root / notices.INVENTORY).read_text('utf-8'))
+            for field in ['registrySource', 'cargoLockChecksum', 'archiveSha256']:
+                with self.subTest(field=field):
+                    inventory = copy.deepcopy(original)
+                    package = next(p for p in inventory['packages']
+                                   if any(t['source']['kind'] == 'locked-crate' for t in p['texts']))
+                    if field == 'archiveSha256':
+                        package['texts'][0]['source'][field] = '0' * 64
+                    else:
+                        package[field] = 'changed'
+                    raw = json.dumps(inventory).encode('utf-8')
+                    (root / notices.INVENTORY).write_bytes(raw)
+                    for record in inputs['sources']:
+                        if record['path'] == notices.INVENTORY:
+                            record['sha256'] = hashlib.sha256(raw).hexdigest()
+                    (root / notices.INPUTS).write_text(json.dumps(inputs), encoding='utf-8')
+                    with self.assertRaises(ValueError):
+                        notices.generate(root)
+
+    def test_graph_rejects_missing_extra_or_changed_declarations_and_sources(self):
+        source = 'registry+https://github.com/rust-lang/crates.io-index'
+        inventory = {'packages': [{'name': 'dependency', 'version': '1.0.0',
+                                  'registrySource': source, 'licenseExpression': 'MIT'}]}
+        metadata = {'resolve': {'root': 'app'}, 'packages': [
+            {'id': 'app', 'name': 'app', 'version': '1.0.0'},
+            {'name': 'dependency', 'version': '1.0.0', 'source': source, 'license': 'MIT'},
+        ]}
+        tree = 'app v1.0.0|MIT\ndependency v1.0.0|MIT\n'
+        notices.check_graph(inventory, tree, metadata)
+        for changed in [tree.replace('dependency v1.0.0|MIT\n', ''),
+                        tree + 'extra v1.0.0|MIT\n',
+                        tree.replace('dependency v1.0.0|MIT', 'dependency v1.0.0|GPL-3.0-only')]:
+            with self.subTest(tree=changed), self.assertRaises(ValueError):
+                notices.check_graph(inventory, changed, metadata)
+        metadata['packages'][1]['source'] = 'git+https://example.test/changed'
+        with self.assertRaises(ValueError):
+            notices.check_graph(inventory, tree, metadata)
+
     def test_checked_output_reproduces_all_original_terms_and_source_mappings(self):
         self.assertEqual(notices.generate(), (notices.ROOT / notices.OUTPUT).read_bytes())
 
