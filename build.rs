@@ -101,7 +101,7 @@ fn dev_identity() {
     use sha2::{Digest, Sha256};
     use std::process::Command;
     let root = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap());
-    let mut inputs = vec!["Cargo.toml", "Cargo.lock", "build.rs", "build_support", "src", "assets", "vendor", "rust-toolchain.toml", "scripts/preview-scenes.json"];
+    let mut inputs = vec!["Cargo.toml", "Cargo.lock", "build.rs", "build_support", "src", "assets", "vendor", "rust-toolchain.toml"];
     if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         inputs.push("distribution/legacy-windows-0.5.1.json");
     }

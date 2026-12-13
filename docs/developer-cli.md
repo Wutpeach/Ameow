@@ -158,7 +158,7 @@ stdout 只有一条 JSON（不要求 --json）；stderr 为即时人读提示。
 | examples/runtime_update.rs、issue33_component_probe.rs | 显式组件更新/恢复、原生组件故障取证；保留 | dev run 不覆盖这些动作，按各 example 参数定向执行 |
 | examples/macos_text_probe.rs | AppKit 文本/原生焦点；保留 | Mac 原生单项探针，不以 headless 代验 |
 | examples/app_update_fixture.rs、release_fixture.rs | 公共测试密钥签名、包/Launcher/Ready fixture；保留 | app-update-fixture debug 构建及原签名/Ready 检查 |
-| scripts/gallery.py、preview-scenes.json | 指定 EXE 实编目录、单场景/批量、ACK/截图/总览；保留 | python scripts/gallery.py --list / --scene NAME --capture NEW.png |
+| scripts/gallery.py、src/preview-scenes.json | 指定 EXE 实编目录、单场景/批量、ACK/截图/总览；保留 | python scripts/gallery.py --list / --scene NAME --capture NEW.png |
 | scripts/native_capture.py、preview_capture.py | 原生 HWND、DPI、裁图与输入共享库，被 Gallery/UI 多处调用；保留 | test_gallery_tools.py 与受影响原生检查 |
 | scripts/test_gallery.py、test_gallery_native.py、test_gallery_tools.py | Gallery 隔离/输入/截图/工具契约；保留 | 按 preview.md 选择；tools 不占桌面 |
 | scripts/windows_validate.py、test_windows_validate.py、UI_REGRESSION.md、polish_f_core.py | 原生动作像素与反馈，polish 包装固定 hover；保留 | UI_REGRESSION.md 定向命令；CLI 不覆盖像素判据 |

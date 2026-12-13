@@ -2,6 +2,7 @@
 import argparse
 import copy
 import json
+import re
 from pathlib import Path
 import tempfile
 import shutil
@@ -9,6 +10,26 @@ import unittest
 from unittest.mock import patch
 
 import check_release_readiness as checker
+
+
+class EmbeddedInputs(unittest.TestCase):
+    def test_literal_rust_resources_are_covered_by_platform_receipts(self):
+        root = Path(__file__).resolve().parents[4]
+        self.assertTrue((root / 'src/main.rs').is_file())
+        for source in (root / 'src').rglob('*.rs'):
+            rust = source.read_text(encoding='utf-8')
+            for literal in re.findall(r'include_(?:str|bytes)!\s*\(\s*"([^"]+)"', rust):
+                path = (source.parent / literal).resolve().relative_to(root).as_posix()
+                if path.startswith('tests/fixtures/'):
+                    continue
+                platforms = {'windows': checker.WINDOWS_SOURCE_ROOTS}
+                if source != root / 'src/app_update/installer.rs':
+                    platforms['mac'] = checker.MAC_SOURCE_ROOTS
+                for platform, roots in platforms.items():
+                    with self.subTest(source=source.relative_to(root), platform=platform, resource=path):
+                        self.assertTrue(checker.under(path, roots),
+                                        f'{path}: move the embedded resource under src or assets, '
+                                        f'or update both the {platform} package and receipt inputs')
 
 
 class ReleaseReadinessTests(unittest.TestCase):
