@@ -64,6 +64,7 @@ pub fn job(id: u64, phase: JobPhase, ticket: Option<u64>, fraction: Option<f32>)
         delivered: None,
         collection: None,
         gallery_progress: None,
+        owner_lost: false,
         slot_owned: !terminal && ticket.is_some(),
         resources_released: terminal,
         start_order: ticket,

@@ -83,7 +83,15 @@ impl PreferenceKind {
                 "10 MB/s",
                 l.text("自定…", "Custom…"),
             ],
-            Self::NoteSize => vec!["13 px", "15 px", "17 px", "19 px"],
+            Self::NoteSize => {
+                static LABELS: std::sync::LazyLock<Vec<String>> = std::sync::LazyLock::new(|| {
+                    NotesPreferences::FONT_SIZES
+                        .iter()
+                        .map(|size| format!("{size} px"))
+                        .collect()
+                });
+                LABELS.iter().map(String::as_str).collect()
+            }
             Self::NoteFont => vec![
                 l.text("系统字体", "System"),
                 l.text("等宽字体", "Monospace"),
@@ -100,6 +108,13 @@ impl PreferenceKind {
                 l.text("30 天", "30 days"),
                 l.text("90 天", "90 days"),
             ],
+        }
+    }
+    pub(super) fn blocked_by_save(self, pending: bool) -> bool {
+        match self {
+            Self::NoteSize | Self::NoteFont | Self::NoteLine | Self::NoteRetention | Self::CaptureMode => false,
+            Self::Theme | Self::Language | Self::TrayIcon | Self::Encoding | Self::Quality
+            | Self::Concurrent | Self::Connections | Self::RateLimit => pending,
         }
     }
     pub fn selected(self, p: &Projection) -> Option<usize> {
@@ -135,7 +150,7 @@ impl PreferenceKind {
             }
             Self::NoteSize => {
                 let value = p.notes.as_ref()?.font_size;
-                [13, 15, 17, 19].iter().position(|v| *v == value)?
+                NotesPreferences::FONT_SIZES.iter().position(|v| *v == value)?
             }
             Self::NoteFont => match p.notes.as_ref()?.reading_font {
                 ReadingFont::System => 0,
@@ -255,13 +270,7 @@ impl SettingsWindow {
             .notes_root
             .as_ref()
             .ok_or_else(|| "Notes data location unavailable".to_owned())
-            .and_then(|root| {
-                let store = ameow_next::notes::store::Store::new(root);
-                let mut next = store.preferences()?;
-                change(&mut next);
-                store.save_preferences(&next)?;
-                Ok(next)
-            });
+            .and_then(|root| ameow_next::notes::store::Store::new(root).update_preferences(change));
         match result {
             Ok(next) => {
                 self.projection.notes = Some(next);
@@ -357,7 +366,9 @@ impl SettingsWindow {
                 }
             }
             PreferenceKind::NoteSize => {
-                self.save_note_change(|p| p.font_size = [13, 15, 17, 19][index], cx)
+                if let Some(&size) = NotesPreferences::FONT_SIZES.get(index) {
+                    self.save_note_change(|p| p.font_size = size, cx);
+                }
             }
             PreferenceKind::NoteFont => self.save_note_change(
                 |p| {
@@ -532,6 +543,24 @@ impl SettingsWindow {
 mod tests {
     use core::prelude::v1::test;
     use super::*;
+    #[test]
+    fn pending_download_save_does_not_block_independent_preferences() {
+        for kind in PreferenceKind::ALL {
+            assert!(!kind.blocked_by_save(false));
+            let independent = matches!(kind, PreferenceKind::NoteSize | PreferenceKind::NoteFont
+                | PreferenceKind::NoteLine | PreferenceKind::NoteRetention | PreferenceKind::CaptureMode);
+            assert_eq!(kind.blocked_by_save(true), !independent, "{}", kind.id());
+        }
+    }
+    #[test]
+    fn note_size_menu_keeps_the_persisted_order() {
+        for language in [Language::Chinese, Language::English] {
+            assert_eq!(
+                PreferenceKind::NoteSize.labels(language),
+                ["13 px", "15 px", "17 px", "19 px"]
+            );
+        }
+    }
     #[test]
     fn custom_limit_preserves_tenths_and_rejects_out_of_range_or_extra_precision() {
         assert_eq!(parse_rate("0.1"), Ok(100_000));

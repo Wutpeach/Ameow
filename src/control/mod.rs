@@ -70,6 +70,9 @@ fn io_error(error: io::Error) -> ControlError {
     };
     ControlError::new(code, error.to_string())
 }
+fn valid_nonce(id: &str) -> bool {
+    id.len() == 32 && id.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
 pub fn nonce() -> Result<String, ControlError> {
     use ring::rand::{SecureRandom, SystemRandom};
     let mut bytes = [0u8; 16];

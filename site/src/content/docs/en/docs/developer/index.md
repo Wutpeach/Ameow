@@ -3,7 +3,7 @@ title: For developers
 description: Rust / GPUI tools, startup, and data paths.
 ---
 
-This section is for contributors. To install the app, use [downloads](../downloads/). See the repository's [OpenSpec](https://github.com/Wutpeach/Ameow/blob/main/openspec/README.md) for behavior requirements and [CONTRIBUTING](https://github.com/Wutpeach/Ameow/blob/main/CONTRIBUTING.md) for contribution guidance.
+This section is for contributors. To install the app, use [downloads](../downloads/). See [CONTRIBUTING](https://github.com/Wutpeach/Ameow/blob/main/CONTRIBUTING.md) for contribution guidance.
 
 ## Tools and startup
 

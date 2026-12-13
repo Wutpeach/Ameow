@@ -85,8 +85,10 @@ impl Default for Preferences {
     }
 }
 impl Preferences {
+    pub const FONT_SIZES: [u8; 4] = [13, 15, 17, 19];
+
     pub fn validate(&self) -> Result<()> {
-        if ![13, 15, 17, 19].contains(&self.font_size) {
+        if !Self::FONT_SIZES.contains(&self.font_size) {
             return Err("Invalid Notes font size".into());
         }
         Ok(())
@@ -117,6 +119,21 @@ impl Store {
             ),
         }
     }
+    pub fn update_preferences(&self, change: impl FnOnce(&mut Preferences)) -> Result<Preferences> {
+        let mut current = self.preferences()?;
+        change(&mut current);
+        self.save_preferences(&current)?;
+        Ok(current)
+    }
+    pub fn cycle_sort_order(&self) -> Result<Preferences> {
+        self.update_preferences(|current| {
+            current.sort_order = match current.sort_order {
+                SortOrder::Modified => SortOrder::Created,
+                SortOrder::Created => SortOrder::Title,
+                SortOrder::Title => SortOrder::Modified,
+            };
+        })
+    }
     pub fn save_preferences(&self, value: &Preferences) -> Result<()> {
         value.validate()?;
         let mut value = value.clone();
@@ -134,6 +151,33 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn sorting_preserves_settings_saved_since_the_window_was_loaded() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Store::new(tmp.path());
+        let stale = store.preferences().unwrap();
+        let mut current = stale.clone();
+        current.font_size = 19;
+        current.auto_height = true;
+        store.save_preferences(&current).unwrap();
+        let saved = store.cycle_sort_order().unwrap();
+        current.sort_order = SortOrder::Created;
+        assert_eq!(saved, current);
+        assert_eq!(store.preferences().unwrap(), current);
+        assert_eq!(
+            store.cycle_sort_order().unwrap().sort_order,
+            SortOrder::Title
+        );
+        assert_eq!(
+            store.cycle_sort_order().unwrap().sort_order,
+            SortOrder::Modified
+        );
+        let path = store.root.join("preferences.json");
+        fs::write(&path, b"truncated").unwrap();
+        assert!(store.cycle_sort_order().is_err());
+        assert_eq!(fs::read(path).unwrap(), b"truncated");
+    }
+
     #[test]
     fn old_workspace_and_documents_keep_their_defaults_and_bytes() {
         let tmp = tempfile::tempdir().unwrap();
@@ -176,6 +220,29 @@ mod tests {
         fs::write(&path, invalid).unwrap();
         assert!(store.save_preferences(&Preferences::default()).is_err());
         assert_eq!(fs::read(path).unwrap(), invalid);
+    }
+    #[test]
+    fn font_sizes_round_trip_without_losing_legacy_fields_or_overwriting_on_error() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Store::new(tmp.path());
+        fs::create_dir_all(&store.root).unwrap();
+        let path = store.root.join("preferences.json");
+        fs::write(&path, br#"{"future":42}"#).unwrap();
+        let mut prefs = store.preferences().unwrap();
+        assert_eq!(prefs.font_size, 15);
+        for size in [13, 15, 17, 19] {
+            prefs.font_size = size;
+            store.save_preferences(&prefs).unwrap();
+            let reopened = Store::new(tmp.path()).preferences().unwrap();
+            assert_eq!(reopened.font_size, size);
+            assert_eq!(reopened.extra["future"], 42);
+        }
+        let before = fs::read(&path).unwrap();
+        for size in [0, 12, 14, 16, 18, 20, u8::MAX] {
+            prefs.font_size = size;
+            assert!(store.save_preferences(&prefs).is_err());
+            assert_eq!(fs::read(&path).unwrap(), before);
+        }
     }
     #[test]
     fn retention_uses_delete_age_and_manual_never_expires() {

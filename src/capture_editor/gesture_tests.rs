@@ -1,0 +1,520 @@
+use super::{
+    Action, Annotation, CaptureEditor, Document, Drag, Group, ImageData, ImagePoint, Language,
+    PinStore, PixelRect, RadialItem, Rect, Tool, defaults,
+};
+use gpui::{
+    AppContext, Context, Empty, KeyDownEvent, KeyUpEvent, Keystroke, MouseButton, MouseMoveEvent,
+    TestAppContext, Window, point, px,
+};
+use std::{cell::RefCell, rc::Rc};
+
+fn key_down(key: &'static str) -> KeyDownEvent {
+    KeyDownEvent {
+        keystroke: Keystroke::parse(key).unwrap(),
+        is_held: false,
+        prefer_character_input: false,
+    }
+}
+
+fn tab_up() -> KeyUpEvent {
+    KeyUpEvent {
+        keystroke: Keystroke::parse("tab").unwrap(),
+    }
+}
+
+fn move_pointer(
+    view: &mut CaptureEditor,
+    x: f32,
+    y: f32,
+    pressed: bool,
+    w: &mut Window,
+    cx: &mut Context<CaptureEditor>,
+) {
+    view.pointer_move(
+        &MouseMoveEvent {
+            position: point(px(x), px(y)),
+            pressed_button: pressed.then_some(MouseButton::Left),
+            ..Default::default()
+        },
+        w,
+        cx,
+    );
+}
+
+fn across_deactivation(
+    before: impl FnOnce(&mut CaptureEditor, &mut Window, &mut Context<CaptureEditor>),
+    after: impl FnOnce(&mut CaptureEditor, &mut Window, &mut Context<CaptureEditor>),
+) {
+    let root = tempfile::tempdir().unwrap();
+    let mut app = TestAppContext::single();
+    let mut editor = None;
+    let (_, visual) = app.add_window_view(|w, cx| {
+        let doc = Document::new(ImageData {
+            width: 64,
+            height: 64,
+            rgba: vec![100; 64 * 64 * 4],
+        })
+        .unwrap();
+        editor = Some(cx.new(|cx| {
+            let mut view = CaptureEditor::new(
+                doc,
+                PixelRect {
+                    x: 0,
+                    y: 0,
+                    width: 64,
+                    height: 64,
+                },
+                root.path().to_path_buf(),
+                PinStore::open(root.path().join("pins")).unwrap(),
+                Language::English,
+                false,
+                true,
+                true,
+                None,
+                None,
+                Rect {
+                    x: 0.,
+                    y: 0.,
+                    width: 64.,
+                    height: 64.,
+                },
+                Default::default(),
+                Default::default(),
+                w,
+                cx,
+            );
+            view.defaults = Some(Rc::new(RefCell::new(
+                defaults::DefaultsStore::open(root.path()).unwrap(),
+            )));
+            view.selected_area = true;
+            view.pointer = [400., 400.];
+            view
+        }));
+        Empty
+    });
+    let editor = editor.unwrap();
+    visual.update(|w, _| w.activate_window());
+    visual.run_until_parked();
+    visual.update(|w, cx| {
+        editor.update(cx, |v, cx| {
+            assert!(w.is_window_active());
+            before(v, w, cx);
+            v.shift_color_pending = true;
+            v.shift_color_down = true;
+        })
+    });
+    visual.deactivate_window();
+    visual.update(|w, cx| {
+        editor.update(cx, |v, _| {
+            assert!(!w.is_window_active());
+            assert!(
+                !v.shift_color_pending && !v.shift_color_down,
+                "activation observer did not run"
+            );
+            w.activate_window();
+        })
+    });
+    visual.run_until_parked();
+    visual.update(|w, cx| {
+        editor.update(cx, |v, cx| {
+            assert!(w.is_window_active());
+            after(v, w, cx);
+        })
+    });
+}
+
+// Seed the same state as capture-parameter-slider mouse-down without real input.
+fn begin_slider(
+    v: &mut CaptureEditor,
+    selected: bool,
+    w: &mut Window,
+    cx: &mut Context<CaptureEditor>,
+) {
+    v.choose(Group::Pen, w, cx);
+    if selected {
+        let mut object = Annotation::new(Tool::Pen, ImagePoint::new(4., 4.), v.style.clone());
+        object.points.push(ImagePoint::new(20., 20.));
+        v.selected = Some(v.doc.add(object));
+        v.doc.checkpoint();
+    }
+    v.parameters(Group::Pen, false, cx);
+    v.parameter_anchor = [12., 12.];
+    v.parameter_drag = Some(Group::Pen);
+    v.set_parameter_value(Group::Pen, 3., false, w, cx);
+}
+
+#[test]
+fn menu_missing_release_does_not_select_on_plain_tab() {
+    across_deactivation(
+        |v, w, cx| {
+            v.key_down(&key_down("ctrl-tab"), w, cx);
+            assert!(v.menu.as_ref().unwrap().held);
+        },
+        |v, w, cx| {
+            move_pointer(v, 400., 80., false, w, cx);
+            v.key_down(&key_down("tab"), w, cx);
+            v.key_up(&tab_up(), w, cx);
+            println!("menu missing release after refocus tool={:?}", v.tool);
+            assert_eq!(
+                v.tool, None,
+                "stale menu gesture selected an annotation tool"
+            );
+        },
+    );
+}
+
+#[test]
+fn slider_missing_release_settles_and_ignores_buttonless_move() {
+    across_deactivation(
+        |v, w, cx| {
+            begin_slider(v, true, w, cx);
+            move_pointer(v, 150., 40., true, w, cx);
+            assert_eq!(v.style.width, 17.);
+            assert_eq!(v.edit_revision, 0);
+        },
+        |v, w, cx| {
+            move_pointer(v, 300., 40., false, w, cx);
+            println!(
+                "slider missing release after refocus width={} revision={}",
+                v.style.width, v.edit_revision
+            );
+            assert_eq!(
+                v.style.width, 17.,
+                "buttonless movement continued the stale slider gesture"
+            );
+            assert_eq!(v.edit_revision, 1);
+            assert_eq!(v.doc.objects[0].style.width, 17.);
+            let store = v.defaults.as_ref().unwrap().borrow();
+            assert_eq!(
+                defaults::DefaultsStore::open(&v.output_dir)
+                    .unwrap()
+                    .value
+                    .styles[Tool::Pen as usize]
+                    .width,
+                17.
+            );
+            assert_eq!(store.value.styles[Tool::Pen as usize].width, 17.);
+        },
+    );
+}
+
+#[test]
+fn menu_late_release_does_not_execute_close_command() {
+    across_deactivation(
+        |v, w, cx| {
+            // Busy makes an attempted Close observable without closing even the test window.
+            v.busy = true;
+            v.radial_layout.0[0] = Some(RadialItem::Close);
+            v.key_down(&key_down("ctrl-tab"), w, cx);
+            move_pointer(v, 400., 80., false, w, cx);
+        },
+        |v, w, cx| {
+            move_pointer(v, 400., 80., false, w, cx);
+            v.key_up(&tab_up(), w, cx);
+            assert!(!v.closed);
+            assert_eq!(v.message, None, "late release attempted the Close command");
+            assert_eq!(v.tool, None);
+        },
+    );
+}
+
+#[test]
+fn menu_normal_release_still_selects_tool() {
+    across_deactivation(
+        |v, w, cx| {
+            v.key_down(&key_down("ctrl-tab"), w, cx);
+            move_pointer(v, 400., 80., false, w, cx);
+            v.key_up(&tab_up(), w, cx);
+            assert_eq!(v.tool, Some(Tool::Arrow));
+        },
+        |v, w, cx| {
+            v.key_up(&tab_up(), w, cx);
+            assert_eq!(v.tool, Some(Tool::Arrow));
+            assert_eq!(v.edit_revision, 0);
+        },
+    );
+}
+
+#[test]
+fn menu_normal_release_still_executes_close_command() {
+    across_deactivation(
+        |v, w, cx| {
+            v.busy = true;
+            v.radial_layout.0[0] = Some(RadialItem::Close);
+            v.key_down(&key_down("ctrl-tab"), w, cx);
+            move_pointer(v, 400., 80., false, w, cx);
+            v.key_up(&tab_up(), w, cx);
+            assert_eq!(
+                v.message.as_deref(),
+                Some("Saving; try closing again shortly")
+            );
+        },
+        |v, _, _| assert!(!v.closed),
+    );
+}
+
+#[test]
+fn fixed_menu_and_parameter_panel_survive_deactivation() {
+    across_deactivation(
+        |v, w, cx| {
+            v.choose(Group::Pen, w, cx);
+            v.key_down(&key_down("ctrl-tab"), w, cx);
+            v.key_up(&tab_up(), w, cx);
+            assert!(!v.menu.as_ref().unwrap().held);
+            v.parameters(Group::Pen, false, cx);
+        },
+        |v, w, cx| {
+            assert!(!v.menu.as_ref().unwrap().held);
+            assert_eq!(v.parameters, Some(Group::Pen));
+            move_pointer(v, 300., 40., false, w, cx);
+            v.key_up(&tab_up(), w, cx);
+            assert_eq!(v.tool, Some(Tool::Pen));
+            assert_eq!(v.style.width, 3.);
+            assert_eq!(v.edit_revision, 0);
+        },
+    );
+}
+
+#[test]
+fn slider_late_release_does_not_settle_twice_and_can_undo_redo() {
+    across_deactivation(
+        |v, w, cx| {
+            begin_slider(v, true, w, cx);
+            v.tool = None;
+            move_pointer(v, 150., 40., true, w, cx);
+        },
+        |v, w, cx| {
+            assert_eq!(v.edit_revision, 1);
+            assert_eq!(v.doc.objects[0].style.width, 17.);
+            assert_eq!(
+                v.defaults.as_ref().unwrap().borrow().value.styles[Tool::Pen as usize].width,
+                17.
+            );
+            for _ in 0..2 {
+                v.pointer_up(&Default::default(), w, cx);
+                move_pointer(v, 300., 40., false, w, cx);
+                assert_eq!(v.style.width, 17.);
+                assert_eq!(v.edit_revision, 1);
+            }
+            v.action(Action::Undo, w, cx);
+            assert_eq!(v.doc.objects.len(), 1);
+            assert_eq!(v.doc.objects[0].style.width, 3.);
+            assert_eq!(v.edit_revision, 2);
+            v.action(Action::Redo, w, cx);
+            assert_eq!(v.doc.objects[0].style.width, 17.);
+            assert_eq!(v.edit_revision, 3);
+            v.choose(Group::Pen, w, cx);
+            assert_eq!(
+                v.style.width, 17.,
+                "Undo does not roll back normal persisted defaults"
+            );
+        },
+    );
+}
+
+#[test]
+fn slider_normal_release_settles_once_before_deactivation() {
+    across_deactivation(
+        |v, w, cx| {
+            begin_slider(v, true, w, cx);
+            move_pointer(v, 150., 40., true, w, cx);
+            v.pointer_up(&Default::default(), w, cx);
+            assert_eq!(v.edit_revision, 1);
+        },
+        |v, w, cx| {
+            v.pointer_up(&Default::default(), w, cx);
+            move_pointer(v, 300., 40., false, w, cx);
+            assert_eq!(v.style.width, 17.);
+            assert_eq!(v.doc.objects[0].style.width, 17.);
+            assert_eq!(v.styles[Tool::Pen as usize].width, 17.);
+            assert_eq!(v.edit_revision, 1);
+            v.action(Action::Undo, w, cx);
+            assert_eq!(v.doc.objects[0].style.width, 3.);
+        },
+    );
+}
+
+#[test]
+fn slider_unchanged_value_uses_normal_release_revision_semantics() {
+    for normal_release in [false, true] {
+        across_deactivation(
+            |v, w, cx| {
+                begin_slider(v, true, w, cx);
+                if normal_release {
+                    v.pointer_up(&Default::default(), w, cx);
+                }
+            },
+            |v, w, cx| {
+                assert_eq!(v.style.width, 3.);
+                assert_eq!(v.doc.objects[0].style.width, 3.);
+                assert_eq!(v.edit_revision, 1);
+                v.pointer_up(&Default::default(), w, cx);
+                assert_eq!(v.edit_revision, 1);
+            },
+        );
+    }
+}
+
+#[test]
+fn slider_without_selected_object_persists_default_and_can_dismiss_panel() {
+    across_deactivation(
+        |v, w, cx| {
+            begin_slider(v, false, w, cx);
+            move_pointer(v, 150., 40., true, w, cx);
+        },
+        |v, w, cx| {
+            assert_eq!(v.edit_revision, 1);
+            assert_eq!(v.styles[Tool::Pen as usize].width, 17.);
+            assert!(v.doc.objects.is_empty());
+            v.key_down(&key_down("escape"), w, cx);
+            assert_eq!(v.parameters, None);
+            v.pointer_up(&Default::default(), w, cx);
+            move_pointer(v, 300., 40., false, w, cx);
+            assert_eq!(v.style.width, 17.);
+            assert_eq!(v.edit_revision, 1);
+            assert!(!v.closed);
+            v.choose(Group::Arrow, w, cx);
+            v.choose(Group::Pen, w, cx);
+            assert_eq!(v.style.width, 17.);
+        },
+    );
+}
+
+#[test]
+fn font_and_mosaic_sliders_settle_their_own_defaults() {
+    for (group, tool, value) in [
+        (Group::Text, Tool::Text, 42.),
+        (Group::Number, Tool::Number, 60.),
+        (Group::Region, Tool::Mosaic, 20.),
+    ] {
+        across_deactivation(
+            |v, w, cx| {
+                v.defaults.as_ref().unwrap().borrow_mut().value.region = Tool::Mosaic;
+                v.choose(group, w, cx);
+                assert_eq!(v.tool, Some(tool));
+                v.parameters(group, false, cx);
+                v.parameter_drag = Some(group);
+                v.set_parameter_value(group, value, false, w, cx);
+            },
+            |v, w, cx| {
+                move_pointer(v, 300., 40., false, w, cx);
+                v.pointer_up(&Default::default(), w, cx);
+                assert_eq!(v.parameter_value(group), value);
+                assert_eq!(v.edit_revision, 1);
+                let defaults = defaults::DefaultsStore::open(&v.output_dir).unwrap().value;
+                let style = &defaults.styles[tool as usize];
+                assert_eq!(
+                    if tool == Tool::Mosaic {
+                        style.mosaic_size as f32
+                    } else {
+                        style.font_size
+                    },
+                    value
+                );
+            },
+        );
+    }
+}
+
+#[test]
+fn canvas_selection_drag_and_shift_are_still_cancelled() {
+    let original = Rect {
+        x: 4.,
+        y: 4.,
+        width: 32.,
+        height: 32.,
+    };
+    across_deactivation(
+        |v, _, _| {
+            v.doc.selection = Rect {
+                x: 16.,
+                y: 16.,
+                ..original
+            };
+            v.drag = Some(Drag::MoveSelection {
+                start: ImagePoint::new(4., 4.),
+                original,
+            });
+        },
+        |v, w, cx| {
+            assert_eq!(v.doc.selection, original);
+            v.pointer_up(&Default::default(), w, cx);
+            move_pointer(v, 50., 50., false, w, cx);
+            assert_eq!(v.doc.selection, original);
+            assert_eq!(v.edit_revision, 0);
+        },
+    );
+}
+
+#[test]
+fn canvas_drawing_is_still_discarded_on_deactivation() {
+    across_deactivation(
+        |v, _, _| {
+            let mut object = Annotation::new(Tool::Pen, ImagePoint::new(4., 4.), v.style.clone());
+            object.points.push(ImagePoint::new(20., 20.));
+            v.drag = Some(Drag::Draw { object });
+        },
+        |v, w, cx| {
+            v.pointer_up(&Default::default(), w, cx);
+            move_pointer(v, 50., 50., false, w, cx);
+            assert!(v.doc.objects.is_empty());
+            assert_eq!(v.edit_revision, 0);
+        },
+    );
+}
+
+#[test]
+fn slider_switch_tool_settles_the_original_target_before_release_or_deactivation() {
+    for released in [false, true] {
+        for selected in [false, true] {
+            across_deactivation(
+                |view, window, cx| {
+                    begin_slider(view, selected, window, cx);
+                    move_pointer(view, 150., 40., true, window, cx);
+                    view.radial_layout.0[0] = Some(RadialItem::Arrow);
+                    view.key_down(&key_down("1"), window, cx);
+                    assert_eq!(view.tool, Some(Tool::Arrow));
+                    move_pointer(view, 300., 40., true, window, cx);
+                    if released {
+                        view.pointer_up(&Default::default(), window, cx);
+                    }
+                },
+                |view, window, cx| {
+                    view.pointer_up(&Default::default(), window, cx);
+                    assert_eq!(view.edit_revision, 1);
+                    assert!(view.parameter_drag.is_none());
+                    assert_eq!(view.style.width, 3., "a Pen gesture changed Arrow");
+                    let defaults = view.defaults.as_ref().unwrap().borrow();
+                    assert_eq!(defaults.value.styles[Tool::Arrow as usize].width, 3.);
+                    assert_eq!(defaults.value.styles[Tool::Pen as usize].width, 17.);
+                    if selected {
+                        assert_eq!(view.doc.objects[0].style.width, 17.);
+                    }
+                },
+            );
+        }
+    }
+}
+
+#[test]
+fn slider_active_drag_cannot_retarget_another_parameter_panel() {
+    for from_menu in [false, true] {
+        across_deactivation(
+            |view, window, cx| {
+                begin_slider(view, false, window, cx);
+                move_pointer(view, 150., 40., true, window, cx);
+                view.parameters(Group::Arrow, from_menu, cx);
+                move_pointer(view, 300., 40., true, window, cx);
+            },
+            |view, window, cx| {
+                view.pointer_up(&Default::default(), window, cx);
+                assert_eq!(view.edit_revision, 1);
+                assert_eq!(view.defaults.as_ref().unwrap().borrow().value.styles[Tool::Arrow as usize].width, 3.);
+                assert_eq!(view.defaults.as_ref().unwrap().borrow().value.styles[Tool::Pen as usize].width, 32.);
+                view.parameters(Group::Arrow, from_menu, cx);
+                assert_eq!(view.tool, Some(Tool::Arrow));
+                assert_eq!(view.style.width, 3.);
+            },
+        );
+    }
+}

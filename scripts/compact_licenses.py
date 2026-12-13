@@ -6,11 +6,15 @@ import html.parser
 import json
 from pathlib import Path
 import re
+import subprocess
 import textwrap
+import tomllib
 
 ROOT = Path(__file__).resolve().parent.parent
 INPUTS = 'distribution/notices/license-compaction-inputs.json'
 OUTPUT = 'distribution/notices/rust-notices.txt'
+INVENTORY = 'distribution/notices/rust-dependency-inventory.json'
+TARGET = 'x86_64-pc-windows-msvc'
 
 
 def words(text):
@@ -115,6 +119,66 @@ def dependency_bodies(raw, packages):
     return bodies
 
 
+def check_inventory(inventory, lock):
+    packages = inventory['packages']
+    identities = {(p['name'], p['version'], p.get('registrySource')) for p in packages}
+    if inventory['packageCount'] != len(packages) or len(identities) != len(packages):
+        raise ValueError('Dependency inventory count or duplicate identity mismatch')
+    locked = {(p['name'], p['version'], p.get('source')): p
+              for p in tomllib.loads(lock.decode('utf-8'))['package']}
+    for package in packages:
+        key = (package['name'], package['version'], package.get('registrySource'))
+        if key not in locked or locked[key].get('checksum') != package.get('cargoLockChecksum'):
+            raise ValueError(f'Dependency source/checksum mismatch: {key}')
+        for text in package['texts']:
+            source = text['source']
+            if source['kind'] == 'locked-crate' and not (
+                source['cargoLockChecksum'] == source['archiveSha256'] == package['cargoLockChecksum']
+                and source['archive'] == f"{package['name']}-{package['version']}.crate"
+            ):
+                raise ValueError(f'License archive/checksum mismatch: {key}')
+
+
+def check_graph(inventory, tree, metadata):
+    """Compare the selected Windows graph, not all dev/other-platform lock entries."""
+    current = {}
+    for line in tree.splitlines():
+        description, expression = line.split('|', 1)
+        name, version = description.split()[:2]
+        key = (name, version.removeprefix('v'))
+        expression = expression.removesuffix(' (*)')
+        if key in current and current[key] != expression:
+            raise ValueError(f'Ambiguous Cargo graph identity: {key}')
+        current[key] = expression
+    root = next(p for p in metadata['packages'] if p['id'] == metadata['resolve']['root'])
+    current.pop((root['name'], root['version']))
+    audited = {(p['name'], p['version']): p for p in inventory['packages']}
+    if current.keys() != audited.keys():
+        raise ValueError(f'Windows dependency graph changed; added={sorted(current.keys() - audited.keys())}; '
+                         f'removed={sorted(audited.keys() - current.keys())}')
+    for key, expression in current.items():
+        package = audited[key]
+        matches = [p for p in metadata['packages'] if (p['name'], p['version']) == key]
+        if len(matches) != 1 or matches[0]['source'] != package['registrySource']:
+            raise ValueError(f'Cargo metadata source mismatch: {key}')
+        if expression != package['licenseExpression'] or matches[0]['license'] != expression:
+            raise ValueError(f'Dependency license declaration mismatch: {key}')
+
+
+def audit_graph(root=ROOT):
+    inventory = json.loads((root / INVENTORY).read_text(encoding='utf-8'))
+    tree = subprocess.check_output([
+        'cargo', 'tree', '--locked', '--offline', '--target', TARGET,
+        '--edges', 'normal,build', '--prefix', 'none', '--format', '{p}|{l}',
+    ], cwd=root).decode('utf-8')
+    metadata = json.loads(subprocess.check_output([
+        'cargo', 'metadata', '--locked', '--offline', '--format-version', '1',
+        '--filter-platform', TARGET,
+    ], cwd=root))
+    check_graph(inventory, tree, metadata)
+    print(f"Verified Windows normal/build graph, sources and license declarations: {inventory['packageCount']} packages")
+
+
 def generate(root=ROOT):
     inputs = json.loads((root / INPUTS).read_text(encoding='utf-8'))
     checked = {}
@@ -123,14 +187,14 @@ def generate(root=ROOT):
         if hashlib.sha256(data).hexdigest() != record['sha256']:
             raise ValueError(f"Input changed: {record['path']}")
         checked[record['path']] = data
-    inventory = json.loads(checked['distribution/notices/rust-dependency-inventory.json'])
+    inventory = json.loads(checked[INVENTORY])
     if inventory.get('cargoLockHashMode') != 'crlf-to-lf':
         raise ValueError('Unsupported Cargo.lock audit hash mode')
     lock = (root / 'Cargo.lock').read_bytes().replace(b'\r\n', b'\n')
     if hashlib.sha256(lock).hexdigest() != inventory['cargoLockSha256']:
         raise ValueError('Cargo.lock changed; refresh the dependency/source audit before packaging')
+    check_inventory(inventory, lock)
     packages = inventory['packages']
-    assert inventory['packageCount'] == len(packages)
     bodies = dependency_bodies(checked['distribution/notices/rust-dependency-licenses.txt'], packages)
     texts = Texts()
     refs = {digest: texts.add(body) for digest, body in sorted(bodies.items())}
@@ -171,8 +235,12 @@ def generate(root=ROOT):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--write', action='store_true', help='update the generated notice file')
+    parser.add_argument('--check-graph', action='store_true',
+                        help='also compare the locked offline Windows Cargo graph and source declarations (no build)')
     args = parser.parse_args()
     generated = generate()
+    if args.check_graph:
+        audit_graph()
     if args.write:
         (ROOT / OUTPUT).write_bytes(generated)
     elif (ROOT / OUTPUT).read_bytes() != generated:

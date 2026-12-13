@@ -53,6 +53,8 @@ pub enum JobPhase {
     Failure,
     Cancelled,
 }
+const JOB_EVENT_LIMIT: usize = 96;
+
 impl JobPhase {
     pub fn terminal(&self) -> bool {
         matches!(self, Self::Inspected | Self::Success | Self::Partial | Self::Failure | Self::Cancelled)
@@ -97,6 +99,8 @@ pub struct JobSnapshot {
     pub collection: Option<super::contract::CollectionState>,
     #[serde(default)]
     pub gallery_progress: Option<(usize, Option<usize>)>,
+    #[serde(default)]
+    pub owner_lost: bool,
     pub slot_owned: bool,
     pub resources_released: bool,
     pub start_order: Option<u64>,
@@ -110,6 +114,237 @@ mod preparation_fixture;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn settlement_latest_terminal_waits_for_outer_owner_and_releases_once() {
+        let root = tempfile::tempdir().unwrap();
+        let backend = DownloadCoordinator::update_test_queue(root.path());
+        let job = backend.submit("https://youtu.be/00000000001".into()).unwrap();
+        let runner = Arc::new(Coordinator::with_services(composition::services(root.path().into())));
+        {
+            let mut state = lock(&runner.state);
+            state.snapshot.job_id = job; state.snapshot.attempt = 1; state.snapshot.revision = 1;
+            state.snapshot.phase = Phase::Downloading; state.snapshot.resources_released = false;
+            state.publish();
+        }
+        let (finish, finishing) = std::sync::mpsc::channel();
+        let (exit, exiting) = std::sync::mpsc::channel();
+        let worker = runner.clone();
+        let owner = thread::spawn(move || {
+            finishing.recv_timeout(Duration::from_secs(2)).unwrap();
+            super::super::terminal(&worker.state, job, 1, Phase::Success, "late valid terminal".into());
+            exiting.recv_timeout(Duration::from_secs(2)).unwrap();
+        });
+        {
+            let mut model = lock(&backend.shared.model); assert_eq!(model.launch(), Some(job));
+            model.records.get_mut(&job).unwrap().running = Some(RunningAttempt { runner: runner.clone(), owner, seen_revision: 0, seen_settlements: 0 });
+        }
+        let dispatcher = backend.update_test_start_owner();
+        assert!(settlement_wait(|| backend.snapshot().jobs[0].phase == JobPhase::Downloading));
+        finish.send(()).unwrap();
+        assert!(settlement_wait(|| runner.snapshot().phase == Phase::Success));
+        let live = backend.snapshot();
+        assert_eq!(live.active_slots, 1); assert_eq!(live.jobs[0].terminal_count, 0);
+        assert!(!live.jobs[0].owner_lost);
+        exit.send(()).unwrap();
+        let settled = settlement_wait(|| backend.snapshot().jobs[0].phase == JobPhase::Success);
+        backend.stop();
+        let stopped = settlement_wait(|| backend.snapshot().stopped);
+        backend.update_test_stop_owner(); dispatcher.join().unwrap();
+        assert!(settled && stopped);
+        let view = backend.snapshot();
+        assert_eq!(view.active_slots, 0); assert_eq!(view.jobs[0].terminal_count, 1);
+        assert!(view.jobs[0].resources_released && !view.jobs[0].owner_lost);
+    }
+    #[test]
+    fn settlement_wrong_identity_or_missing_release_cannot_settle_even_with_full_history() {
+        for mode in 0..4 {
+            let root = tempfile::tempdir().unwrap();
+            let backend = DownloadCoordinator::update_test_queue(root.path());
+            let job = backend.submit("https://youtu.be/00000000001".into()).unwrap();
+            let runner = Arc::new(Coordinator::with_services(composition::services(root.path().into())));
+            {
+                let mut state = lock(&runner.state);
+                state.snapshot.job_id = if mode == 0 { job + 1 } else { job };
+                state.snapshot.attempt = if mode == 1 { 2 } else { 1 };
+                state.snapshot.revision = 1; state.snapshot.phase = Phase::Success;
+                state.snapshot.resources_released = mode != 2; state.publish();
+            }
+            let owner = thread::spawn(move || { if mode == 3 { panic!("controlled unwind after synthetic terminal"); } });
+            assert!(settlement_wait(|| owner.is_finished()));
+            {
+                let mut model = lock(&backend.shared.model); assert_eq!(model.launch(), Some(job));
+                for _ in 0..100 { model.event(job, "synthetic-history"); }
+                model.records.get_mut(&job).unwrap().running = Some(RunningAttempt { runner: runner.clone(), owner, seen_revision: 0, seen_settlements: 0 });
+            }
+            let dispatcher = backend.update_test_start_owner();
+            let classified = settlement_wait(|| backend.snapshot().jobs[0].owner_lost);
+            backend.stop(); backend.update_test_stop_owner(); dispatcher.join().unwrap();
+            let view = backend.snapshot();
+            assert!(classified); assert_eq!(view.active_slots, 1);
+            assert!(!view.stopped && !view.jobs[0].resources_released);
+            assert_eq!(view.jobs[0].terminal_count, 0); assert_eq!(view.jobs[0].events.len(), 96);
+            assert!(view.jobs[0].events.iter().any(|event| event.kind == "unverified-owner-held"));
+            let mut without_history = view.jobs[0].clone();
+            without_history.events.clear();
+            assert!(without_history.owner_lost, "diagnostics cannot decide owner liveness");
+            assert!(Arc::ptr_eq(lock(&backend.shared.model).records[&job].unverified_owner.as_ref().unwrap(), &runner));
+        }
+    }
+    #[test]
+    fn settlement_workspace_old_retry_does_not_cross_barriers_or_spin() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let root = tempfile::tempdir().unwrap();
+        let backend = DownloadCoordinator::update_test_queue(root.path());
+        let job = backend.submit("https://youtu.be/00000000001".into()).unwrap();
+        let runner = Arc::new(Coordinator::with_services(composition::services(root.path().into())));
+        let path = root.path().join("workspace"); fs::create_dir(&path).unwrap();
+        let control = {
+            let mut state = lock(&runner.state); state.snapshot.job_id = job; state.snapshot.attempt = 1;
+            state.snapshot.phase = Phase::Held; state.snapshot.resources_released = false;
+            state.snapshot.workspace = Some(path.clone()); state.publish(); state.control.clone()
+        };
+        control.retry_cleanup(); // The preceding barrier already consumed this signal.
+        let (entered, reached) = std::sync::mpsc::channel();
+        let calls = Arc::new(AtomicUsize::new(0)); let count = calls.clone(); let worker = runner.clone();
+        let owner = thread::spawn(move || {
+            super::super::settle_workspace(&worker.state, &control, job, 1, &path, |path| {
+                let call = count.fetch_add(1, Ordering::SeqCst) + 1;
+                if call <= 2 { entered.send(call).unwrap(); Err(std::io::Error::other("controlled barrier")) }
+                else { fs::remove_dir_all(path) }
+            });
+            super::super::terminal(&worker.state, job, 1, Phase::Failure, "controlled completed cleanup".into());
+        });
+        {
+            let mut model = lock(&backend.shared.model); assert_eq!(model.launch(), Some(job));
+            model.records.get_mut(&job).unwrap().running = Some(RunningAttempt { runner, owner, seen_revision: 0, seen_settlements: 0 });
+        }
+        let dispatcher = backend.update_test_start_owner();
+        assert_eq!(reached.recv_timeout(Duration::from_secs(2)).unwrap(), 1);
+        assert!(reached.recv_timeout(Duration::from_millis(100)).is_err());
+        assert_eq!(calls.load(Ordering::SeqCst), 1); assert_eq!(backend.snapshot().active_slots, 1);
+        assert!(backend.retry_cleanup(job));
+        assert_eq!(reached.recv_timeout(Duration::from_secs(2)).unwrap(), 2);
+        assert!(reached.recv_timeout(Duration::from_millis(100)).is_err());
+        assert_eq!(calls.load(Ordering::SeqCst), 2); assert!(!backend.snapshot().jobs[0].resources_released);
+        assert!(backend.retry_cleanup(job));
+        let settled = settlement_wait(|| backend.snapshot().jobs[0].phase == JobPhase::Failure);
+        backend.stop(); let stopped = settlement_wait(|| backend.snapshot().stopped);
+        backend.update_test_stop_owner(); dispatcher.join().unwrap();
+        assert!(settled && stopped); assert_eq!(calls.load(Ordering::SeqCst), 3);
+        assert_eq!(backend.snapshot().jobs[0].terminal_count, 1);
+        // Normal removal has no retry requirement.
+        let clean = root.path().join("normal"); fs::create_dir(&clean).unwrap();
+        let coordinator = Coordinator::with_services(composition::services(root.path().into()));
+        super::super::settle_workspace(&coordinator.state, &Control::default(), 1, 1, &clean, |path| fs::remove_dir_all(path));
+        assert!(!clean.exists());
+    }
+    fn settlement_wait(check: impl Fn() -> bool) -> bool {
+        let until = Instant::now() + Duration::from_secs(2);
+        while !check() {
+            if Instant::now() >= until { return false; }
+            thread::sleep(Duration::from_millis(5));
+        }
+        true
+    }
+    #[test]
+    fn settlement_finished_owner_without_proof_is_retained_and_not_actionable() {
+        for panic in [false, true] {
+            let root = tempfile::tempdir().unwrap();
+            let backend = DownloadCoordinator::update_test_queue(root.path());
+            let job = backend.submit("https://youtu.be/00000000001".into()).unwrap();
+            let runner = Arc::new(Coordinator::with_services(composition::services(root.path().into())));
+            {
+                let mut state = lock(&runner.state);
+                state.snapshot.job_id = job; state.snapshot.attempt = 1;
+                state.snapshot.revision = 1; state.snapshot.phase = Phase::Downloading;
+                state.snapshot.resources_released = false;
+                let workspace = root.path().join("retained-workspace");
+                fs::create_dir(&workspace).unwrap();
+                fs::write(workspace.join("synthetic-evidence"), b"retained").unwrap();
+                state.snapshot.workspace = Some(workspace);
+                state.publish();
+            }
+            let owner = thread::spawn(move || { if panic { panic!("controlled finished owner without settlement"); } });
+            assert!(settlement_wait(|| owner.is_finished()));
+            {
+                let mut model = lock(&backend.shared.model);
+                assert_eq!(model.launch(), Some(job));
+                model.records.get_mut(&job).unwrap().running = Some(RunningAttempt {
+                    runner: runner.clone(), owner, seen_revision: 0, seen_settlements: 0,
+                });
+            }
+            let dispatch = backend.update_test_start_owner();
+            let observed = settlement_wait(|| backend.snapshot().jobs[0].events.iter().any(|e| e.kind == "unverified-owner-held"));
+            assert_eq!(backend.cancel_outcome(job), CancelOutcome::OwnerUnavailable);
+            assert!(!backend.retry_cleanup(job));
+            assert!(backend.retry(job).is_err());
+            backend.stop();
+            backend.update_test_stop_owner();
+            dispatch.join().unwrap();
+            let view = backend.snapshot();
+            assert_eq!(view.active_slots, 1);
+            assert!(view.stopping && !view.stopped);
+            assert!(!view.jobs[0].resources_released);
+            assert_eq!(view.jobs[0].terminal_count, 0);
+            assert_eq!(fs::read(runner.snapshot().workspace.as_ref().unwrap().join("synthetic-evidence")).unwrap(), b"retained");
+            println!("controlled owner panic={panic} classified={observed} slots={} terminal={} released={}", view.active_slots, view.jobs[0].terminal_count, view.jobs[0].resources_released);
+            assert!(observed, "real dispatcher did not classify the finished unverified owner");
+            assert_eq!(view.jobs[0].phase, JobPhase::Held);
+            assert_eq!(view.jobs[0].events.iter().filter(|e| e.kind == "unverified-owner-held").count(), 1);
+        }
+    }
+    #[test]
+    fn settlement_workspace_single_retry_during_removal_advances() {
+        let root = tempfile::tempdir().unwrap();
+        let backend = DownloadCoordinator::update_test_queue(root.path());
+        let job = backend.submit("https://youtu.be/00000000001".into()).unwrap();
+        let runner = Arc::new(Coordinator::with_services(composition::services(root.path().into())));
+        let path = root.path().join("workspace"); fs::create_dir(&path).unwrap();
+        let control = {
+            let mut state = lock(&runner.state);
+            state.snapshot.job_id = job; state.snapshot.attempt = 1; state.snapshot.revision = 1;
+            state.snapshot.phase = Phase::Held; state.snapshot.resources_released = false;
+            state.publish(); state.control.clone()
+        };
+        let (entered, at_remove) = std::sync::mpsc::channel();
+        let (release, wait) = std::sync::mpsc::channel();
+        let (done, result) = std::sync::mpsc::channel();
+        let worker = runner.clone(); let cleanup_control = control.clone();
+        let owner = thread::spawn(move || {
+            let mut calls = 0;
+            super::super::settle_workspace(&worker.state, &cleanup_control, job, 1, &path, |path| {
+                calls += 1;
+                if calls == 1 {
+                    entered.send(()).unwrap(); wait.recv_timeout(Duration::from_secs(2)).unwrap();
+                    Err(std::io::Error::other("controlled removal failure"))
+                } else { fs::remove_dir_all(path) }
+            });
+            done.send(calls).unwrap();
+            super::super::terminal(&worker.state, job, 1, Phase::Failure, "controlled workspace removed".into());
+        });
+        {
+            let mut model = lock(&backend.shared.model); assert_eq!(model.launch(), Some(job));
+            model.records.get_mut(&job).unwrap().running = Some(RunningAttempt { runner, owner, seen_revision: 0, seen_settlements: 0 });
+        }
+        let dispatcher = backend.update_test_start_owner();
+        at_remove.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert!(settlement_wait(|| backend.snapshot().jobs[0].phase == JobPhase::Held));
+        assert!(backend.retry_cleanup(job));
+        release.send(()).unwrap();
+        let first = result.recv_timeout(Duration::from_millis(250));
+        if first.is_err() { control.retry_cleanup(); }
+        let calls = first.as_ref().copied().unwrap_or_else(|_| result.recv_timeout(Duration::from_secs(2)).unwrap());
+        let settled = settlement_wait(|| backend.snapshot().jobs[0].phase == JobPhase::Failure);
+        backend.stop(); let stopped = settlement_wait(|| backend.snapshot().stopped);
+        backend.update_test_stop_owner(); dispatcher.join().unwrap();
+        assert!(settled && stopped);
+        assert_eq!(backend.snapshot().jobs[0].terminal_count, 1);
+        println!("single retry received during remove advanced={} calls={calls}", first.is_ok());
+        assert!(first.is_ok(), "one accepted cleanup retry was swallowed");
+        assert_eq!(calls, 2);
+    }
+
     #[test]
     fn download_preferences_control_fifo_admission_and_preserve_owners_when_lowered() -> Result<(), String> {
         let root = tempfile::tempdir().unwrap();
@@ -247,6 +482,85 @@ mod tests {
     }
     #[cfg(windows)]
     #[test]
+    fn cancelled_inspection_cannot_lend_its_runtime_to_a_download() -> Result<(), String> {
+        let root = tempfile::tempdir().unwrap();
+        let backend = fake_backend(root.path());
+        let inspection = backend.inspect("https://youtu.be/00000000001".into(), Quality::Saver)?;
+        let download = backend.submit("https://youtu.be/00000000002".into())?;
+        assert!(backend.cancel(inspection));
+        publish_available(&backend.shared, RuntimeManager::fixture_lease(&root.path().join("partial"), &["yt-dlp.exe"]));
+        let mut model = lock(&backend.shared.model);
+        assert!(model.select_available(&backend.shared, None).is_none());
+        assert_eq!(model.records[&download].view.attempt, 0);
+        assert_eq!(model.active(), 0);
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    fn cancelled_ready_and_missing_component(cancel_first: bool) -> Result<(), String> {
+        use super::super::runtime::TrustedRuntimeRequirements;
+        let root = tempfile::tempdir().unwrap();
+        let mut backend = fake_backend(root.path());
+        let shared = Arc::get_mut(&mut backend.shared).unwrap();
+        shared.services.adapter = Arc::new(ReadinessFixture {
+            requirements: TrustedRuntimeRequirements::compiled(&[("ffprobe.exe", &["-version"]), ("gallery-dl.exe", &["--version"])], &[]),
+            inner: super::super::neutral_tests::DataAdapter {
+                requirements: TrustedRuntimeRequirements::empty(),
+                mode: Arc::new(std::sync::atomic::AtomicU8::new(0)),
+            },
+        });
+        shared.services.verifiers = Arc::new(super::super::verification::VerifierRegistry::data());
+        lock(&shared.model).preparation_requested = false;
+        let video_url = "https://youtu.be/jNQXAC9IVRw";
+        let gallery_url = "https://example.com/waiting";
+        let (video, gallery) = if cancel_first {
+            (backend.submit(video_url.into())?, backend.submit(gallery_url.into())?)
+        } else {
+            let gallery = backend.submit(gallery_url.into())?;
+            (backend.submit(video_url.into())?, gallery)
+        };
+        assert!(backend.cancel(video));
+        publish_available(&backend.shared, RuntimeManager::fixture_lease(&root.path().join("video"), &["ffprobe.exe"]));
+        let owner = backend.update_test_start_owner();
+        let result = (|| -> Result<(), String> {
+            let observed = wait_until(&backend, |snapshot| snapshot.jobs.iter().any(|row| {
+                row.job_id == gallery && (row.slot_owned || row.phase == JobPhase::Preparing)
+            }))?;
+            let waiting = observed.jobs.iter().find(|row| row.job_id == gallery).unwrap();
+            if waiting.slot_owned || waiting.attempt != 0 {
+                return Err(format!("Missing gallery component consumed a slot: {:?}, attempt {}", waiting.phase, waiting.attempt));
+            }
+            publish_available(&backend.shared, RuntimeManager::fixture_lease(&root.path().join("gallery"), &["gallery-dl.exe"]));
+            let completed = wait_until(&backend, |snapshot| snapshot.jobs.iter().all(|row| row.phase.terminal()))?;
+            let done = completed.jobs.iter().find(|row| row.job_id == gallery).unwrap();
+            assert_eq!(done.phase, JobPhase::Success);
+            assert_eq!((done.attempt, done.terminal_count), (1, 1));
+            assert!(done.resources_released && !done.slot_owned);
+            let cancelled = completed.jobs.iter().find(|row| row.job_id == video).unwrap();
+            assert_eq!((cancelled.phase.clone(), cancelled.attempt), (JobPhase::Cancelled, 0));
+            backend.stop();
+            assert_eq!(wait_until(&backend, |snapshot| snapshot.stopped)?.active_slots, 0);
+            Ok(())
+        })();
+        backend.update_test_stop_owner();
+        owner.join().map_err(|_| "dispatcher panic")?;
+        result
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn cancelled_ready_before_waiting_job_preserves_the_slot() -> Result<(), String> {
+        cancelled_ready_and_missing_component(true)
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn cancelled_ready_after_waiting_job_preserves_the_slot() -> Result<(), String> {
+        cancelled_ready_and_missing_component(false)
+    }
+
+    #[cfg(windows)]
+    #[test]
     fn full_slots_do_not_reorder_waiters_and_next_runnable_keeps_fifo_place() -> Result<(), String> {
         let root = tempfile::tempdir().unwrap();
         let mut backend = fake_backend(root.path());
@@ -259,13 +573,101 @@ mod tests {
         let first = backend.submit("https://example.com/waiting".into())?;
         let second = backend.submit("https://youtu.be/jNQXAC9IVRw".into())?;
         let mut model = lock(&backend.shared.model);
-        assert_eq!(model.launch_available(&backend.shared, None), Some(second));
+        let selected = model.select_available(&backend.shared, None);
+        assert_eq!(selected.and_then(|selected| model.claim_available(selected)).map(|selected| selected.job), Some(second));
         assert_eq!(model.ready.front(), Some(&first));
         for n in 1..MAX_SLOTS { let id = model.accept(accepted(root.path(), n as u64 + 10)?, None)?; model.records.get_mut(&id).unwrap().view.slot_owned = true; }
         let queue = model.ready.clone();
-        assert_eq!(model.launch_available(&backend.shared, None), None);
+        assert_eq!(model.select_available(&backend.shared, None).map(|selected| selected.job), None);
         assert_eq!(model.ready, queue);
         Ok(())
+    }
+    #[cfg(windows)]
+    fn prestart_identity_loss_preserves_waiting_job(resuming_backend: bool) -> Result<(), String> {
+        use super::super::runtime::TrustedRuntimeRequirements;
+        let root = tempfile::tempdir().unwrap();
+        let mut backend = fake_backend(root.path());
+        let shared = Arc::get_mut(&mut backend.shared).unwrap();
+        shared.services.adapter = Arc::new(ReadinessFixture {
+            requirements: TrustedRuntimeRequirements::compiled(&[("ffprobe.exe", &["-version"]), ("gallery-dl.exe", &["--version"])], &[]),
+            inner: super::super::neutral_tests::DataAdapter {
+                requirements: TrustedRuntimeRequirements::empty(), mode: Arc::new(std::sync::atomic::AtomicU8::new(0)),
+            },
+        });
+        shared.services.verifiers = Arc::new(super::super::verification::VerifierRegistry::data());
+        lock(&shared.model).preparation_requested = false;
+        let first = backend.submit("https://example.com/waiting".into())?;
+        let second = backend.submit("https://youtu.be/jNQXAC9IVRw".into())?;
+        let third = backend.submit("https://youtu.be/00000000003".into())?;
+        let lease = RuntimeManager::fixture_lease(&root.path().join("revoked"), &["ffprobe.exe"]);
+        publish_available(&backend.shared, lease.clone());
+        let expected_attempt = if resuming_backend { 3 } else { 1 };
+        {
+            let mut model = lock(&backend.shared.model);
+            if resuming_backend {
+                let record = model.records.get_mut(&second).unwrap();
+                record.view.attempt = expected_attempt;
+                record.pending_backend = Some(super::super::PendingBackend {
+                    backend: super::super::contract::Downloader::GalleryDl, authentication: None,
+                });
+            }
+            let before = model.records[&second].view.clone();
+            let queue = model.ready.clone();
+            let next_start = model.next_start;
+            let selected = model.select_available(&backend.shared, None).ok_or("Missing ready job")?;
+            assert_eq!(selected.job, second);
+            lease.revoke_test_identity();
+            assert!(model.claim_available(selected).is_none());
+            let record = &model.records[&second];
+            assert_eq!(record.view.phase, JobPhase::Preparing);
+            assert_eq!(record.view.attempt, before.attempt);
+            assert_eq!(record.view.resources_released, before.resources_released);
+            assert_eq!(record.view.start_order, before.start_order);
+            assert_eq!(record.view.terminal_count, before.terminal_count);
+            assert_eq!(record.view.events.len(), before.events.len());
+            assert_eq!(record.pending_backend.as_ref().map(|pending| pending.backend),
+                resuming_backend.then_some(super::super::contract::Downloader::GalleryDl));
+            assert!(!record.view.slot_owned && record.running.is_none());
+            assert_eq!(model.ready, queue);
+            assert_eq!(model.next_start, next_start);
+            assert_eq!(model.active(), 0);
+            assert!(model.select_available(&backend.shared, None).is_none());
+            refresh_available(&backend.shared, &mut model);
+            assert!(lock(&backend.shared.available).is_empty());
+        }
+        publish_available(&backend.shared, RuntimeManager::fixture_lease(&root.path().join("replacement"), &["ffprobe.exe"]));
+        let owner = backend.update_test_start_owner();
+        let result = (|| -> Result<(), String> {
+            let done = wait_until(&backend, |snapshot| [second, third].iter().all(|job|
+                snapshot.jobs.iter().any(|row| row.job_id == *job && row.phase == JobPhase::Success)))?;
+            let second_row = done.jobs.iter().find(|row| row.job_id == second).unwrap();
+            let third_row = done.jobs.iter().find(|row| row.job_id == third).unwrap();
+            assert_eq!(second_row.attempt, expected_attempt);
+            assert_eq!(second_row.terminal_count, 1);
+            assert_eq!(second_row.events.iter().filter(|event| event.kind == "slot-start").count(), 1);
+            assert!(second_row.start_order < third_row.start_order);
+            let waiting = done.jobs.iter().find(|row| row.job_id == first).unwrap();
+            assert_eq!((waiting.attempt, waiting.terminal_count, waiting.slot_owned), (0, 0, false));
+            assert!(lock(&backend.shared.model).records[&second].pending_backend.is_none());
+            publish_available(&backend.shared, RuntimeManager::fixture_lease(&root.path().join("gallery"), &["gallery-dl.exe"]));
+            wait_until(&backend, |snapshot| snapshot.jobs.iter().all(|row| row.phase == JobPhase::Success))?;
+            backend.stop();
+            wait_until(&backend, |snapshot| snapshot.stopped)?;
+            Ok(())
+        })();
+        backend.update_test_stop_owner();
+        owner.join().map_err(|_| "dispatcher panic")?;
+        result
+    }
+    #[cfg(windows)]
+    #[test]
+    fn prestart_identity_loss_preserves_fifo_and_first_attempt_until_components_return() -> Result<(), String> {
+        prestart_identity_loss_preserves_waiting_job(false)
+    }
+    #[cfg(windows)]
+    #[test]
+    fn prestart_identity_loss_preserves_pending_backend_and_attempt_until_components_return() -> Result<(), String> {
+        prestart_identity_loss_preserves_waiting_job(true)
     }
     #[cfg(windows)]
     struct ContinuationFixture {
@@ -400,6 +802,15 @@ mod tests {
             assert_eq!(runtime_update_phase(phase), Some(expected));
         }
         Ok(())
+    }
+    #[test]
+    fn attempt_terminals_never_publish_before_owner_join() {
+        for phase in [Phase::Inspected, Phase::Success, Phase::Partial, Phase::Failure, Phase::Cancelled] {
+            assert_eq!(live_attempt(&phase, false), None);
+        }
+        assert_eq!(live_attempt(&Phase::Held, true).unwrap().0, JobPhase::Held);
+        assert_eq!(live_attempt(&Phase::Resolving, true).unwrap().1, "Trying alternate downloader");
+        assert_eq!(live_attempt(&Phase::Preparing, true).unwrap().1, "Resolving one accepted video");
     }
     #[test]
     fn cancelled_held_job_waits_for_cleanup_and_outer_join_without_stopping_another_job() -> Result<(), String> {
@@ -689,6 +1100,21 @@ mod tests {
         let owner = lock(&backend.shared.model).records.get_mut(&job).unwrap().running.take().unwrap().owner;
         owner.join().map_err(|_| "synthetic owner panic")?;
         assert_eq!(fs::read(delivered).map_err(|e| e.to_string())?, b"settled output");
+        Ok(())
+    }
+
+    #[test]
+    fn retry_of_unstarted_gallery_queues_behind_existing_waiters() -> Result<(), String> {
+        let root = tempfile::tempdir().unwrap();
+        let backend = fake_backend(root.path());
+        let gallery = backend.submit("https://imgur.com/a/abcde".into())?;
+        lock(&backend.shared.model).terminal(gallery, JobPhase::Failure);
+        let waiting = backend.submit("https://youtu.be/00000000001".into())?;
+        assert_eq!(backend.retry(gallery)?, gallery);
+        let mut model = lock(&backend.shared.model);
+        assert_eq!(model.launch(), Some(waiting));
+        assert_eq!(model.launch(), Some(gallery));
+        assert_eq!(model.launch(), None);
         Ok(())
     }
 
@@ -3110,10 +3536,16 @@ struct RunningAttempt {
 struct Record {
     view: JobSnapshot,
     running: Option<RunningAttempt>,
+    unverified_owner: Option<Arc<Coordinator>>,
     frozen_identity: Option<String>,
     pending_backend: Option<super::PendingBackend>,
     history: Vec<Failure>,
     cancelled: bool,
+}
+struct AvailableLaunch {
+    job: u64,
+    requirements: super::runtime::TrustedRuntimeRequirements,
+    lease: Arc<RuntimeLease>,
 }
 struct Model {
     browser_sessions: crate::browser_sessions::Status,
@@ -3260,7 +3692,7 @@ impl Model {
         let active_slots = self.active();
         if let Some(record) = self.records.get_mut(&job) {
             record.view.revision += 1;
-            if record.view.events.len() < 96 {
+            if record.view.events.len() < JOB_EVENT_LIMIT {
                 record.view.events.push(JobEvent {
                     timestamp_ms: timestamp(),
                     attempt: record.view.attempt,
@@ -3273,7 +3705,10 @@ impl Model {
         self.revision += 1;
     }
     fn snapshot(&self) -> QueueSnapshot {
-        let jobs: Vec<_> = self.records.values().map(|r| r.view.clone()).collect();
+        let jobs: Vec<_> = self.records.values().map(|record| JobSnapshot {
+            owner_lost: record.unverified_owner.is_some(),
+            ..record.view.clone()
+        }).collect();
         QueueSnapshot {
             browser_sessions: self.browser_sessions.clone(),
             revision: self.revision,
@@ -3371,6 +3806,7 @@ impl Model {
                     delivered: None,
                     collection: None,
                     gallery_progress: None,
+                    owner_lost: false,
                     slot_owned: false,
                     resources_released: true,
                     start_order: None,
@@ -3378,6 +3814,7 @@ impl Model {
                     events: Vec::new(),
                 },
                 running: None,
+                unverified_owner: None,
                 frozen_identity: frozen,
                 pending_backend: None,
                 history: Vec::new(),
@@ -3400,55 +3837,69 @@ impl Model {
             record.view.slot_owned = false;
             record.view.terminal_count += 1;
         }
+        self.ready.retain(|waiting| *waiting != job);
         self.event(job, "logical-terminal");
     }
-    fn launch_available(&mut self, shared: &Shared, prepared: Option<&Arc<RuntimeLease>>) -> Option<u64> {
+    fn select_available(&mut self, shared: &Shared, prepared: Option<&Arc<RuntimeLease>>) -> Option<AvailableLaunch> {
         if self.stopping || self.preparation_held || self.preparation_owner_lost || self.active() >= usize::from(self.settings.download.concurrent_downloads) { return None; }
+        let mut selected = None;
         for job in &self.ready {
-            if let Some(record) = self.records.get(job) {
-                let required = record_requirements(&shared.services, record);
-                let ready = available_lease(shared, &required).is_some() || prepared.is_some_and(|lease| lease.satisfies(&required));
-                if !ready && !record.view.phase.terminal() && !record.view.slot_owned && !record.cancelled {
-                    let record = self.records.get_mut(job).unwrap();
-                    record.view.phase = JobPhase::Preparing;
-                    record.view.message = "Waiting for required download components".into();
-                }
+            let Some(record) = self.records.get_mut(job) else { continue; };
+            if record.view.phase.terminal() || record.view.slot_owned || record.cancelled { continue; }
+            let requirements = record_requirements(&shared.services, record);
+            let lease = available_lease(shared, &requirements)
+                .or_else(|| prepared.filter(|lease| lease.satisfies(&requirements)).cloned());
+            if let Some(lease) = lease {
+                if selected.is_none() { selected = Some(AvailableLaunch { job: *job, requirements, lease }); }
+            } else {
+                record.view.phase = JobPhase::Preparing;
+                record.view.message = "Waiting for required download components".into();
             }
         }
-        let index = self.ready.iter().position(|job| self.records.get(job).is_some_and(|record| {
-            let required = record_requirements(&shared.services, record);
-            available_lease(shared, &required).is_some() || prepared.is_some_and(|lease| lease.satisfies(&required))
-        }));
-        let Some(index) = index else { return None; };
-        // Remove only the selected ready item; unavailable earlier jobs retain their place.
-        let job = self.ready.remove(index)?;
-        self.ready.push_front(job);
-        self.launch()
+        let mut selected = selected?;
+        let record = &self.records[&selected.job];
+        let generic = !record.view.inspect_only && matches!(record.view.accepted.object, super::request::Object::Generic { .. });
+        let extras = lock(&shared.available).iter().filter(|lease| !Arc::ptr_eq(lease, &selected.lease)
+            && lease.validate_identity().is_ok()
+            && (generic || lease.files.keys().any(|name| matches!(name.as_str(), "deno.exe" | "deno" | "aria2c.exe" | "aria2c"))))
+            .cloned().collect();
+        selected.lease = RuntimeLease::with_optional(selected.lease, extras);
+        Some(selected)
     }
-    fn launch(&mut self) -> Option<u64> {
-        if self.stopping || self.preparation_owner_lost || self.active() >= usize::from(self.settings.download.concurrent_downloads) {
+    fn claim_available(&mut self, selected: AvailableLaunch) -> Option<AvailableLaunch> {
+        if !selected.lease.satisfies(&selected.requirements) {
+            if let Some(record) = self.records.get_mut(&selected.job)
+                && !record.view.phase.terminal() && !record.view.slot_owned && !record.cancelled {
+                record.view.phase = JobPhase::Preparing;
+                record.view.message = "Waiting for required download components".into();
+            }
             return None;
         }
-        while let Some(job) = self.ready.pop_front() {
-            let record = self.records.get_mut(&job)?;
-            if record.view.phase.terminal()
-                || record.cancelled
-                || record.view.slot_owned
-            {
-                continue;
-            }
-            self.next_start += 1;
-            if record.pending_backend.is_none() { record.view.attempt += 1; }
-            record.view.phase = JobPhase::Resolving;
-            record.view.slot_owned = true;
-            record.view.resources_released = false;
-            record.view.start_order = Some(self.next_start);
-            record.view.failure = None;
-            record.view.transfer_progress = None;
-            self.event(job, "slot-start");
-            return Some(job);
-        }
-        None
+        self.claim(selected.job)?;
+        Some(selected)
+    }
+    fn claim(&mut self, job: u64) -> Option<u64> {
+        if self.stopping || self.preparation_held || self.preparation_owner_lost || self.active() >= usize::from(self.settings.download.concurrent_downloads) { return None; }
+        let record = self.records.get_mut(&job)?;
+        if record.view.phase.terminal() || record.cancelled || record.view.slot_owned { return None; }
+        let index = self.ready.iter().position(|ready| *ready == job)?;
+        self.ready.remove(index);
+        self.next_start += 1;
+        if record.pending_backend.is_none() { record.view.attempt += 1; }
+        record.view.phase = JobPhase::Resolving;
+        record.view.slot_owned = true;
+        record.view.resources_released = false;
+        record.view.start_order = Some(self.next_start);
+        record.view.failure = None;
+        record.view.transfer_progress = None;
+        self.event(job, "slot-start");
+        Some(job)
+    }
+    #[cfg(test)]
+    fn launch(&mut self) -> Option<u64> {
+        let job = self.ready.iter().find(|job| self.records.get(job).is_some_and(|record|
+            !record.view.phase.terminal() && !record.cancelled && !record.view.slot_owned)).copied()?;
+        self.claim(job)
     }
     // Called ONLY after resources_released AND actual attempt-owner join.
     fn settled(&mut self, job: u64, snapshot: Snapshot) {
@@ -4223,6 +4674,19 @@ fn admit_identity(shared: &Shared, job: u64, proof: &IdentityAttestation) -> Res
     shared.publish(&model);
     Ok(())
 }
+fn live_attempt(phase: &Phase, fallback: bool) -> Option<(JobPhase, &'static str)> {
+    Some(match phase {
+        Phase::Resolving if fallback => (JobPhase::Resolving, "Trying alternate downloader"),
+        Phase::Idle | Phase::Accepted | Phase::Preparing | Phase::Resolving => {
+            (JobPhase::Resolving, "Resolving one accepted video")
+        }
+        Phase::Downloading => (JobPhase::Downloading, "Downloading or merging selected video/audio"),
+        Phase::Validating => (JobPhase::Validating, "Verifying delivered media"),
+        Phase::Publishing => (JobPhase::Publishing, "Saving verified media without overwrite"),
+        Phase::Held => (JobPhase::Held, "Ownership retained; retry cleanup to continue"),
+        Phase::Inspected | Phase::Success | Phase::Partial | Phase::Failure | Phase::Cancelled => return None,
+    })
+}
 fn project_attempt(model: &mut Model, job: u64, snapshot: &Snapshot) {
     let Some(record) = model.records.get_mut(&job) else {
         return;
@@ -4260,25 +4724,9 @@ fn project_attempt(model: &mut Model, job: u64, snapshot: &Snapshot) {
         .collect();
     running.seen_settlements = snapshot.settlements.len();
     // Internal attempt terminal never leaks as a logical terminal before the actual owner join.
-    if !snapshot.phase.terminal() {
-        record.view.phase = match snapshot.phase {
-            Phase::Resolving => JobPhase::Resolving,
-            Phase::Downloading => JobPhase::Downloading,
-            Phase::Validating => JobPhase::Validating,
-            Phase::Publishing => JobPhase::Publishing,
-            Phase::Held => JobPhase::Held,
-            _ => JobPhase::Resolving,
-        };
-        record.view.message = if snapshot.fallback && snapshot.phase == Phase::Resolving {
-            "Trying alternate downloader"
-        } else { match snapshot.phase {
-            Phase::Held => "Ownership retained; retry cleanup to continue",
-            Phase::Downloading => "Downloading or merging selected video/audio",
-            Phase::Validating => "Verifying delivered media",
-            Phase::Publishing => "Saving verified media without overwrite",
-            _ => "Resolving one accepted video",
-        } }
-        .into();
+    if let Some((phase, message)) = live_attempt(&snapshot.phase, snapshot.fallback) {
+        record.view.phase = phase;
+        record.view.message = message.into();
     }
     if let Some(identity) = &snapshot.identity {
         record.view.identity = Some(identity.clone());
@@ -4545,6 +4993,8 @@ fn dispatch(shared: Arc<Shared>) {
             let jobs: Vec<_> = model.records.keys().copied().collect();
             let mut finished = Vec::new();
             for job in jobs {
+                let ready = model.records.get(&job).and_then(|r| r.running.as_ref())
+                    .is_some_and(|r| r.owner.is_finished());
                 let snapshot = model
                     .records
                     .get(&job)
@@ -4552,28 +5002,26 @@ fn dispatch(shared: Arc<Shared>) {
                     .map(|attempt| attempt.runner.snapshot());
                 if let Some(snapshot) = snapshot {
                     project_attempt(&mut model, job, &snapshot);
-                    let ready = (snapshot.phase.terminal() || snapshot.pending_backend.is_some())
-                        && snapshot.resources_released
-                        && model
-                            .records
-                            .get(&job)
-                            .and_then(|r| r.running.as_ref())
-                            .is_some_and(|r| r.owner.is_finished());
                     if ready
                         && let Some(attempt) =
                             model.records.get_mut(&job).and_then(|r| r.running.take())
                     {
-                        finished.push((job, attempt, snapshot));
+                        finished.push((job, attempt));
                     }
                 }
             }
             shared.publish(&model);
             finished
         };
-        for (job, attempt, snapshot) in finished {
+        for (job, attempt) in finished {
             let joined = attempt.owner.join();
+            let snapshot = attempt.runner.snapshot();
             let mut model = lock(&shared.model);
-            if joined.is_ok() {
+            let verified = model.records.get(&job).is_some_and(|record|
+                snapshot.job_id == job && snapshot.attempt == u64::from(record.view.attempt)
+                    && snapshot.resources_released
+                    && (snapshot.phase.terminal() || snapshot.pending_backend.is_some()));
+            if joined.is_ok() && verified {
                 if snapshot.pending_backend.is_some() && !model.stopping && !model.records[&job].cancelled {
                     if let Some(pending) = attempt.runner.take_pending_backend() {
                         if pending.valid() {
@@ -4601,7 +5049,12 @@ fn dispatch(shared: Arc<Shared>) {
                 // Unexpected unwind outside the ownership boundary cannot prove release.
                 if let Some(record) = model.records.get_mut(&job) {
                     record.view.phase = JobPhase::Held;
-                    record.view.message = "Attempt owner failed outside verified settlement".into();
+                    record.view.message = "Attempt owner ended; cleanup unconfirmed; safe exit blocked".into();
+                    record.view.resources_released = false;
+                    record.view.transfer_progress = None;
+                    record.view.gallery_progress = None;
+                    record.unverified_owner = Some(attempt.runner);
+                    if record.view.events.len() >= JOB_EVENT_LIMIT { record.view.events.remove(0); }
                 }
                 model.event(job, "unverified-owner-held");
             }
@@ -5000,15 +5453,8 @@ fn dispatch(shared: Arc<Shared>) {
         if candidate.is_none() {
             loop {
                 let mut model = lock(&shared.model);
-                let Some(job) = model.launch_available(&shared, prepared.as_ref()) else { break; };
-                let required = record_requirements(&shared.services, &model.records[&job]);
-                let Some(base) = available_lease(&shared, &required).or_else(|| prepared.clone().filter(|lease| lease.satisfies(&required))) else { break; };
-                let generic = !model.records[&job].view.inspect_only && matches!(model.records[&job].view.accepted.object, super::request::Object::Generic { .. });
-                let extras = lock(&shared.available).iter().filter(|lease| !Arc::ptr_eq(lease, &base)
-                    && lease.validate_identity().is_ok()
-                    && (generic || lease.files.keys().any(|name| matches!(name.as_str(), "deno.exe" | "deno" | "aria2c.exe" | "aria2c"))))
-                    .cloned().collect();
-                let lease = RuntimeLease::with_optional(base, extras);
+                let Some(selected) = model.select_available(&shared, prepared.as_ref()) else { break; };
+                let job = selected.job;
                 let runner = Arc::new(Coordinator::with_services(shared.services.clone()));
                 #[cfg(test)]
                 {
@@ -5019,9 +5465,8 @@ fn dispatch(shared: Arc<Shared>) {
                     admit_identity(&gate_shared, job, proof)
                 });
                 let connections_per_task = model.settings.download.connections_per_task;
-                let Some(record) = model.records.get_mut(&job) else {
-                    break;
-                };
+                let Some(selected) = model.claim_available(selected) else { shared.publish(&model); break; };
+                let record = model.records.get_mut(&job).unwrap();
                 let accepted = record.view.accepted.clone();
                 let attempt = record.view.attempt;
                 match runner.start_prepared(
@@ -5033,8 +5478,8 @@ fn dispatch(shared: Arc<Shared>) {
                         connections_per_task,
                         pending_backend: record.pending_backend.take(),
                         inspect_only: record.view.inspect_only,
-                        lease: lease.clone(),
-                        requirements: required,
+                        lease: selected.lease,
+                        requirements: selected.requirements,
                         admit,
                         resume: record.view.collection.clone(),
                     },

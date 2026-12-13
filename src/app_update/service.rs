@@ -185,6 +185,10 @@ impl Handle {
     pub fn tracked(&self) -> Option<TrackedOperation> {
         self.shared.tracked.lock().unwrap().clone()
     }
+    #[cfg(test)]
+    pub(crate) fn set_tracked_for_receipt_test(&self, operation: TrackedOperation) {
+        *self.shared.tracked.lock().unwrap() = Some(operation);
+    }
     pub fn preferences_known(&self) -> bool { self.shared.preferences_known.load(Ordering::Acquire) }
     pub fn accepted_install_version(&self) -> Option<String> {
         if !self.snapshot().launcher { return None; }

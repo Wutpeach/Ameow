@@ -1,6 +1,6 @@
 # Ameow 发行准备与公开交付
 
-只有实际安装/打包、准备发 Tag 或正式发行任务才读取。先读 [distribution/packaging.md](../../../../distribution/packaging.md)、相关 Windows/Mac 交付指南与 OpenSpec 的 release-integrity；按改动补读相关能力。一般源码功能验收读 [acceptance.md](acceptance.md)，不以发行资产为前置。
+只有实际安装/打包、准备发 Tag 或正式发行任务才读取。先读 [distribution/packaging.md](../../../../distribution/packaging.md)、相关 Windows/Mac 交付指南。一般源码功能验收读 [acceptance.md](acceptance.md)，不以发行资产为前置。
 
 ## 准备候选
 

@@ -18,7 +18,7 @@ cargo test --locked
 
 界面改动还需运行受影响的实际工作流；构建和单元测试不能证明 UI 行为。
 
-macOS 原生测试覆盖 Apple Silicon 上的窗口、菜单栏、下载组件及完整应用更新，范围见 [macos-native 规范](https://github.com/Wutpeach/Ameow/blob/main/openspec/specs/macos-native/spec.md)。
+在 Apple Silicon Mac 上分别检查窗口、菜单栏、下载组件和应用更新，记录系统版本与未测步骤。Windows 结果不能证明这些路径已通过。
 
 Windows 截图工具及其依赖见 [UI_REGRESSION.md](https://github.com/Wutpeach/Ameow/blob/main/scripts/UI_REGRESSION.md)。构建、签名与发行检查见 [distribution/packaging.md](https://github.com/Wutpeach/Ameow/blob/main/distribution/packaging.md)。
 

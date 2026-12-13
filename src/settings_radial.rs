@@ -673,6 +673,6 @@ mod tests {
         ));
     }
 }
-#[cfg(all(test, windows))]
+#[cfg(all(test, windows, feature = "screen-tools-fixture"))]
 #[path = "capture_editor/radial_native_test.rs"]
 mod native_test;

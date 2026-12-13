@@ -650,9 +650,9 @@ profiling@1.0.18 — MIT OR Apache-2.0
 profiling-procmacros@1.0.18 — MIT OR Apache-2.0
   LICENSE-MIT: T197
   LICENSE-APACHE: T24
-psl@2.1.258 — MIT OR Apache-2.0
+psl@2.1.258 — MIT/Apache-2.0
   LICENSE: T234
-psl-types@2.0.11 — MIT OR Apache-2.0
+psl-types@2.0.11 — MIT/Apache-2.0
   LICENSE: T126
 pulp@0.22.3 — MIT
   LICENSE: T217

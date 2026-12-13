@@ -2,6 +2,7 @@
 import argparse
 import copy
 import json
+import re
 from pathlib import Path
 import tempfile
 import shutil
@@ -9,6 +10,26 @@ import unittest
 from unittest.mock import patch
 
 import check_release_readiness as checker
+
+
+class EmbeddedInputs(unittest.TestCase):
+    def test_literal_rust_resources_are_covered_by_platform_receipts(self):
+        root = Path(__file__).resolve().parents[4]
+        self.assertTrue((root / 'src/main.rs').is_file())
+        for source in (root / 'src').rglob('*.rs'):
+            rust = source.read_text(encoding='utf-8')
+            for literal in re.findall(r'include_(?:str|bytes)!\s*\(\s*"([^"]+)"', rust):
+                path = (source.parent / literal).resolve().relative_to(root).as_posix()
+                if path.startswith('tests/fixtures/'):
+                    continue
+                platforms = {'windows': checker.WINDOWS_SOURCE_ROOTS}
+                if source != root / 'src/app_update/installer.rs':
+                    platforms['mac'] = checker.MAC_SOURCE_ROOTS
+                for platform, roots in platforms.items():
+                    with self.subTest(source=source.relative_to(root), platform=platform, resource=path):
+                        self.assertTrue(checker.under(path, roots),
+                                        f'{path}: move the embedded resource under src or assets, '
+                                        f'or update both the {platform} package and receipt inputs')
 
 
 class ReleaseReadinessTests(unittest.TestCase):
@@ -51,6 +72,7 @@ class ReleaseReadinessTests(unittest.TestCase):
             'browser-extension/package-lock.json': '{"version":"1.2.3","packages":{"":{"version":"1.2.3"}}}',
             'src/main.rs': 'fn main() {}\n',
             'distribution/macos-license-inputs.json': '{"synthetic":true}',
+            'distribution/legacy-windows-0.5.1.json': '{"synthetic":true}',
         }
         package_paths = ['scripts/package_portable.ps1', 'scripts/package_windows.ps1',
                          'scripts/package_macos.sh', '.github/workflows/rust.yml',
@@ -239,9 +261,10 @@ class ReleaseReadinessTests(unittest.TestCase):
 
     def test_docs_tools_can_follow_product_but_inputs_cannot(self):
         self.write(self.repo/'.agents/skills/ameow-release-prep/scripts/check_release_readiness.py', b'# tool\n')
-        for path in ('scripts/docs-sync.mjs', 'scripts/docs-sync.test.mjs',
+        for path in ('.github/workflows/pr-checks.yml', 'scripts/pr_checks.py', 'scripts/test_pr_checks.py',
+                     'scripts/docs-sync.mjs', 'scripts/docs-sync.test.mjs',
                      'scripts/schedule-checks/ameow-docs-sync.mjs'):
-            self.write(self.repo/path, b'# retired documentation tool\n')
+            self.write(self.repo/path, b'# non-product tool\n')
         self.write(self.repo/'docs/guide.md', b'Updated guide\n')
         self.commit()
         self.assertFalse(checker.Check(self.args).followups()['rebuildRequired'])
@@ -259,6 +282,94 @@ class ReleaseReadinessTests(unittest.TestCase):
         with self.assertRaises(ValueError): checker.Check(self.args).inputs('windows')
         self.write(self.root/'report.txt', b'changed after acceptance')
         with self.assertRaises(ValueError): checker.Check(self.args).record('user-acceptance')
+
+    def test_windows_receipt_rejects_missing_embedded_legacy_input(self):
+        inputs = checker.load_json(self.root/'inputs.json')
+        omitted = 'distribution/legacy-windows-0.5.1.json'
+        inputs['sourceAndResources'] = [r for r in inputs['sourceAndResources'] if r['path'] != omitted]
+        inputs['sourceInventorySha256'] = checker.digest(json.dumps(
+            inputs['sourceAndResources'], ensure_ascii=False, separators=(',', ':')).encode())
+        self.json('inputs.json', inputs)
+        build = checker.load_json(self.root/'build.json')
+        build['source_sha256'] = inputs['sourceInventorySha256']
+        self.json('build.json', build)
+        check = checker.Check(self.args)
+        check.add('windows.inputs', lambda: check.inputs('windows'))
+        result = check.results[0]
+        self.assertEqual(result['status'], 'FAIL', result)
+        self.assertIn(omitted, result['detail'])
+        self.assertIn('regenerate', result['detail'].lower())
+
+    def test_missing_source_and_packaging_inputs_name_the_paths(self):
+        original = checker.load_json(self.root/'inputs.json')
+        for group, omitted in (('sourceAndResources', 'src/main.rs'),
+                               ('packagingInputs', 'scripts/package_portable.ps1')):
+            with self.subTest(omitted=omitted):
+                inputs = copy.deepcopy(original)
+                inputs[group] = [r for r in inputs[group] if r['path'] != omitted]
+                inputs['sourceInventorySha256'] = checker.digest(json.dumps(
+                    inputs['sourceAndResources'], ensure_ascii=False, separators=(',', ':')).encode())
+                self.json('inputs.json', inputs)
+                with self.assertRaises(ValueError) as caught:
+                    checker.Check(self.args).inputs('windows')
+                self.assertIn(omitted, str(caught.exception))
+                self.assertIn('regenerate', str(caught.exception).lower())
+
+    def test_windows_receipt_does_not_require_unrelated_documentation(self):
+        self.write(self.repo/'docs/example.md', b'Not a build input\n')
+        self.commit()
+        self.args.commit = self.git('rev-parse', 'HEAD')
+        tree = self.git('rev-parse', 'HEAD^{tree}')
+        inputs = checker.load_json(self.root/'inputs.json')
+        inputs.update(baselineHead=self.args.commit, baselineTree=tree)
+        self.json('inputs.json', inputs)
+        build = checker.load_json(self.root/'build.json')
+        build.update(commit=self.args.commit, tree=tree)
+        self.json('build.json', build)
+        self.assertEqual(checker.Check(self.args).inputs('windows')['commit'], self.args.commit)
+
+    def test_mac_receipt_does_not_require_windows_legacy_input(self):
+        inputs = checker.load_json(self.root/'inputs.json')
+        inputs['sourceAndResources'] = [r for r in inputs['sourceAndResources']
+                                       if r['path'] != 'distribution/legacy-windows-0.5.1.json']
+        inputs['sourceInventorySha256'] = checker.digest(json.dumps(
+            inputs['sourceAndResources'], ensure_ascii=False, separators=(',', ':')).encode())
+        self.json('inputs.json', inputs)
+        self.assertEqual(checker.Check(self.args).inputs('mac')['format'], 'split')
+
+    def test_historical_windows_commit_without_legacy_input_stays_valid(self):
+        omitted = 'distribution/legacy-windows-0.5.1.json'
+        (self.repo/omitted).unlink()
+        self.commit()
+        self.args.commit = self.git('rev-parse', 'HEAD')
+        tree = self.git('rev-parse', 'HEAD^{tree}')
+        inputs = checker.load_json(self.root/'inputs.json')
+        inputs.update(baselineHead=self.args.commit, baselineTree=tree)
+        inputs['sourceAndResources'] = [r for r in inputs['sourceAndResources'] if r['path'] != omitted]
+        inputs['sourceInventorySha256'] = checker.digest(json.dumps(
+            inputs['sourceAndResources'], ensure_ascii=False, separators=(',', ':')).encode())
+        self.json('inputs.json', inputs)
+        build = checker.load_json(self.root/'build.json')
+        build.update(commit=self.args.commit, tree=tree, source_sha256=inputs['sourceInventorySha256'])
+        self.json('build.json', build)
+        self.assertEqual(checker.Check(self.args).inputs('windows')['commit'], self.args.commit)
+
+    def test_windows_migration_data_is_not_a_mac_development_input(self):
+        changes = dict(dirty=True, buildInputsMatch=True,
+                       dirtyPaths=['distribution/legacy-windows-0.5.1.json'])
+        check = checker.Check(self.args)
+        for platform in ('windows', None):
+            with self.assertRaisesRegex(ValueError, 'dirty inputs'):
+                check.development_inputs(changes, platform)
+        check.development_inputs(changes, 'mac')
+
+    def test_changed_embedded_legacy_input_invalidates_source_and_release(self):
+        self.write(self.repo/'distribution/legacy-windows-0.5.1.json', b'changed embedded input')
+        for phase in ('source', 'release'):
+            with self.subTest(phase=phase):
+                self.args.phase = phase
+                with self.assertRaisesRegex(ValueError, 'distribution/legacy-windows-0.5.1.json'):
+                    checker.Check(self.args).followups()
 
     def test_mac_original_combined_input_receipt(self):
         inputs = checker.load_json(self.root/'inputs.json')

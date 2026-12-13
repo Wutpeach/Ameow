@@ -122,6 +122,8 @@ $Url = 'https://example.com/media' # 换成实际媒体 URL
 
 以连接结果中的 `owner.capabilities` 判断支持情况。查询结果的 `duration_seconds` 和 `selected` 中的测量字段在未知时为 `null`；`selected` 是对应画质预设选中的来源规格摘要，其中 `video_codec` 表示来源编码，`bytes` / `size_source` 表示来源大小或估计。最终成品的路径、字节数和 SHA-256 读取结算后的 `files`。快速切片可能包含附近关键帧边界，需要更贴合指定时间时使用 `--precise`。
 
+旧 owner 缺少 `inspection_v1`、`clip_v1` 或所请求的 `precise_clip_v1` 时，CLI 在提交前明确拒绝，不降级为下载、整段或快速切片。启动中的查询只等待有界握手，就绪前不提交解析；显式指定实例时仍核验身份。
+
 ~~~powershell
 $Cli = 'D:/Apps/Ameow/ameow-cli.exe'
 $Url = 'https://example.com/media' # 换成实际可访问的作品链接

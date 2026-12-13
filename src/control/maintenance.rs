@@ -28,62 +28,129 @@ pub(super) struct Maintenance {
     instance_id: Option<String>,
     native_preferences: Option<super::native_preferences::Handle>,
 }
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub(super) struct InstallReceipt {
     pub instance_id: String,
     pub operation: Value,
 }
-fn install_path(root: &Path, id: &str) -> Result<PathBuf, ControlError> {
-    if id.len() != 32 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
+const INSTALL_RECEIPT_FILE: &str = "app-install-receipt.json";
+const INSTALL_RECEIPT_LIMIT: usize = 4096;
+
+fn load_install(root: &Path) -> Result<InstallReceipt, ControlError> {
+    use std::io::Read;
+    let file = std::fs::File::open(root.join(INSTALL_RECEIPT_FILE))
+        .map_err(|error| if error.kind() == std::io::ErrorKind::NotFound {
+            ControlError::new("E_OPERATION_NOT_FOUND", "No retained installation operation")
+        } else {
+            rejected(error.to_string())
+        })?;
+    let mut bytes = Vec::new();
+    file.take((INSTALL_RECEIPT_LIMIT + 1) as u64).read_to_end(&mut bytes)
+        .map_err(|error| rejected(error.to_string()))?;
+    if bytes.len() > INSTALL_RECEIPT_LIMIT {
+        return Err(ControlError::new("E_PROTOCOL", "Installation receipt exceeds limit"));
+    }
+    let receipt: InstallReceipt = serde_json::from_slice(&bytes)
+        .map_err(|_| ControlError::new("E_PROTOCOL", "Invalid installation receipt"))?;
+    validate_install(&receipt)?;
+    Ok(receipt)
+}
+
+fn validate_install(receipt: &InstallReceipt) -> Result<(), ControlError> {
+    if !super::valid_nonce(&receipt.instance_id)
+        || !receipt.operation["id"].as_str().is_some_and(super::valid_nonce)
+        || receipt.operation["action"] != "install"
+        || !receipt.operation["done"].is_boolean()
+        || (receipt.operation["done"] == true && !receipt.operation["success"].is_boolean())
+    {
+        return Err(ControlError::new("E_PROTOCOL", "Installation receipt identity or result mismatch"));
+    }
+    Ok(())
+}
+
+pub(super) fn read_install(root: &Path, id: &str) -> Result<InstallReceipt, ControlError> {
+    if !super::valid_nonce(id) {
         return Err(ControlError::new(
             "E_INVALID_ARGUMENT",
             "operation ID must be 32 hexadecimal characters",
         ));
     }
-    Ok(root.join("app-install-receipt.json"))
-}
-pub(super) fn read_install(root: &Path, id: &str) -> Result<InstallReceipt, ControlError> {
-    let bytes = std::fs::read(install_path(root, id)?).map_err(|_| {
-        ControlError::new(
-            "E_OPERATION_NOT_FOUND",
-            "No retained installation operation",
-        )
-    })?;
-    if bytes.len() > 4096 {
-        return Err(ControlError::new(
-            "E_PROTOCOL",
-            "Installation receipt exceeds limit",
-        ));
-    }
-    let receipt: InstallReceipt = serde_json::from_slice(&bytes)
-        .map_err(|_| ControlError::new("E_PROTOCOL", "Invalid installation receipt"))?;
+    let receipt = load_install(root)?;
     if receipt.operation["id"] != id {
-        return Err(ControlError::new(
-            "E_OPERATION_CHANGED",
-            "A newer installation replaced this receipt",
-        ));
-    }
-    if receipt.operation["action"] != "install"
-        || receipt.instance_id.len() != 32
-        || !receipt.instance_id.bytes().all(|b| b.is_ascii_hexdigit())
-    {
-        return Err(ControlError::new(
-            "E_PROTOCOL",
-            "Installation receipt identity mismatch",
-        ));
+        return Err(ControlError::new("E_OPERATION_CHANGED", "A newer installation replaced this receipt"));
     }
     Ok(receipt)
 }
-pub(super) fn save_install(root: &Path, receipt: &InstallReceipt) -> Result<(), ControlError> {
+
+fn install_lock(root: &Path) -> Result<std::fs::File, ControlError> {
+    let file = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false)
+        .open(root.join("app-install-receipt.lock")).map_err(|error| rejected(error.to_string()))?;
+    file.lock().map_err(|error| rejected(error.to_string()))?;
+    Ok(file)
+}
+
+fn write_install(root: &Path, receipt: &InstallReceipt) -> Result<InstallReceipt, ControlError> {
     use std::io::Write;
-    let path = install_path(root, receipt.operation["id"].as_str().unwrap_or(""))?;
-    let mut file =
-        tempfile::NamedTempFile::new_in(root).map_err(|error| rejected(error.to_string()))?;
-    serde_json::to_writer(&mut file, receipt).map_err(|error| rejected(error.to_string()))?;
+    let path = root.join(INSTALL_RECEIPT_FILE);
+    let mut receipt = receipt.clone();
+    let mut bytes = serde_json::to_vec(&receipt).map_err(|error| rejected(error.to_string()))?;
+    if bytes.len() > INSTALL_RECEIPT_LIMIT {
+        if let Some(error) = receipt.operation["error"].as_str().map(str::to_owned) {
+            let mut low = 0;
+            let mut high = error.len();
+            while low < high {
+                let mid = low + (high - low).div_ceil(2);
+                let boundary = error.floor_char_boundary(mid);
+                receipt.operation["error"] = json!(format!("{}…", &error[..boundary]));
+                if serde_json::to_vec(&receipt).map_err(|error| rejected(error.to_string()))?.len() <= INSTALL_RECEIPT_LIMIT {
+                    low = mid;
+                } else {
+                    high = mid - 1;
+                }
+            }
+            let low = error.floor_char_boundary(low);
+            receipt.operation["error"] = json!(format!("{}…", &error[..low]));
+            bytes = serde_json::to_vec(&receipt).map_err(|error| rejected(error.to_string()))?;
+        }
+        if bytes.len() > INSTALL_RECEIPT_LIMIT {
+            return Err(ControlError::new("E_PROTOCOL", "Installation receipt exceeds limit"));
+        }
+    }
+    let mut file = tempfile::NamedTempFile::new_in(root).map_err(|error| rejected(error.to_string()))?;
+    file.write_all(&bytes).map_err(|error| rejected(error.to_string()))?;
     file.flush().map_err(|error| rejected(error.to_string()))?;
-    file.persist(path)
-        .map_err(|error| rejected(error.to_string()))?;
-    Ok(())
+    file.persist(path).map_err(|error| rejected(error.to_string()))?;
+    Ok(receipt)
+}
+
+pub(super) fn create_install(root: &Path, receipt: &InstallReceipt) -> Result<InstallReceipt, ControlError> {
+    validate_install(receipt)?;
+    let _lock = install_lock(root)?;
+    match load_install(root) {
+        Ok(current) if current.operation["id"] == receipt.operation["id"] => {
+            if current.instance_id != receipt.instance_id {
+                return Err(ControlError::new("E_INSTANCE_CHANGED", "Installation belongs to a different instance"));
+            }
+            return Ok(current);
+        }
+        Ok(_) => {}
+        Err(error) if matches!(error.code.as_str(), "E_OPERATION_NOT_FOUND" | "E_PROTOCOL") => {}
+        Err(error) => return Err(error),
+    }
+    write_install(root, receipt)
+}
+
+pub(super) fn update_install(root: &Path, receipt: &InstallReceipt) -> Result<InstallReceipt, ControlError> {
+    validate_install(receipt)?;
+    let _lock = install_lock(root)?;
+    let current = read_install(root, receipt.operation["id"].as_str().unwrap_or(""))?;
+    if current.instance_id != receipt.instance_id {
+        return Err(ControlError::new("E_INSTANCE_CHANGED", "Installation belongs to a different instance"));
+    }
+    if current.operation["done"] == true || current.operation == receipt.operation {
+        return Ok(current);
+    }
+    write_install(root, receipt)
 }
 struct ComponentOperation {
     id: String,
@@ -204,6 +271,7 @@ impl Maintenance {
             } else {
                 preferences.notify_updates = enabled;
             }
+            self.retain_install_before_action()?;
             updates
                 .send_tracked(Action::Save(preferences))
                 .map_err(rejected)?;
@@ -535,6 +603,7 @@ impl Maintenance {
                     "Wait for the current application maintenance operation first",
                 ));
             }
+            self.retain_install_before_action()?;
             self.lifecycle.request(action, allowed, queue)?;
             return Ok(self.app_status(queue));
         }
@@ -559,6 +628,7 @@ impl Maintenance {
                 ));
             }
         };
+        self.retain_install_before_action()?;
         if action == "install" {
             let id = super::nonce()?;
             let instance_id = self
@@ -569,7 +639,8 @@ impl Maintenance {
                 instance_id,
                 operation: json!({"id":id,"action":"install","phase":"pending","done":false,"success":null,"error":null,"target_version":updates.snapshot().update.version}),
             };
-            save_install(&self.root, &receipt)?;
+            receipt = create_install(&self.root, &receipt)?;
+            self.install_receipt = None;
             match updates.send_tracked(command) {
                 Ok(tracked_id) => receipt.operation["tracked_id"] = json!(tracked_id),
                 Err(error) => {
@@ -577,12 +648,12 @@ impl Maintenance {
                     receipt.operation["success"] = json!(false);
                     receipt.operation["error"] = json!(error);
                     receipt.operation["phase"] = json!("failed");
-                    save_install(&self.root, &receipt)?;
+                    self.install_receipt = Some(update_install(&self.root, &receipt)?);
                     return Err(rejected(error));
                 }
             }
             self.install_receipt = Some(receipt.clone());
-            save_install(&self.root,&receipt).map_err(|error| ControlError::new("E_OPERATION_UNCONFIRMED", format!("Installation was requested; operation {id} receipt could not be saved: {error}")))?;
+            update_install(&self.root,&receipt).map_err(|error| ControlError::new("E_OPERATION_UNCONFIRMED", format!("Installation was requested; operation {id} receipt could not be saved: {error}")))?;
         } else {
             updates.send_tracked(command).map_err(rejected)?;
         }
@@ -600,22 +671,48 @@ impl Maintenance {
                 .as_ref()
                 .map_or(Value::Null, |updates| json!(updates.tracked()))
         };
+        self.retain_install_status(&mut result);
+        result["queue_stopped"] = json!(queue.snapshot().stopped);
+        result
+    }
+    fn retain_install_before_action(&self) -> Result<(), ControlError> {
+        if let Some(operation) = self.updates.as_ref().and_then(Handle::tracked)
+            .filter(|operation| operation.action == "install")
+        {
+            if !operation.done {
+                return Err(ControlError::new("E_APP_UPDATE_BUSY", "Wait for the accepted installation first"));
+            }
+            let mut result = json!({"operation":operation});
+            self.retain_install_status(&mut result);
+            if let Some(error) = result.get("receipt_error") {
+                return Err(ControlError::new("E_OPERATION_UNCONFIRMED", format!("Installation result could not be retained: {error}")));
+            }
+        }
+        Ok(())
+    }
+    fn retain_install_status(&self, result: &mut Value) {
         if let Some(receipt) = &self.install_receipt {
-            if result["operation"]["action"] == "install"
-                && result["operation"]["id"] == receipt.operation["tracked_id"]
-            {
+            if result["operation"]["action"] != "install" {
+                return;
+            }
+            if receipt.operation["done"] == true {
+                result["operation"] = receipt.operation.clone();
+            } else if result["operation"]["id"] == receipt.operation["tracked_id"] {
                 result["operation"]["tracked_id"] = result["operation"]["id"].clone();
                 result["operation"]["id"] = receipt.operation["id"].clone();
                 let updated = InstallReceipt {
                     instance_id: receipt.instance_id.clone(),
                     operation: result["operation"].clone(),
                 };
-                if let Err(error) = save_install(&self.root, &updated) {
-                    result["receipt_error"] = json!(error);
+                match update_install(&self.root, &updated) {
+                    Ok(saved) => result["operation"] = saved.operation,
+                    Err(error) => result["receipt_error"] = json!(error),
                 }
             }
         }
-        result["queue_stopped"] = json!(queue.snapshot().stopped);
-        result
     }
 }
+
+#[cfg(test)]
+#[path = "maintenance_receipt_tests.rs"]
+pub(super) mod receipt_tests;

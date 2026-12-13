@@ -1,6 +1,6 @@
 # 截图与录屏工程接口
 
-本指南维护 Rust/GPUI 截图、标注、PIN 和录屏工具的接入边界与验证方法。正式行为见 [screen-capture](../openspec/specs/screen-capture/spec.md) 和 [screen-recording](../openspec/specs/screen-recording/spec.md)，交付范围由 Issue [#110](https://github.com/Wutpeach/Ameow/issues/110) 及 [#137](https://github.com/Wutpeach/Ameow/issues/137)、[#138](https://github.com/Wutpeach/Ameow/issues/138)、[#139](https://github.com/Wutpeach/Ameow/issues/139)、[#140](https://github.com/Wutpeach/Ameow/issues/140) 跟踪。
+本指南维护 Rust/GPUI 截图、标注、PIN 和录屏工具的接入边界与验证方法。交付范围由 Issue [#110](https://github.com/Wutpeach/Ameow/issues/110) 及 [#137](https://github.com/Wutpeach/Ameow/issues/137)、[#138](https://github.com/Wutpeach/Ameow/issues/138)、[#139](https://github.com/Wutpeach/Ameow/issues/139)、[#140](https://github.com/Wutpeach/Ameow/issues/140) 跟踪。
 
 以下接口对应当前任务分支的原生实现，具体编译、平台权限和功能覆盖仍以准确源码及运行回执为准。构建、负载与普通开发入口沿 [CONTRIBUTING](../CONTRIBUTING.md)，本指南不新增发行流程。
 
@@ -48,6 +48,8 @@ Windows 覆盖窗创建返回后，在前台执行器中释放 App 借用再进�
 ## 编辑与 PIN 状态
 
 截图文档持有原图、选区、对象、当前参数和撤销历史。圆盘与完整工具条发出相同命令；显示缩放只改变视图，复制、保存时从原像素和当前对象合成。马赛克需要进入成品像素。局部键和删除动作先让位给文字、属性表单及 IME 组合。
+
+默认鼠标用于选择已有对象，不增设独立选择按钮。标注保留箭头、区域、画笔、文字、序号五组；区域包含描边、填充与马赛克，画笔包含普通与高亮。圆盘只由局部 Ctrl+Tab 主动呼出，不因选区形成自动展开。PIN 保留中键与可见入口，就近编辑不要求复用截图圆盘。
 
 PIN 恢复材料包含原图、可编辑对象及仍打开状态，独立于下载输出目录。主动关闭移出恢复集合，宿主退出只保存仍打开状态。保存确认绑定实际版本，失败保留唯一内容与重试。缺屏恢复的位置应可找回。这里的恢复材料不是永久截图历史图库。
 
@@ -127,6 +129,8 @@ pub struct ExportOptions { pub range: TimeRange, pub destination: PathBuf, pub f
 
 宿主持有同一来源和用户手动选段，默认 `full_range()`。后台 `preview_frame` 返回有限大小的一帧，不读取全部录制进内存。有系统声的 MP4 预览使用 `AudioPreview::start(source, runtime, start, end)` 的原生音频输出及位置快照；`stop` 非阻塞，`wait` 在后台结算。GIF 预览无声。切换格式、定位、导出及关闭先停止播放。当前 GIF 默认 960px/12fps，界面可选宽 640/960/1280 和 8/12/20fps；这些是当前可审设计值，不代表小字清晰度或性能已获本人认可。
 
+选段只由用户手动决定，不自动裁掉或建议裁掉头尾。独立声画、鼠标和点击轨道只支持保留或移除，不扩展为专业多轨或特效编辑器。无声来源仍可导出 MP4；旧来源已经烘焙的鼠标不能宣称可独立移除，未采集的轨道不能通过输出开关补造。
+
 | 类型或方法 | 合同与调用约束 |
 | --- | --- |
 | `ExportJob::start(source: RecordedSource, options: ExportOptions, runtime: MediaRuntime) -> Result<Self, String>` | 从结算后的来源启动单次编码 owner，准备在后台执行。 |
@@ -154,7 +158,7 @@ Mac 的屏幕录制权限与 AX 权限分别呈现。激活设置窗口只查询
 
 普通 Windows 开发版可从根目录以进程环境变量 `AMEOW_CAPTURE_TRACE=1` 启动，复现一次截图后查看 stderr 中的 `capture_trace` 和 `capture_serial` 行。`native_window_created` 记录每个原生窗口创建阶段，`overlay_show_requested` 记录解除遮蔽请求，`first_input_dispatch` 记录收到第一次选区输入。录屏可用 `AMEOW_RECORDING_TRACE=1` 获取 WGC 初始化、读回与复制汇总、编码管道写入及结算阶段。只在定位时启用，阶段记录仅包含数值和状态。
 
-验证使用自有窗口、独立设置与输出，保留用户原始素材和现有文件。日常先做受影响的定向检查，不因规范编辑启动 Cargo 重任务。实际需要构建时按 CONTRIBUTING 串行使用共享 target、4 jobs 和低构建优先级。普通开发入口仍为根主线 `cargo run --locked`，Mac 沿既有开发 App；先备齐匹配输入，不另造验收包。
+验证使用自有窗口、独立设置与输出，保留用户原始素材和现有文件。日常先做受影响的定向检查，不因文档编辑启动 Cargo 重任务。实际需要构建时按 CONTRIBUTING 串行使用共享 target、4 jobs 和低构建优先级。普通开发入口仍为根主线 `cargo run --locked`，Mac 沿既有开发 App；先备齐匹配输入，不另造验收包。
 
 | 能力 | 需要观察的结果 | 不能替代的证据 |
 | --- | --- | --- |

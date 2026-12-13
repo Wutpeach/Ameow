@@ -16,6 +16,7 @@ MAC = 'aarch64-apple-darwin'
 SOURCE_ROOTS = ('Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', 'vendor/accesskit_windows',
                 'build.rs', 'build_support', 'THIRD_PARTY_NOTICES.md', 'LICENSE', 'src',
                 'assets', 'browser-extension', 'distribution/notices', 'distribution/license-inputs.json')
+WINDOWS_SOURCE_ROOTS = SOURCE_ROOTS + ('distribution/legacy-windows-0.5.1.json',)
 MAC_SOURCE_ROOTS = ('Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', 'build.rs', 'build_support',
                     'src', 'assets', 'browser-extension', 'distribution/macos-license-inputs.json')
 EXTRA_INPUTS = ('scripts/package_portable.ps1', 'scripts/package_windows.ps1',
@@ -56,11 +57,12 @@ def under(path, roots):
 
 
 def input_change(path):
-    return under(path, SOURCE_ROOTS + EXTRA_INPUTS)
+    return under(path, WINDOWS_SOURCE_ROOTS + EXTRA_INPUTS)
 
 
 def development_input_change(path, platform=None):
-    return (under(path, SOURCE_ROOTS + ('.cargo', '.gitattributes', 'distribution/macos-license-inputs.json'))
+    roots = SOURCE_ROOTS if platform == 'mac' else WINDOWS_SOURCE_ROOTS
+    return (under(path, roots + ('.cargo', '.gitattributes', 'distribution/macos-license-inputs.json'))
             or platform != 'windows' and path in ('scripts/package_macos.sh', 'site/public/ameow-logo.png'))
 
 
@@ -68,15 +70,16 @@ def known_non_input(path):
     # Historical moved/retired tool paths stay non-inputs for existing evidence.
     return (path in ('AGENTS.md', '.ameow-docs-reviewed-state.json', 'DESIGN.md',
                      '.impeccable/design.json', 'CONTRIBUTING.md', 'README.md', 'README.en.md',
+                     '.github/workflows/pr-checks.yml', 'scripts/pr_checks.py', 'scripts/test_pr_checks.py',
                      'scripts/check_release_readiness.py', 'scripts/test_release_readiness.py',
                      'scripts/docs-sync.mjs', 'scripts/docs-sync.test.mjs',
                      'scripts/schedule-checks/ameow-docs-sync.mjs')
-            or under(path, ('docs', 'openspec', '.agents/skills', 'site'))
+            or under(path, ('docs', '.agents/skills', 'site'))
             or path.startswith('distribution/') and path.endswith('.md'))
 
 
 def release_doc(path):
-    return (under(path, ('site', 'docs', 'openspec'))
+    return (under(path, ('site', 'docs'))
             or path in ('README.md', 'README.en.md', 'CONTRIBUTING.md', 'DESIGN.md', '.impeccable/design.json',
                         '.github/workflows/deploy-docs.yml')
             or path.startswith('distribution/') and path.endswith('.md'))
@@ -281,10 +284,14 @@ class Check:
         required_packaging = ({'scripts/package_portable.ps1', '.github/workflows/rust.yml', 'rust-toolchain.toml'}
                               if platform == 'windows' else {'scripts/package_macos.sh', 'site/public/ameow-logo.png',
                                                             'distribution/macos-license-inputs.json'})
-        require(required_packaging <= paths, f'{platform} receipt omits packaging inputs')
-        roots = SOURCE_ROOTS if platform == 'windows' else MAC_SOURCE_ROOTS
+        missing = sorted(required_packaging - paths)
+        require(not missing, f'{platform} receipt omits packaging inputs: {missing}; '
+                'regenerate the input receipt from the selected product commit')
+        roots = WINDOWS_SOURCE_ROOTS if platform == 'windows' else MAC_SOURCE_ROOTS
         expected = set(run(['git', 'ls-tree', '-r', '--name-only', self.args.commit, '--', *roots], self.repo).splitlines())
-        require(expected <= {r['path'] for r in sources}, 'Input receipt omits source/resource files')
+        missing = sorted(expected - {r['path'] for r in sources})
+        require(not missing, f'{platform} receipt omits source/resource files: {missing}; '
+                'regenerate the input receipt from the selected product commit')
         blobs = git_blobs(self.repo, self.args.commit, sorted(paths))
         for record in records:
             require(source_match(record, blobs[record['path']]), f'Input differs from product source: {record["path"]}')

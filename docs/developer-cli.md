@@ -63,7 +63,7 @@ Mac zsh/bash 的文件名不带 `.exe`：
 
 这些都是 **synthetic-adapter-core**：使用固定 Data Adapter、正式协调器/Runner/验证发布，生成真实小文件；不执行原生下载器或联网。
 held 的异常在正式核心的 owner panic 捕获边界产生，保留本次 runtime/workspace；它不证明 Windows Job/macOS fork 的原生清理路径。
-原生进程 Held 的证据仍来自 [process-ownership](../openspec/specs/process-ownership/spec.md) 对应测试，不能用合成场景替换。
+原生进程 Held 的证据仍来自 Windows 的 [进程监督测试](../tests/windows_process_supervisor.rs)、[取消测试](../tests/windows_cancel_managed.rs) 和 macOS 的 [取消测试](../tests/test_macos_transfer_cancellation.py)，不能用合成场景替换。
 
 ## 真实任务
 
@@ -158,7 +158,7 @@ stdout 只有一条 JSON（不要求 --json）；stderr 为即时人读提示。
 | examples/runtime_update.rs、issue33_component_probe.rs | 显式组件更新/恢复、原生组件故障取证；保留 | dev run 不覆盖这些动作，按各 example 参数定向执行 |
 | examples/macos_text_probe.rs | AppKit 文本/原生焦点；保留 | Mac 原生单项探针，不以 headless 代验 |
 | examples/app_update_fixture.rs、release_fixture.rs | 公共测试密钥签名、包/Launcher/Ready fixture；保留 | app-update-fixture debug 构建及原签名/Ready 检查 |
-| scripts/gallery.py、preview-scenes.json | 指定 EXE 实编目录、单场景/批量、ACK/截图/总览；保留 | python scripts/gallery.py --list / --scene NAME --capture NEW.png |
+| scripts/gallery.py、src/preview-scenes.json | 指定 EXE 实编目录、单场景/批量、ACK/截图/总览；保留 | python scripts/gallery.py --list / --scene NAME --capture NEW.png |
 | scripts/native_capture.py、preview_capture.py | 原生 HWND、DPI、裁图与输入共享库，被 Gallery/UI 多处调用；保留 | test_gallery_tools.py 与受影响原生检查 |
 | scripts/test_gallery.py、test_gallery_native.py、test_gallery_tools.py | Gallery 隔离/输入/截图/工具契约；保留 | 按 preview.md 选择；tools 不占桌面 |
 | scripts/windows_validate.py、test_windows_validate.py、UI_REGRESSION.md、polish_f_core.py | 原生动作像素与反馈，polish 包装固定 hover；保留 | UI_REGRESSION.md 定向命令；CLI 不覆盖像素判据 |

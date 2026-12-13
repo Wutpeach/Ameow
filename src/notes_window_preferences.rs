@@ -1,5 +1,5 @@
 use super::*;
-use notes::preferences::{ReadingFont, Retention, SortOrder};
+use notes::preferences::{ReadingFont, Retention};
 
 #[derive(Default)]
 struct CaptureState {
@@ -63,14 +63,8 @@ impl NotesWindow {
         self.current.editor.insert_fragment(&editor.state.doc)
     }
     pub(super) fn cycle_sort(&mut self, cx: &mut Context<Self>) {
-        let mut value = self.reading.clone();
-        value.sort_order = match value.sort_order {
-            SortOrder::Modified => SortOrder::Created,
-            SortOrder::Created => SortOrder::Title,
-            SortOrder::Title => SortOrder::Modified,
-        };
-        match self.store.save_preferences(&value) {
-            Ok(()) => {
+        match self.store.cycle_sort_order() {
+            Ok(value) => {
                 self.reading = value;
                 self.menu_cursor = 0;
                 self.menu_scroll.set_offset(point(px(0.), px(0.)));

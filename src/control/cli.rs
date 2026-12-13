@@ -186,7 +186,7 @@ fn parse(args: Vec<String>) -> Result<Options, ControlError> {
             }
             "--operation-id" if operation_id.is_none() => {
                 let id = value()?;
-                if id.len() != 32 || !id.bytes().all(|byte| byte.is_ascii_hexdigit()) { return Err(invalid("operation ID must be 32 hexadecimal characters")); }
+                if !super::valid_nonce(&id) { return Err(invalid("operation ID must be 32 hexadecimal characters")); }
                 operation_id = Some(id.to_ascii_lowercase());
             }
             "--start-ms" if start_ms.is_none() => start_ms = Some(value()?.parse::<u64>().map_err(|_| invalid("start-ms must be nonnegative integer milliseconds"))?),
@@ -213,7 +213,7 @@ fn parse(args: Vec<String>) -> Result<Options, ControlError> {
             }
             "--instance-id" if instance_id.is_none() => {
                 let id = value()?;
-                if id.len() != 32 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
+                if !super::valid_nonce(&id) {
                     return Err(invalid("invalid instance ID"));
                 }
                 instance_id = Some(id.to_ascii_lowercase());
@@ -583,12 +583,14 @@ fn terminal_exit(phase: &str, resources_released: bool) -> Option<i32> {
     if !resources_released {
         return None;
     }
-    match phase {
-        "Success" | "Inspected" => Some(0),
-        "Partial" => Some(3),
-        "Failure" => Some(4),
-        "Cancelled" => Some(5),
-        _ => None,
+    use crate::download::queue::JobPhase;
+    match serde_json::from_value::<JobPhase>(phase.into()).ok()? {
+        JobPhase::Success | JobPhase::Inspected => Some(0),
+        JobPhase::Partial => Some(3),
+        JobPhase::Failure => Some(4),
+        JobPhase::Cancelled => Some(5),
+        JobPhase::Queued | JobPhase::Preparing | JobPhase::Resolving | JobPhase::Downloading
+        | JobPhase::Validating | JobPhase::Publishing | JobPhase::Held => None,
     }
 }
 
@@ -737,6 +739,16 @@ fn finish_files(
 }
 
 fn wait_saved_application(options: &Options, path: &Path, id: &str, expected: &str) -> Result<(Response, i32), CliError> {
+    wait_saved_application_with(options, path, id, expected, hello, |path, expected| {
+        rpc(path, &request(Command::AppAction { action: "status".into() }, Some(expected.into()), None)?)
+    })
+}
+
+fn wait_saved_application_with(
+    options: &Options, path: &Path, id: &str, expected: &str,
+    mut hello: impl FnMut(&Path) -> Result<Response, ControlError>,
+    mut status: impl FnMut(&Path, &str) -> Result<Response, ControlError>,
+) -> Result<(Response, i32), CliError> {
     let timeout = match options.action { Action::WaitMaintenance { timeout, .. } => timeout, _ => None };
     let waiting = matches!(options.action, Action::WaitMaintenance { .. });
     let started = Instant::now();
@@ -747,22 +759,44 @@ fn wait_saved_application(options: &Options, path: &Path, id: &str, expected: &s
         };
         if instance != expected { return Err(ControlError::new("E_INSTANCE_CHANGED", "Operation belongs to a different desktop instance").into()); }
         let mut connected_owner = None;
+        let mut receipt_error = None;
         if installation && operation["done"] != true {
             if let Ok(greeting) = hello(path).and_then(response_ok) {
                 let state = greeting.result.as_ref().unwrap_or(&serde_json::Value::Null);
                 connected_owner = Some(owner_summary(&greeting));
                 if greeting.instance_id == expected {
-                    if let Ok(reply) = rpc(path, &request(Command::AppAction { action:"status".into() }, Some(expected.into()), None)?).and_then(response_ok) {
-                        if let Some(current) = reply.result.and_then(|result| result.get("operation").cloned()).filter(|current| current["id"] == id) { operation = current; }
+                    if let Ok(reply) = status(path, expected).and_then(response_ok) {
+                        if reply.instance_id != expected {
+                            return Err(ControlError::new("E_INSTANCE_CHANGED", "Desktop changed during status query").into());
+                        }
+                        if let Some(result) = reply.result {
+                            if let Some(current) = result.get("operation")
+                                .filter(|current| current["action"] == "install" && current["id"] == id)
+                            {
+                                operation = current.clone();
+                                receipt_error = result.get("receipt_error").filter(|error| !error.is_null()).cloned();
+                            }
+                        }
                     }
                 } else if state["startup_pending"] == false && state["commands_allowed"] == true {
                     let success = state["app_version"] == operation["target_version"] && state["installed_version"] == operation["target_version"] && operation["target_version"].is_string();
                     operation["done"] = true.into(); operation["success"] = success.into();
                     operation["phase"] = if success {"replacement_owner"} else {"failed"}.into();
                     operation["error"] = if success {serde_json::Value::Null} else {"E_INSTALL_VERSION_MISMATCH".into()};
-                    operation["new_instance_id"] = greeting.instance_id.into();
+                    operation["new_instance_id"] = greeting.instance_id.clone().into();
+                    operation = super::maintenance::update_install(path, &super::maintenance::InstallReceipt {
+                        instance_id: instance.clone(), operation,
+                    })?.operation;
                 }
-                super::maintenance::save_install(path, &super::maintenance::InstallReceipt { instance_id:instance.clone(), operation:operation.clone() })?;
+            }
+            let saved = super::maintenance::read_install(path, id)?;
+            if saved.instance_id != expected {
+                return Err(ControlError::new("E_INSTANCE_CHANGED", "Operation belongs to a different desktop instance").into());
+            }
+            if saved.operation["done"] == true {
+                operation = saved.operation;
+            } else if let Some(error) = receipt_error {
+                return Err(ControlError::new("E_OPERATION_UNCONFIRMED", format!("Installation operation {id} result could not be retained: {error}")).into());
             }
         }
         let done = operation["done"].as_bool().ok_or_else(|| ControlError::new("E_PROTOCOL", "Operation omitted completion state"))?;
@@ -1178,7 +1212,7 @@ fn application_receipt_can_be_read_after_owner_exit_and_rejects_wrong_identity()
     let id = "a".repeat(32);
     let instance = "b".repeat(32);
     let receipt = super::maintenance::InstallReceipt { instance_id:instance.clone(), operation:serde_json::json!({"id":id,"action":"install","done":true,"success":false,"error":"E_TEST_REJECTED","target_version":"9.0.1"}) };
-    super::maintenance::save_install(root.path(), &receipt).unwrap();
+    super::maintenance::create_install(root.path(), &receipt).unwrap();
     let args = vec!["--json".into(),"--instance-root".into(),root.path().display().to_string(),"--instance-id".into(),instance,"--operation-id".into(),id,"app".into(),"wait".into()];
     let options = parse(args.clone()).unwrap();
     let (reply, code) = execute(&options).map_err(|failure| failure.error).unwrap();
@@ -1427,16 +1461,31 @@ mod tests {
 
     #[test]
     fn wait_reports_only_settled_terminal_outcomes() {
+        use crate::download::queue::{DownloadCoordinator, JobPhase};
+        let root = tempfile::tempdir().unwrap();
+        let queue = DownloadCoordinator::update_test_queue(root.path());
+        queue.submit("https://youtu.be/00000000001".into()).unwrap();
+        let mut job = queue.snapshot().jobs.remove(0);
         for (phase, code) in [
-            ("Success", 0),
-            ("Partial", 3),
-            ("Failure", 4),
-            ("Cancelled", 5),
+            (JobPhase::Success, Some(0)),
+            (JobPhase::Inspected, Some(0)),
+            (JobPhase::Partial, Some(3)),
+            (JobPhase::Failure, Some(4)),
+            (JobPhase::Cancelled, Some(5)),
+            (JobPhase::Held, None),
+            (JobPhase::Downloading, None),
         ] {
-            assert_eq!(terminal_exit(phase, false), None);
-            assert_eq!(terminal_exit(phase, true), Some(code));
+            job.phase = phase;
+            for released in [false, true] {
+                job.resources_released = released;
+                let view = super::super::job_view("instance_current", &job);
+                assert_eq!(
+                    terminal_exit(view["phase"].as_str().unwrap(), view["resources_released"].as_bool().unwrap()),
+                    if released { code } else { None }
+                );
+            }
         }
-        assert_eq!(terminal_exit("Downloading", true), None);
+        assert_eq!(terminal_exit("Unknown", true), None);
     }
 
     #[test]
@@ -1471,3 +1520,7 @@ mod tests {
         assert!(next_page(&serde_json::json!({"next_after":50}), "next_after", 50).is_err());
     }
 }
+
+#[cfg(test)]
+#[path = "receipt_tests.rs"]
+mod receipt_tests;

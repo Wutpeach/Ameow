@@ -1007,7 +1007,7 @@ impl DownloadUi {
     }
     fn cancel_allowed(&self, id: u64) -> bool {
         self.snapshot.as_ref().is_some_and(|s| s.jobs.iter().any(|job| job.job_id == id
-            && !job.phase.terminal() && !job.cancellation_requested && !self.cancel_pending.contains_key(&id)
+            && !job.phase.terminal() && !job.owner_lost && !job.cancellation_requested && !self.cancel_pending.contains_key(&id)
             && self.cancel_blocked.get(&id).is_none_or(|attempt| *attempt < job.attempt)
             && (!s.preparation_owner_lost || job.slot_owned)))
     }
@@ -1464,6 +1464,7 @@ struct QueueActionFocus {
     handle: FocusHandle,
 }
 fn queue_row_icons(job: &JobSnapshot, preparation_held: bool) -> &'static [QueueIcon] {
+    if job.owner_lost { return &[]; }
     match job.phase {
         JobPhase::Failure | JobPhase::Partial => &[QueueIcon::Retry, QueueIcon::Copy, QueueIcon::Clear],
         JobPhase::Success | JobPhase::Cancelled => &[],
@@ -1586,7 +1587,7 @@ impl DownloadUi {
             QueueIcon::Retry | QueueIcon::Copy | QueueIcon::Clear =>
                 matches!(job.phase, JobPhase::Failure | JobPhase::Partial) && !self.retry_pending.contains(&id),
             QueueIcon::Cancel => self.cancel_allowed(id),
-            QueueIcon::Cleanup => job.phase == JobPhase::Held
+            QueueIcon::Cleanup => job.phase == JobPhase::Held && !job.owner_lost
                 && !self.cancel_pending.get(&id).is_some_and(|(_, feedback)| *feedback == CancelFeedback::Sending) &&
                 (job.slot_owned || snapshot.preparation_held && !snapshot.preparation_owner_lost),
         }
@@ -2698,7 +2699,7 @@ impl Prototype {
             } else { ui.row_notice(*job, self.now()) }
         });
         let message = retry_notice.map_or_else(|| issue.message(language).to_owned(), |text| local_text(language, text));
-        let task_details = issue != ExitIssue::OwnerLost && targets.iter().any(|job| *job != 0);
+        let task_details = ui.snapshot.as_deref().is_some_and(|snapshot| issue.show_task_details(snapshot));
         let details_label = if task_details {
             language.text("查看队列", "View queue")
         } else { language.text("查看诊断", "View diagnostics") };
@@ -3026,18 +3027,25 @@ fn cleanup_targets(snapshot: &QueueSnapshot) -> Vec<u64> {
     }
     targets.extend(
         snapshot.jobs.iter().filter_map(|job| {
-            (job.phase == JobPhase::Held && job.slot_owned).then_some(job.job_id)
+            (job.phase == JobPhase::Held && job.slot_owned && !job.owner_lost).then_some(job.job_id)
         }),
     );
     targets
 }
 pub(super) fn exit_issue(snapshot: &QueueSnapshot) -> Option<ExitIssue> {
     if snapshot.stopped { None }
-    else if snapshot.preparation_owner_lost { Some(ExitIssue::OwnerLost) }
+    else if snapshot.preparation_owner_lost || snapshot.jobs.iter().any(|job| job.owner_lost) { Some(ExitIssue::OwnerLost) }
     else if !cleanup_targets(snapshot).is_empty() { Some(ExitIssue::Cleanup) }
     else { None }
 }
 impl ExitIssue {
+    fn show_task_details(self, snapshot: &QueueSnapshot) -> bool {
+        match self {
+            Self::OwnerLost => !snapshot.preparation_owner_lost
+                && snapshot.jobs.iter().any(|job| job.owner_lost && !job.inspect_only),
+            Self::Cleanup => snapshot.jobs.iter().any(|job| !job.inspect_only && job.phase == JobPhase::Held && job.slot_owned),
+        }
+    }
     fn label(self, language: crate::ui_text::Language) -> &'static str {
         match self {
             Self::OwnerLost => language.text("清理未确认", "Cleanup unconfirmed"),
@@ -3046,7 +3054,7 @@ impl ExitIssue {
     }
     fn message(self, language: crate::ui_text::Language) -> &'static str {
         match self {
-            Self::OwnerLost => language.text("组件清理未确认", "Component cleanup is unconfirmed"),
+            Self::OwnerLost => self.label(language),
             Self::Cleanup => language.text("任务资源尚未释放", "Task resources are still in use"),
         }
     }
@@ -3669,6 +3677,67 @@ mod tests {
         let QueueCommand::SaveSettings(requested)=receiver.try_recv().unwrap() else{panic!("expected settings action")};
         assert_eq!(requested.output_dir,newer.output_dir);assert_eq!(requested.quality,Quality::Saver);
     }
+
+    #[test]
+    fn settlement_lost_attempt_hides_cleanup_cancel_and_exit_retry() {
+        use super::*;
+        let (mut ui, receiver) = row_ui(JobPhase::Held, true);
+        let snapshot = Arc::make_mut(ui.snapshot.as_mut().unwrap());
+        let job = &mut snapshot.jobs[0];
+        job.owner_lost = true;
+        assert!(queue_row_icons(job, false).is_empty());
+        assert!(cleanup_targets(snapshot).is_empty());
+        assert_eq!(exit_issue(snapshot), Some(ExitIssue::OwnerLost));
+        assert!(!ui.cancel_allowed(5));
+        assert!(!ui.row_action_allowed(5, QueueIcon::Cleanup, 0));
+        ui.activate_row_action(5, QueueIcon::Cleanup, 0);
+        ui.activate_row_action(5, QueueIcon::Cancel, 0);
+        assert!(receiver.try_recv().is_err());
+        let snapshot = Arc::make_mut(ui.snapshot.as_mut().unwrap());
+        snapshot.jobs[0].owner_lost = false;
+        assert_eq!(cleanup_targets(snapshot), vec![5]);
+        assert_eq!(queue_row_icons(&snapshot.jobs[0], false), &[QueueIcon::Cancel, QueueIcon::Cleanup]);
+    }
+    #[test]
+    fn settlement_task_details_follow_visible_lost_jobs_not_retry_targets() {
+        use super::*;
+        let (mut ui, _) = row_ui(JobPhase::Held, true);
+        let snapshot = Arc::make_mut(ui.snapshot.as_mut().unwrap());
+        let job = &mut snapshot.jobs[0];
+        job.owner_lost = true;
+        let issue = exit_issue(snapshot).unwrap();
+        assert_eq!(issue, ExitIssue::OwnerLost);
+        assert!(issue.show_task_details(snapshot), "a visible lost job must open its queue");
+        assert!(!issue.message(crate::ui_text::Language::English).contains("Component"));
+        snapshot.jobs[0].inspect_only = true;
+        assert!(!issue.show_task_details(snapshot));
+        snapshot.jobs.push(crate::queue_fixture::job(6, JobPhase::Held, Some(6), None));
+        assert_eq!(cleanup_targets(snapshot), vec![6]);
+        assert!(!issue.show_task_details(snapshot));
+        snapshot.jobs[0].inspect_only = false;
+        assert!(issue.show_task_details(snapshot));
+        snapshot.preparation_owner_lost = true;
+        assert!(!issue.show_task_details(snapshot));
+        assert_eq!(cleanup_targets(snapshot), vec![6]);
+    }
+
+    #[test]
+    fn settlement_diagnostics_cannot_disable_a_live_cleanup() {
+        use super::*;
+        let (mut ui, _) = row_ui(JobPhase::Held, true);
+        let snapshot = Arc::make_mut(ui.snapshot.as_mut().unwrap());
+        let job = &mut snapshot.jobs[0];
+        job.events.push(ameow_next::download::queue::JobEvent {
+            timestamp_ms: 1, attempt: job.attempt, kind: "unverified-owner-held".into(),
+            active_slots: 1, start_order: job.start_order,
+        });
+        let mut old = serde_json::to_value(&*job).unwrap();
+        old.as_object_mut().unwrap().remove("owner_lost");
+        assert!(!serde_json::from_value::<JobSnapshot>(old).unwrap().owner_lost);
+        assert_eq!(cleanup_targets(snapshot), vec![5]);
+        assert_eq!(exit_issue(snapshot), Some(ExitIssue::Cleanup));
+    }
+
     fn row_ui(phase: super::JobPhase, slot: bool) -> (super::DownloadUi, super::Receiver<super::QueueCommand>) {
         use super::*;
         let (commands, receiver) = mpsc::sync_channel(8);
@@ -4830,6 +4899,7 @@ mod tests {
             delivered: None,
             collection: None,
             gallery_progress: None,
+            owner_lost: false,
             slot_owned: true,
             resources_released: false,
             start_order: Some(1),

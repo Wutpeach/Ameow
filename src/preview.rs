@@ -5,7 +5,7 @@ use std::{fs, io::Read, path::PathBuf};
 #[cfg(windows)]
 use std::os::windows::fs::OpenOptionsExt;
 
-pub const CATALOG: &str = include_str!("../scripts/preview-scenes.json");
+pub const CATALOG: &str = include_str!("preview-scenes.json");
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Scene { pub name: String, pub surface: String, pub state: String, pub description: String }
 impl Scene {

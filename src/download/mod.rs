@@ -818,25 +818,7 @@ fn execute(
             }
             Err(error) => message.push_str(&format!("; diagnostics preservation: {error}")),
         }
-        loop {
-            match fs::remove_dir_all(&path) {
-                Ok(()) => break,
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => break,
-                Err(error) => {
-                    let baseline = control.cleanup_revision();
-                    update(
-                        &state,
-                        job,
-                        attempt,
-                        Phase::Held,
-                        format!("Settled workspace cleanup retained: {error}"),
-                    );
-                    while control.cleanup_revision() == baseline {
-                        thread::sleep(Duration::from_millis(50));
-                    }
-                }
-            }
-        }
+        settle_workspace(&state, &control, job, attempt, &path, |path| fs::remove_dir_all(path));
     }
     drop(authorization_watch);
     if prepared.inspect_only && authentication.as_ref().is_some_and(|auth| !auth.valid()) { control.cancel(); }
@@ -879,6 +861,30 @@ fn execute(
             |failure| format!("{}: {}", failure.code, failure.reason),
         ),
     );
+}
+fn settle_workspace(
+    state: &Arc<Mutex<State>>, control: &Control, job: u64, attempt: u64, path: &std::path::Path,
+    mut remove: impl FnMut(&std::path::Path) -> std::io::Result<()>,
+) {
+    loop {
+        let baseline = control.cleanup_revision();
+        match remove(path) {
+            Ok(()) => break,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => break,
+            Err(error) => {
+                update(
+                    &state,
+                    job,
+                    attempt,
+                    Phase::Held,
+                    format!("Settled workspace cleanup retained: {error}"),
+                );
+                while control.cleanup_revision() == baseline {
+                    thread::sleep(Duration::from_millis(50));
+                }
+            }
+        }
+    }
 }
 fn deliver_collection(
     state: &Arc<Mutex<State>>,
