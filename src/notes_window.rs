@@ -9,7 +9,7 @@ use ameow_next::notes::lifecycle::{ExitKind, ExitPermit, ExitRequest, ExitStatus
 use ameow_next::notes::{
     self,
     model::{self, BlockKind, Envelope, Inline, ListStyle, Mark},
-    store::{Receipt, Session, Store, Workspace},
+    store::{MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, Receipt, Session, Store, Workspace},
 };
 use gpui::{prelude::*, *};
 use gpui_base::text::editor_host::{
@@ -22,8 +22,17 @@ use std::{collections::HashMap, ops::Range, path::PathBuf, time::Duration};
 mod chrome;
 #[path = "notes_editor.rs"]
 mod editor;
+#[path = "notes_scroll_lines.rs"]
+mod scroll_lines;
+#[path = "notes_scroll_blur.rs"]
+mod scroll_blur;
+#[cfg(windows)]
+#[path = "notes_wheel.rs"]
+mod wheel;
 #[path = "notes_native.rs"]
 mod native;
+#[path = "notes_popup.rs"]
+mod popup;
 #[path = "notes_window_preferences.rs"]
 mod note_preferences;
 #[cfg(all(test, feature = "screen-tools-fixture"))]
@@ -77,8 +86,6 @@ enum FormatAction {
 }
 impl FormatAction {
     const ALL: [Self; 18] = [
-        Self::Paste,
-        Self::PastePlain,
         Self::Bold,
         Self::Italic,
         Self::Paragraph,
@@ -90,6 +97,8 @@ impl FormatAction {
         Self::Task,
         Self::Link,
         Self::Image,
+        Self::Paste,
+        Self::PastePlain,
         Self::PreviewImage,
         Self::RemoveImage,
         Self::ExportText,
@@ -166,11 +175,18 @@ struct SlashContext {
     selected: usize,
     anchor: Option<(Point<Pixels>, Pixels)>,
 }
+struct CharacterCount {
+    block: std::sync::Arc<model::Block>,
+    bytes: usize,
+    excluded: Option<Range<usize>>,
+    count: usize,
+}
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum SwitchRequest {
     Note(String),
     New,
     Restore(String),
+    TrashCurrent(String),
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum QuitState {
@@ -196,6 +212,20 @@ impl Settle {
         )
     }
 }
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FeedbackSource {
+    Save,
+    Import,
+    Export,
+    General,
+}
+
+#[derive(Default)]
+struct TransferFeedback {
+    attempt: u64,
+    message: Option<String>,
+}
+
 pub(super) struct NotesWindow {
     handle: AnyWindowHandle,
     main: Option<WeakEntity<Prototype>>,
@@ -208,12 +238,19 @@ pub(super) struct NotesWindow {
     current: Session,
     others: HashMap<String, Session>,
     focus: FocusHandle,
+    header_focus: [FocusHandle; 3],
+    close_focus: FocusHandle,
+    popup: popup::Owner,
     menu_focus: FocusHandle,
+    note_row_focus: [FocusHandle; 2],
+    permanent_prompt: bool,
     menu_cursor: usize,
     menu_scroll: ScrollHandle,
     footer_focus: FocusHandle,
     footer_cursor: usize,
     feedback: chrome::Feedback,
+    #[cfg(windows)]
+    native_pointer: Option<std::rc::Rc<native::pointer::Pointer>>,
     field: Entity<InputState>,
     tooltips: crate::ui_tooltip::Host,
     panel: Panel,
@@ -222,6 +259,7 @@ pub(super) struct NotesWindow {
     panel_bookmark: Option<u64>,
     panel_scroll: Point<Pixels>,
     format_bar: bool,
+    character_counts: Vec<CharacterCount>,
     motion: crate::ui_motion::Motion,
     reduced: bool,
     query: String,
@@ -229,12 +267,19 @@ pub(super) struct NotesWindow {
     preview: Option<String>,
     preview_bookmark: Option<u64>,
     message: Option<String>,
+    save_feedback: Option<String>,
+    transfer_attempt: u64,
+    image_feedback: TransferFeedback,
+    export_feedback: TransferFeedback,
     composition_notice: bool,
     exported: Option<PathBuf>,
     language: Language,
     night: bool,
     layout: Option<CurrentLayout>,
     scroll: ScrollHandle,
+    scroll_blur: scroll_blur::Cache,
+    #[cfg(windows)]
+    wheel_motion: Option<wheel::WheelMotion>,
     selecting: bool,
     reveal_caret: bool,
     save_task: Option<Task<()>>,
@@ -254,6 +299,8 @@ pub(super) struct NotesWindow {
     #[cfg(all(feature = "notes-fixture", debug_assertions))]
     hidden_fixture: bool,
     #[cfg(all(feature = "notes-fixture", debug_assertions))]
+    native_popup_fixture: bool,
+    #[cfg(all(feature = "notes-fixture", debug_assertions))]
     chrome_bounds: std::rc::Rc<std::cell::RefCell<HashMap<&'static str, Bounds<Pixels>>>>,
     #[cfg(all(feature = "notes-fixture", debug_assertions))]
     task_probe_style: Option<u8>,
@@ -266,20 +313,34 @@ struct CurrentLayout {
     scroll: Point<Pixels>,
     leaves: Vec<(u64, usize, usize)>,
     geometry: HashMap<u64, LeafGeometry>,
+    scroll_lines: Vec<scroll_lines::Line>,
 }
 impl CurrentLayout {
     fn caret(&self, byte: usize) -> Option<(Point<Pixels>, Pixels)> {
+        let (id, p, height) = self.document_caret(byte)?;
+        let Some(line) = self.scroll_lines.iter().find(|line| line.contains(id, p.y)) else {
+            return Some((p, height));
+        };
+        Some((line.transform(p), height * line.scale))
+    }
+
+    fn document_caret(&self, byte: usize) -> Option<(u64, Point<Pixels>, Pixels)> {
         let (id, base, len) = self
             .leaves
             .iter()
             .find(|(_, base, len)| byte >= *base && byte <= *base + *len)?;
         let g = self.geometry.get(id)?;
         Some((
+            *id,
             g.position_for_index((byte - base).min(*len)),
             g.caret_height(),
         ))
     }
     fn hit(&self, p: Point<Pixels>) -> Option<usize> {
+        self.hit_at(p, true)
+    }
+
+    fn hit_at(&self, p: Point<Pixels>, use_painted_lines: bool) -> Option<usize> {
         let (id, base, _) = self
             .leaves
             .iter()
@@ -297,6 +358,12 @@ impl CurrentLayout {
                 };
                 d(a.0).total_cmp(&d(b.0))
             })?;
+        let p = if use_painted_lines {
+            self.scroll_lines.iter().find(|line| line.contains(*id, p.y))
+                .map_or(p, |line| line.untransform(p))
+        } else {
+            p
+        };
         Some(base + self.geometry[id].index_for_position(p))
     }
 }
@@ -326,8 +393,13 @@ impl NotesWindow {
         self.language = language;
         self.reduced = reduced;
         if matches!(self.panel, Panel::Browse | Panel::Deleted) {
+            let placeholder = if self.panel == Panel::Deleted {
+                language.text("搜索最近删除…", "Search Recently Deleted…")
+            } else {
+                language.text("搜索笔记…", "Search notes…")
+            };
             self.field.update(cx, |field, cx| {
-                field.set_placeholder(language.text("搜索笔记", "Search notes"), window, cx)
+                field.set_placeholder(placeholder, window, cx)
             });
         }
         cx.notify();
@@ -377,7 +449,7 @@ impl NotesWindow {
             .collect();
         let focus = cx.focus_handle();
         let field = cx.new(|cx| {
-            InputState::new(window, cx).placeholder(language.text("搜索笔记", "Search notes"))
+            InputState::new(window, cx).placeholder(language.text("搜索笔记…", "Search notes…"))
         });
         let weak = cx.weak_entity();
         window.on_window_should_close(cx, move |window, cx| {
@@ -385,13 +457,17 @@ impl NotesWindow {
             false
         });
         let subscriptions = vec![
+            cx.on_release(|v, cx| v.dismiss_popup(cx)),
             cx.observe_window_bounds(window, |v, window, cx| {
+                v.stop_wheel();
                 v.remember_bounds(window);
                 v.schedule_save(cx);
+                cx.notify();
             }),
             cx.observe_window_activation(window, |v, w, cx| {
                 if !w.is_window_active() {
-                    v.feedback = chrome::Feedback::default();
+                    v.stop_wheel();
+                    v.feedback.clear_controls();
                     v.selecting = false;
                     v.tooltips.hide(cx);
                     cx.notify();
@@ -420,12 +496,21 @@ impl NotesWindow {
             current,
             others,
             focus,
+            header_focus: std::array::from_fn(|_| cx.focus_handle()),
+            close_focus: cx.focus_handle(),
+            popup: popup::Owner::default(),
             menu_focus: cx.focus_handle(),
+            note_row_focus: std::array::from_fn(|_| cx.focus_handle()),
+            permanent_prompt: false,
             menu_cursor: 0,
             menu_scroll: ScrollHandle::new(),
             footer_focus: cx.focus_handle(),
             footer_cursor: 0,
             feedback: chrome::Feedback::default(),
+            #[cfg(all(windows, not(all(test, feature = "screen-tools-fixture"))))]
+            native_pointer: native::pointer::Pointer::install(window, cx),
+            #[cfg(all(windows, test, feature = "screen-tools-fixture"))]
+            native_pointer: None,
             field,
             tooltips: crate::ui_tooltip::Host::new(cx),
             panel: Panel::Editor,
@@ -434,6 +519,7 @@ impl NotesWindow {
             panel_bookmark: None,
             panel_scroll: point(px(0.), px(0.)),
             format_bar: false,
+            character_counts: Vec::new(),
             motion: crate::ui_motion::Motion::default(),
             reduced,
             query: String::new(),
@@ -441,12 +527,19 @@ impl NotesWindow {
             preview: None,
             preview_bookmark: None,
             message: (!errors.is_empty()).then(|| errors.join("\n")),
+            save_feedback: None,
+            transfer_attempt: 0,
+            image_feedback: TransferFeedback::default(),
+            export_feedback: TransferFeedback::default(),
             composition_notice: false,
             exported: None,
             language,
             night,
             layout: None,
             scroll: ScrollHandle::new(),
+            scroll_blur: scroll_blur::Cache::default(),
+            #[cfg(windows)]
+            wheel_motion: None,
             selecting: false,
             reveal_caret: false,
             save_task: None,
@@ -466,6 +559,8 @@ impl NotesWindow {
             #[cfg(all(feature = "notes-fixture", debug_assertions))]
             hidden_fixture: false,
             #[cfg(all(feature = "notes-fixture", debug_assertions))]
+            native_popup_fixture: false,
+            #[cfg(all(feature = "notes-fixture", debug_assertions))]
             chrome_bounds: Default::default(),
             #[cfg(all(feature = "notes-fixture", debug_assertions))]
             task_probe_style: None,
@@ -476,7 +571,57 @@ impl NotesWindow {
         view
     }
     fn error_text(&self) -> Option<String> {
-        self.message.clone().or_else(|| self.current.error.clone())
+        self.error_feedback().map(|(_, text)| text)
+    }
+    fn error_feedback(&self) -> Option<(FeedbackSource, String)> {
+        self.save_feedback.clone()
+            .or_else(|| self.all_sessions().find_map(|session| session.error.clone()))
+            .map(|error| (FeedbackSource::Save, error))
+            .or_else(|| {
+                [
+                    (FeedbackSource::Import, &self.image_feedback),
+                    (FeedbackSource::Export, &self.export_feedback),
+                ]
+                .into_iter()
+                .filter_map(|(source, feedback)| {
+                    Some((feedback.attempt, source, feedback.message.as_ref()?))
+                })
+                .max_by_key(|(attempt, _, _)| *attempt)
+                .map(|(_, source, text)| (source, text.clone()))
+            })
+            .or_else(|| self.message.clone().map(|error| (FeedbackSource::General, error)))
+    }
+    fn save_can_retry(&self) -> bool {
+        self.workspace_dirty || self.all_sessions().any(Session::dirty)
+    }
+    fn next_transfer_attempt(&mut self) -> u64 {
+        self.transfer_attempt += 1;
+        self.transfer_attempt
+    }
+    fn record_transfer(&mut self, source: FeedbackSource, attempt: u64, error: Option<String>) {
+        let feedback = match source {
+            FeedbackSource::Import => &mut self.image_feedback,
+            FeedbackSource::Export => &mut self.export_feedback,
+            _ => unreachable!("only transfer outcomes carry an attempt"),
+        };
+        if attempt >= feedback.attempt {
+            feedback.attempt = attempt;
+            feedback.message = error;
+        }
+    }
+    fn dismiss_feedback(&mut self, source: FeedbackSource) {
+        match source {
+            FeedbackSource::Save if !self.save_can_retry() => {
+                self.save_feedback = None;
+                for session in std::iter::once(&mut self.current).chain(self.others.values_mut()) {
+                    session.error = None;
+                }
+            }
+            FeedbackSource::Save => {}
+            FeedbackSource::Import => self.image_feedback.message = None,
+            FeedbackSource::Export => self.export_feedback.message = None,
+            FeedbackSource::General => self.message = None,
+        }
     }
     fn palette(&self) -> Palette {
         Palette::new(self.night)
@@ -512,6 +657,7 @@ impl NotesWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.stop_wheel();
         if let Err(e) = result {
             self.message = Some(e);
         } else if !self.all_sessions().any(|s| s.editor.composing()) {
@@ -556,7 +702,7 @@ impl NotesWindow {
     fn ensure_caret_visible(&mut self, window: &Window) -> bool {
         if let Some((p, h)) = self
             .current_layout(window)
-            .and_then(|l| l.caret(self.current.editor.state.selection.head))
+            .and_then(|l| l.document_caret(self.current.editor.state.selection.head).map(|(_, p, h)| (p, h)))
         {
             let top = px(56.);
             let bottom = window.viewport_size().height - px(50.);
@@ -609,14 +755,21 @@ impl NotesWindow {
             .filter(|s| s.dirty() && !s.editor.composing())
         {
             match s.snapshot() {
-                Ok(e) => work.push((
-                    Receipt {
-                        note_id: e.note_id.clone(),
-                        session_id: s.id.clone(),
-                        revision: e.revision,
-                    },
-                    e,
-                )),
+                Ok(mut e) => {
+                    if let Some(change) = s.list_change {
+                        change.apply(&mut e);
+                    }
+                    work.push((
+                        Receipt {
+                            note_id: e.note_id.clone(),
+                            session_id: s.id.clone(),
+                            revision: e.revision,
+                            modified_at: e.modified_at,
+                        },
+                        e,
+                        s.list_change,
+                    ));
+                }
                 Err(e) => {
                     snapshot_error = Some(e);
                     break;
@@ -624,7 +777,8 @@ impl NotesWindow {
             }
         }
         if let Some(error) = snapshot_error {
-            self.message = Some(error);
+            self.save_feedback = Some(error);
+            self.discard_list_changes();
             self.failed_settle(cx);
             return;
         }
@@ -641,13 +795,13 @@ impl NotesWindow {
                 .spawn(async move {
                     let results = work
                         .into_iter()
-                        .map(|(r, e)| {
+                        .map(|(r, e, list_change)| {
                             let result = store.save(&e);
-                            (r, result)
+                            (r, result, list_change)
                         })
                         .collect::<Vec<_>>();
                     let workspace_result = workspace.map(|w| {
-                        if results.iter().any(|(_, r)| r.is_err()) {
+                        if results.iter().any(|(_, r, _)| r.is_err()) {
                             Err("Notes settings retained until notes save succeeds".into())
                         } else {
                             store.save_workspace(&w)
@@ -659,18 +813,40 @@ impl NotesWindow {
             let _ = view.update(cx, |v, cx| {
                 v.save_task = None;
                 let mut failed = false;
-                for (r, result) in result.0 {
+                let selected = if matches!(v.panel, Panel::Browse | Panel::Deleted) && !result.0.is_empty() {
+                    v.note_rows(v.panel == Panel::Deleted).into_iter().nth(v.menu_cursor).map(|row| row.id)
+                } else {
+                    None
+                };
+                let mut list_changed = false;
+                for (r, result, list_change) in result.0 {
                     failed |= result.is_err();
-                    if let Some(s) = v.session_mut(&r.note_id) {
+                    let saved = result.is_ok();
+                    if let Some(s) = v.session_mut(&r.note_id).filter(|s| s.id == r.session_id) {
+                        list_changed |= saved && (list_change.is_some() || s.envelope.modified_at != r.modified_at);
+                        if let Some(change) = list_change {
+                            if saved {
+                                change.apply(&mut s.envelope);
+                            }
+                            s.list_change = None;
+                        }
                         s.acknowledge(&r, result);
                     }
+                }
+                if list_changed && let Some(id) = selected.as_deref() {
+                    v.keep_note_selection(id, cx);
+                }
+                if failed {
+                    v.save_feedback = None;
                 }
                 if let Some(result) = result.1 {
                     match result {
                         Ok(()) => {}
                         Err(e) => {
                             v.workspace_dirty = true;
-                            v.message = Some(e);
+                            if !failed {
+                                v.save_feedback = Some(e);
+                            }
                             failed = true;
                         }
                     }
@@ -678,11 +854,13 @@ impl NotesWindow {
                 if failed {
                     v.pending_switch = None;
                     let recovery = v.settle.is_some_and(Settle::recovery);
+                    v.discard_list_changes();
                     v.failed_settle(cx);
                     v.reveal_error(recovery, cx);
                 } else if v.all_sessions().any(Session::dirty) || v.workspace_dirty {
                     v.save_now(cx);
                 } else {
+                    v.save_feedback = None;
                     v.finish_pending_switch(cx);
                     v.finish_settle(cx);
                 }
@@ -691,11 +869,25 @@ impl NotesWindow {
         }));
         self.workspace_dirty = false;
     }
+    fn discard_list_changes(&mut self) {
+        let mut discarded = false;
+        for session in std::iter::once(&mut self.current).chain(self.others.values_mut()) {
+            discarded |= session.list_change.take().is_some();
+        }
+        if discarded {
+            let notice = self.language.text(
+                "笔记列表更改未保存，请重新操作。",
+                "List changes were not saved. Try the row action again.",
+            );
+            let error = self.save_feedback.take().or_else(|| self.all_sessions().find_map(|s| s.error.clone()));
+            self.save_feedback = Some(match error {
+                Some(error) => format!("{error}\n{notice}"),
+                None => notice.into(),
+            });
+        }
+    }
+
     fn reveal_error(&mut self, activate: bool, cx: &mut Context<Self>) {
-        self.message = self
-            .message
-            .take()
-            .or_else(|| self.all_sessions().find_map(|s| s.error.clone()));
         let h = self.handle;
         if !activate || self.notes_capture_hidden(cx) {
             return;
@@ -888,11 +1080,13 @@ impl NotesWindow {
         {
             return;
         }
+        self.stop_wheel();
         self.cancel_slash();
         self.release_panel_bookmark();
         self.remember_bounds(window);
         self.remember_position();
         self.save_now(cx);
+        self.dismiss_popup(cx);
         #[cfg(not(all(test, feature = "screen-tools-fixture")))]
         native::hide(window);
         window.blur(cx);
@@ -907,6 +1101,9 @@ impl NotesWindow {
         cx.notify();
     }
     fn lock_editing(&mut self, locked: bool) {
+        if locked {
+            self.stop_wheel();
+        }
         self.current.editor.set_locked(locked);
         for s in self.others.values_mut() {
             s.editor.set_locked(locked);
@@ -920,6 +1117,7 @@ impl NotesWindow {
         if self.current.editor.composing() || self.current.editor.is_locked() {
             return;
         }
+        self.stop_wheel();
         self.pending_switch = None;
         self.cancel_slash();
         self.release_panel_bookmark();
@@ -936,6 +1134,7 @@ impl NotesWindow {
         }
         self.workspace.recent = Some(id);
         self.workspace_dirty = true;
+        self.restore_parent_focus(window, cx);
         self.panel = Panel::Editor;
         self.layout = None;
         self.scroll
@@ -950,6 +1149,12 @@ impl NotesWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if window.window_handle() != self.handle {
+            if !self.query_composing(window, cx) {
+                self.on_editor(window, cx, move |v, w, cx| v.request_switch(request, w, cx));
+            }
+            return;
+        }
         if self.current.editor.composing()
             || self.current.editor.is_locked()
             || self
@@ -958,6 +1163,7 @@ impl NotesWindow {
         {
             return;
         }
+        self.stop_wheel();
         self.remember_position();
         let leaving =
             !matches!(&request,SwitchRequest::Note(id) if *id==self.current.envelope.note_id);
@@ -976,12 +1182,28 @@ impl NotesWindow {
         cx: &mut Context<Self>,
     ) {
         let id = match request {
-            SwitchRequest::Note(id) => id,
+            SwitchRequest::Note(id) => {
+                let Some(target) = self.session_mut(&id) else {
+                    return;
+                };
+                if target.envelope.deleted_at.is_some()
+                    || matches!(target.list_change, Some(notes::store::ListChange::Trash(_)))
+                {
+                    return;
+                }
+                id
+            }
             SwitchRequest::New => {
                 let session = Session::new(Envelope::blank(), false).unwrap();
                 let id = session.envelope.note_id.clone();
                 self.others.insert(id.clone(), session);
                 id
+            }
+            SwitchRequest::TrashCurrent(id) => {
+                if self.current.envelope.note_id == id && self.current.envelope.deleted_at.is_none() {
+                    self.delete_current(window, cx);
+                }
+                return;
             }
             SwitchRequest::Restore(id) => {
                 let Some(session) = self.session_mut(&id) else {
@@ -1033,6 +1255,12 @@ impl NotesWindow {
         self.request_switch(SwitchRequest::New, window, cx);
     }
     fn panel(&mut self, panel: Panel, window: &mut Window, cx: &mut Context<Self>) {
+        if window.window_handle() != self.handle {
+            if !self.query_composing(window, cx) {
+                self.on_editor(window, cx, move |v, w, cx| v.panel(panel, w, cx));
+            }
+            return;
+        }
         if self.current.editor.composing() || self.current.editor.is_locked() {
             return;
         }
@@ -1043,6 +1271,7 @@ impl NotesWindow {
         {
             return;
         }
+        self.stop_wheel();
         self.cancel_slash();
         if self.panel == Panel::Editor && panel != Panel::Editor {
             self.panel_bookmark = Some(self.current.editor.bookmark());
@@ -1064,6 +1293,7 @@ impl NotesWindow {
             self.preview = None;
         }
         self.pending_switch = None;
+        if !panel.query() && panel != Panel::Link { self.restore_parent_focus(window, cx); }
         self.panel = panel;
         self.selecting = false;
         self.tooltips.hide(cx);
@@ -1076,6 +1306,8 @@ impl NotesWindow {
             let placeholder = self.language.text(
                 if panel == Panel::Link {
                     "https://…"
+                } else if panel == Panel::Deleted {
+                    "搜索最近删除…"
                 } else {
                     if panel == Panel::Format {
                         "搜索动作…"
@@ -1085,6 +1317,8 @@ impl NotesWindow {
                 },
                 if panel == Panel::Link {
                     "https://…"
+                } else if panel == Panel::Deleted {
+                    "Search Recently Deleted…"
                 } else {
                     if panel == Panel::Format {
                         "Search actions…"
@@ -1093,15 +1327,17 @@ impl NotesWindow {
                     }
                 },
             );
+            let native_menu = self.native_menus();
             self.field.update(cx, |s, cx| {
                 s.set_value("", window, cx);
                 s.set_placeholder(placeholder, window, cx);
-                s.focus(window, cx);
+                if !native_menu { s.focus(window, cx); }
             });
+            if native_menu { window.blur(cx); }
         } else if panel.small_menu() {
             self.menu_cursor = 0;
             self.menu_scroll.set_offset(point(px(0.), px(0.)));
-            window.focus(&self.menu_focus, cx);
+            self.summon_focus(window, cx, false);
         } else {
             window.focus(&self.focus, cx);
         }
@@ -1117,12 +1353,19 @@ impl NotesWindow {
             self.current.editor.forget_bookmark(context.bookmark);
         }
     }
+    fn slash_range(&self) -> Option<Range<usize>> {
+        let context = self.slash.as_ref().filter(|_| self.panel == Panel::Editor)?;
+        self.current.editor.committed_bookmark(context.bookmark).map(|selection| selection.range())
+    }
     fn sync_slash(&mut self, allow_open: bool, window: &Window) {
         if self.panel != Panel::Editor || self.current.editor.is_locked() {
             self.cancel_slash();
             return;
         }
         if self.current.editor.composing() {
+            return;
+        }
+        if self.slash.is_none() && !allow_open {
             return;
         }
         let editor = &self.current.editor;
@@ -1180,10 +1423,15 @@ impl NotesWindow {
         }
     }
     fn insertion_target(&mut self) -> ImportTarget {
+        let bookmark = self.current.editor.bookmark();
+        self.import_target(bookmark)
+    }
+    fn import_target(&mut self, bookmark: u64) -> ImportTarget {
         ImportTarget {
             note: self.current.envelope.note_id.clone(),
             session: self.current.id.clone(),
-            bookmark: self.current.editor.bookmark(),
+            bookmark,
+            attempt: self.next_transfer_attempt(),
         }
     }
     fn apply_imports(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1207,9 +1455,10 @@ impl NotesWindow {
                 .editor
                 .insert_at_bookmark(pending.target.bookmark, &pending.document);
             s.editor.set_locked(locked);
-            if let Err(e) = r {
-                self.message = Some(e);
-                if matches!(self.settle, Some(Settle::Data)) { self.failed_settle(cx); }
+            let failed = r.is_err();
+            self.record_transfer(FeedbackSource::Import, pending.target.attempt, r.err());
+            if failed && matches!(self.settle, Some(Settle::Data)) {
+                self.failed_settle(cx);
             }
             self.imports -= 1;
         }
@@ -1247,31 +1496,45 @@ impl NotesWindow {
                     .await;
                 let _ = view.update_in(cx, |v, w, cx| {
                     let (target, result) = result;
-                    match result {
-                        Ok(asset) => {
-                            let mut document = model::Document::default();
-                            std::sync::Arc::make_mut(&mut document.blocks[0])
-                                .content
-                                .push(Inline::Image {
-                                    asset,
-                                    alt: String::new(),
-                                });
-                            v.pending_imports.push(PendingImport { target, document });
-                            v.apply_imports(w, cx);
-                        }
-                        Err(e) => {
-                            if let Some(s) = v.session_mut(&target.note) {
-                                s.editor.forget_bookmark(target.bookmark);
-                            }
-                            v.imports -= 1;
-                            v.message = Some(e);
-                            if matches!(v.settle, Some(Settle::Data)) { v.failed_settle(cx); }
-                        }
-                    }
-                    v.save_now(cx);
-                    cx.notify();
+                    let document = result.map(|asset| {
+                        let mut document = model::Document::default();
+                        std::sync::Arc::make_mut(&mut document.blocks[0])
+                            .content
+                            .push(Inline::Image {
+                                asset,
+                                alt: String::new(),
+                            });
+                        document
+                    });
+                    v.complete_import(target, document, w, cx);
                 });
             }));
+    }
+    fn complete_import(
+        &mut self,
+        target: ImportTarget,
+        result: notes::Result<model::Document>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match result {
+            Ok(document) => {
+                self.pending_imports.push(PendingImport { target, document });
+                self.apply_imports(window, cx);
+            }
+            Err(error) => {
+                if let Some(session) = self.session_mut(&target.note) {
+                    session.editor.forget_bookmark(target.bookmark);
+                }
+                self.imports -= 1;
+                self.record_transfer(FeedbackSource::Import, target.attempt, Some(error));
+                if matches!(self.settle, Some(Settle::Data)) {
+                    self.failed_settle(cx);
+                }
+            }
+        }
+        self.save_now(cx);
+        cx.notify();
     }
     fn choose_image(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.current.editor.composing() || self.current.editor.is_locked() {
@@ -1310,29 +1573,21 @@ impl NotesWindow {
     fn image_target(&mut self) -> ImportTarget {
         if let Some(context) = self.slash.take() {
             self.current.editor.pin_bookmark_range(context.bookmark);
-            ImportTarget {
-                note: self.current.envelope.note_id.clone(),
-                session: self.current.id.clone(),
-                bookmark: context.bookmark,
-            }
+            self.import_target(context.bookmark)
         } else {
             self.insertion_target()
         }
     }
-    fn export(
-        &mut self,
-        format: notes::export::Format,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn export(&mut self, format: notes::export::Format, cx: &mut Context<Self>) {
+        let attempt = self.next_transfer_attempt();
         let snapshot = match self.current.snapshot() {
-            Ok(e) => e,
-            Err(e) => {
-                self.message = Some(e);
+            Ok(snapshot) => snapshot,
+            Err(error) => {
+                self.record_transfer(FeedbackSource::Export, attempt, Some(error));
+                cx.notify();
                 return;
             }
         };
-        let store = self.store.clone();
         let picker = cx.prompt_for_paths(PathPromptOptions {
             files: false,
             directories: true,
@@ -1343,37 +1598,51 @@ impl NotesWindow {
                     .into(),
             ),
         });
+        self.start_export(attempt, snapshot, format, async move {
+            picker.await
+                .map_err(|error| error.to_string())?
+                .map(|paths| paths.and_then(|paths| paths.into_iter().next()))
+                .map_err(|error| error.to_string())
+        }, cx);
+    }
+
+    fn start_export(
+        &mut self,
+        attempt: u64,
+        snapshot: Envelope,
+        format: notes::export::Format,
+        destination: impl std::future::Future<Output = Result<Option<PathBuf>, String>> + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        let store = self.store.clone();
         #[cfg(all(test, feature = "screen-tools-fixture"))]
         let write_gate = self.export_test_gate.clone();
-        self.export_task = Some(cx.spawn_in(window, async move |view, cx| {
-            let result = match picker.await {
-                Ok(Ok(Some(paths))) => {
-                    if let Some(parent) = paths.into_iter().next() {
-                        cx.background_executor().spawn(async move {
-                            #[cfg(all(test, feature = "screen-tools-fixture"))]
-                            if let Some(gate) = write_gate { gate.wait().await; }
-                            notes::export::export(&store, &snapshot, &parent, format).map(Some)
-                        }).await
-                    } else {
-                        Ok(None)
+        self.export_task = Some(cx.spawn(async move |view, cx| {
+            let result = match destination.await {
+                Ok(Some(parent)) => cx.background_executor().spawn(async move {
+                    #[cfg(all(test, feature = "screen-tools-fixture"))]
+                    if let Some(gate) = write_gate {
+                        gate.wait().await;
                     }
-                }
-                Ok(Ok(None)) => Ok(None),
-                Ok(Err(error)) => Err(error.to_string()),
-                Err(error) => Err(error.to_string()),
+                    notes::export::export(&store, &snapshot, &parent, format).map(Some)
+                }).await,
+                Ok(None) => Ok(None),
+                Err(error) => Err(error),
             };
             let _ = view.update(cx, |v, cx| {
-                if let Some(task) = v.export_task.take() { task.detach(); }
+                if let Some(task) = v.export_task.take() {
+                    task.detach();
+                }
                 match result {
                     Ok(path) => {
                         if let Some(path) = path {
                             v.exported = Some(path);
-                            v.message = None;
+                            v.record_transfer(FeedbackSource::Export, attempt, None);
                         }
                         v.save_now(cx);
                     }
                     Err(error) => {
-                        v.message = Some(error);
+                        v.record_transfer(FeedbackSource::Export, attempt, Some(error));
                         let recovery = v.settle.is_some_and(Settle::recovery);
                         v.failed_settle(cx);
                         v.reveal_error(recovery, cx);
@@ -1384,6 +1653,38 @@ impl NotesWindow {
         }));
         cx.notify();
     }
+
+    fn change_browse_note(
+        &mut self,
+        id: &str,
+        pin: Option<bool>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use notes::store::ListChange;
+        if self.panel != Panel::Browse || self.current.editor.composing() || self.current.editor.is_locked() {
+            return;
+        }
+        let current = self.current.envelope.note_id == id;
+        let Some(note) = self.session_mut(id) else {
+            return;
+        };
+        if note.envelope.deleted_at.is_some() || note.editor.composing() || note.list_change.is_some() {
+            return;
+        }
+        if current && pin.is_none() {
+            self.request_switch(SwitchRequest::TrashCurrent(id.to_owned()), window, cx);
+            return;
+        }
+        note.list_change = Some(match pin {
+            Some(pinned) => ListChange::Pin(pinned),
+            None => ListChange::Trash(model::now()),
+        });
+        self.message = None;
+        self.save_now(cx);
+        cx.notify();
+    }
+
     fn delete_current(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Err(e) = self.current.set_deleted(true) {
             self.message = Some(e);
@@ -1392,7 +1693,10 @@ impl NotesWindow {
         let next = self
             .others
             .values()
-            .filter(|s| s.envelope.deleted_at.is_none())
+            .filter(|s| {
+                s.envelope.deleted_at.is_none()
+                    && !matches!(s.list_change, Some(notes::store::ListChange::Trash(_)))
+            })
             .max_by_key(|s| s.editor.modified_at)
             .map(|s| s.envelope.note_id.clone());
         if let Some(id) = next {
@@ -1405,79 +1709,118 @@ impl NotesWindow {
     fn restore(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
         self.request_switch(SwitchRequest::Restore(id), window, cx);
     }
+    fn can_permanently_delete(&self) -> bool {
+        !self.permanent_prompt && !self.current.editor.is_locked()
+            && !self.current.editor.composing() && self.save_task.is_none() && self.imports == 0
+            && self.export_task.is_none()
+    }
+
     fn permanently_delete(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
-        if self.current.editor.is_locked() || self.save_task.is_some() || self.imports > 0 || self.export_task.is_some() {
+        let origin = window.window_handle();
+        if !self.can_permanently_delete() || !self.deleted_popup_matches(origin)
+            || self.query_composing(window, cx)
+        {
             return;
         }
-        let Some(s) = self.others.get(&id) else {
+        let Some(s) = self.others.get(&id).filter(|s| s.envelope.deleted_at.is_some()) else {
             return;
         };
-        match s.snapshot() {
-            Ok(_) => {}
+        let session_id = s.id.clone();
+        let note = match s.snapshot() {
+            Ok(note) => note,
             Err(e) => {
                 self.message = Some(e);
+                cx.notify();
                 return;
             }
         };
-        let prompt = window.prompt(
-            PromptLevel::Warning,
-            self.language.text(
-                "永久删除这篇笔记及其图片？",
-                "Permanently delete this note and its images?",
-            ),
-            Some(self.language.text(
-                "此操作无法撤销，其他笔记不受影响。",
-                "This cannot be undone. Other notes are kept.",
-            )),
-            &[
-                self.language.text("取消", "Cancel"),
-                self.language.text("永久删除", "Delete permanently"),
-            ],
-            cx,
+        let title = note.snapshot.doc.title();
+        let title = if title.is_empty() { self.language.text("新笔记", "New note") } else { &title };
+        let detail = if self.language == Language::Chinese {
+            format!("“{title}”及其图片将被永久删除。此操作无法撤销。")
+        } else {
+            format!("“{title}” and its images will be permanently deleted. This cannot be undone.")
+        };
+        self.permanent_prompt = true;
+        window.focus(&self.note_row_focus[1], cx);
+        let message = self.language.text(
+            "永久删除这篇笔记及其图片？",
+            "Permanently delete this note and its images?",
         );
+        let cancel = self.language.text("取消", "Cancel");
+        let delete = self.language.text("永久删除", "Delete permanently");
+        cx.notify();
+        let owner = cx.weak_entity();
+        let respond = move |confirmed, cx: &mut App| {
+            let _ = owner.update(cx, |v, cx| v.resolve_permanent_delete(origin, session_id, note, confirmed, cx));
+        };
+        #[cfg(target_os = "macos")]
+        if self.show_native_windows() {
+            let async_app = cx.to_async();
+            let foreground = async_app.foreground_executor().clone();
+            native::confirm_permanent_delete(window, message, &detail, cancel, delete, move |confirmed| {
+                foreground.spawn(async move {
+                    async_app.update(|cx| respond(confirmed, cx));
+                }).detach();
+            });
+            return;
+        }
+        let prompt = window.prompt(PromptLevel::Warning, message, Some(&detail),
+            &[PromptButton::cancel(cancel), PromptButton::new(delete)], cx);
+        self.operations.push(cx.spawn(async move |_, cx| {
+            let confirmed = prompt.await == Ok(1);
+            cx.update(|cx| respond(confirmed, cx));
+        }));
+    }
+
+    fn resolve_permanent_delete(
+        &mut self,
+        origin: AnyWindowHandle,
+        session_id: String,
+        note: Envelope,
+        confirmed: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.permanent_prompt = false;
+        cx.notify();
+        if !confirmed || !self.deleted_popup_matches(origin) || !self.can_permanently_delete() {
+            return;
+        }
+        let id = note.note_id.clone();
+        if self.others.get(&id).is_none_or(|s| {
+            s.id != session_id || s.envelope.deleted_at != note.deleted_at
+                || s.editor.revision != note.revision
+        }) {
+            return;
+        }
+        let selected = self.note_rows(true).into_iter().nth(self.menu_cursor).map(|row| row.id);
+        let Some(session) = self.others.remove(&id) else { return; };
+        self.imports += 1;
+        self.message = None;
+        if let Some(selected) = selected {
+            self.keep_note_selection(&selected, cx);
+        }
         let store = self.store.clone();
         self.operations.push(cx.spawn(async move |view, cx| {
-            if prompt.await == Ok(1) {
-                let reserved = view
-                    .update(cx, |v, _| {
-                        if v.current.editor.is_locked()
-                            || v.save_task.is_some()
-                            || v.imports > 0
-                            || v.export_task.is_some()
-                            || v.others
-                                .get(&id)
-                                .is_none_or(|s| s.envelope.deleted_at.is_none())
-                        {
-                            return None;
-                        }
-                        v.imports += 1;
-                        v.others.remove(&id)
-                    })
-                    .ok()
-                    .flatten();
-                let Some(session) = reserved else {
-                    return;
-                };
-                let note = session.snapshot().expect("reserved validated deleted note");
-                let result = cx
-                    .background_executor()
-                    .spawn(async move { store.permanently_delete(&note) })
-                    .await;
-                let _ = view.update(cx, |v, cx| {
-                    v.imports -= 1;
-                    match result {
-                        Ok(()) => {
-                            v.others.remove(&id);
-                        }
-                        Err(e) => {
-                            v.others.insert(id, session);
-                            v.message = Some(e);
-                        }
+            let result = cx.background_executor().spawn(async move { store.permanently_delete(&note) }).await;
+            let _ = view.update(cx, |v, cx| {
+                v.imports -= 1;
+                if let Err(e) = result {
+                    let selected = (v.panel == Panel::Deleted).then(|| {
+                        v.note_rows(true).into_iter().nth(v.menu_cursor).map(|row| row.id)
+                    }).flatten();
+                    v.others.insert(id, session);
+                    if let Some(selected) = selected {
+                        v.keep_note_selection(&selected, cx);
                     }
-                    cx.notify();
-                    v.finish_settle(cx);
-                });
-            }
+                    v.message = Some(e);
+                }
+                cx.notify();
+                if v.save_task.is_none() {
+                    v.finish_pending_switch(cx);
+                }
+                v.finish_settle(cx);
+            });
         }));
     }
 }
@@ -1489,13 +1832,14 @@ struct ImportTarget {
     note: String,
     session: String,
     bookmark: u64,
+    attempt: u64,
 }
 struct PendingImport {
     target: ImportTarget,
     document: model::Document,
 }
 struct NotesTooltip {
-    label: &'static str,
+    label: SharedString,
     night: bool,
 }
 impl Render for NotesTooltip {
@@ -1509,7 +1853,7 @@ impl Render for NotesTooltip {
             .text_color(p.primary_text())
             .font_family(tokens::DESKTOP_FONT)
             .text_size(px(12.))
-            .child(self.label)
+            .child(self.label.clone())
     }
 }
 impl Focusable for NotesWindow {
@@ -1542,7 +1886,8 @@ impl NotesWindow {
             .text_size(px(13.))
             .text_color(p.primary_text())
             .cursor_pointer()
-            .hover(move |s| s.bg(tokens::NeutralMaterial::new(p.night).control_hover()))
+            .hover(move |s| s.bg(chrome::pointer_fill(p, false)))
+            .active(move |s| s.bg(chrome::pointer_fill(p, true)))
             .child(label)
             .on_click(cx.listener(move |v, _, w, cx| action(v, w, cx)))
             .into_any_element()
@@ -1588,11 +1933,11 @@ impl NotesWindow {
             }
             FormatAction::RemoveImage => self.current.editor.replace(""),
             FormatAction::ExportText => {
-                self.export(notes::export::Format::Text, window, cx);
+                self.export(notes::export::Format::Text, cx);
                 return;
             }
             FormatAction::ExportMarkdown => {
-                self.export(notes::export::Format::Markdown, window, cx);
+                self.export(notes::export::Format::Markdown, cx);
                 return;
             }
             FormatAction::Delete => {
@@ -1643,12 +1988,18 @@ impl NotesWindow {
         }
     }
     fn render_body(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        #[cfg(windows)]
+        self.advance_wheel(window);
         let leaves = self.current.editor.state.doc.leaves();
         let selection = self.current.editor.state.selection.range();
+        let marked = self.current.editor.marked();
+        let slash = self.slash_range().filter(|_| marked.is_none());
         let p = self.palette();
         let mut decorations = HashMap::new();
         let mut blocks = Vec::new();
         for (block, base) in &leaves {
+            let slash_here = slash.as_ref().filter(|range| range.start >= *base && range.start < *base + block.len());
+            let heading_slash = slash_here.is_some() && matches!(block.kind, BlockKind::Heading { .. });
             let mut paragraph = Paragraph::default();
             let mut offset = *base;
             for inline in &block.content {
@@ -1666,8 +2017,20 @@ impl NotesWindow {
                                     url: url.clone().into(),
                                     ..Default::default()
                                 });
-                        let mut spans = vec![(0..text.len(), style.clone())];
-                        if let Some(marked) = self.current.editor.marked() {
+                        let mut spans = if let Some(range) = slash_here {
+                            let start = range.start.saturating_sub(offset).min(text.len());
+                            let end = range.end.saturating_sub(offset).min(text.len());
+                            let mut regular = style.clone();
+                            regular.bold = false;
+                            // GPUI's styled inline spans can override an inherited heading weight
+                            // while keeping glyph shaping and caret geometry on the same path.
+                            regular.code = heading_slash;
+                            [(0..start, style.clone()), (start..end, regular), (end..text.len(), style.clone())]
+                                .into_iter().filter(|(range, _)| !range.is_empty()).collect()
+                        } else {
+                            vec![(0..text.len(), style.clone())]
+                        };
+                        if let Some(marked) = &marked {
                             let a = marked.start.max(offset);
                             let b = marked.end.min(offset + text.len());
                             if a < b {
@@ -1710,21 +2073,14 @@ impl NotesWindow {
         let context = RenderContext::from_app(cx);
         let font_size = f32::from(self.reading.font_size);
         let line_height = self.reading.line_height();
+        let heading_size = move |level| px(font_size + if level == 1 { 5. } else { 2. });
         let text_style = context
             .style()
             .clone()
             .with_paragraph_gap(rems(0.))
-            .with_heading(move |level| {
-                let mut style = StyleRefinement::default();
-                style.text = TextStyleRefinement {
-                    font_size: Some(px(font_size + if level == 1 { 5. } else { 2. }).into()),
-                    line_height: Some(px(line_height + 4.).into()),
-                    ..Default::default()
-                };
-                style.padding.top = Some(px(8.).into());
-                style.padding.bottom = Some(px(4.).into());
-                style
-            });
+            .with_heading(move |level| StyleRefinement::default()
+                .text_size(heading_size(level)).line_height(px(line_height + 4.))
+                .pt(px(8.)).pb(px(4.)));
         let context = context
             .with_style(text_style)
             .with_body_font_size(px(font_size))
@@ -1754,19 +2110,53 @@ impl NotesWindow {
             .iter()
             .enumerate()
             .map(|(i, b)| {
+                let (block, base) = &leaves[i];
+                let command_context;
+                let render_context = if let BlockKind::Heading { level } = block.kind
+                    && slash.as_ref().is_some_and(|range| range.start >= *base && range.start < *base + block.len())
+                {
+                    let style = context.style().clone()
+                        .with_inline_code(HighlightStyle {
+                            background_color: Some(transparent_black()),
+                            ..Default::default()
+                        })
+                        .with_inline_code_style(StyleRefinement::default()
+                            .font_family(self.reading_font())
+                            .font_weight(FontWeight::NORMAL)
+                            .text_size(heading_size(level))
+                            .p(px(0.))
+                            .bg(transparent_black()));
+                    command_context = context.clone().with_style(style);
+                    &command_context
+                } else {
+                    &context
+                };
                 let content = b.render_with_id(
-                    format!("note-leaf-{}", leaves[i].0.id),
+                    format!("note-leaf-{}", block.id),
                     FlowPosition::at(&refs, i, i + 1 == refs.len()),
-                    &context,
+                    render_context,
                     window,
                     cx,
                 );
-                let block = &leaves[i].0;
+                let content = if !self.reduced && block.content.iter().all(|inline| {
+                    matches!(inline, Inline::Text { marks, .. } if marks.link.is_none())
+                }) && !block.content.is_empty() {
+                    scroll_lines::TextLeaf {
+                        id: block.id,
+                        base: *base,
+                        index: i,
+                        owner: cx.entity(),
+                        child: Some(content),
+                    }.into_any_element()
+                } else {
+                    content
+                };
                 let mut row = div().flex().items_start().gap(px(6.));
                 if let BlockKind::ListItem { style } = &block.kind {
                     match style {
                         ListStyle::Task { checked } => {
                             let id = block.id;
+                            let enabled = !self.current.editor.composing() && !self.current.editor.is_locked();
                             let (task_color, task_position) = {
                                 #[cfg(all(feature = "notes-fixture", debug_assertions))]
                                 {
@@ -1778,8 +2168,7 @@ impl NotesWindow {
                                     (true, false)
                                 }
                             };
-                            row = row.child(
-                                gpui_base::Button::new(("task", id))
+                            let button = gpui_base::Button::new(("task", id))
                                     .accessibility_label(
                                         self.language.text("切换待办", "Toggle task"),
                                     )
@@ -1791,6 +2180,11 @@ impl NotesWindow {
                                     .rounded(px(4.))
                                     .border_1()
                                     .border_color(p.neutral.opacity(0.4))
+                                    .focus(move |s| s.border_color(p.blue))
+                                    .disabled(!enabled)
+                                    .when(enabled, |s| s.cursor_pointer()
+                                        .hover(move |s| s.bg(chrome::pointer_fill(p, false)))
+                                        .active(move |s| s.bg(chrome::pointer_fill(p, true))))
                                     .when(*checked, |s| {
                                         s.child(
                                             svg()
@@ -1804,8 +2198,10 @@ impl NotesWindow {
                                     .on_click(cx.listener(move |v, _, w, cx| {
                                         let r = v.current.editor.toggle_task(id);
                                         v.changed("task", r, w, cx);
-                                    })),
-                            );
+                                    }));
+                            #[cfg(all(feature = "notes-fixture", debug_assertions))]
+                            let button = self.fixture_feedback_target(button, "task-check");
+                            row = row.child(button);
                         }
                         ListStyle::Unordered => {
                             row = row.child(div().w(px(18.)).text_color(p.neutral).child("•"))
@@ -1832,8 +2228,23 @@ impl NotesWindow {
                         }
                     }
                 }
-                row.child(div().flex_1().min_w(px(0.)).child(content))
-                    .into_any_element()
+                let mut leaf = div().relative().flex_1().min_w(px(0.)).child(content);
+                if let BlockKind::Heading { level } = block.kind
+                    && block.content.is_empty()
+                {
+                    let label = match level {
+                        1 => self.language.text("一级标题", "Heading 1"),
+                        2 => self.language.text("二级标题", "Heading 2"),
+                        _ => self.language.text("三级标题", "Heading 3"),
+                    };
+                    leaf = leaf.child(div().absolute().left_0().top(px(8.))
+                        .text_size(heading_size(level))
+                        .line_height(px(line_height + 4.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(p.neutral)
+                        .child(label));
+                }
+                row.child(leaf).into_any_element()
             })
             .collect();
         let root = div()
@@ -1852,7 +2263,7 @@ impl NotesWindow {
                 .collect(),
             generation: self.current.editor.generation,
         };
-        div()
+        let scroller = div()
             .id("notes-body")
             .font_family(self.reading_font())
             .text_size(px(font_size))
@@ -1868,7 +2279,11 @@ impl NotesWindow {
             .on_mouse_move(cx.listener(Self::pointer_move))
             .on_mouse_up(
                 MouseButton::Left,
-                cx.listener(|v, _, _, _| v.selecting = false),
+                cx.listener(|v, _, _, cx| {
+                    if std::mem::take(&mut v.selecting) {
+                        cx.notify();
+                    }
+                }),
             )
             .on_scroll(cx.listener(|v, _, _, cx| v.schedule_save(cx)))
             .on_drop(cx.listener(|v, paths: &ExternalPaths, w, cx| {
@@ -1877,7 +2292,8 @@ impl NotesWindow {
                 }
                 cx.stop_propagation();
             }))
-            .when(self.current.editor.state.doc.byte_len() == 0, |s| {
+            .when(self.current.editor.state.doc.byte_len() == 0
+                && !matches!(self.current.editor.state.doc.blocks[0].kind, BlockKind::Heading { .. }), |s| {
                 s.child(
                     div()
                         .absolute()
@@ -1888,41 +2304,63 @@ impl NotesWindow {
                         )),
                 )
             })
-            .child(body)
+            .child(body);
+        let scroll = self.scroll.clone();
+        let color = p.neutral.opacity(0.8);
+        #[cfg(all(feature = "notes-fixture", debug_assertions))]
+        let fixture_bounds = self.chrome_bounds.clone();
+        let body = div().flex_1().min_h_0().relative().flex().flex_col().child(scroller);
+        #[cfg(windows)]
+        let body = {
+            let owner = cx.weak_entity();
+            body.child(canvas(
+                |bounds, w, _| w.insert_hitbox(bounds, HitboxBehavior::Normal),
+                move |_, hitbox, w, _| {
+                    w.on_mouse_event(move |event: &ScrollEvent, phase, w, cx| {
+                        if phase.capture() && hitbox.should_handle_scroll(w) {
+                            let _ = owner.update(cx, |v, cx| v.intercept_wheel(event, cx));
+                        }
+                    });
+                },
+            ).absolute().inset_0())
+        };
+        body.child(
+            canvas(|_, _, _| (), move |bounds, _, w, _| {
+                let remaining = scroll.max_offset().y + scroll.offset().y;
+                #[cfg(all(feature = "notes-fixture", debug_assertions))]
+                fixture_bounds.borrow_mut().remove("body-more-below");
+                if remaining <= px(1.) { return; }
+                let center = bounds.bottom_right() - point(px(10.), px(9.));
+                let mut arrow = PathBuilder::stroke(px(1.4));
+                arrow.move_to(center - point(px(4.), px(2.)));
+                arrow.line_to(center + point(px(0.), px(2.)));
+                arrow.line_to(center + point(px(4.), -px(2.)));
+                if let Ok(path) = arrow.build() { w.paint_path(path, color); }
+                #[cfg(all(feature = "notes-fixture", debug_assertions))]
+                fixture_bounds.borrow_mut().insert("body-more-below", Bounds::new(center, size(px(8.),px(4.))));
+            }).absolute().inset_0(),
+        )
             .into_any_element()
+    }
+
+    fn stop_wheel(&mut self) {
+        #[cfg(windows)]
+        { self.wheel_motion = None; }
     }
 }
 
 fn window_focus(v: &NotesWindow, w: &mut Window, cx: &mut Context<NotesWindow>) {
     w.focus(&v.focus, cx);
 }
-fn search_snippet(plain: &str, query: &str) -> String {
-    use unicode_segmentation::UnicodeSegmentation;
-    let plain = plain.replace(model::OBJECT, "[图片]").replace('\n', " ");
-    let lower = plain.to_lowercase();
-    let at = query
-        .split_whitespace()
-        .find_map(|term| lower.find(term))
-        .unwrap_or(0);
-    let index = plain
-        .char_indices()
-        .map(|(i, _)| i)
-        .take_while(|i| *i <= at)
-        .last()
-        .unwrap_or(0);
-    let start = plain[..index]
-        .grapheme_indices(true)
-        .rev()
-        .nth(12)
-        .map(|(i, _)| i)
-        .unwrap_or(0);
-    format!(
-        "{}{}",
-        if start > 0 { "…" } else { "" },
-        plain[start..].graphemes(true).take(90).collect::<String>()
-    )
-}
 
+pub(super) fn run_application(ready: impl FnOnce(&mut App) + 'static) {
+    let platform = gpui_platform::current_platform(false);
+    let text = platform.text_system();
+    Application::with_platform(platform).with_assets(crate::Assets).run(move |cx| {
+        cx.set_global(scroll_blur::TextRaster(text));
+        ready(cx);
+    });
+}
 pub(super) fn store_for_instance() -> notes::Result<Store> {
     let args = std::env::args().collect::<Vec<_>>();
     let root = ameow_next::control::isolated_root(&args)
@@ -1978,7 +2416,7 @@ fn restored_bounds(saved: Option<[f32; 4]>, cx: &App) -> Bounds<Pixels> {
         .displays()
         .iter()
         .map(|d| {
-            let b = d.bounds();
+            let b = d.visible_bounds();
             [
                 b.origin.x.into(),
                 b.origin.y.into(),
@@ -2008,7 +2446,7 @@ pub(super) fn window_options(bounds: Bounds<Pixels>) -> WindowOptions {
         is_movable: true,
         is_resizable: true,
         is_minimizable: false,
-        window_min_size: Some(size(px(320.), px(280.))),
+        window_min_size: Some(size(px(MIN_WINDOW_WIDTH), px(MIN_WINDOW_HEIGHT))),
         window_background: WindowBackgroundAppearance::Transparent,
         ..Default::default()
     }
@@ -2132,16 +2570,16 @@ impl Prototype {
             if handle
                 .update(cx, |_, window, cx| {
                     view.update(cx, |v, cx| {
-                        if toggle && v.visible && native::active(window) {
+                        if toggle && v.visible && native::active(window) && !v.query_popup_open() {
                             v.hide(window, cx);
                         } else {
                             v.visible = true;
                             v.language = self.language;
                             v.night = self.night;
-                            if activate {
+                            if activate && !v.query_popup_open() {
                                 native::show(window, cx);
-                                window.focus(&v.focus, cx);
                             }
+                            v.summon_focus(window, cx, activate);
                             cx.notify();
                         }
                     })

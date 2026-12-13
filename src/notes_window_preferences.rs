@@ -98,17 +98,13 @@ impl NotesWindow {
             return;
         };
         let b = window.bounds();
-        let display = cx
-            .displays()
-            .into_iter()
-            .find(|d| d.bounds().contains(&b.origin))
-            .map(|d| d.bounds());
+        let display = window.display(cx).map(|d| d.visible_bounds());
         let available = display
             .map_or(900., |d| f32::from(d.bottom() - b.origin.y) - 16.)
-            .max(280.);
-        let desired = (bottom - top + 120.)
+            .max(MIN_WINDOW_HEIGHT);
+        let desired = (bottom - top + chrome::CONTENT_HEIGHT_INSETS)
             .ceil()
-            .clamp(280., available.min(1400.));
+            .clamp(MIN_WINDOW_HEIGHT, available.min(1400.));
         if (desired - f32::from(window.viewport_size().height)).abs() < 2. {
             return;
         }
@@ -136,7 +132,7 @@ impl NotesWindow {
         cx.notify();
         Ok(())
     }
-    fn capture_visibility(
+    pub(super) fn capture_visibility(
         &mut self,
         active: bool,
         window: &mut Window,
@@ -145,15 +141,22 @@ impl NotesWindow {
         let hide_during_capture = active && self.reading.hide_during_capture;
         let hiding = hide_during_capture && self.visible;
         if hiding {
+            self.stop_wheel();
             self.capture_restore = true;
             self.visible = false;
+            self.feedback = chrome::Feedback::default();
             self.save_now(cx);
+            self.suspend_popup(cx);
             native::hide(window);
             self.tooltips.hide(cx);
         } else if !hide_during_capture && self.capture_restore {
             self.capture_restore = false;
             self.visible = true;
-            native::restore_quiet(window);
+            #[cfg(all(feature = "notes-fixture", debug_assertions))]
+            let suppress_show = self.native_popup_fixture && self.hidden_fixture;
+            #[cfg(not(all(feature = "notes-fixture", debug_assertions)))]
+            let suppress_show = false;
+            if !suppress_show { native::restore_quiet(window); }
             window.refresh();
         }
         cx.notify();

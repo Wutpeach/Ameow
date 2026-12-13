@@ -104,55 +104,7 @@ impl NotesWindow {
                         && model::valid_id(&rich.note_id)
                         && rich.document.validate().is_ok()
                     {
-                        if rich.document.assets().is_empty()
-                            || rich.note_id == self.current.envelope.note_id
-                        {
-                            return self.current.editor.insert_fragment(&rich.document);
-                        }
-                        let target = self.insertion_target();
-                        let store = self.store.clone();
-                        self.imports += 1;
-                        self.operations
-                            .push(cx.spawn_in(window, async move |view, cx| {
-                                let (target, result) = cx
-                                    .background_executor()
-                                    .spawn(async move {
-                                        let result = (|| {
-                                            for asset in rich.document.assets() {
-                                                let path =
-                                                    store.asset_path(&rich.note_id, &asset)?;
-                                                let copied =
-                                                    store.import_file(&target.note, &path)?;
-                                                if copied != asset {
-                                                    return Err("Image identity changed".into());
-                                                }
-                                            }
-                                            Ok::<_, String>(rich.document)
-                                        })();
-                                        (target, result)
-                                    })
-                                    .await;
-                                let _ = view.update_in(cx, |v, w, cx| {
-                                    match result {
-                                        Ok(document) => {
-                                            v.pending_imports
-                                                .push(PendingImport { target, document });
-                                            v.apply_imports(w, cx);
-                                        }
-                                        Err(e) => {
-                                            if let Some(s) = v.session_mut(&target.note) {
-                                                s.editor.forget_bookmark(target.bookmark);
-                                            }
-                                            v.imports -= 1;
-                                            v.message = Some(e);
-                                            if matches!(v.settle, Some(Settle::Data)) { v.failed_settle(cx); }
-                                        }
-                                    }
-                                    v.save_now(cx);
-                                    cx.notify();
-                                });
-                            }));
-                        return Ok(());
+                        return self.paste_rich(rich.note_id, rich.document, window, cx);
                     }
                 }
             }
@@ -175,6 +127,41 @@ impl NotesWindow {
                 return self.current.editor.replace(&text);
             }
         }
+        Ok(())
+    }
+    pub(super) fn paste_rich(
+        &mut self,
+        source_note: String,
+        document: model::Document,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> notes::Result<()> {
+        let assets = document.assets();
+        if assets.is_empty() || source_note == self.current.envelope.note_id {
+            return self.current.editor.insert_fragment(&document);
+        }
+        let target = self.insertion_target();
+        let store = self.store.clone();
+        self.imports += 1;
+        self.operations.push(cx.spawn_in(window, async move |view, cx| {
+            let (target, result) = cx
+                .background_executor()
+                .spawn(async move {
+                    let result = (|| {
+                        for asset in assets {
+                            let path = store.asset_path(&source_note, &asset)?;
+                            let copied = store.import_file(&target.note, &path)?;
+                            if copied != asset {
+                                return Err("Image identity changed".into());
+                            }
+                        }
+                        Ok(document)
+                    })();
+                    (target, result)
+                })
+                .await;
+            let _ = view.update_in(cx, |v, w, cx| v.complete_import(target, result, w, cx));
+        }));
         Ok(())
     }
     pub(super) fn key(
@@ -400,8 +387,8 @@ impl NotesWindow {
                         _ => self
                             .current_layout(window)
                             .and_then(|l| {
-                                l.caret(s.head).and_then(|(p, h)| {
-                                    l.hit(point(p.x, p.y + if key == "up" { -h } else { h * 1.5 }))
+                                l.document_caret(s.head).and_then(|(_, p, h)| {
+                                    l.hit_at(point(p.x, p.y + if key == "up" { -h } else { h * 1.5 }), false)
                                 })
                             })
                             .unwrap_or(s.head),
@@ -474,6 +461,7 @@ impl Element for Surface {
                 scroll: view.scroll.offset(),
                 leaves: self.leaves.clone(),
                 geometry,
+                scroll_lines: Vec::new(),
             });
             view.size_to_content(window, cx);
             let scrolled = if view.reveal_caret {
@@ -525,14 +513,17 @@ impl Element for Surface {
             .and_then(|l| l.caret(view.current.editor.state.selection.head));
         let empty =
             view.current.editor.state.selection.anchor == view.current.editor.state.selection.head;
-        window.handle_input(
-            &focus,
-            ElementInputHandler::new(bounds, self.owner.clone()),
-            cx,
-        );
+        if !view.reduced {
+            scroll_lines::paint_bottom(view, caret, window);
+        }
+        if !view.panel.query() && view.panel != Panel::Link {
+            window.handle_input(&focus, ElementInputHandler::new(bounds, self.owner.clone()), cx);
+        }
         if empty && focus.is_focused(window) {
             if let Some((p, h)) = caret {
-                window.paint_quad(fill(Bounds::new(p, size(px(1.5), h)), view.palette().blue));
+                let mask = window.content_mask().bounds;
+                let alpha = if view.reduced { 1. } else { ((p.y + h - mask.top()) / h).clamp(0., 1.).powi(2) };
+                window.paint_quad(fill(Bounds::new(p, size(px(1.5), h)), view.palette().blue.opacity(alpha)));
             }
         }
     }
@@ -581,7 +572,9 @@ impl EntityInputHandler for NotesWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.current.editor.is_locked() {
+        if self.current.editor.is_locked()
+            || (self.native_menus() && (self.panel.query() || self.panel == Panel::Link))
+        {
             return;
         }
         if text.is_empty() && self.current.editor.composing() {
@@ -607,7 +600,9 @@ impl EntityInputHandler for NotesWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.current.editor.is_locked() {
+        if self.current.editor.is_locked()
+            || (self.native_menus() && (self.panel.query() || self.panel == Panel::Link))
+        {
             return;
         }
         if text.is_empty() && self.current.editor.composing() {

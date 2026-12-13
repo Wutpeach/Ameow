@@ -7,6 +7,9 @@ use std::{
     path::{Path, PathBuf},
 };
 pub const MAX_NOTE_FILE_BYTES: usize = 64 * 1024 * 1024;
+pub const MIN_WINDOW_WIDTH: f32 = 320.;
+pub const MIN_WINDOW_HEIGHT: f32 = 160.;
+pub const UNSUPPORTED_IMAGE: &str = "不支持此图片 / Unsupported image";
 
 #[derive(Clone, Debug)]
 pub struct Store {
@@ -46,8 +49,8 @@ pub fn recover_bounds(saved: Option<[f32; 4]>, displays: &[[f32; 4]]) -> [f32; 4
             && requested[1] < r[1] + r[3]
     });
     let area = display.unwrap_or(first);
-    let w = requested[2].clamp(320., 1600.).min((area[2] - 32.).max(1.));
-    let h = requested[3].clamp(280., 1400.).min((area[3] - 32.).max(1.));
+    let w = requested[2].clamp(MIN_WINDOW_WIDTH, 1600.).min((area[2] - 32.).max(1.));
+    let h = requested[3].clamp(MIN_WINDOW_HEIGHT, 1400.).min((area[3] - 32.).max(1.));
     let x = if display.is_some() {
         requested[0]
     } else {
@@ -58,18 +61,30 @@ pub fn recover_bounds(saved: Option<[f32; 4]>, displays: &[[f32; 4]]) -> [f32; 4
     } else {
         area[1] + (area[3] - h) / 2.
     };
-    [
-        x.clamp(area[0] + 16., area[0] + area[2] - w - 16.),
-        y.clamp(area[1] + 16., area[1] + area[3] - h - 16.),
-        w,
-        h,
-    ]
+    let left = area[0] + 16.;
+    let top = area[1] + 16.;
+    [x.clamp(left, (area[0] + area[2] - w - 16.).max(left)),
+     y.clamp(top, (area[1] + area[3] - h - 16.).max(top)), w, h]
 }
 #[derive(Clone, Debug)]
 pub struct Receipt {
     pub note_id: String,
     pub session_id: String,
     pub revision: u64,
+    pub modified_at: u64,
+}
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ListChange {
+    Pin(bool),
+    Trash(u64),
+}
+impl ListChange {
+    pub fn apply(self, note: &mut Envelope) {
+        match self {
+            Self::Pin(pinned) => note.pinned = pinned,
+            Self::Trash(at) => note.deleted_at = Some(at),
+        }
+    }
 }
 pub struct Session {
     pub envelope: Envelope,
@@ -77,6 +92,7 @@ pub struct Session {
     pub id: String,
     pub saved_revision: Option<u64>,
     pub error: Option<String>,
+    pub list_change: Option<ListChange>,
 }
 impl Session {
     pub fn new(envelope: Envelope, saved: bool) -> Result<Self> {
@@ -86,10 +102,11 @@ impl Session {
             saved_revision: saved.then_some(envelope.revision),
             envelope,
             error: None,
+            list_change: None,
         })
     }
     pub fn dirty(&self) -> bool {
-        self.saved_revision != Some(self.editor.revision)
+        self.saved_revision != Some(self.editor.revision) || self.list_change.is_some()
     }
     pub fn snapshot(&self) -> Result<Envelope> {
         self.editor.ready()?;
@@ -106,7 +123,10 @@ impl Session {
         }
         match result {
             Ok(()) => {
-                self.saved_revision = Some(self.saved_revision.unwrap_or(0).max(r.revision));
+                if self.saved_revision.is_none_or(|saved| saved <= r.revision) {
+                    self.saved_revision = Some(r.revision);
+                    self.envelope.modified_at = r.modified_at;
+                }
                 self.error = None;
             }
             Err(error) => self.error = Some(error),
@@ -247,7 +267,7 @@ impl Store {
         if bytes.len() > 40 * 1024 * 1024 {
             return Err("图片超过 40 MB / Image exceeds 40 MB".into());
         }
-        let format = image::guess_format(bytes).map_err(|_| "不支持此图片 / Unsupported image")?;
+        let format = image::guess_format(bytes).map_err(|_| UNSUPPORTED_IMAGE)?;
         if matches!(format, image::ImageFormat::Bmp | image::ImageFormat::Tiff) {
             let (w, h) = image::ImageReader::with_format(std::io::Cursor::new(bytes), format)
                 .into_dimensions()
@@ -499,10 +519,12 @@ mod tests {
             note_id: s.envelope.note_id.clone(),
             session_id: s.id.clone(),
             revision: s.editor.revision,
+            modified_at: s.editor.modified_at,
         };
         s.editor.replace("b").unwrap();
         s.acknowledge(&receipt, Ok(()));
         assert!(s.dirty());
+        assert_eq!(s.envelope.modified_at, receipt.modified_at);
         let other = Receipt {
             session_id: new_id(),
             revision: s.editor.revision,

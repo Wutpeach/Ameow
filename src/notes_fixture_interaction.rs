@@ -1,4 +1,5 @@
 use super::*;
+use crate::notes_window::chrome::FOOTER_HEIGHT;
 
 fn key(w: &mut Window, cx: &mut App, key: &str, primary: bool) {
     w.dispatch_event(
@@ -153,7 +154,7 @@ fn assert_slash_geometry(v: &NotesWindow, w: &mut Window, stage: &str) {
     let failure = menu.left() < px(0.)
         || menu.right() > w.viewport_size().width
         || menu.top() < px(44.)
-        || menu.bottom() > w.viewport_size().height - px(38.)
+        || menu.bottom() > w.viewport_size().height - px(FOOTER_HEIGHT + 4.)
         || menu.size.height > px(188.)
         || !slash_anchor_current(v, w)
         || caret.is_none_or(|(point, line)| {
@@ -172,7 +173,7 @@ fn assert_slash_geometry(v: &NotesWindow, w: &mut Window, stage: &str) {
     }
     let (caret, line) = caret.expect("current native caret geometry; see slash-geometry.jsonl");
     assert!(menu.left() >= px(0.) && menu.right() <= w.viewport_size().width);
-    assert!(menu.top() >= px(44.) && menu.bottom() <= w.viewport_size().height - px(38.));
+    assert!(menu.top() >= px(44.) && menu.bottom() <= w.viewport_size().height - px(FOOTER_HEIGHT + 4.));
     assert!(menu.size.height <= px(188.));
     assert!(
         slash_anchor_current(v, w),
@@ -191,6 +192,15 @@ fn assert_slash_geometry(v: &NotesWindow, w: &mut Window, stage: &str) {
     );
 }
 pub(super) async fn scene(view: &Entity<NotesWindow>, cx: &mut AsyncWindowContext, scene: &str) {
+    if scene == "slash-count-reopen" {
+        cx.update(|w, cx| view.update(cx, |v, cx| {
+            assert_eq!(v.current.editor.state.doc.plain(), "é 中🙂 /bo");
+            assert_eq!(v.character_count(), 8);
+            assert!(v.slash.is_none());
+            window_focus(v, w, cx);
+        })).unwrap();
+        return;
+    }
     if !matches!(
         scene,
         "slash" | "slash-filtered" | "slash-bottom" | "image-actions" | "empty-actions"
@@ -308,6 +318,187 @@ pub(super) async fn scene(view: &Entity<NotesWindow>, cx: &mut AsyncWindowContex
     }
     panic!("Notes scene did not settle: {scene}");
 }
+fn capture_slash_copy(
+    view: &Entity<NotesWindow>,
+    w: &mut Window,
+    cx: &mut App,
+    output: &std::path::Path,
+    name: &str,
+) {
+    w.render_to_image().unwrap().save(output.join(format!("{name}.png"))).unwrap();
+    let popup = view.read(cx).fixture_popup().expect("native slash window");
+    assert!(view.read(cx).focus.is_focused(w));
+    let (parent, _, _) = native::popup_space(w, cx).unwrap();
+    let (anchor, line) = view.read(cx).slash.as_ref().unwrap().anchor.unwrap();
+    popup.update(cx, |_, w, cx| {
+        super::layout::draw(w, cx);
+        let (at, _, _) = native::popup_space(w, cx).unwrap();
+        assert!(at.y >= parent.y + anchor.y + line || at.y + w.viewport_size().height <= parent.y + anchor.y);
+        w.render_to_image().unwrap().save(output.join(format!("{name}-menu.png"))).unwrap();
+    }).unwrap();
+}
+
+pub(super) async fn slash_copy(
+    view: &Entity<NotesWindow>,
+    cx: &mut AsyncWindowContext,
+    output: &std::path::Path,
+) {
+    for (name, text, heading, bold) in [
+        ("blank", Some(""), false, false),
+        ("sample", None, false, true),
+        ("bold", Some(""), false, true),
+        ("heading", Some("Title "), true, false),
+        ("heading-wrap", Some("Heading near the right edge before a command "), true, false),
+    ] {
+        let literal_count = cx.update(|w, cx| view.update(cx, |v, cx| {
+            if let Some(text) = text {
+                reset(v, text, w, cx);
+                if bold { v.current.editor.toggle(Mark::Bold).unwrap(); }
+            } else {
+                v.panel(Panel::Editor, w, cx);
+                let end = v.current.editor.state.doc.blocks[0].len();
+                v.select(end, end, w, cx);
+                type_text(v, " ", w, cx);
+            }
+            if heading {
+                v.current.editor.block_kind(BlockKind::Heading { level: 2 }).unwrap();
+            }
+            assert_eq!(v.current.editor.state.typing_marks.bold, bold);
+            let literal_count = v.character_count();
+            type_text(v, "/", w, cx);
+            assert!(v.slash.is_some());
+            assert_eq!(v.character_count(), literal_count);
+            literal_count
+        })).unwrap();
+        for _ in 0..4 { draw(cx).await; }
+        cx.update(|w, cx| capture_slash_copy(view, w, cx, output, &format!("{name}-slash"))).unwrap();
+        cx.update(|w, cx| view.update(cx, |v, cx| {
+            type_text(v, "bo", w, cx);
+            assert_eq!(v.slash.as_ref().unwrap().filter, "bo");
+            let head = v.current.editor.state.selection.head;
+            assert_eq!(v.current.editor.state.doc.plain()[head - 3..head], *"/bo");
+            assert_eq!(v.current.editor.state.typing_marks.bold, bold);
+            assert_eq!(v.character_count(), literal_count);
+        })).unwrap();
+        for _ in 0..3 { draw(cx).await; }
+        cx.update(|w, cx| {
+            capture_slash_copy(view, w, cx, output, &format!("{name}-filter"));
+            let v = view.read(cx);
+            let end = v.current.editor.state.selection.head;
+            let layout = v.current_layout(w).unwrap();
+            for index in end - 3..=end {
+                let (at, height) = layout.caret(index).unwrap();
+                assert_eq!(layout.hit(at + point(px(0.), height / 2.)), Some(index));
+            }
+            let before = v.current.editor.state.clone();
+            let history = v.current.editor.history_len();
+            key(w, cx, "escape", false);
+            let v = view.read(cx);
+            assert!(v.slash.is_none());
+            assert_eq!(v.current.editor.state, before);
+            assert_eq!(v.current.editor.history_len(), history);
+            view.update(cx, |v, _| assert_eq!(v.character_count(), literal_count + 3));
+        }).unwrap();
+        for _ in 0..3 { draw(cx).await; }
+        cx.update(|w, _| w.render_to_image().unwrap().save(output.join(format!("{name}-literal.png"))).unwrap()).unwrap();
+        if name == "blank" {
+            cx.update(|w, cx| view.update(cx, |v, cx| {
+                reset(v, "随手记下一个想法\n中文、emoji 🙂 与 é 都在同一篇笔记里。", w, cx);
+                let end = v.current.editor.state.doc.blocks[0].len();
+                v.select(0, end, w, cx);
+                v.current.editor.toggle(Mark::Bold).unwrap();
+                v.select(end, end, w, cx);
+            })).unwrap();
+        }
+    }
+    cx.update(|w, cx| view.update(cx, |v, cx| {
+        reset(v, "", w, cx);
+        type_text(v, "/heading", w, cx);
+        v.slash.as_mut().unwrap().selected = 1;
+        v.confirm_slash(w, cx);
+        assert_eq!(v.current.editor.state.doc.blocks[0].kind, BlockKind::Heading { level: 2 });
+        assert_eq!(v.current.editor.state.doc.plain(), "");
+        assert_eq!(v.character_count(), 0);
+    })).unwrap();
+    for _ in 0..4 { draw(cx).await; }
+    cx.update(|w, _| w.render_to_image().unwrap().save(output.join("empty-heading.png")).unwrap()).unwrap();
+    cx.update(|w, cx| view.update(cx, |v, cx| {
+        type_text(v, "/", w, cx);
+        v.replace_and_mark_text_in_range(None, "行内", None, w, cx);
+        assert_eq!(v.character_count(), 0);
+        v.replace_text_in_range(None, "", w, cx);
+        assert_eq!(v.character_count(), 0);
+        v.cancel_slash();
+        assert_eq!(v.character_count(), 1);
+    })).unwrap();
+    draw(cx).await;
+    cx.update(|w, _| w.render_to_image().unwrap().save(output.join("one-character.png")).unwrap()).unwrap();
+    cx.update(|w, cx| view.update(cx, |v, cx| {
+        reset(v, "e", w, cx);
+        v.current.editor.toggle(Mark::Bold).unwrap();
+        v.replace_text_in_range(None, "\u{301}", w, cx);
+        assert_eq!(v.character_count(), 1);
+        v.replace_text_in_range(None, " 中🙂\n", w, cx);
+        let asset = v.store.import_bytes(&v.current.envelope.note_id,
+            include_bytes!("../tests/fixtures/notes/image.png")).unwrap();
+        v.current.editor.insert_image(asset, "Fixture image label".into()).unwrap();
+        assert_eq!(v.character_count(), 4);
+        v.select(0, "é".len(), w, cx);
+        v.replace_and_mark_text_in_range(None, "拼音组合", None, w, cx);
+        assert!(v.current.editor.composing());
+        assert_eq!(v.character_count(), 4);
+        v.replace_text_in_range(None, "", w, cx);
+        assert_eq!(v.character_count(), 4);
+        v.replace_and_mark_text_in_range(None, "中文", None, w, cx);
+        v.unmark_text(w, cx);
+        assert_eq!(v.character_count(), 5);
+        v.current.editor.undo().unwrap();
+        assert_eq!(v.character_count(), 4);
+        reset(v, "", w, cx);
+        assert_eq!(v.character_count(), 0);
+        type_text(v, "é 中🙂 /bo", w, cx);
+        assert_eq!(v.character_count(), 5);
+        v.cancel_slash();
+        assert_eq!(v.character_count(), 8);
+        v.save_now(cx);
+    })).unwrap();
+    super::layout::saved(view, cx).await;
+    cx.update(|w, cx| {
+        let focus = view.read(cx).footer_focus.clone();
+        w.focus(&focus, cx);
+        key(w, cx, "enter", false);
+        assert!(view.read(cx).format_bar);
+    }).unwrap();
+    for _ in 0..6 { draw(cx).await; }
+    cx.update(|w, cx| {
+        w.render_to_image().unwrap().save(output.join("format-expanded.png")).unwrap();
+        view.update(cx, |v, cx| v.footer_action(v.footer_count() - 1, w, cx));
+    }).unwrap();
+    for _ in 0..4 { draw(cx).await; }
+    let original = cx.update(|w, cx| view.update(cx, |v, cx| {
+        let original = v.current.envelope.note_id.clone();
+        v.new_note(w, cx);
+        assert_eq!(v.character_count(), 0);
+        original
+    })).unwrap();
+    super::layout::saved(view, cx).await;
+    cx.update(|w, cx| view.update(cx, |v, cx| {
+        v.switch(original, w, cx);
+        assert_eq!(v.character_count(), 8);
+        v.save_now(cx);
+    })).unwrap();
+    super::layout::saved(view, cx).await;
+    std::fs::write(output.join("slash-and-count-checks.json"), serde_json::to_vec_pretty(&serde_json::json!({
+        "cases": ["new note, inherited bold, explicit bold and heading; slash and filter retain model marks",
+            "native popup outside caret line; Escape retains snapshot and undo history",
+            "heading command replaces trigger and placeholder does not count",
+            "across marks: decomposed accent, Chinese, emoji and spaces count; line break and image do not",
+            "IME staging and cancellation stay at committed count, including during a slash trigger; commit and undo update",
+            "clear, literal slash, new note, switch back and save update count; expanding formatting takes the count's place"],
+        "physicalInput": false
+    })).unwrap()).unwrap();
+}
+
 pub(super) async fn run(
     view: &Entity<NotesWindow>,
     cx: &mut AsyncWindowContext,
@@ -619,7 +810,7 @@ pub(super) async fn run(
                 .unwrap()
                 .caret(v.current.editor.state.selection.head)
                 .unwrap();
-            assert!(caret.y + line >= w.viewport_size().height - px(52.));
+            assert!(caret.y + line >= w.viewport_size().height - px(FOOTER_HEIGHT + 20.));
             type_text(v, "heading", w, cx);
         })
     })

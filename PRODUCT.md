@@ -51,4 +51,4 @@ macOS 下载组件由应用验证和准备，不要求用户另装 Homebrew 或 
 
 ## Evidence on Hand
 
-已批准的 Notes 首版计划与批准回执位于 `D:/Ameow-handoffs/notes-v1-implementation-20261202/`；产品意图见本文及 [Notes 工程指南](docs/notes.md)，真实设计值见 DESIGN.md 关联 Rust 源码。历史 Demo、其他平台检查及构建成功不能充当本次原生 UX 验收。#111 的标题加修改时间、正文继续可搜及移除半透明偏好是已批准但尚未合入本基线的后续决定，仍须跟进整合与对应原生体验。
+已批准的 Notes 首版计划与批准回执位于 `D:/Ameow-handoffs/notes-v1-implementation-20261202/`；产品意图见本文及 [Notes 工程指南](docs/notes.md)，真实设计值见 DESIGN.md 关联 Rust 源码。历史 Demo、其他平台检查及构建成功不能充当本次原生 UX 验收。便签浏览行显示标题与修改时间，搜索覆盖标题和正文。便签使用不透明底面，旧半透明偏好仍可读取。
