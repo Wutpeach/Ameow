@@ -4,6 +4,8 @@ use std::{
     io::Write,
     path::{Path, PathBuf},
 };
+pub const EXPORT_FOLDER_REQUIRED: &str = "请选择导出目录 / Choose an export directory";
+
 #[derive(Clone, Copy)]
 pub enum Format {
     Text,
@@ -145,7 +147,7 @@ pub fn markdown(doc: &Document) -> String {
 pub fn export(store: &Store, note: &Envelope, parent: &Path, format: Format) -> Result<PathBuf> {
     note.validate()?;
     if !parent.is_dir() {
-        return Err("请选择导出目录 / Choose an export directory".into());
+        return Err(EXPORT_FOLDER_REQUIRED.into());
     }
     let staging = tempfile::Builder::new()
         .prefix(".ameow-notes-")

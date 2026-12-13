@@ -524,7 +524,6 @@ impl SettingsWindow {
             .child(self.settings_row(l.text("显示字号","Text size"),self.preference_select(8,l.text("显示字号","Text size"),enabled,cx)))
             .child(self.settings_row(l.text("阅读字体","Reading font"),self.preference_select(9,l.text("阅读字体","Reading font"),enabled,cx)))
             .child(self.settings_row(l.text("阅读行距","Line spacing"),self.preference_select(10,l.text("阅读行距","Line spacing"),enabled,cx)))
-            .child(self.settings_row(l.text("半透明背景","Translucent background"),toggle("notes-translucent",l.text("半透明背景","Translucent background"),p.translucent,|p|&mut p.translucent,cx)))
             .child(self.group_separator()).child(self.group_heading(l.text("窗口与隐私","Window & privacy")))
             .child(self.settings_row(l.text("随内容调整高度","Size height to content"),toggle("notes-auto-height",l.text("随内容调整高度","Size height to content"),p.auto_height,|p|&mut p.auto_height,cx)))
             .child(div().min_h(px(38.)).flex().items_center().justify_between().gap(px(10.))

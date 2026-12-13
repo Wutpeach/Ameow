@@ -437,6 +437,8 @@ pub struct Envelope {
     pub created_at: u64,
     pub modified_at: u64,
     pub deleted_at: Option<u64>,
+    #[serde(default)]
+    pub pinned: bool,
     pub snapshot: Snapshot,
     pub scroll: f32,
 }
@@ -450,6 +452,7 @@ impl Envelope {
             created_at: at,
             modified_at: at,
             deleted_at: None,
+            pinned: false,
             snapshot: Snapshot::default(),
             scroll: 0.,
         }
@@ -656,6 +659,13 @@ impl Editor {
     pub fn composing(&self) -> bool {
         self.composition.is_some()
     }
+    pub fn committed_document(&self) -> &Document {
+        self.composition.as_ref().map_or(&self.state.doc, |c| &c.before.doc)
+    }
+    pub fn committed_bookmark(&self, id: u64) -> Option<Selection> {
+        let bookmarks = self.composition.as_ref().map_or(&self.bookmarks, |c| &c.bookmarks);
+        bookmarks.get(&id).map(|bookmark| bookmark.selection.clone())
+    }
     pub fn marked(&self) -> Option<Range<usize>> {
         self.composition.as_ref().map(|c| c.marked.clone())
     }
@@ -741,7 +751,7 @@ impl Editor {
         self.writable()?;
         self.ready()?;
         let before = self.state.clone();
-        self.replace_range(self.state.selection.range(), text, None)?;
+        self.replace_text_range(self.state.selection.range(), text)?;
         self.commit(before);
         Ok(())
     }
@@ -786,8 +796,17 @@ impl Editor {
         } else {
             s.range()
         };
-        self.replace_range(range, "", None)?;
+        self.replace_text_range(range, "")?;
         self.commit(before);
+        Ok(())
+    }
+    fn replace_text_range(&mut self, range: Range<usize>, text: &str) -> Result<()> {
+        let clears_note = text.is_empty() && !range.is_empty()
+            && range.start == 0 && range.end == self.state.doc.byte_len();
+        self.replace_range(range, text, None)?;
+        if clears_note {
+            self.state.typing_marks = Marks::default();
+        }
         Ok(())
     }
     pub fn insert_image(&mut self, asset: String, alt: String) -> Result<()> {
@@ -1061,7 +1080,7 @@ impl Editor {
             .as_ref()
             .map(|c| c.before.clone())
             .unwrap_or_else(|| self.state.clone());
-        self.replace_range(range, text, None)?;
+        self.replace_text_range(range, text)?;
         if let Some(c) = &self.composition {
             self.pending_change = Some(Change {
                 edits: vec![(

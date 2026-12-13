@@ -201,7 +201,7 @@ fn notes_export_failure_denies_control_and_update_then_fresh_export_can_retry() 
         assert_eq!(gate.current().unwrap().status, ExitStatus::Denied);
         h.app.read(|cx| {
             let notes = h.view.read(cx);
-            assert!(notes.message.as_ref().unwrap().contains("Choose an export directory"));
+            assert!(notes.export_feedback.message.as_deref().unwrap().contains("Choose an export directory"));
             assert!(!notes.current.editor.is_locked());
             assert!(notes.exported.is_none());
         });
@@ -210,6 +210,7 @@ fn notes_export_failure_denies_control_and_update_then_fresh_export_can_retry() 
         h.action(FormatAction::ExportText);
         h.choose(Some(h.root.path().to_path_buf()));
         h.check_output();
+        h.app.read(|cx| assert!(h.view.read(cx).export_feedback.message.is_none()));
         let (retry, _) = h.permit(kind);
         assert_eq!(retry.current().unwrap().status, ExitStatus::Granted);
         h.check_idle();
@@ -340,7 +341,7 @@ fn notes_export_failure_cancels_disable_and_local_quit_without_losing_error() {
             assert!(host.notes_enabled && host.notes_view.is_some());
             assert!(host.notes_quit == QuitState::Open);
             assert!(!host.exit_fixture_final.as_ref().unwrap().get());
-            assert!(notes.workspace.enabled && notes.message.as_ref().unwrap().contains("Choose an export directory"));
+            assert!(notes.workspace.enabled && notes.export_feedback.message.as_deref().unwrap().contains("Choose an export directory"));
             assert!(!notes.current.editor.is_locked());
         });
         h.check_idle();
@@ -369,7 +370,7 @@ fn notes_export_disable_failure_keeps_persisted_enabled_and_retry_can_disable() 
         assert!(notes.store.workspace().unwrap().enabled, "failed export must not persist a disabled workspace");
         assert!(main.read(cx).notes_enabled && main.read(cx).notes_window.is_some());
         assert!(!notes.current.editor.is_locked());
-        assert!(notes.message.as_ref().unwrap().contains("Choose an export directory"));
+        assert!(notes.export_feedback.message.as_deref().unwrap().contains("Choose an export directory"));
     });
     h.action(FormatAction::ExportText);
     h.choose(Some(h.root.path().to_path_buf()));
@@ -419,12 +420,37 @@ fn notes_export_source_cannot_be_purged_until_export_finishes() {
     h.action(FormatAction::ExportText);
     h.choose(Some(h.root.path().to_path_buf()));
     h.action(FormatAction::Delete);
-    h.window.update(&mut h.app, |_, window, cx| h.view.update(cx, |notes, cx| notes.permanently_delete(id.clone(), window, cx))).unwrap();
+    h.window.update(&mut h.app, |_, window, cx| h.view.update(cx, |notes, cx| {
+        notes.visible = true;
+        notes.panel(Panel::Deleted, window, cx);
+        assert!(notes.note_rows(true).iter().any(|row| row.id == id));
+        notes.permanently_delete(id.clone(), window, cx);
+    })).unwrap();
     h.app.run_until_parked();
     assert!(!h.app.has_pending_prompt());
     h.finish();
     h.check_output();
     h.window.update(&mut h.app, |_, window, cx| h.view.update(cx, |notes, cx| notes.permanently_delete(id.clone(), window, cx))).unwrap();
+    h.app.run_until_parked();
+    assert!(h.app.has_pending_prompt());
+    h.write = Arc::new(WriteGate::default());
+    h.app.update(|cx| h.view.update(cx, |notes, cx| {
+        notes.export_test_gate = Some(h.write.clone());
+        let snapshot = notes.others[&id].snapshot().unwrap();
+        let attempt = notes.next_transfer_attempt();
+        let destination = std::future::ready(Ok(Some(h.root.path().to_path_buf())));
+        notes.start_export(attempt, snapshot, notes::export::Format::Text, destination, cx);
+    }));
+    h.app.run_until_parked();
+    assert!(h.write.entered.load(Ordering::SeqCst));
+    h.app.simulate_prompt_answer("Delete permanently");
+    h.app.run_until_parked();
+    h.app.read(|cx| assert!(h.view.read(cx).store.read(&id).is_ok()));
+    h.finish();
+    h.check_output();
+    h.window.update(&mut h.app, |_, window, cx| h.view.update(cx, |notes, cx| {
+        notes.permanently_delete(id.clone(), window, cx);
+    })).unwrap();
     h.app.run_until_parked();
     assert!(h.app.has_pending_prompt());
     h.app.simulate_prompt_answer("Delete permanently");

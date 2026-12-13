@@ -62,6 +62,10 @@ use ui_tooltip::TooltipExt as _;
 
 const DIAGNOSTIC: &str = "Ameow · Phase 1 mock diagnostic\nE_MOCK_DOWNLOAD: simulated download failure\nNo backend request was made.";
 gpui_kit_assets::icon_assets!(WrenchAsset, [Wrench, ClipboardPaste, List, Pencil, Link, Image, Terminal, Files, Type, Camera, Video]);
+gpui_kit_assets::icon_assets!(NotesActionAssets, [
+    ArchiveRestore, Bold, ClipboardType, FileCode, FileText, Heading1, Heading2,
+    Heading3, ImageOff, ImagePlus, Italic, ListTodo, Pilcrow, PinOff,
+]);
 struct Assets;
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> anyhow::Result<Option<Cow<'static, [u8]>>> {
@@ -95,6 +99,7 @@ impl AssetSource for Assets {
                 Some(bytes) => Some(Cow::Owned(bytes)),
                 None => {
                     if let Some(bytes) = settings_window::SettingsAssets.load(path)? { return Ok(Some(bytes)); }
+                    if let Some(bytes) = NotesActionAssets.load(path)? { return Ok(Some(bytes)); }
                     return gpui_kit_assets::Assets.load(path);
                 }
             },
@@ -114,6 +119,7 @@ impl AssetSource for Assets {
             .filter(|path: &SharedString| path.starts_with(prefix))
             .collect();
         paths.extend(WrenchAsset.list(prefix)?);
+        paths.extend(NotesActionAssets.list(prefix)?);
         paths.extend(settings_window::SettingsAssets.list(prefix)?);
         paths.extend(gpui_kit_assets::Assets.list(prefix)?);
         paths.sort();
@@ -1548,9 +1554,7 @@ fn main() {
         }
     }
     let activate = !options.login_startup && !args.iter().any(|arg| arg == "--cli-launch");
-    gpui_platform::application()
-        .with_assets(Assets)
-        .run(move |cx: &mut App| {
+    notes_window::run_application(move |cx: &mut App| {
             #[cfg(target_os = "macos")]
             cx.set_activation_policy(ActivationPolicy::Accessory);
             gpui_component::init(cx);

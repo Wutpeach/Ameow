@@ -1,7 +1,7 @@
 //! Owned hidden-window dispatch, with simulated platform input and composition callbacks.
 use super::*;
 
-fn key(w: &mut Window, cx: &mut App, key: &str, primary: bool) {
+pub(super) fn key(w: &mut Window, cx: &mut App, key: &str, primary: bool) {
     w.dispatch_event(
         KeyDownEvent {
             keystroke: Keystroke {
@@ -20,7 +20,7 @@ fn key(w: &mut Window, cx: &mut App, key: &str, primary: bool) {
         cx,
     );
 }
-fn click(w: &mut Window, cx: &mut App, p: Point<Pixels>) {
+pub(super) fn click(w: &mut Window, cx: &mut App, p: Point<Pixels>) {
     w.dispatch_event(
         MouseDownEvent {
             button: MouseButton::Left,
@@ -42,7 +42,7 @@ fn click(w: &mut Window, cx: &mut App, p: Point<Pixels>) {
         cx,
     );
 }
-fn draw(w: &mut Window, cx: &mut App) {
+pub(super) fn draw(w: &mut Window, cx: &mut App) {
     w.refresh();
     let _ = w.draw(cx);
 }
@@ -52,13 +52,14 @@ async fn tick(cx: &mut AsyncWindowContext) {
         .await;
     cx.update(|w, cx| draw(w, cx)).unwrap();
 }
-async fn saved(view: &Entity<NotesWindow>, cx: &mut AsyncWindowContext) {
+pub(super) async fn saved(view: &Entity<NotesWindow>, cx: &mut AsyncWindowContext) {
     for _ in 0..60 {
         tick(cx).await;
         if cx
             .update(|_, cx| {
                 let v = view.read(cx);
                 v.save_task.is_none()
+                    && v.imports == 0
                     && v.pending_switch.is_none()
                     && !v.all_sessions().any(Session::dirty)
             })
@@ -69,6 +70,127 @@ async fn saved(view: &Entity<NotesWindow>, cx: &mut AsyncWindowContext) {
     }
     panic!("Notes did not save");
 }
+
+fn capture_body_overflow(view: &Entity<NotesWindow>, w: &mut Window, cx: &mut App, output: &std::path::Path) {
+    draw(w, cx);
+    let scroll = view.read(cx).scroll.clone();
+    let saved = scroll.offset();
+    let available = scroll.max_offset().y + saved.y;
+    assert_eq!(view.read(cx).chrome_bounds.borrow().contains_key("body-more-below"), available > px(1.));
+    w.render_to_image().unwrap().save(output.join("body-initial-scroll.png")).unwrap();
+    if available > px(1.) {
+        scroll.set_offset(point(saved.x, -scroll.max_offset().y));
+        draw(w, cx);
+        assert!(!view.read(cx).chrome_bounds.borrow().contains_key("body-more-below"));
+        w.render_to_image().unwrap().save(output.join("body-bottom.png")).unwrap();
+        scroll.set_offset(saved);
+        draw(w, cx);
+    }
+}
+
+async fn await_feedback(view: &Entity<NotesWindow>, cx: &mut AsyncWindowContext, source: FeedbackSource) {
+    for _ in 0..30 {
+        tick(cx).await;
+        if cx.update(|_, cx| {
+            view.read(cx).error_feedback().is_some_and(|(shown, _)| shown == source)
+        }).unwrap() { return; }
+    }
+    panic!("Expected Notes feedback did not appear");
+}
+
+async fn check_transfer_feedback(view: &Entity<NotesWindow>, cx: &mut AsyncWindowContext, output: &std::path::Path) {
+    let invalid_image = output.join("unsupported image.png");
+    std::fs::write(&invalid_image, b"not an image").unwrap();
+    cx.update(|w, cx| view.update(cx, |v, cx| {
+        v.panel(Panel::Editor, w, cx);
+        v.import(Import::File(invalid_image), w, cx);
+    })).unwrap();
+    await_feedback(view, cx, FeedbackSource::Import).await;
+    cx.update(|w, cx| {
+        draw(w, cx);
+        let v = view.read(cx);
+        assert_eq!(v.error_text().as_deref(), Some(notes::store::UNSUPPORTED_IMAGE));
+        let at = v.chrome_bounds.borrow()["notes-feedback-action"].center();
+        w.render_to_image().unwrap().save(output.join("image-import-failure.png")).unwrap();
+        click(w, cx, at);
+        assert!(view.read(cx).image_feedback.message.is_none());
+    }).unwrap();
+    cx.update(|w, cx| view.update(cx, |v, cx| {
+        v.import(Import::Bytes(vec![0]), w, cx);
+    })).unwrap();
+    await_feedback(view, cx, FeedbackSource::Import).await;
+    cx.update(|w, cx| view.update(cx, |v, cx| {
+        let image = include_bytes!("../tests/fixtures/notes/image.png");
+        v.import(Import::Bytes(image.to_vec()), w, cx);
+    })).unwrap();
+    saved(view, cx).await;
+    cx.update(|_, cx| {
+        let v = view.read(cx);
+        assert!(v.imports == 0 && v.image_feedback.message.is_none());
+        assert!(!v.current.editor.state.doc.assets().is_empty());
+    }).unwrap();
+
+    let blocked = output.join("export-blocked-by-file");
+    std::fs::write(&blocked, b"fixture").unwrap();
+    cx.update(|_, cx| view.update(cx, |v, cx| {
+        let attempt = v.next_transfer_attempt();
+        v.start_export(attempt, v.current.snapshot().unwrap(), notes::export::Format::Text, std::future::ready(Ok(Some(blocked))), cx);
+    })).unwrap();
+    await_feedback(view, cx, FeedbackSource::Export).await;
+    cx.update(|w, cx| {
+        assert_eq!(view.read(cx).error_text().as_deref(), Some(notes::export::EXPORT_FOLDER_REQUIRED));
+        draw(w, cx);
+        w.render_to_image().unwrap().save(output.join("export-failure.png")).unwrap();
+        view.update(cx, |v, cx| {
+            let attempt = v.next_transfer_attempt();
+            v.start_export(attempt, v.current.snapshot().unwrap(), notes::export::Format::Text, std::future::ready(Ok(Some(output.to_path_buf()))), cx);
+        });
+    }).unwrap();
+    for _ in 0..30 {
+        tick(cx).await;
+        if cx.update(|_, cx| view.read(cx).exported.is_some()).unwrap() { break; }
+    }
+    cx.update(|_, cx| {
+        let v = view.read(cx);
+        assert!(v.export_feedback.message.is_none() && v.exported.as_ref().is_some_and(|path| path.exists()));
+    }).unwrap();
+}
+
+async fn check_overlapping_import_feedback(view: &Entity<NotesWindow>, cx: &mut AsyncWindowContext) {
+    let image = include_bytes!("../tests/fixtures/notes/image.png");
+    let (older_target, document, asset) = cx.update(|w, cx| view.update(cx, |v, cx| {
+        let older_target = v.insertion_target();
+        let asset = v.store.import_bytes(&older_target.note, image).unwrap();
+        let mut editor = model::Editor::new(&Envelope::blank()).unwrap();
+        editor.insert_image(asset.clone(), String::new()).unwrap();
+        v.imports += 1;
+        v.import(Import::Bytes(vec![0]), w, cx);
+        (older_target, editor.state.doc, asset)
+    })).unwrap();
+    await_feedback(view, cx, FeedbackSource::Import).await;
+    cx.update(|w, cx| view.update(cx, |v, cx| {
+        let newer_failure = v.image_feedback.message.clone().unwrap();
+        let before = v.current.editor.state.doc.clone();
+        v.complete_import(older_target, Ok(document.clone()), w, cx);
+        assert_ne!(v.current.editor.state.doc, before);
+        assert_eq!(v.image_feedback.message.as_deref(), Some(newer_failure.as_str()));
+        v.dismiss_feedback(FeedbackSource::Import);
+    })).unwrap();
+
+    let source = Envelope::blank().note_id;
+    cx.update(|w, cx| view.update(cx, |v, cx| {
+        v.paste_rich(source.clone(), document.clone(), w, cx).unwrap();
+    })).unwrap();
+    await_feedback(view, cx, FeedbackSource::Import).await;
+    cx.update(|w, cx| view.update(cx, |v, cx| {
+        assert_eq!(v.store.import_bytes(&source, image).unwrap(), asset);
+        v.paste_rich(source, document, w, cx).unwrap();
+    })).unwrap();
+    saved(view, cx).await;
+    cx.update(|_, cx| {
+        assert!(view.read(cx).image_feedback.message.is_none());
+    }).unwrap();
+}
 pub(super) async fn run(
     view: &Entity<NotesWindow>,
     cx: &mut AsyncWindowContext,
@@ -76,6 +198,9 @@ pub(super) async fn run(
 ) {
     tick(cx).await;
     let mut checks = Vec::new();
+    let fixture_viewport = cx.update(|w, _| w.viewport_size()).unwrap();
+    cx.update(|w, cx| capture_body_overflow(view, w, cx, output)).unwrap();
+    checks.push("body marks remaining content and clears the hint at the bottom or when content fits");
     let initial = cx
         .update(|w, cx| {
             view.update(cx, |v, cx| {
@@ -113,7 +238,16 @@ pub(super) async fn run(
         let v=view.read(cx);let position=v.current_layout(w).unwrap().caret(initial.selection.head).unwrap().0;
         let bounds=v.chrome_bounds.borrow().iter().map(|(id,b)|((*id).to_owned(),[f32::from(b.origin.x),f32::from(b.origin.y),f32::from(b.size.width),f32::from(b.size.height)])).collect::<std::collections::BTreeMap<_,_>>();
         std::fs::write(output.join("layout-debug.json"),serde_json::to_vec_pretty(&serde_json::json!({"bounds":bounds,"viewport":[f32::from(w.viewport_size().width),f32::from(w.viewport_size().height)]})).unwrap()).unwrap();
-        draw(w,cx);click(w,cx,point(px(374.),px(422.)));position
+        draw(w,cx);
+        let toggle=view.read(cx).chrome_bounds.borrow()["notes-format-toggle"].center();
+        click(w,cx,toggle);
+        assert!(!view.read(cx).format_bar);
+        assert_eq!(view.read(cx).current.editor.state, initial);
+        let footer = view.read(cx).footer_focus.clone();
+        w.focus(&footer, cx);
+        draw(w,cx);
+        click(w,cx,toggle);
+        position
     }).unwrap();
     tick(cx).await;
     cx.update(|w, cx| {
@@ -132,7 +266,8 @@ pub(super) async fn run(
             .unwrap()
             .save(output.join("expanded.png"))
             .unwrap();
-        click(w, cx, point(px(60.), px(422.)));
+        let bold = v.chrome_bounds.borrow()["format-bold"].center();
+        click(w, cx, bold);
         let v = view.read(cx);
         assert_eq!(v.current.editor.state.selection, initial.selection);
         assert_ne!(v.current.editor.state.doc, initial.doc);
@@ -141,12 +276,15 @@ pub(super) async fn run(
         assert_eq!(view.read(cx).current.editor.state, initial);
     })
     .unwrap();
-    checks.push("T starts collapsed; expanding preserves caret geometry; mouse bold preserves reverse range and one undo");
+    checks.push("hidden T rejects the original click; focused T accepts the same coordinate and preserves caret geometry; mouse bold preserves reverse range and one undo");
     let toggle = cx
         .update(|_, cx| view.read(cx).chrome_bounds.borrow()["notes-format-toggle"])
         .unwrap();
     cx.update(|w, cx| {
-        click(w, cx, point(px(374.), px(422.)));
+        let focus = view.read(cx).footer_focus.clone();
+        w.focus(&focus, cx);
+        draw(w, cx);
+        click(w, cx, toggle.center());
         assert!(!view.read(cx).format_bar);
         assert_eq!(view.read(cx).current.editor.state, initial);
     })
@@ -157,7 +295,10 @@ pub(super) async fn run(
             view.read(cx).chrome_bounds.borrow()["notes-format-toggle"],
             toggle
         );
-        click(w, cx, point(px(374.), px(422.)));
+        let footer = view.read(cx).footer_focus.clone();
+        w.focus(&footer, cx);
+        draw(w,cx);
+        click(w, cx, toggle.center());
         assert!(view.read(cx).format_bar);
     })
     .unwrap();
@@ -176,7 +317,7 @@ pub(super) async fn run(
         );
     })
     .unwrap();
-    checks.push("T stays at the bottom right for expand/collapse; selection and document remain unchanged; no X in tool strip");
+    checks.push("independent T / collapse X target stays fixed, with original selection and document");
 
     cx.update(|w, cx| view.update(cx, |v, cx| v.footer_action(0, w, cx)))
         .unwrap();
@@ -387,17 +528,23 @@ pub(super) async fn run(
         );
         assert!(result.propagate);
         assert_eq!(view.read(cx).current.editor.state, state);
-        click(w, cx, point(px(24.), px(20.)));
+        key(w, cx, "tab", false);
+        draw(w, cx);
+        let actions = view.read(cx).chrome_bounds.borrow()["notes-menu"].center();
+        click(w, cx, actions);
         assert!(view.read(cx).panel == Panel::Format);
         key(w, cx, "escape", false);
         draw(w, cx);
-        click(w, cx, point(px(56.), px(20.)));
+        key(w, cx, "tab", false);
+        draw(w, cx);
+        let browse = view.read(cx).chrome_bounds.borrow()["notes-browse"].center();
+        click(w, cx, browse);
         assert!(view.read(cx).panel == Panel::Browse);
         key(w, cx, "escape", false);
         draw(w, cx);
     })
     .unwrap();
-    checks.push("left actions/search buttons map correctly; title dispatch propagates without editing; native drag proof is external WM_NCHITTEST");
+    checks.push("right actions/search buttons reveal on Tab and map correctly; title dispatch propagates without editing");
     let original = cx
         .update(|w, cx| {
             view.update(cx, |v, cx| {
@@ -540,14 +687,18 @@ pub(super) async fn run(
             assert!(v.others[&restored].envelope.deleted_at.is_some());
         })
         .unwrap();
+        cx.update(|w, cx| native::resize_quiet(w, fixture_viewport, cx)).unwrap();
+        tick(cx).await;
         drop(lock);
-        cx.update(|_, cx| {
-            view.update(cx, |v, cx| {
-                v.message = None;
-                v.save_now(cx);
-            })
-        })
-        .unwrap();
+        cx.update(|w, cx| {
+            draw(w, cx);
+            let v = view.read(cx);
+            assert!(v.error_feedback().is_some_and(|(source, _)| source == FeedbackSource::Save));
+            assert!(v.current.error.as_ref().is_some_and(|error| v.error_text().as_deref() == Some(error.as_str())));
+            let at = v.chrome_bounds.borrow()["query-feedback-action"].center();
+            w.render_to_image().unwrap().save(output.join("save-failure.png")).unwrap();
+            click(w, cx, at);
+        }).unwrap();
         saved(view, cx).await;
         cx.update(|w, cx| {
             view.update(cx, |v, cx| {
@@ -646,6 +797,14 @@ pub(super) async fn run(
     })
     .unwrap();
     checks.push("successful async save opens selected target; Escape cancels a controlled pending-import switch");
+    cx.update(|w, cx| {
+        native::resize_quiet(w, fixture_viewport, cx);
+        draw(w, cx);
+    }).unwrap();
+    check_transfer_feedback(view, cx, output).await;
+    checks.push("unsupported image file offers Dismiss and leaves the document; failed export clears on successful re-export");
+    check_overlapping_import_feedback(view, cx).await;
+    checks.push("delayed image insertion preserves a newer image failure; successful cross-note image paste clears its import failure");
     let saved_state = cx
         .update(|w, cx| {
             view.update(cx, |v, cx| {
@@ -661,7 +820,11 @@ pub(super) async fn run(
     cx.update(|w, cx| {
         native::show_quiet(w);
         draw(w, cx);
-        click(w, cx, point(px(375.), px(20.)));
+        let focus = view.read(cx).close_focus.clone();
+        w.focus(&focus, cx);
+        draw(w, cx);
+        let close = view.read(cx).chrome_bounds.borrow()["notes-close"].center();
+        click(w, cx, close);
         assert!(!view.read(cx).visible);
         assert_eq!(view.read(cx).format_bar, saved_state.1);
     })

@@ -61,7 +61,6 @@ pub struct Preferences {
     pub font_size: u8,
     pub reading_font: ReadingFont,
     pub line_spacing: LineSpacing,
-    pub translucent: bool,
     pub auto_height: bool,
     pub hide_during_capture: bool,
     pub retention: Retention,
@@ -75,7 +74,6 @@ impl Default for Preferences {
             font_size: 15,
             reading_font: ReadingFont::System,
             line_spacing: LineSpacing::Standard,
-            translucent: true,
             auto_height: false,
             hide_during_capture: true,
             retention: Retention::Manual,
@@ -208,14 +206,22 @@ mod tests {
         let store = Store::new(tmp.path());
         fs::create_dir_all(&store.root).unwrap();
         let path = store.root.join("preferences.json");
-        fs::write(&path, br#"{"future":{"value":42}}"#).unwrap();
-        store
-            .save_preferences(&Preferences {
-                translucent: true,
-                ..Default::default()
-            })
-            .unwrap();
-        assert_eq!(store.preferences().unwrap().extra["future"]["value"], 42);
+        for legacy in [true, false] {
+            let original = serde_json::json!({
+                "translucent": legacy, "fontSize": 17, "future": { "value": 42 }
+            });
+            let bytes = serde_json::to_vec(&original).unwrap();
+            fs::write(&path, &bytes).unwrap();
+            let mut reading = store.preferences().unwrap();
+            assert_eq!(reading.font_size, 17);
+            assert_eq!(fs::read(&path).unwrap(), bytes);
+            reading.auto_height = true;
+            store.save_preferences(&reading).unwrap();
+            let saved = store.preferences().unwrap();
+            assert!(saved.auto_height);
+            assert_eq!(saved.extra["translucent"], legacy);
+            assert_eq!(saved.extra["future"]["value"], 42);
+        }
         let invalid = br#"{"fontSize":200}"#;
         fs::write(&path, invalid).unwrap();
         assert!(store.save_preferences(&Preferences::default()).is_err());

@@ -802,6 +802,7 @@
         "src/notes_chrome.rs",
         "src/notes_editor.rs",
         "src/notes_native.rs",
+        "src/notes_popup.rs",
         "src/notes_window_preferences.rs",
         "src/notes/preferences.rs",
         "src/notes/model.rs",
@@ -813,7 +814,7 @@
       ],
       "minimumClient": [
         320,
-        280
+        160
       ],
       "headerHeight": 40,
       "bodyTypography": {
@@ -825,7 +826,6 @@
         "lineSpacingFactors": [1.3, 1.5, 1.8]
       },
       "readingPreferences": {
-        "translucentDefault": true,
         "contentHeightDefault": false,
         "captureHiddenDefault": true,
         "deletedRetentionDefault": "manual",
@@ -841,9 +841,8 @@
       "material": "tokens::NeutralMaterial",
       "colors": "tokens::Palette",
       "controlRadius": "tokens::CONTROL_RADIUS",
-      "layout": "自绘紧凑顶栏＋正文＋固定高度T排版区域；查询浮层居中叠在正文上方",
+      "layout": "自绘紧凑顶栏＋正文＋固定高度T排版区域；查询原生浮层锚定顶栏，斜杠原生浮层锚定插入点",
       "lifecycle": "隐藏保留续写；停用成功flush后释放Notes资源；不依赖下载引擎",
-      "evidence": "Windows整窗与原生矩形/style、受控事件与有限连续帧留证；Mac本轮未跑，真实输入和本人UX未审",
       "blockGap": 8,
       "headingTypography": {
         "size": 20,
@@ -860,57 +859,128 @@
         "placement": "heading/list submenu above footer",
         "dismissal": "Esc/outside click restores range and editor focus"
       },
-      "footerHeight": 34,
+      "footerHeight": 48,
+      "bodyOverflow": "noninteractive down chevron in right gutter while more content remains below",
+      "operationFeedback": "Retry save for recoverable saves; Dismiss for image import and note export errors; matching success clears the feedback",
       "nativeChrome": {
         "systemTitlebar": false,
-        "dragRegion": "native WindowControlArea::Drag on title and middle blank only; Mac retains native move call",
-        "close": "save and hide; host remains",
+        "clientSurfaceRadius": 18,
+        "clientSurface": {
+          "light": ["#FFFFFF", "#F2F4F7"],
+          "dark": ["#303236", "#282B32"],
+          "finish": "continuous opaque vertical film with subtle NeutralMaterial reflection and inner rim; transparent corners"
+        },
+        "windowsFrame": "DWM border color NONE and one physical pixel top frame extension",
+        "dragRegion": "title and empty header; hidden action area passes through to native drag",
+        "close": "trailing X reveals with client pointer or active interaction; save and hide",
         "resizable": true,
-        "macVerification": "not run this round",
-        "leftControls": [
+        "rightActions": [
           "actions",
-          "search notes",
+          "browse notes",
           "new"
         ],
-        "rightControls": [
-          "hide"
-        ],
-        "title": "centered on window; truncates before buttons"
+        "actionTray": {
+          "width": 92,
+          "height": 32,
+          "gap": 2,
+          "radius": 16,
+          "lightFace": ["#FDFDFE", "#F1F3F5"],
+          "darkFace": ["#383A40", "#303239"],
+          "finish": "fine edge, lower inner highlight and lighter downward shadow than the footer",
+          "enterMs": 120,
+          "exitMs": 90,
+          "reveal": "client pointer presence, focused action, accessibility activation or active overlay; keyboard and reduced motion reveal immediately"
+        },
+        "title": "centered on window; symmetric insets follow visible right-hand controls; full title remains accessible"
       },
       "formatBar": {
         "initiallyExpanded": false,
         "sessionChoice": "retained across hide; fresh view/restart collapsed",
-        "viewport": "fixed height; tools appear beside the same right toggle",
+        "viewport": "48px fixed footer, 8px below the surfaces; tool tray stays centered independently of the right toggle",
         "state": "derived from editor Snapshot",
-        "toggle": "Type icon fixed at bottom right in both states; no X inside tool strip"
+        "surface": {
+          "lightFace": ["#FBFCFD", "#E9ECF0"],
+          "darkFace": ["#35373D", "#2C2F35"],
+          "finish": "opaque top-to-bottom neutral gradient, fine edge, lower inner highlight, shallow contact shadow and soft downward falloff"
+        },
+        "toggle": {
+          "size": 28,
+          "radius": 14,
+          "trailingInset": 16,
+          "collapsedIcon": "type.svg",
+          "collapsedReveal": "whole Notes pointer presence or footer focus; accessibility action remains available",
+          "expandedIcon": "x.svg",
+          "expandedLabel": "收起排版条 / Hide format bar",
+          "expandedReveal": "client pointer, focused toggle or active panel",
+          "surface": "same finish and diameter as tray height, centered behind the 28px hit and feedback circle"
+        },
+        "expandedTray": {
+          "compact": {"width": 212, "height": 32, "gap": 2, "radius": 16},
+          "roomy": {"minClientWidth": 360, "minClientHeight": 224, "width": 238, "height": 36, "gap": 6, "radius": 18},
+          "placement": "centered across Notes client width",
+          "surface": "shared footer finish beneath individual control states"
+        }
       },
       "queryOverlay": {
-        "width": "min(viewportWidth - 32, 480)",
-        "height": "min(content, 320, viewportHeight - 64)",
-        "commandRowHeight": 32,
-        "commandGroupHeight": 30,
-        "noteRowHeight": 54,
-        "deletedExtraRowHeight": 24,
+        "width": "min(viewportWidth - 32, 352)",
+        "height": "fits content up to 320px; flips or shrinks to the display work area",
+        "placement": "centered under the Notes header; clamped to work area",
+        "headerHeight": 38,
+        "fill": "Browse, Recently Deleted and Actions use opaque Palette::surface; other menus retain their material",
+        "windowsShadowInsets": {"horizontal": 6, "top": 4, "bottom": 8},
+        "commandRowHeight": 30,
+        "commandGroupHeight": 20,
+        "shortcutColumn": 82,
+        "shortcutKeycaps": "one per bound physical key",
+        "sortControl": "right of Browse and Recently Deleted query headers; keyboard and pointer accessible",
+        "noteRowHeight": 46,
+        "noteRowMetadata": "modification time and a Current marker when applicable; title and body remain searchable",
+        "noteRowActions": "60px stable tail; Pin or Unpin and Move to Recently Deleted on hovered or keyboard-selected rows; persistent pinned-first sorting",
+        "emptyResultHeight": 36,
+        "enterMs": 150,
+        "exitMs": 95,
+        "motion": "Browse, Recently Deleted and Actions move the native window up to 7 logical px from and toward its anchor, mirrored above; short opacity assist; reduced immediate",
+        "deletedRowAction": "31px stable tail with a 25px permanent-delete button; body and Enter restore; Cancel retains query, scroll and focus",
         "hintHeight": 28,
         "keyboard": "arrows, Enter, Esc; Ctrl/Cmd+K remains link",
-        "selection": "original document range and scroll retained; first mask click dismisses",
+        "selection": "original document range and scroll retained; first click in the editor dismisses",
         "save": "switch waits for saved current revision; failure remains on original"
+      },
+      "pointerFeedback": "Notes-only neutral hover and pressed fills; header and footer icon backgrounds and focus follow the same 28px circle; Actions and Browse Notes each stay selected while their panel is open",
+      "characterCount": "centered 11px localized count in the collapsed footer; committed Unicode graphemes including spaces, excluding line breaks, images, active slash text and placeholders",
+      "windowsWheel": "145ms cubic ease-out for whole vertical pointer lines; merge same direction, reverse from visible offset, preserve pixel and fractional direct scroll and Reduced Motion",
+      "scrollExit": {
+        "topBand": "min(84px, 36% of the body viewport height)",
+        "minimumScale": 0.925,
+        "minimumOpacity": 0.07,
+        "blur": "up to 42px from the top; local glyph alpha filtered by a three-box Gaussian approximation",
+        "bottomFade": "up to 112px and 29% of body height; matching film, ramps out over the last 46px of scroll",
+        "origin": "body center horizontally, each visual row center vertically",
+        "drive": "position in the body viewport, with strength ramping over the first 16px of scroll",
+        "fallback": "ordinary clipping for Reduced Motion, parked caret row, active IME or slash leaf, and leaves containing interactive links or images"
       },
       "continuousEditing": {
         "context": "document selection and per-note Session remain authoritative; focus and selection restore separately",
         "inputRules": "committed Markdown becomes native document format and shares undo; immediate backspace restores trigger text",
-        "slashMenu": "caret anchored with window-edge avoidance; query stays in document; confirm replaces only trigger range; cancel retains literal text",
+        "slashMenu": "native caret anchor within display work area; active trigger displays at regular weight without changing marks; confirm replaces only trigger range; cancel retains literal text",
         "inputOwnership": "composition precedes format rules, menu commands and dismissal; URL and path slashes remain literal",
         "actions": "target and availability derive from current note, text range or image; query cancellation does not edit document"
       },
       "slashMenu": {
-        "maximumWidth": 264,
-        "maximumHeight": 188,
-        "rowHeight": 30,
+        "maximumWidth": 248,
+        "maximumHeight": 256,
+        "firstGroupHeaderHeight": 22,
+        "followingGroupHeaderHeight": 30,
+        "iconSize": 15,
+        "groupLabelSize": 11,
+        "selectionFill": "Palette::neutral at 12%",
+        "height": "fit complete grouped rows up to the cap; show scrollbar for overflow",
+        "fill": "opaque Palette::surface with a theme outline",
+        "shortcutPresentation": "shared per-key keycaps",
+        "rowHeight": 34,
         "padding": 4,
-        "horizontalInset": 12,
-        "headerGuard": 44,
-        "footerGuard": 38,
+        "screenInset": 8,
+        "caretGap": 6,
         "placement": "caret anchor; choose space below or above and shrink to available height; never cover caret row; internal scrolling keeps selected command visible"
       },
       "motion": {

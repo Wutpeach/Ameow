@@ -66,7 +66,7 @@ pub(super) async fn run(
     let old_file = store.note_dir(&old_id).unwrap().join("note.json");
     let old_bytes = std::fs::read(&old_file).unwrap();
     let mut prefs = store.preferences().unwrap();
-    assert!(prefs.translucent && prefs.hide_during_capture && !prefs.auto_height);
+    assert!(prefs.hide_during_capture && !prefs.auto_height);
     assert_eq!(prefs.retention, Retention::Manual);
     prefs.font_size = 19;
     prefs.reading_font = ReadingFont::Serif;
@@ -312,8 +312,10 @@ pub(super) async fn run(
                 .insert(note.note_id.clone(), Session::new(note, true).unwrap());
         });
     }
+    let title_sort = store.update_preferences(|prefs| prefs.sort_order = SortOrder::Title).unwrap();
+    store.update_preferences(|prefs| prefs.font_size = 17).unwrap();
     view.update(cx, |v, cx| {
-        v.reading.sort_order = SortOrder::Title;
+        v.reading = title_sort;
         v.panel = Panel::Browse;
         let ordered: Vec<_> = v
             .note_rows(false)
@@ -323,7 +325,10 @@ pub(super) async fn run(
             .collect();
         assert_eq!(ordered, alphabetical);
         v.cycle_sort(cx);
-        assert_eq!(store.preferences().unwrap().sort_order, SortOrder::Modified);
+        let persisted = store.preferences().unwrap();
+        assert_eq!(persisted.sort_order, SortOrder::Modified);
+        assert_eq!(persisted.font_size, 17);
+        assert_eq!(v.reading.font_size, 17);
         let ordered: Vec<_> = v
             .note_rows(false)
             .into_iter()

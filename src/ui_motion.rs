@@ -46,7 +46,7 @@ impl Motion {
         let mut tracks = self.tracks.borrow_mut();
         let track = tracks.entry(id.into()).or_insert_with(|| Track { value: Scalar::new(0.), seen: self.frame.get(), tag: None });
         track.seen = self.frame.get();
-        track.value.set(if open { 1. } else { 0. }, now, duration, false);
+        track.value.set(if open { 1. } else { 0. }, now, duration, duration == 0);
         Presence { alpha: track.value.sample(now), open }
     }
     pub fn presence(&self, id: impl Into<String>, open: bool) -> Presence {
