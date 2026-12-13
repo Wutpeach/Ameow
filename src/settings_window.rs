@@ -908,7 +908,8 @@ impl SettingsWindow {
             && kind.selected(&self.projection).is_some()
     }
     fn set_preference_open(&mut self, index: usize, open: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if open && !self.preference_available(self.selects[index].kind) { return; }
+        let Some(select) = self.selects.get(index) else { return; };
+        if open && !self.preference_available(select.kind) { return; }
         for (other, select) in self.selects.iter_mut().enumerate() {
             if other != index { select.open = false; }
         }

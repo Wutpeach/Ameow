@@ -368,10 +368,10 @@ impl RecordingWindow {
                 });
             })
             .detach();
-        } else if self.page == Page::Preparing {
-            if let Some(control) = &self.preparation {
-                control.cancel();
-            }
+        } else if self.page == Page::Preparing
+            && let Some(control) = &self.preparation
+        {
+            control.cancel();
         }
         cx.notify();
     }
