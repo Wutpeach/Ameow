@@ -1339,6 +1339,7 @@ impl CaptureEditor {
         }
     }
     fn choose(&mut self, g: Group, w: &mut Window, cx: &mut Context<Self>) {
+        self.finish_parameter_drag(w, cx);
         if let Some(defaults) = &self.defaults {
             self.styles = defaults.borrow().value.styles.clone();
             self.region = defaults.borrow().value.region;

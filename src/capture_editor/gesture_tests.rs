@@ -462,3 +462,36 @@ fn canvas_drawing_is_still_discarded_on_deactivation() {
         },
     );
 }
+
+#[test]
+fn slider_switch_tool_settles_the_original_target_before_release_or_deactivation() {
+    for released in [false, true] {
+        for selected in [false, true] {
+            across_deactivation(
+                |view, window, cx| {
+                    begin_slider(view, selected, window, cx);
+                    move_pointer(view, 150., 40., true, window, cx);
+                    view.radial_layout.0[0] = Some(RadialItem::Arrow);
+                    view.key_down(&key_down("1"), window, cx);
+                    assert_eq!(view.tool, Some(Tool::Arrow));
+                    move_pointer(view, 300., 40., true, window, cx);
+                    if released {
+                        view.pointer_up(&Default::default(), window, cx);
+                    }
+                },
+                |view, window, cx| {
+                    view.pointer_up(&Default::default(), window, cx);
+                    assert_eq!(view.edit_revision, 1);
+                    assert!(view.parameter_drag.is_none());
+                    assert_eq!(view.style.width, 3., "a Pen gesture changed Arrow");
+                    let defaults = view.defaults.as_ref().unwrap().borrow();
+                    assert_eq!(defaults.value.styles[Tool::Arrow as usize].width, 3.);
+                    assert_eq!(defaults.value.styles[Tool::Pen as usize].width, 17.);
+                    if selected {
+                        assert_eq!(view.doc.objects[0].style.width, 17.);
+                    }
+                },
+            );
+        }
+    }
+}
