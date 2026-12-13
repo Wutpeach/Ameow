@@ -26,6 +26,9 @@ mod editor;
 mod native;
 #[path = "notes_window_preferences.rs"]
 mod note_preferences;
+#[cfg(all(test, feature = "screen-tools-fixture"))]
+#[path = "notes_window/export_tests.rs"]
+mod export_tests;
 #[cfg(all(feature = "notes-fixture", not(debug_assertions)))]
 compile_error!("Notes fixtures must never ship in release builds");
 #[cfg(all(feature = "notes-fixture", debug_assertions))]
@@ -237,6 +240,9 @@ pub(super) struct NotesWindow {
     save_task: Option<Task<()>>,
     debounce: Option<Task<()>>,
     operations: Vec<Task<()>>,
+    export_task: Option<Task<()>>,
+    #[cfg(all(test, feature = "screen-tools-fixture"))]
+    export_test_gate: Option<std::sync::Arc<export_tests::WriteGate>>,
     imports: usize,
     pending_imports: Vec<PendingImport>,
     workspace_dirty: bool,
@@ -337,6 +343,7 @@ impl NotesWindow {
         cx: &mut Context<Self>,
     ) -> Self {
         window.set_window_title("Ameow · Notes");
+        #[cfg(not(all(test, feature = "screen-tools-fixture")))]
         native::configure(window, night);
         let (notes, mut errors) = store.list();
         let reading = store.preferences().unwrap_or_else(|error| { errors.push(error); Default::default() });
@@ -445,6 +452,9 @@ impl NotesWindow {
             save_task: None,
             debounce: None,
             operations: Vec::new(),
+            export_task: None,
+            #[cfg(all(test, feature = "screen-tools-fixture"))]
+            export_test_gate: None,
             imports: 0,
             pending_imports: Vec::new(),
             workspace_dirty: false,
@@ -690,6 +700,8 @@ impl NotesWindow {
         if !activate || self.notes_capture_hidden(cx) {
             return;
         }
+        #[cfg(all(test, feature = "screen-tools-fixture"))]
+        if self.export_test_gate.is_some() { return; }
         #[cfg(all(feature = "notes-fixture", debug_assertions))]
         if self.hidden_fixture {
             return;
@@ -706,10 +718,17 @@ impl NotesWindow {
     }
     fn finish_settle(&mut self, cx: &mut Context<Self>) {
         if self.imports > 0
+            || self.export_task.is_some()
             || self
                 .all_sessions()
                 .any(|s| s.editor.composing() || s.dirty())
         {
+            return;
+        }
+        if matches!(self.settle, Some(Settle::Disable)) && self.workspace.enabled {
+            self.workspace.enabled = false;
+            self.workspace_dirty = true;
+            self.save_now(cx);
             return;
         }
         if let Some(action) = self.settle.take() {
@@ -827,10 +846,6 @@ impl NotesWindow {
             cx.notify();
             return false;
         }
-        if matches!(action, Settle::Disable) {
-            self.workspace.enabled = false;
-            self.workspace_dirty = true;
-        }
         self.lock_editing(true);
         self.settle = Some(action);
         self.save_now(cx);
@@ -878,6 +893,7 @@ impl NotesWindow {
         self.remember_bounds(window);
         self.remember_position();
         self.save_now(cx);
+        #[cfg(not(all(test, feature = "screen-tools-fixture")))]
         native::hide(window);
         window.blur(cx);
         self.visible = false;
@@ -1309,6 +1325,11 @@ impl NotesWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.export_task.is_some() {
+            self.message = Some(self.language.text("请先完成当前导出", "Finish the current export first").into());
+            cx.notify();
+            return;
+        }
         let snapshot = match self.current.snapshot() {
             Ok(e) => e,
             Err(e) => {
@@ -1327,29 +1348,45 @@ impl NotesWindow {
                     .into(),
             ),
         });
-        self.operations
-            .push(cx.spawn_in(window, async move |view, cx| {
-                if let Ok(Ok(Some(paths))) = picker.await {
+        #[cfg(all(test, feature = "screen-tools-fixture"))]
+        let write_gate = self.export_test_gate.clone();
+        self.export_task = Some(cx.spawn_in(window, async move |view, cx| {
+            let result = match picker.await {
+                Ok(Ok(Some(paths))) => {
                     if let Some(parent) = paths.into_iter().next() {
-                        let result = cx
-                            .background_executor()
-                            .spawn(async move {
-                                notes::export::export(&store, &snapshot, &parent, format)
-                            })
-                            .await;
-                        let _ = view.update(cx, |v, cx| {
-                            match result {
-                                Ok(path) => {
-                                    v.exported = Some(path);
-                                    v.message = None;
-                                }
-                                Err(e) => v.message = Some(e),
-                            }
-                            cx.notify();
-                        });
+                        cx.background_executor().spawn(async move {
+                            #[cfg(all(test, feature = "screen-tools-fixture"))]
+                            if let Some(gate) = write_gate { gate.wait().await; }
+                            notes::export::export(&store, &snapshot, &parent, format).map(Some)
+                        }).await
+                    } else {
+                        Ok(None)
                     }
                 }
-            }));
+                Ok(Ok(None)) => Ok(None),
+                Ok(Err(error)) => Err(error.to_string()),
+                Err(error) => Err(error.to_string()),
+            };
+            let _ = view.update(cx, |v, cx| {
+                if let Some(task) = v.export_task.take() { task.detach(); }
+                match result {
+                    Ok(path) => {
+                        if let Some(path) = path {
+                            v.exported = Some(path);
+                            v.message = None;
+                        }
+                        v.save_now(cx);
+                    }
+                    Err(error) => {
+                        v.message = Some(error);
+                        let recovery = v.settle.is_some_and(Settle::recovery);
+                        v.failed_settle(cx);
+                        v.reveal_error(recovery, cx);
+                    }
+                }
+                cx.notify();
+            });
+        }));
     }
     fn delete_current(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Err(e) = self.current.set_deleted(true) {
@@ -1373,7 +1410,7 @@ impl NotesWindow {
         self.request_switch(SwitchRequest::Restore(id), window, cx);
     }
     fn permanently_delete(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
-        if self.current.editor.is_locked() || self.save_task.is_some() || self.imports > 0 {
+        if self.current.editor.is_locked() || self.save_task.is_some() || self.imports > 0 || self.export_task.is_some() {
             return;
         }
         let Some(s) = self.others.get(&id) else {
@@ -1410,6 +1447,7 @@ impl NotesWindow {
                         if v.current.editor.is_locked()
                             || v.save_task.is_some()
                             || v.imports > 0
+                            || v.export_task.is_some()
                             || v.others
                                 .get(&id)
                                 .is_none_or(|s| s.envelope.deleted_at.is_none())
@@ -2268,6 +2306,7 @@ impl Prototype {
                 *id == request.id && std::sync::Arc::ptr_eq(owner, &gate)
             }) || v.settle.is_some()
                 || v.imports != 0
+                || v.export_task.is_some()
                 || v.save_task.is_some()
                 || v.workspace_dirty
                 || v.all_sessions()
@@ -2306,7 +2345,10 @@ impl Prototype {
         self.notes_quit = QuitState::Open;
         self.cancel_screen_tools_exit(cx);
         if let Some(view) = &self.notes_view {
-            view.update(cx, |v, _| v.lock_editing(false));
+            view.update(cx, |v, _| {
+                if matches!(v.settle, Some(Settle::Quit)) { v.settle = None; }
+                v.lock_editing(false);
+            });
         }
         self.start_notes_listener(cx);
         self.resume_shortcuts();
@@ -2318,7 +2360,9 @@ impl Prototype {
             return false;
         }
         match self.notes_quit {
-            QuitState::Committed => return true,
+            QuitState::Committed => {
+                return self.notes_view.as_ref().is_none_or(|view| view.read(cx).export_task.is_none());
+            }
             QuitState::Saving => return false,
             QuitState::Open => {}
         }
