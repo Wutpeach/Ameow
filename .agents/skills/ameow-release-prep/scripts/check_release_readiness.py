@@ -15,8 +15,8 @@ MAC = 'aarch64-apple-darwin'
 # Keep aligned with package_portable.ps1 Source-Inventory and Mac/installer inputs.
 SOURCE_ROOTS = ('Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', 'vendor/accesskit_windows',
                 'build.rs', 'build_support', 'THIRD_PARTY_NOTICES.md', 'LICENSE', 'src',
-                'assets', 'browser-extension', 'distribution/notices', 'distribution/license-inputs.json',
-                'distribution/legacy-windows-0.5.1.json')
+                'assets', 'browser-extension', 'distribution/notices', 'distribution/license-inputs.json')
+WINDOWS_SOURCE_ROOTS = SOURCE_ROOTS + ('distribution/legacy-windows-0.5.1.json',)
 MAC_SOURCE_ROOTS = ('Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', 'build.rs', 'build_support',
                     'src', 'assets', 'browser-extension', 'distribution/macos-license-inputs.json')
 EXTRA_INPUTS = ('scripts/package_portable.ps1', 'scripts/package_windows.ps1',
@@ -57,11 +57,12 @@ def under(path, roots):
 
 
 def input_change(path):
-    return under(path, SOURCE_ROOTS + EXTRA_INPUTS)
+    return under(path, WINDOWS_SOURCE_ROOTS + EXTRA_INPUTS)
 
 
 def development_input_change(path, platform=None):
-    return (under(path, SOURCE_ROOTS + ('.cargo', '.gitattributes', 'distribution/macos-license-inputs.json'))
+    roots = SOURCE_ROOTS if platform == 'mac' else WINDOWS_SOURCE_ROOTS
+    return (under(path, roots + ('.cargo', '.gitattributes', 'distribution/macos-license-inputs.json'))
             or platform != 'windows' and path in ('scripts/package_macos.sh', 'site/public/ameow-logo.png'))
 
 
@@ -285,7 +286,7 @@ class Check:
         missing = sorted(required_packaging - paths)
         require(not missing, f'{platform} receipt omits packaging inputs: {missing}; '
                 'regenerate the input receipt from the selected product commit')
-        roots = SOURCE_ROOTS if platform == 'windows' else MAC_SOURCE_ROOTS
+        roots = WINDOWS_SOURCE_ROOTS if platform == 'windows' else MAC_SOURCE_ROOTS
         expected = set(run(['git', 'ls-tree', '-r', '--name-only', self.args.commit, '--', *roots], self.repo).splitlines())
         missing = sorted(expected - {r['path'] for r in sources})
         require(not missing, f'{platform} receipt omits source/resource files: {missing}; '

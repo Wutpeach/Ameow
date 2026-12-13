@@ -332,6 +332,15 @@ class ReleaseReadinessTests(unittest.TestCase):
         self.json('build.json', build)
         self.assertEqual(checker.Check(self.args).inputs('windows')['commit'], self.args.commit)
 
+    def test_windows_migration_data_is_not_a_mac_development_input(self):
+        changes = dict(dirty=True, buildInputsMatch=True,
+                       dirtyPaths=['distribution/legacy-windows-0.5.1.json'])
+        check = checker.Check(self.args)
+        for platform in ('windows', None):
+            with self.assertRaisesRegex(ValueError, 'dirty inputs'):
+                check.development_inputs(changes, platform)
+        check.development_inputs(changes, 'mac')
+
     def test_changed_embedded_legacy_input_invalidates_source_and_release(self):
         self.write(self.repo/'distribution/legacy-windows-0.5.1.json', b'changed embedded input')
         for phase in ('source', 'release'):

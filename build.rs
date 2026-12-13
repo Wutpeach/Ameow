@@ -101,7 +101,10 @@ fn dev_identity() {
     use sha2::{Digest, Sha256};
     use std::process::Command;
     let root = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap());
-    let inputs = ["Cargo.toml", "Cargo.lock", "build.rs", "build_support", "src", "assets", "vendor", "rust-toolchain.toml", "scripts/preview-scenes.json"];
+    let mut inputs = vec!["Cargo.toml", "Cargo.lock", "build.rs", "build_support", "src", "assets", "vendor", "rust-toolchain.toml", "scripts/preview-scenes.json"];
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
+        inputs.push("distribution/legacy-windows-0.5.1.json");
+    }
     let output = Command::new("git").current_dir(&root).args(["ls-files", "--cached", "--others", "--exclude-standard", "-z", "--"]).args(inputs).output().expect("git for dev build identity");
     assert!(output.status.success(), "git for dev build identity");
     let mut paths: Vec<_> = output.stdout.split(|b| *b == 0).filter(|p| !p.is_empty()).map(|p| String::from_utf8(p.to_vec()).unwrap()).collect();
