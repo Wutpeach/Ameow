@@ -186,7 +186,7 @@ fn parse(args: Vec<String>) -> Result<Options, ControlError> {
             }
             "--operation-id" if operation_id.is_none() => {
                 let id = value()?;
-                if id.len() != 32 || !id.bytes().all(|byte| byte.is_ascii_hexdigit()) { return Err(invalid("operation ID must be 32 hexadecimal characters")); }
+                if !super::valid_nonce(&id) { return Err(invalid("operation ID must be 32 hexadecimal characters")); }
                 operation_id = Some(id.to_ascii_lowercase());
             }
             "--start-ms" if start_ms.is_none() => start_ms = Some(value()?.parse::<u64>().map_err(|_| invalid("start-ms must be nonnegative integer milliseconds"))?),
@@ -213,7 +213,7 @@ fn parse(args: Vec<String>) -> Result<Options, ControlError> {
             }
             "--instance-id" if instance_id.is_none() => {
                 let id = value()?;
-                if id.len() != 32 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
+                if !super::valid_nonce(&id) {
                     return Err(invalid("invalid instance ID"));
                 }
                 instance_id = Some(id.to_ascii_lowercase());

@@ -33,20 +33,12 @@ pub(super) struct InstallReceipt {
     pub instance_id: String,
     pub operation: Value,
 }
-fn install_path(root: &Path, id: &str) -> Result<PathBuf, ControlError> {
-    if id.len() != 32 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return Err(ControlError::new(
-            "E_INVALID_ARGUMENT",
-            "operation ID must be 32 hexadecimal characters",
-        ));
-    }
-    Ok(root.join("app-install-receipt.json"))
-}
+const INSTALL_RECEIPT_FILE: &str = "app-install-receipt.json";
 const INSTALL_RECEIPT_LIMIT: usize = 4096;
 
 fn load_install(root: &Path) -> Result<InstallReceipt, ControlError> {
     use std::io::Read;
-    let file = std::fs::File::open(root.join("app-install-receipt.json"))
+    let file = std::fs::File::open(root.join(INSTALL_RECEIPT_FILE))
         .map_err(|error| if error.kind() == std::io::ErrorKind::NotFound {
             ControlError::new("E_OPERATION_NOT_FOUND", "No retained installation operation")
         } else {
@@ -65,9 +57,8 @@ fn load_install(root: &Path) -> Result<InstallReceipt, ControlError> {
 }
 
 fn validate_install(receipt: &InstallReceipt) -> Result<(), ControlError> {
-    let valid_id = |id: &str| id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit());
-    if !valid_id(&receipt.instance_id)
-        || !receipt.operation["id"].as_str().is_some_and(valid_id)
+    if !super::valid_nonce(&receipt.instance_id)
+        || !receipt.operation["id"].as_str().is_some_and(super::valid_nonce)
         || receipt.operation["action"] != "install"
         || !receipt.operation["done"].is_boolean()
         || (receipt.operation["done"] == true && !receipt.operation["success"].is_boolean())
@@ -78,7 +69,12 @@ fn validate_install(receipt: &InstallReceipt) -> Result<(), ControlError> {
 }
 
 pub(super) fn read_install(root: &Path, id: &str) -> Result<InstallReceipt, ControlError> {
-    install_path(root, id)?;
+    if !super::valid_nonce(id) {
+        return Err(ControlError::new(
+            "E_INVALID_ARGUMENT",
+            "operation ID must be 32 hexadecimal characters",
+        ));
+    }
     let receipt = load_install(root)?;
     if receipt.operation["id"] != id {
         return Err(ControlError::new("E_OPERATION_CHANGED", "A newer installation replaced this receipt"));
@@ -95,8 +91,7 @@ fn install_lock(root: &Path) -> Result<std::fs::File, ControlError> {
 
 fn write_install(root: &Path, receipt: &InstallReceipt) -> Result<InstallReceipt, ControlError> {
     use std::io::Write;
-    validate_install(receipt)?;
-    let path = install_path(root, receipt.operation["id"].as_str().unwrap_or(""))?;
+    let path = root.join(INSTALL_RECEIPT_FILE);
     let mut receipt = receipt.clone();
     let mut bytes = serde_json::to_vec(&receipt).map_err(|error| rejected(error.to_string()))?;
     if bytes.len() > INSTALL_RECEIPT_LIMIT {
@@ -105,8 +100,7 @@ fn write_install(root: &Path, receipt: &InstallReceipt) -> Result<InstallReceipt
             let mut high = error.len();
             while low < high {
                 let mid = low + (high - low).div_ceil(2);
-                let mut boundary = mid;
-                while !error.is_char_boundary(boundary) { boundary -= 1; }
+                let boundary = error.floor_char_boundary(mid);
                 receipt.operation["error"] = json!(format!("{}…", &error[..boundary]));
                 if serde_json::to_vec(&receipt).map_err(|error| rejected(error.to_string()))?.len() <= INSTALL_RECEIPT_LIMIT {
                     low = mid;
@@ -114,7 +108,7 @@ fn write_install(root: &Path, receipt: &InstallReceipt) -> Result<InstallReceipt
                     high = mid - 1;
                 }
             }
-            while !error.is_char_boundary(low) { low -= 1; }
+            let low = error.floor_char_boundary(low);
             receipt.operation["error"] = json!(format!("{}…", &error[..low]));
             bytes = serde_json::to_vec(&receipt).map_err(|error| rejected(error.to_string()))?;
         }

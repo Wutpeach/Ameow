@@ -21,11 +21,8 @@ pub struct Receipt {
     pub error: Option<String>,
     pub new_instance_id: Option<String>,
 }
-fn valid_id(id: &str) -> bool {
-    id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit())
-}
 fn receipt_path(root: &Path, id: &str) -> Result<PathBuf, String> {
-    if !valid_id(id) {
+    if !super::valid_nonce(id) {
         return Err("E_LIFECYCLE_ID".into());
     }
     Ok(root.join("lifecycle-receipt.json"))
@@ -48,7 +45,7 @@ pub fn read_receipt(root: &Path, id: &str) -> Result<Receipt, String> {
     }
     let receipt: Receipt = serde_json::from_slice(&bytes).map_err(|_| "E_LIFECYCLE_RECEIPT")?;
     if receipt.id != id
-        || !valid_id(&receipt.instance_id)
+        || !super::valid_nonce(&receipt.instance_id)
         || !matches!(receipt.action.as_str(), "quit" | "restart")
     {
         return Err("E_LIFECYCLE_RECEIPT".into());
