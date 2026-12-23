@@ -746,6 +746,33 @@ pub(super) fn run(output: PathBuf, night: bool) {
                                 &edge,
                                 Crop::Source(edge_roi),
                             ));
+                            let v = edge.read(cx);
+                            let tool = v.tool_width();
+                            let [x, y, width, _] = v.screen_rect(narrow, w);
+                            let bar = toolbar_size(v.viewport(w)[0] - 16., Some(tool), false, false);
+                            let left = x + width - bar[0] + 5.;
+                            let center = y - 8. - bar[1] + 21.;
+                            let click_tool = |x, w: &mut Window, cx: &mut App| {
+                                let at = position([x, center]);
+                                w.dispatch_event(MouseDownEvent { button: MouseButton::Left, position: at, click_count: 1, ..Default::default() }.to_platform_input(), cx);
+                                w.dispatch_event(MouseUpEvent { button: MouseButton::Left, position: at, click_count: 1, ..Default::default() }.to_platform_input(), cx);
+                                w.refresh();
+                                let _ = w.draw(cx);
+                            };
+                            click_tool(left + tool - 10., w, cx);
+                            assert_eq!(edge.read(cx).parameters, Some(Group::Arrow));
+                            frames.push(frame(w, cx, &output, started, "toolbar-dropdown", &edge, Crop::Source([0., 0., 900., 640.])));
+                            dispatch_key("escape", Modifiers::default(), w, cx);
+                            w.refresh();
+                            let _ = w.draw(cx);
+                            assert!(edge.read(cx).parameters.is_none());
+                            click_tool(left + 26., w, cx);
+                            assert!(edge.read(cx).tool.is_none());
+                            dispatch_key("3", Modifiers::default(), w, cx);
+                            assert_eq!(edge.read(cx).tool, Some(Tool::Pen));
+                            dispatch_key("escape", Modifiers::default(), w, cx);
+                            assert!(!edge.read(cx).closed && edge.read(cx).tool.is_none());
+                            assert_selection(edge.read(cx), narrow);
                             assert!(!edge.read(cx).selection_controls.pointer);
                             dispatch_key("i", Modifiers::default(), w, cx);
                         })

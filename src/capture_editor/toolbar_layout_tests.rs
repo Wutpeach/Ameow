@@ -1,4 +1,4 @@
-use super::{property_bounds, toolbar_size};
+use super::{property_span, toolbar_size};
 
 #[test]
 fn full_toolbar_keeps_its_size_when_selection_changes() {
@@ -18,12 +18,10 @@ fn narrow_toolbar_wraps_and_property_panel_stays_inside_viewport() {
         toolbar_size(304., Some(76.), false, false)[1]
             > toolbar_size(1200., Some(76.), false, false)[1]
     );
-    for viewport in [[320., 180.], [800., 600.]] {
-        for anchor in [[0., 0.], [viewport[0] - 1., viewport[1] - 1.]] {
-            let [x, y, width, height] = property_bounds(anchor, viewport);
-            assert!(x >= 8. && y >= 8.);
-            assert!(x + width <= viewport[0] - 8.);
-            assert!(y + height <= viewport[1] - 8.);
+    for viewport in [180., 320., 800.] {
+        for anchor in [0., viewport - 1.] {
+            let (x, width) = property_span(anchor, viewport);
+            assert!(x >= 8. && x + width <= viewport - 8.);
         }
     }
 }

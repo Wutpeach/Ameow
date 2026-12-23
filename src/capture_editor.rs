@@ -95,18 +95,12 @@ fn toolbar_size(available: f32, tool: Option<f32>, pinned: bool, selected: bool)
     ]
 }
 
-fn property_bounds(anchor: [f32; 2], viewport: [f32; 2]) -> [f32; 4] {
-    let width = 276_f32.min((viewport[0] - 16.).max(0.));
-    let height = 360_f32.min((viewport[1] - 16.).max(0.));
-    let x = anchor[0].clamp(8., (viewport[0] - width - 8.).max(8.));
-    let below = anchor[1] + 8.;
-    let y = if below + height <= viewport[1] - 8. {
-        below
-    } else {
-        (anchor[1] - height - 8.).clamp(8., (viewport[1] - height - 8.).max(8.))
-    };
-    [x, y, width, height]
+fn property_span(anchor: f32, viewport: f32) -> (f32, f32) {
+    let width = 276_f32.min((viewport - 16.).max(0.));
+    let left = anchor.clamp(8., (viewport - width - 8.).max(8.));
+    (left, width)
 }
+
 type RecordingHandler = Rc<dyn Fn(Option<PixelRect>, &mut App) -> Result<(), String>>;
 type SelectionHandler = Rc<dyn Fn(SelectionOptions, &mut App) -> Result<(), String>>;
 #[cfg(all(feature = "screen-tools-fixture", debug_assertions))]
@@ -1837,7 +1831,7 @@ impl CaptureEditor {
         self.trace_input();
         self.pointer = [e.position.x.as_f32(), e.position.y.as_f32()];
         if let Some(g) = self.parameter_drag {
-            let [x, _, panel_width, _] = property_bounds(self.parameter_anchor, self.viewport(w));
+            let (x, panel_width) = property_span(self.parameter_anchor[0], self.viewport(w)[0]);
             let slider_width = (panel_width - 28.).max(1.);
             let (min, max) = self.parameter_limits(g);
             let value = (min
@@ -3480,17 +3474,16 @@ impl CaptureEditor {
     fn property_view(&self, g: Group, w: &Window, cx: &mut Context<Self>) -> AnyElement {
         let p = Palette::new(self.night);
         let m = NeutralMaterial::new(self.night);
-        let [x, y, panel_width, panel_height] =
-            property_bounds(self.parameter_anchor, self.viewport(w));
+        let [width, height] = self.viewport(w);
+        let (x, panel_width) = property_span(self.parameter_anchor[0], width);
+        let y = self.parameter_anchor[1];
+        let above = y > height / 2.;
         let slider_width = (panel_width - 28.).max(1.);
         let mut panel = div()
             .id("capture-properties-panel")
             .occlude()
-            .absolute()
-            .left(px(x))
-            .top(px(y))
             .w(px(panel_width))
-            .max_h(px(panel_height))
+            .max_h(px((height - 16.).clamp(0., 360.)))
             .overflow_y_scroll()
             .p(px(14.))
             .flex()
@@ -3864,7 +3857,16 @@ impl CaptureEditor {
                 );
             }
         }
-        panel.into_any_element()
+        anchored()
+            .anchor(if above {
+                Anchor::BottomLeft
+            } else {
+                Anchor::TopLeft
+            })
+            .position(point(px(x), px(if above { y - 24. } else { y + 24. })))
+            .snap_to_window_with_margin(Edges::all(px(8.)))
+            .child(panel)
+            .into_any_element()
     }
     fn update_selected_style(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if let Some(tool) = self.tool {
