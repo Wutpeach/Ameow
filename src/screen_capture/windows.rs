@@ -299,6 +299,21 @@ impl Drop for DibSurface {
     }
 }
 
+fn copy_opaque_dib(rgba: &mut Vec<u8>, bgra: &[u8]) {
+    rgba.extend_from_slice(bgra);
+    for pixel in rgba.as_chunks_mut::<4>().0 {
+        let [blue, green, red, _] = *pixel;
+        *pixel = [red, green, blue, 255];
+    }
+}
+
+#[test]
+fn desktop_dib_ignores_reserved_alpha_and_keeps_the_last_pixel() {
+    let mut rgba = Vec::new();
+    copy_opaque_dib(&mut rgba, &[1, 2, 3, 0, 11, 12, 13, 127, 21, 22, 23, 255]);
+    assert_eq!(rgba, [3, 2, 1, 255, 13, 12, 11, 255, 23, 22, 21, 255]);
+}
+
 fn capture_pixels(rect: PixelRect) -> Result<PixelImage, String> {
     rect.checked_end()?;
     let bytes = PixelImage::byte_len(rect.width, rect.height)?;
@@ -332,9 +347,7 @@ fn capture_pixels(rect: PixelRect) -> Result<PixelImage, String> {
             .ok()
             .map_err(|e| format!("E_CAPTURE_GDI_FLUSH: {e}"))?;
         let bgra = std::slice::from_raw_parts(surface.bits.cast::<u8>(), bytes);
-        for pixel in bgra.chunks_exact(4) {
-            rgba.extend_from_slice(&[pixel[2], pixel[1], pixel[0], 255]);
-        }
+        copy_opaque_dib(&mut rgba, bgra);
     }
     PixelImage::new(rect.width, rect.height, rgba)
 }

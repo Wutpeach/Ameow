@@ -1319,6 +1319,9 @@ impl CaptureEditor {
     }
     fn changed(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.image_dirty = true;
+        self.edit_changed(w, cx);
+    }
+    fn edit_changed(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.saved = None;
         self.handled = false;
         self.edit_revision = self.edit_revision.wrapping_add(1);
@@ -1703,6 +1706,11 @@ impl CaptureEditor {
         let p = self.image_point(e.position, w);
         match &mut self.drag {
             Some(Drag::Select { start }) => {
+                if self.doc.selection.width == 0. && self.doc.selection.height == 0.
+                    && *start != p && let Some(trigger) = self.entry_trace
+                {
+                    eprintln!("capture_trace phase=first_drag_update elapsed_ms={}", trigger.elapsed().as_millis());
+                }
                 self.doc.selection = Rect::from_points(*start, p)
                     .clipped(self.doc.source.width, self.doc.source.height);
                 #[cfg(windows)]
@@ -1786,6 +1794,7 @@ impl CaptureEditor {
         let Some(drag) = self.drag.take() else {
             return;
         };
+        let edits_pixels = matches!(drag, Drag::MoveObject { .. } | Drag::Draw { .. });
         match drag {
             Drag::MoveObject { original, .. } => {
                 if let Some(edited) = self
@@ -1832,7 +1841,9 @@ impl CaptureEditor {
                 }
             }
         }
-        self.changed(w, cx);
+        // The overlay displays the full frozen image. Only its mask changes with the selection.
+        self.image_dirty |= edits_pixels;
+        self.edit_changed(w, cx);
     }
     fn key_down(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
         self.trace_input();
@@ -2358,9 +2369,9 @@ impl CaptureEditor {
             self.saved = None;
             self.handled = false;
             self.edit_revision = self.edit_revision.wrapping_add(1);
+            self.image_dirty = true;
         }
         self.selection_controls = next;
-        self.image_dirty = true;
     }
     fn prepared_document(&self) -> Result<Option<Document>, String> {
         if self.pin.is_some() || !self.selection_controls.pointer {
@@ -2716,36 +2727,13 @@ impl CaptureEditor {
         {
             let lens_width = LENS_COLUMNS * LENS_CELL;
             let lens_height = LENS_ROWS * LENS_CELL;
-            let mut rgba = Vec::with_capacity((lens_width * lens_height * 4) as usize);
-            for row in 0..lens_height {
-                for col in 0..lens_width {
-                    let sx = (i64::from(x) + i64::from(col / LENS_CELL)
-                        - i64::from(LENS_COLUMNS / 2))
-                    .clamp(0, i64::from(self.doc.source.width) - 1)
-                        as usize;
-                    let sy = (i64::from(y) + i64::from(row / LENS_CELL) - i64::from(LENS_ROWS / 2))
-                        .clamp(0, i64::from(self.doc.source.height) - 1)
-                        as usize;
-                    let at = (sy * self.doc.source.width as usize + sx) * 4;
-                    let mut pixel: [u8; 4] = self.doc.source.rgba[at..at + 4].try_into().unwrap();
-                    if col % LENS_CELL == 0 || row % LENS_CELL == 0 {
-                        let luminance = u32::from(pixel[0]) * 299
-                            + u32::from(pixel[1]) * 587
-                            + u32::from(pixel[2]) * 114;
-                        let guide = if luminance >= 128_000 { 0 } else { 255 };
-                        for channel in &mut pixel[..3] {
-                            *channel = ((u16::from(*channel) * 3 + guide) / 4) as u8;
-                        }
-                    }
-                    rgba.extend_from_slice(&pixel);
-                }
-            }
+            let rgba = selection::lens_bgra(&self.doc.source, x, y);
             if let Some((_, previous)) = self.magnifier_cache.take() {
                 let _ = w.drop_image(previous);
             }
             self.magnifier_cache = Some((
                 [x, y],
-                render_image(ImageData {
+                render_bgra(ImageData {
                     width: lens_width,
                     height: lens_height,
                     rgba,

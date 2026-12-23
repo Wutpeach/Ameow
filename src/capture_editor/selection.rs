@@ -9,6 +9,64 @@ pub(super) const LENS_CELL: u32 = 10;
 pub(super) const PANEL_SIZE: [f32; 2] = [168., 144.];
 pub(super) const BADGE_HEIGHT: f32 = 22.;
 
+pub(super) fn lens_bgra(source: &crate::capture_annotation::ImageData, x: u32, y: u32) -> Vec<u8> {
+    let stride = (LENS_COLUMNS * LENS_CELL * 4) as usize;
+    let mut pixels = Vec::with_capacity(stride * (LENS_ROWS * LENS_CELL) as usize);
+    for row in 0..LENS_ROWS {
+        let sy = (y + row)
+            .saturating_sub(LENS_ROWS / 2)
+            .min(source.height - 1);
+        let start = pixels.len();
+        pixels.resize(start + stride * 2, 0);
+        for col in 0..LENS_COLUMNS {
+            let sx = (x + col)
+                .saturating_sub(LENS_COLUMNS / 2)
+                .min(source.width - 1);
+            let at = ((sy * source.width + sx) * 4) as usize;
+            let [r, g, b, a] = source.rgba[at..at + 4].try_into().unwrap();
+            let luminance = u32::from(r) * 299 + u32::from(g) * 587 + u32::from(b) * 114;
+            let guide = if luminance >= 128_000 { 0 } else { 255 };
+            let tint = |c| ((u16::from(c) * 3 + guide) / 4) as u8;
+            let grid = [tint(b), tint(g), tint(r), a];
+            let cell = start + (col * LENS_CELL * 4) as usize;
+            let end = cell + LENS_CELL as usize * 4;
+            pixels[cell..end].as_chunks_mut::<4>().0.fill(grid);
+            pixels[cell + stride..end + stride]
+                .as_chunks_mut::<4>()
+                .0
+                .fill([b, g, r, a]);
+            pixels[cell + stride..cell + stride + 4].copy_from_slice(&grid);
+        }
+        for _ in 2..LENS_CELL {
+            pixels.extend_from_within(start + stride..start + stride * 2);
+        }
+    }
+    pixels
+}
+
+#[test]
+fn lens_repeats_clamped_source_cells_and_only_tints_grid_lines() {
+    let source = crate::capture_annotation::ImageData {
+        width: 2,
+        height: 1,
+        rgba: vec![12, 24, 36, 255, 252, 240, 228, 255],
+    };
+    let pixels = lens_bgra(&source, 0, 0);
+    let width = LENS_COLUMNS * LENS_CELL;
+    assert_eq!(pixels.len(), (width * LENS_ROWS * LENS_CELL * 4) as usize);
+    for (i, pixel) in pixels.chunks_exact(4).enumerate() {
+        let (x, y) = (i as u32 % width, i as u32 / width);
+        let grid = x % LENS_CELL == 0 || y % LENS_CELL == 0;
+        let expected = match (x / LENS_CELL <= LENS_COLUMNS / 2, grid) {
+            (true, false) => [36, 24, 12, 255],
+            (true, true) => [90, 81, 72, 255],
+            (false, false) => [228, 240, 252, 255],
+            (false, true) => [171, 180, 189, 255],
+        };
+        assert_eq!(pixel, expected);
+    }
+}
+
 pub(super) fn badge_anchor([x, y, _, height]: [f32; 4], viewport_height: f32) -> [f32; 2] {
     let top = if y >= BADGE_HEIGHT + 6. {
         y - BADGE_HEIGHT - 4.

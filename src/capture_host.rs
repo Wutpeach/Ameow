@@ -431,7 +431,7 @@ impl Prototype {
                             });
                             if accepted {
                                 match kind {
-                                    ToolShortcut::Screenshot => m.start_screenshot(cx),
+                                    ToolShortcut::Screenshot => m.capture_screen(false, "shortcut", cx),
                                     ToolShortcut::Stop => m.stop_screen_recording(cx),
                                 }
                             }
@@ -531,7 +531,7 @@ impl Prototype {
     }
 
     pub(super) fn start_screenshot(&mut self, cx: &mut Context<Self>) {
-        self.capture_screen(false, cx);
+        self.capture_screen(false, "toolbar", cx);
     }
 
     fn hide_capture_host(&mut self, cx: &mut Context<Self>) -> bool {
@@ -554,8 +554,11 @@ impl Prototype {
         restore
     }
 
-    fn capture_screen(&mut self, region_only: bool, cx: &mut Context<Self>) {
+    fn capture_screen(&mut self, region_only: bool, source: &'static str, cx: &mut Context<Self>) {
         let trace = CaptureTrace::start();
+        if trace.enabled {
+            eprintln!("capture_trace phase=trigger source={source}");
+        }
         let Some(s) = &self.screens else {
             return;
         };
@@ -1124,9 +1127,9 @@ impl Prototype {
                     }
                     m.refresh_notes_capture_visibility(cx);
                 }
-                RecordingEvent::SelectRegion => m.capture_screen(true, cx),
+                RecordingEvent::SelectRegion => m.capture_screen(true, "region", cx),
                 RecordingEvent::CaptureStateChanged => m.refresh_notes_capture_visibility(cx),
-                RecordingEvent::Screenshot => m.start_screenshot(cx),
+                RecordingEvent::Screenshot => m.capture_screen(false, "recorder", cx),
                 RecordingEvent::Preferences(preferences) => {
                     if let Some(p) = m.screens.as_mut().and_then(|s| s.preferences.as_mut()) {
                         p.recording = *preferences;
