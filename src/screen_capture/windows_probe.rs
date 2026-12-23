@@ -1117,22 +1117,13 @@ fn candidate_preparation_owned_geometry() {
     );
 }
 
-// Rejected experiment: stable timing ranges overlapped; production retains extend.
-fn rejected_preallocated_bgra_to_rgba(bgra: &[u8], rgba: &mut [u8]) {
-    debug_assert_eq!(bgra.len(), rgba.len());
-    debug_assert_eq!(bgra.len() % 4, 0);
-    for (target, source) in rgba.chunks_exact_mut(4).zip(bgra.chunks_exact(4)) {
-        target.copy_from_slice(&[source[2], source[1], source[0], 255]);
-    }
-}
-
 #[test]
-#[ignore = "rejected BGRA preallocation experiment; synthetic 1080p/4K only, no desktop/UIA"]
+#[ignore = "synthetic DIB pixels only, set AMEOW_CAPTURE_PROBE_OUTPUT"]
 fn bgra_conversion_synthetic_ab() {
     let out = output();
     let mut rows = Vec::new();
     let mut errors = 0;
-    for (width, height) in [(1920, 1080), (3840, 2160)] {
+    for (width, height) in [(1920, 1080), (3840, 2160), (5120, 1440)] {
         let bytes = PixelImage::byte_len(width, height).unwrap();
         let bgra: Vec<u8> = (0..bytes)
             .map(|i| (i.wrapping_mul(37).wrapping_add(i / 7) % 256) as u8)
@@ -1149,15 +1140,14 @@ fn bgra_conversion_synthetic_ab() {
             std::hint::black_box(&legacy);
             let start = Instant::now();
             let input = std::hint::black_box(&bgra);
-            let mut preallocated = Vec::new();
-            preallocated.try_reserve_exact(bytes).unwrap();
-            preallocated.resize(bytes, 0);
-            rejected_preallocated_bgra_to_rgba(input, &mut preallocated);
-            let preallocated_ms = elapsed_ms(start);
-            std::hint::black_box(&preallocated);
-            let equal = legacy == preallocated;
-            let correct = preallocated.len() == bytes
-                && preallocated
+            let mut bulk = Vec::new();
+            bulk.try_reserve_exact(bytes).unwrap();
+            super::windows::copy_opaque_dib(&mut bulk, input);
+            let bulk_ms = elapsed_ms(start);
+            std::hint::black_box(&bulk);
+            let equal = legacy == bulk;
+            let correct = bulk.len() == bytes
+                && bulk
                     .chunks_exact(4)
                     .zip(bgra.chunks_exact(4))
                     .all(|(p, b)| p == [b[2], b[1], b[0], 255]);
@@ -1165,17 +1155,16 @@ fn bgra_conversion_synthetic_ab() {
             rows.push(serde_json::json!({
                 "width":width, "height":height, "bytes":bytes, "trial":trial,
                 "sample_class":if trial == 1 {"first_pair"} else {"warm_pair"},
-                "legacy_extend_ms":legacy_ms, "preallocated_chunks_ms":preallocated_ms,
+                "legacy_extend_ms":legacy_ms, "bulk_ms":bulk_ms,
                 "byte_equal":equal, "expected_rgba_matches":correct,
             }));
         }
     }
     fs::write(out.join("synthetic-bgra-report.json"), serde_json::to_vec_pretty(&serde_json::json!({
-        "schema":1, "scope":"synthetic allocation + BGRA-to-RGBA conversion only, no GDI, desktop, UIA or GPUI first frame",
+        "schema":2, "scope":"synthetic allocation + BGRA-to-RGBA conversion only, no GDI, desktop, UIA or GPUI first frame",
         "profile":if cfg!(debug_assertions) {"debug"} else {"release"},
         "order":"A,B repeated six times per size; first pair separate, five warm pairs",
-        "allocation":"both timed; production reserves then extends, rejected probe-local alternative reserves then resizes to zero and writes chunks",
-        "decision":"rejected: stable 1080p/4K timing ranges overlapped; production retains reserve plus extend; no speedup claim",
+        "allocation":"both reserve the full buffer before copying",
         "desktop_capture":false, "errors":errors, "runs":rows,
     })).unwrap()).unwrap();
     assert_eq!(errors, 0, "see synthetic-bgra-report.json");

@@ -299,7 +299,7 @@ impl Drop for DibSurface {
     }
 }
 
-fn copy_opaque_dib(rgba: &mut Vec<u8>, bgra: &[u8]) {
+pub(super) fn copy_opaque_dib(rgba: &mut Vec<u8>, bgra: &[u8]) {
     rgba.extend_from_slice(bgra);
     for pixel in rgba.as_chunks_mut::<4>().0 {
         let [blue, green, red, _] = *pixel;
@@ -1592,6 +1592,21 @@ impl Drop for GlobalLocked {
     }
 }
 
+fn fill_clipboard_pixels(target: &mut [u8], rgba: &[u8]) {
+    target.copy_from_slice(rgba);
+    for pixel in target.as_chunks_mut::<4>().0 {
+        let [r, g, b, a] = *pixel;
+        *pixel = [b, g, r, a];
+    }
+}
+
+#[test]
+fn clipboard_dib_keeps_row_order_and_alpha() {
+    let mut out = [0; 12];
+    fill_clipboard_pixels(&mut out, &[5, 7, 9, 0, 19, 8, 10, 72, 2, 3, 1, 255]);
+    assert_eq!(out, [9, 7, 5, 0, 10, 8, 19, 72, 1, 3, 2, 255]);
+}
+
 pub fn copy_image(image: &PixelImage) -> Result<(), String> {
     image.validate()?;
     let width = i32::try_from(image.width)
@@ -1633,9 +1648,7 @@ pub fn copy_image(image: &PixelImage) -> Result<(), String> {
             data.cast::<u8>().add(size_of::<BITMAPV5HEADER>()),
             image.rgba.len(),
         );
-        for (source, target) in image.rgba.chunks_exact(4).zip(target.chunks_exact_mut(4)) {
-            target.copy_from_slice(&[source[2], source[1], source[0], source[3]]);
-        }
+        fill_clipboard_pixels(target, &image.rgba);
     }
     drop(locked);
     // EmptyClipboard requires a real owner for subsequent SetClipboardData.

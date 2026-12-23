@@ -19,6 +19,8 @@ use std::{
     sync::Arc,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
+#[cfg(all(test, feature = "screen-tools-fixture"))]
+mod copy_completion_tests;
 mod defaults;
 #[cfg(any(test, all(feature = "screen-tools-fixture", debug_assertions)))]
 mod entry_probe;
@@ -928,6 +930,7 @@ enum Action {
     Assist,
     Help,
     Copy,
+    CopyKeep,
     Save,
     SaveAs,
     Pin,
@@ -952,6 +955,7 @@ struct CaptureEditor {
     zoom: f32,
     closed: bool,
     selected_area: bool,
+    double_click_selection: Option<Rect>,
     selection_complete: Option<SharedSelection>,
     view_rect: Rect,
     peers: OverlayPeers,
@@ -1015,6 +1019,8 @@ struct CaptureEditor {
     busy: bool,
     export_failed: bool,
     handled: bool,
+    #[cfg(test)]
+    copy_image: Option<Rc<dyn Fn(&PixelImage) -> Result<(), String>>>,
     pin_save_failed: bool,
     pin_task: Option<Task<()>>,
     pin_saving: bool,
@@ -1084,6 +1090,7 @@ impl CaptureEditor {
             zoom: pin.map(|p| p.1.zoom).unwrap_or(1.),
             closed: false,
             selected_area,
+            double_click_selection: None,
             selection_complete: complete,
             view_rect,
             peers,
@@ -1158,6 +1165,8 @@ impl CaptureEditor {
             busy: false,
             export_failed: false,
             handled: false,
+            #[cfg(test)]
+            copy_image: None,
             pin_save_failed: false,
             pin_task: None,
             pin_saving: false,
@@ -1459,7 +1468,7 @@ impl CaptureEditor {
             RadialItem::Pin => self.action(Action::Pin, w, cx),
             RadialItem::PinCopy => {
                 self.handled = false;
-                self.action(Action::Copy, w, cx);
+                self.action(Action::CopyKeep, w, cx);
                 if self.handled {
                     self.action(Action::Pin, w, cx);
                 }
@@ -1491,7 +1500,10 @@ impl CaptureEditor {
         cx.notify();
     }
     fn dismiss_layer(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if self.parameters.take().is_some() {
+        self.double_click_selection = None;
+        if self.drag.is_some() {
+            self.cancel_drag(w, cx);
+        } else if self.parameters.take().is_some() {
             if !self.parameter_from_menu {
                 self.menu = None;
             }
@@ -1547,6 +1559,7 @@ impl CaptureEditor {
     }
     fn pointer_down(&mut self, e: &MouseDownEvent, w: &mut Window, cx: &mut Context<Self>) {
         self.trace_input();
+        let first_selection = self.double_click_selection.take();
         self.pointer = [e.position.x.as_f32(), e.position.y.as_f32()];
         self.shift_color_pending = false;
         if self.parameters.is_some() {
@@ -1589,11 +1602,34 @@ impl CaptureEditor {
             cx.notify();
             return;
         }
-        if let Some(id) = self
-            .tool
-            .is_none()
-            .then(|| self.doc.hit_test(p, 6. / self.transform(w).0))
-            .flatten()
+        let r = self.doc.selection;
+        let scale = self.transform(w).0;
+        let corner = [
+            ImagePoint::new(r.x, r.y),
+            ImagePoint::new(r.x + r.width, r.y),
+            ImagePoint::new(r.x + r.width, r.y + r.height),
+            ImagePoint::new(r.x, r.y + r.height),
+        ]
+        .iter()
+        .position(|a| (p.x - a.x).hypot(p.y - a.y) < 8. / scale);
+        let hit = self.doc.hit_test(p, 6. / scale);
+        if self.selection_complete.is_none()
+            && self.pin.is_none()
+            && self.drag.is_none()
+            && !matches!(self.tool, Some(Tool::Text | Tool::Number))
+            && r.contains(p)
+            && corner.is_none()
+            && hit.is_none()
+        {
+            if e.click_count == 1 {
+                self.double_click_selection = Some(r);
+            } else if e.click_count == 2 && first_selection == Some(r) {
+                self.action(Action::Copy, w, cx);
+                return;
+            }
+        }
+        if self.tool.is_none()
+            && let Some(id) = hit
         {
             self.selected = Some(id);
             self.tool = None;
@@ -1654,19 +1690,8 @@ impl CaptureEditor {
             self.drag = Some(Drag::Draw { object });
             return;
         }
-        let r = self.doc.selection;
-        let tolerance = 8. / self.transform(w).0;
-        let corners = [
-            ImagePoint::new(r.x, r.y),
-            ImagePoint::new(r.x + r.width, r.y),
-            ImagePoint::new(r.x + r.width, r.y + r.height),
-            ImagePoint::new(r.x, r.y + r.height),
-        ];
         if self.pin.is_none() {
-            if let Some(handle) = corners
-                .iter()
-                .position(|a| (p.x - a.x).hypot(p.y - a.y) < tolerance)
-            {
+            if let Some(handle) = corner {
                 self.drag = Some(Drag::Resize {
                     original: r,
                     handle,
@@ -1750,6 +1775,7 @@ impl CaptureEditor {
             self.update_followers(None, _cx);
             native::release_overlay_capture(_w);
         }
+        self.double_click_selection = None;
         match self.drag.take() {
             Some(
                 Drag::Resize { original, .. }
@@ -1913,9 +1939,12 @@ impl CaptureEditor {
                 self.doc.set_selection(selection);
             }
             Drag::Draw { object } => {
-                if object.points.len() > 1 {
-                    self.selected = Some(self.doc.add(object));
+                if object.points.iter().all(|p| *p == object.points[0]) {
+                    cx.notify();
+                    return;
                 }
+                self.double_click_selection = None;
+                self.selected = Some(self.doc.add(object));
             }
             Drag::Select { .. } => {
                 if self.doc.selection.width < 3. || self.doc.selection.height < 3. {
@@ -2086,12 +2115,6 @@ impl CaptureEditor {
             return;
         }
         if key == "escape" {
-            if self.drag.is_some() {
-                self.cancel_drag(w, cx);
-                cx.stop_propagation();
-                cx.notify();
-                return;
-            }
             self.dismiss_layer(w, cx);
             cx.stop_propagation();
             return;
@@ -2106,7 +2129,7 @@ impl CaptureEditor {
             return;
         }
         let action = match (key, primary, mods.shift) {
-            ("c", true, _) => Some(Action::Copy),
+            ("c", true, _) => Some(Action::CopyKeep),
             ("s", true, true) => Some(Action::SaveAs),
             ("s", true, false) => Some(Action::Save),
             ("z", true, true) => Some(Action::Redo),
@@ -2189,9 +2212,21 @@ impl CaptureEditor {
         }
     }
     fn action(&mut self, a: Action, w: &mut Window, cx: &mut Context<Self>) {
+        if self.closed {
+            return;
+        }
+        if self.busy && matches!(a, Action::Copy | Action::CopyKeep) {
+            self.message = Some(
+                self.language
+                    .text("正在保存，请稍后复制", "Saving; try copying again shortly")
+                    .into(),
+            );
+            cx.notify();
+            return;
+        }
         if matches!(
             a,
-            Action::Copy | Action::Save | Action::SaveAs | Action::Pin
+            Action::Copy | Action::CopyKeep | Action::Save | Action::SaveAs | Action::Pin
         ) && self.drag.is_some()
         {
             self.pointer_up(
@@ -2205,7 +2240,7 @@ impl CaptureEditor {
         }
         if matches!(
             a,
-            Action::Copy | Action::Save | Action::SaveAs | Action::Pin
+            Action::Copy | Action::CopyKeep | Action::Save | Action::SaveAs | Action::Pin
         ) && self.text_target.is_some()
         {
             self.commit_text(w, cx);
@@ -2305,22 +2340,35 @@ impl CaptureEditor {
                     self.changed(w, cx);
                 }
             }
-            Action::Copy => match self.render_pixels(false) {
-                Ok(image) => match screen_capture::copy_image(&PixelImage {
-                    width: image.width,
-                    height: image.height,
-                    rgba: image.rgba,
-                }) {
-                    Ok(()) => {
-                        self.handled = true;
-                        self.message = Some(self.language.text("已复制", "Copied").into());
-                        cx.notify();
+            Action::Copy | Action::CopyKeep => match self.render_pixels(false) {
+                Ok(image) => {
+                    let image = PixelImage {
+                        width: image.width,
+                        height: image.height,
+                        rgba: image.rgba,
+                    };
+                    #[cfg(test)]
+                    let result = match &self.copy_image {
+                        Some(copy) => copy(&image),
+                        None => screen_capture::copy_image(&image),
+                    };
+                    #[cfg(not(test))]
+                    let result = screen_capture::copy_image(&image);
+                    match result {
+                        Ok(()) => {
+                            self.handled = true;
+                            self.message = Some(self.language.text("已复制", "Copied").into());
+                            if matches!(a, Action::Copy) && self.pin.is_none() {
+                                self.close(w, cx);
+                            }
+                            cx.notify();
+                        }
+                        Err(e) => {
+                            self.message = Some(e);
+                            cx.notify();
+                        }
                     }
-                    Err(e) => {
-                        self.message = Some(e);
-                        cx.notify();
-                    }
-                },
+                }
                 Err(e) => {
                     self.message = Some(e);
                     cx.notify();
@@ -2328,27 +2376,23 @@ impl CaptureEditor {
             },
             Action::Save => self.export(None, w, cx),
             Action::SaveAs => {
+                if self.busy {
+                    return;
+                }
+                self.busy = true;
                 let pick = cx.prompt_for_new_path(&self.output_dir, Some("Screenshot.png"));
                 cx.spawn_in(w, async move |this, cx| {
                     let result = pick.await;
-                    match result {
-                        Ok(Ok(Some(path))) => {
-                            let _ = this.update_in(cx, |v, w, cx| v.export(Some(path), w, cx));
+                    let _ = this.update_in(cx, |v, w, cx| {
+                        v.busy = false;
+                        match result {
+                            Ok(Ok(Some(path))) => v.export(Some(path), w, cx),
+                            Ok(Ok(None)) => {}
+                            Ok(Err(error)) => v.message = Some(error.to_string()),
+                            Err(error) => v.message = Some(error.to_string()),
                         }
-                        Ok(Ok(None)) => {}
-                        Ok(Err(error)) => {
-                            let _ = this.update(cx, |v, cx| {
-                                v.message = Some(error.to_string());
-                                cx.notify();
-                            });
-                        }
-                        Err(error) => {
-                            let _ = this.update(cx, |v, cx| {
-                                v.message = Some(error.to_string());
-                                cx.notify();
-                            });
-                        }
-                    }
+                        cx.notify();
+                    });
                 })
                 .detach();
             }
@@ -2373,10 +2417,7 @@ impl CaptureEditor {
                         .and_then(|d| d.uuid().ok())
                         .map(|id| *id.as_bytes()),
                 };
-                let document = match self
-                    .prepared_document()
-                    .and_then(|doc| doc.as_ref().unwrap_or(&self.doc).cropped_for_pin())
-                {
+                let document = match self.pin_document() {
                     Ok(doc) => doc,
                     Err(error) => {
                         self.message = Some(error);
@@ -2476,28 +2517,37 @@ impl CaptureEditor {
         }
         self.selection_controls = next;
     }
-    fn prepared_document(&self) -> Result<Option<Document>, String> {
+    fn pointer_for_output(&self) -> Result<Option<&pointer::PointerStamp>, String> {
         if self.pin.is_some() || !self.selection_controls.pointer {
             return Ok(None);
         }
         if let Some(error) = &self.pointer_error {
             return Err(error.clone());
         }
-        let Some(stamp) = &self.pointer_stamp else {
-            return Ok(None);
-        };
-        let mut document = self.doc.clone();
-        stamp.paint(Arc::make_mut(&mut document.source), self.desktop);
-        Ok(Some(document))
+        Ok(self.pointer_stamp.as_deref())
+    }
+    fn pin_document(&self) -> Result<Document, String> {
+        let stamp = self.pointer_for_output()?;
+        let mut doc = self.doc.cropped_for_pin()?;
+        if let Some(stamp) = stamp {
+            stamp.paint(Arc::make_mut(&mut doc.source), self.physical_selection());
+        }
+        Ok(doc)
     }
     fn render_pixels(&self, full: bool) -> Result<ImageData, String> {
-        let prepared = self.prepared_document()?;
-        let doc = prepared.as_ref().unwrap_or(&self.doc);
-        if full {
-            doc.render_full()
-        } else {
-            doc.render()
-        }
+        let stamp = self.pointer_for_output()?;
+        self.doc.render_with_underlay(full, |image, cropped| {
+            if let Some(stamp) = stamp {
+                stamp.paint(
+                    image,
+                    if cropped {
+                        self.physical_selection()
+                    } else {
+                        self.desktop
+                    },
+                );
+            }
+        })
     }
 }
 fn render_image(mut image: ImageData) -> Arc<RenderImage> {

@@ -459,12 +459,7 @@ impl Document {
             .map(|a| a.id)
     }
     pub fn render_full(&self) -> Result<ImageData, String> {
-        self.validate()?;
-        let mut image = self.source.as_ref().clone();
-        for object in &self.objects {
-            render_object(&mut image, object)?;
-        }
-        Ok(image)
+        self.render_with_underlay(true, |_, _| {})
     }
     pub fn cropped_for_pin(&self) -> Result<Self, String> {
         self.validate()?;
@@ -521,7 +516,38 @@ impl Document {
         Ok(document)
     }
     pub fn render(&self) -> Result<ImageData, String> {
-        let full = self.render_full()?;
+        self.render_with_underlay(false, |_, _| {})
+    }
+    pub(crate) fn render_with_underlay(
+        &self,
+        full: bool,
+        paint: impl FnOnce(&mut ImageData, bool),
+    ) -> Result<ImageData, String> {
+        self.validate()?;
+        if !full && self.objects.is_empty() {
+            let mut image = self.crop(&self.source)?;
+            paint(&mut image, true);
+            return Ok(image);
+        }
+        let mut image = self.source.as_ref().clone();
+        paint(&mut image, false);
+        for object in &self.objects {
+            render_object(&mut image, object)?;
+        }
+        if full
+            || self.selection
+                == (Rect {
+                    x: 0.,
+                    y: 0.,
+                    width: image.width as f32,
+                    height: image.height as f32,
+                })
+        {
+            return Ok(image);
+        }
+        self.crop(&image)
+    }
+    fn crop(&self, full: &ImageData) -> Result<ImageData, String> {
         let r = self.selection.clipped(full.width, full.height);
         let x = r.x.floor() as u32;
         let y = r.y.floor() as u32;

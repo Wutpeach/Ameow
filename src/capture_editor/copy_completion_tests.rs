@@ -1,0 +1,419 @@
+use super::{
+    Action, Annotation, CaptureEditor, Document, ImageData, ImagePoint, Language, PinStore,
+    PixelRect, Rect, Tool,
+};
+use gpui::{
+    AppContext, Context, Empty, KeyDownEvent, Keystroke, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, TestAppContext, Window, point, px,
+};
+use std::{cell::RefCell, rc::Rc};
+
+fn with_editor(
+    test: impl FnOnce(
+        &mut CaptureEditor,
+        &mut Window,
+        &mut Context<CaptureEditor>,
+        Rc<RefCell<Vec<(u32, u32)>>>,
+    ),
+) {
+    with_window(|editor, visual, copies| {
+        visual.update(|w, cx| {
+            editor.update(cx, |v, cx| {
+                w.focus(&v.focus, cx);
+                test(v, w, cx, copies);
+            })
+        });
+    });
+}
+
+fn with_window(
+    test: impl FnOnce(
+        gpui::Entity<CaptureEditor>,
+        &mut gpui::VisualTestContext,
+        Rc<RefCell<Vec<(u32, u32)>>>,
+    ),
+) {
+    let root = tempfile::tempdir().unwrap();
+    let mut app = TestAppContext::single();
+    let mut editor = None;
+    let copies = Rc::new(RefCell::new(Vec::new()));
+    let observed = copies.clone();
+    let (_, visual) = app.add_window_view(|w, cx| {
+        let mut doc = Document::new(ImageData {
+            width: 64,
+            height: 64,
+            rgba: vec![100; 64 * 64 * 4],
+        })
+        .unwrap();
+        doc.selection = Rect {
+            x: 8.,
+            y: 8.,
+            width: 48.,
+            height: 48.,
+        };
+        editor = Some(cx.new(|cx| {
+            let mut v = CaptureEditor::new(
+                doc,
+                PixelRect {
+                    x: 0,
+                    y: 0,
+                    width: 64,
+                    height: 64,
+                },
+                root.path().to_path_buf(),
+                PinStore::open(root.path().join("pins")).unwrap(),
+                Language::English,
+                false,
+                true,
+                false,
+                None,
+                None,
+                Rect {
+                    x: 0.,
+                    y: 0.,
+                    width: 64.,
+                    height: 64.,
+                },
+                Default::default(),
+                Default::default(),
+                w,
+                cx,
+            );
+            v.selected_area = true;
+            v.copy_image = Some(Rc::new(move |image| {
+                observed.borrow_mut().push((image.width, image.height));
+                Ok(())
+            }));
+            v
+        }));
+        Empty
+    });
+    test(editor.unwrap(), visual, copies);
+}
+
+fn down(
+    v: &mut CaptureEditor,
+    count: usize,
+    at: gpui::Point<gpui::Pixels>,
+    w: &mut Window,
+    cx: &mut Context<CaptureEditor>,
+) {
+    v.pointer_down(
+        &MouseDownEvent {
+            button: MouseButton::Left,
+            position: at,
+            click_count: count as _,
+            ..Default::default()
+        },
+        w,
+        cx,
+    );
+}
+fn up(
+    v: &mut CaptureEditor,
+    at: gpui::Point<gpui::Pixels>,
+    w: &mut Window,
+    cx: &mut Context<CaptureEditor>,
+) {
+    v.pointer_up(
+        &MouseUpEvent {
+            button: MouseButton::Left,
+            position: at,
+            ..Default::default()
+        },
+        w,
+        cx,
+    );
+}
+fn position(v: &CaptureEditor, w: &Window, x: f32, y: f32) -> gpui::Point<gpui::Pixels> {
+    let [left, top, width, height] = v.screen_rect(v.doc.selection, w);
+    point(px(left + width * x), px(top + height * y))
+}
+fn key(v: &mut CaptureEditor, name: &'static str, w: &mut Window, cx: &mut Context<CaptureEditor>) {
+    v.key_down(
+        &KeyDownEvent {
+            keystroke: Keystroke::parse(name).unwrap(),
+            is_held: false,
+            prefer_character_input: false,
+        },
+        w,
+        cx,
+    );
+}
+
+#[test]
+fn primary_copy_and_enter_have_distinct_completion() {
+    with_editor(|v, w, cx, copies| {
+        key(
+            v,
+            if cfg!(target_os = "macos") {
+                "cmd-c"
+            } else {
+                "ctrl-c"
+            },
+            w,
+            cx,
+        );
+        assert!(!v.closed);
+        assert_eq!(&*copies.borrow(), &[(48, 48)]);
+        key(v, "enter", w, cx);
+        assert!(v.closed);
+        assert_eq!(&*copies.borrow(), &[(48, 48), (48, 48)]);
+        v.action(Action::Copy, w, cx);
+        assert_eq!(copies.borrow().len(), 2);
+    });
+}
+
+#[test]
+fn button_success_closes_but_copy_failure_and_pin_stay_open() {
+    with_editor(|v, w, cx, copies| {
+        v.copy_image = Some(Rc::new(|_| Err("clipboard failed".into())));
+        v.action(Action::Copy, w, cx);
+        assert!(!v.closed);
+        assert_eq!(v.message.as_deref(), Some("clipboard failed"));
+        let observed = copies.clone();
+        v.copy_image = Some(Rc::new(move |image| {
+            observed.borrow_mut().push((image.width, image.height));
+            Ok(())
+        }));
+        v.pin = Some("test-pin".into());
+        v.action(Action::Copy, w, cx);
+        assert!(!v.closed);
+        v.pin = None;
+        v.action(Action::Copy, w, cx);
+        assert!(v.closed);
+        assert_eq!(copies.borrow().len(), 2);
+    });
+}
+
+#[test]
+fn double_click_requires_both_presses_on_existing_blank_selection() {
+    with_editor(|v, w, cx, copies| {
+        let p = position(v, w, 0.5, 0.5);
+        down(v, 1, p, w, cx);
+        up(v, p, w, cx);
+        assert!(!v.closed);
+        down(v, 2, p, w, cx);
+        assert!(v.closed);
+        assert_eq!(&*copies.borrow(), &[(48, 48)]);
+    });
+    with_editor(|v, w, cx, copies| {
+        let old = v.doc.selection;
+        let p = position(v, w, 0.5, 0.5);
+        let image_point = v.image_point(p, w);
+        v.selected_area = false;
+        v.candidate = Some(old);
+        v.candidate_point = Some((
+            v.desktop.x + image_point.x as i32,
+            v.desktop.y + image_point.y as i32,
+        ));
+        down(v, 1, p, w, cx);
+        up(v, p, w, cx);
+        assert!(v.selected_area);
+        down(v, 2, p, w, cx);
+        assert!(!v.closed);
+        assert!(copies.borrow().is_empty());
+    });
+}
+
+#[test]
+fn failed_double_click_copy_stays_open_and_recording_double_click_confirms() {
+    with_editor(|v, w, cx, copies| {
+        v.copy_image = Some(Rc::new(|_| Err("clipboard failed".into())));
+        let p = position(v, w, 0.5, 0.5);
+        down(v, 1, p, w, cx);
+        up(v, p, w, cx);
+        down(v, 2, p, w, cx);
+        assert!(!v.closed);
+        assert_eq!(v.message.as_deref(), Some("clipboard failed"));
+        assert!(copies.borrow().is_empty());
+    });
+    with_editor(|v, w, cx, copies| {
+        v.selection_complete = Some(Rc::new(RefCell::new(Some(Box::new(|_, _| {})))));
+        let p = position(v, w, 0.5, 0.5);
+        down(v, 1, p, w, cx);
+        up(v, p, w, cx);
+        down(v, 2, p, w, cx);
+        assert!(v.closed);
+        assert!(v.selection_complete.is_none());
+        assert!(copies.borrow().is_empty());
+    });
+}
+
+#[test]
+fn copy_finishes_an_in_progress_stroke_before_exporting() {
+    with_editor(|v, w, cx, copies| {
+        v.tool = Some(Tool::Pen);
+        let p = position(v, w, 0.3, 0.3);
+        let end = position(v, w, 0.6, 0.6);
+        down(v, 1, p, w, cx);
+        v.pointer_move(
+            &MouseMoveEvent {
+                position: end,
+                pressed_button: Some(MouseButton::Left),
+                ..Default::default()
+            },
+            w,
+            cx,
+        );
+        v.action(Action::Copy, w, cx);
+        assert_eq!(v.doc.objects.len(), 1);
+        assert!(v.closed);
+        assert_eq!(&*copies.borrow(), &[(48, 48)]);
+    });
+}
+
+#[test]
+fn render_failure_keeps_the_editor_open_for_copy_and_save() {
+    with_editor(|v, w, cx, copies| {
+        v.doc.selection.width = 0.;
+        v.action(Action::Copy, w, cx);
+        assert!(!v.closed);
+        assert!(v.message.is_some());
+        assert!(copies.borrow().is_empty());
+        v.action(Action::Save, w, cx);
+        assert!(!v.closed);
+        assert!(!v.busy);
+        assert!(v.export_failed);
+    });
+}
+
+#[test]
+fn text_objects_and_active_drawing_do_not_finish_capture() {
+    with_editor(|v, w, cx, copies| {
+        let mut text = Annotation::new(Tool::Text, ImagePoint::new(24., 24.), v.style.clone());
+        text.text = "hello".into();
+        v.doc.add(text);
+        let p = position(v, w, 1. / 3., 1. / 3.);
+        down(v, 1, p, w, cx);
+        up(v, p, w, cx);
+        down(v, 2, p, w, cx);
+        assert!(v.text_target.is_some());
+        assert!(!v.closed);
+        assert!(copies.borrow().is_empty());
+    });
+    with_editor(|v, w, cx, copies| {
+        v.tool = Some(Tool::Pen);
+        let p = position(v, w, 0.3, 0.3);
+        let end = position(v, w, 0.6, 0.6);
+        down(v, 1, p, w, cx);
+        v.pointer_move(
+            &MouseMoveEvent {
+                position: end,
+                pressed_button: Some(MouseButton::Left),
+                ..Default::default()
+            },
+            w,
+            cx,
+        );
+        up(v, end, w, cx);
+        down(v, 2, p, w, cx);
+        v.pointer_move(
+            &MouseMoveEvent {
+                position: end,
+                pressed_button: Some(MouseButton::Left),
+                ..Default::default()
+            },
+            w,
+            cx,
+        );
+        up(v, end, w, cx);
+        assert_eq!(v.doc.objects.len(), 2);
+        assert!(!v.closed);
+        assert!(copies.borrow().is_empty());
+    });
+}
+
+#[test]
+fn save_as_cancel_and_failed_write_leave_the_selection_editable() {
+    with_window(|editor, visual, _| {
+        for cancel in [true, false] {
+            visual.update(|w, cx| editor.update(cx, |v, cx| v.action(Action::SaveAs, w, cx)));
+            visual.run_until_parked();
+            assert!(visual.did_prompt_for_new_path());
+            visual.simulate_new_path_selection(|dir| {
+                (!cancel).then(|| dir.join("missing").join("copy.png"))
+            });
+            visual.run_until_parked();
+            visual.update(|_, cx| {
+                let v = editor.read(cx);
+                assert!(!v.closed && !v.busy && !v.handled && v.saved.is_none());
+                assert_eq!(v.export_failed, !cancel);
+                assert_eq!(v.doc.selection.width, 48.);
+            });
+        }
+    });
+}
+
+#[test]
+fn double_click_after_drawing_does_not_leave_a_dot() {
+    for tool in [
+        Tool::Arrow,
+        Tool::RegionOutline,
+        Tool::RegionFill,
+        Tool::Mosaic,
+        Tool::Pen,
+        Tool::Highlight,
+    ] {
+        with_editor(|v, w, cx, copies| {
+            v.tool = Some(tool);
+            let start = position(v, w, 0.15, 0.15);
+            let end = position(v, w, 0.3, 0.3);
+            down(v, 1, start, w, cx);
+            up(v, end, w, cx);
+            assert_eq!(v.doc.objects.len(), 1);
+            let p = position(v, w, 0.8, 0.8);
+            down(v, 1, p, w, cx);
+            up(v, p, w, cx);
+            down(v, 2, p, w, cx);
+            assert!(v.closed, "{tool:?}");
+            assert_eq!(copies.borrow().len(), 1);
+            assert_eq!(v.doc.objects.len(), 1);
+        });
+    }
+}
+
+#[test]
+fn cancel_stroke_and_corner_clicks_never_copy() {
+    with_editor(|v, w, cx, copies| {
+        let p = position(v, w, 0.5, 0.5);
+        v.tool = Some(Tool::Arrow);
+        down(v, 1, p, w, cx);
+        v.dismiss_layer(w, cx);
+        assert!(v.drag.is_none());
+        assert!(v.doc.objects.is_empty());
+        key(v, "escape", w, cx);
+        assert!(v.tool.is_none());
+        let corner = position(v, w, 0., 0.);
+        down(v, 1, corner, w, cx);
+        up(v, corner, w, cx);
+        down(v, 2, corner, w, cx);
+        assert!(copies.borrow().is_empty() && !v.closed);
+    });
+}
+
+#[test]
+fn pointer_and_redaction_pixels_match_the_frozen_crop() {
+    with_editor(|v, w, cx, _| {
+        v.desktop.x = -48;
+        v.selection_controls.pointer = true;
+        v.pointer_stamp = Some(std::sync::Arc::new(
+            super::pointer::PointerStamp::generated_fixture(-32, 18),
+        ));
+        let pixels = v.render_pixels(false).unwrap();
+        let index = (10 * 48 + 8) * 4;
+        assert_eq!(&pixels.rgba[index..index + 4], &[12, 34, 56, 100]);
+        assert_eq!(*v.pin_document().unwrap().source, pixels);
+        let mut mask =
+            Annotation::new(Tool::RegionFill, ImagePoint::new(12., 12.), v.style.clone());
+        mask.style.color = [22, 25, 77, 255];
+        mask.points.push(ImagePoint::new(38., 38.));
+        v.doc.add(mask);
+        v.copy_image = Some(Rc::new(move |image| {
+            assert_eq!(&image.rgba[index..index + 4], &[22, 25, 77, 255]);
+            Ok(())
+        }));
+        v.action(Action::CopyKeep, w, cx);
+        assert!(v.handled && !v.closed);
+    });
+}
