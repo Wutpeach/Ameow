@@ -31,6 +31,8 @@ mod monitor_overlay;
 #[cfg(all(windows, feature = "screen-tools-fixture", debug_assertions))]
 mod monitor_probe;
 pub(crate) mod native;
+#[cfg(all(test, feature = "screen-tools-fixture"))]
+mod pin_tests;
 mod pointer;
 pub(crate) mod radial;
 mod selection;
@@ -396,7 +398,7 @@ impl EditorOwner {
             displays.sort_by_key(|display| u64::from(display.id()) != id);
         }
         let candidates = Arc::new(candidates);
-        let (pointer_stamp, pointer_error) = if pin.is_none() && complete.is_none() {
+        let (pointer_stamp, pointer_error) = if !hidden && pin.is_none() && complete.is_none() {
             match pointer::capture() {
                 Ok(stamp) => (stamp.map(Arc::new), None),
                 Err(error) => (None, Some(error)),
@@ -819,7 +821,7 @@ impl EditorOwner {
             .map_err(|error| error.to_string())??;
         Ok(true)
     }
-    pub fn settle(&mut self, cx: &mut App) -> Result<(), String> {
+    pub fn settle(&mut self, cx: &mut App) -> Result<bool, String> {
         #[cfg(all(feature = "screen-tools-fixture", debug_assertions))]
         let activate = !self.fixture_hidden;
         #[cfg(not(all(feature = "screen-tools-fixture", debug_assertions)))]
@@ -863,9 +865,12 @@ impl EditorOwner {
                 continue;
             }
             let handle = view.read(cx).handle;
-            handle
+            let ready = handle
                 .update(cx, |_, w, cx| view.update(cx, |v, cx| v.save_pin(w, cx)))
                 .map_err(|e| e.to_string())??;
+            if !ready {
+                return Ok(false);
+            }
         }
         self.windows.clear();
         for view in windows {
@@ -883,7 +888,7 @@ impl EditorOwner {
             });
         }
         self.restored = false;
-        Ok(())
+        Ok(true)
     }
     pub fn has_open_work(&self, cx: &App) -> bool {
         self.windows.iter().filter_map(|v| v.upgrade()).any(|v| {
@@ -1022,6 +1027,7 @@ struct CaptureEditor {
     #[cfg(test)]
     copy_image: Option<Rc<dyn Fn(&PixelImage) -> Result<(), String>>>,
     pin_save_failed: bool,
+    pin_saved: Option<(u64, PinPlacement)>,
     pin_task: Option<Task<()>>,
     pin_saving: bool,
     pin_pending: bool,
@@ -1087,7 +1093,7 @@ impl CaptureEditor {
             store,
             pin: pin.as_ref().map(|p| p.0.clone()),
             pin_tools: false,
-            zoom: pin.map(|p| p.1.zoom).unwrap_or(1.),
+            zoom: pin.as_ref().map(|p| p.1.zoom).unwrap_or(1.),
             closed: false,
             selected_area,
             double_click_selection: None,
@@ -1168,6 +1174,7 @@ impl CaptureEditor {
             #[cfg(test)]
             copy_image: None,
             pin_save_failed: false,
+            pin_saved: pin.as_ref().map(|(_, placement)| (0, *placement)),
             pin_task: None,
             pin_saving: false,
             pin_pending: false,
@@ -1273,60 +1280,94 @@ impl CaptureEditor {
                 .map(|id| *id.as_bytes()),
         }
     }
-    fn save_pin(&mut self, w: &Window, cx: &mut App) -> Result<(), String> {
+    fn save_pin(&mut self, w: &mut Window, cx: &mut Context<Self>) -> Result<bool, String> {
+        if self.pin.is_none() {
+            return Ok(true);
+        }
+        self.finish_parameter_drag(w, cx);
+        self.cancel_drag(w, cx);
+        self.commit_text(w, cx);
+        if self.pin_task.is_none() && !self.pin_save_failed {
+            self.schedule_pin(w, cx);
+        }
         if self.pin_task.is_some() {
+            return Ok(false);
+        }
+        if self.pin_save_failed {
             return Err(self
                 .language
                 .text(
-                    "贴图正在保存，请稍后重试。",
-                    "PIN is saving; retry shortly.",
+                    "贴图保存失败，请在贴图中重试保存。",
+                    "PIN save failed. Retry saving in the PIN window.",
                 )
                 .into());
         }
-        if let Some((id, at)) = self.text_target.take() {
-            let text = self.input.read(cx).value().to_string();
-            if let Some(id) = id {
-                self.doc.update(id, |a| a.text = text);
-            } else if !text.is_empty() {
-                let mut a = Annotation::new(Tool::Text, at, self.style.clone());
-                a.text = text;
-                self.doc.add(a);
-            }
-        }
-        if let Some(id) = &self.pin {
-            let result = self.store.save(id, &self.doc, self.placement(w, cx));
-            self.pin_save_failed = result.is_err();
-            result?;
-        }
-        Ok(())
+        Ok(true)
     }
     fn schedule_pin(&mut self, w: &Window, cx: &mut Context<Self>) {
-        if self.pin.is_none() {
+        if self.pin.is_none() || self.closed {
             return;
         }
         if self.pin_saving {
             self.pin_pending = true;
             return;
         }
+        if self.pin_task.is_some() && self.pin_saved.is_none() {
+            return;
+        }
+        if self.pin_saved == Some((self.edit_revision, self.placement(w, cx)))
+            && !self.pin_save_failed
+            && !self.close_when_saved
+        {
+            self.pin_task = None;
+            return;
+        }
         self.pin_task = Some(cx.spawn_in(w, async move |this, cx| {
             cx.background_executor()
                 .timer(Duration::from_millis(160))
                 .await;
-            let Ok(Some((store, id, doc, placement))) = this.update_in(cx, |v, w, cx| {
-                let id = v.pin.clone()?;
-                v.pin_saving = true;
-                v.pin_pending = false;
-                Some((v.store.clone(), id, v.doc.clone(), v.placement(w, cx)))
-            }) else {
+            let Ok(Some((store, id, doc, placement, revision, created))) =
+                this.update_in(cx, |v, w, cx| {
+                    let id = v.pin.clone()?;
+                    v.pin_saving = true;
+                    v.pin_pending = false;
+                    let mut doc = v.doc.clone();
+                    if let Some(Drag::MoveObject { original, .. }) = &v.drag {
+                        if let Some(object) = doc.objects.iter_mut().find(|a| a.id == original.id) {
+                            *object = original.clone();
+                        }
+                    }
+                    Some((
+                        v.store.clone(),
+                        id,
+                        doc,
+                        v.placement(w, cx),
+                        v.edit_revision,
+                        v.pin_saved.is_some(),
+                    ))
+                })
+            else {
                 return;
             };
             let result = cx
                 .background_executor()
-                .spawn(async move { store.save(&id, &doc, placement) })
+                .spawn(async move {
+                    if created {
+                        store.save(&id, &doc, placement)
+                    } else {
+                        store.create_reserved(&id, &doc, placement)
+                    }
+                })
                 .await;
             let _ = this.update_in(cx, |v, w, cx| {
                 v.pin_task = None;
                 v.pin_saving = false;
+                if result.is_ok() {
+                    v.pin_saved = Some((revision, placement));
+                    if v.pin_save_failed {
+                        v.message = None;
+                    }
+                }
                 v.pin_save_failed = result.is_err();
                 if let Err(e) = result {
                     v.message = Some(e);
@@ -1335,7 +1376,8 @@ impl CaptureEditor {
                 if v.pin_pending {
                     v.pin_pending = false;
                     v.schedule_pin(w, cx);
-                } else if v.close_when_saved && !v.pin_save_failed {
+                }
+                if v.close_when_saved && v.pin_task.is_none() && !v.pin_save_failed {
                     v.close_when_saved = false;
                     v.close(w, cx);
                 }
@@ -2425,7 +2467,7 @@ impl CaptureEditor {
                         return;
                     }
                 };
-                match self.store.create(&document, placement) {
+                match self.store.reserve_id() {
                     Ok(id) => {
                         self.close_peers(cx);
                         self.finish_overlay(cx);
@@ -4008,8 +4050,11 @@ impl Render for CaptureEditor {
             .on_scroll(cx.listener(|v, e: &ScrollEvent, w, cx| {
                 if v.pin.is_some() && v.parameters.is_none() && v.text_target.is_none() {
                     let delta = e.delta.pixel_delta(px(24.)).y.as_f32();
-                    v.zoom = (v.zoom * (if delta > 0. { 1.1 } else { 0.9 })).clamp(0.1, 8.);
-                    v.changed(w, cx);
+                    if delta != 0. {
+                        v.zoom = (v.zoom * (if delta > 0. { 1.1 } else { 0.9 })).clamp(0.1, 8.);
+                        v.schedule_pin(w, cx);
+                        cx.notify();
+                    }
                     cx.stop_propagation();
                 }
             }));
@@ -4345,14 +4390,34 @@ impl Render for CaptureEditor {
                     .absolute()
                     .bottom(px(16.))
                     .right(px(16.))
-                    .max_w(px(420.))
+                    .max_w(px((width - 32.).clamp(0., 420.)))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
                     .p(px(10.))
                     .rounded(px(10.))
                     .bg(m.menu_fill())
                     .border_1()
                     .border_color(m.control_edge())
                     .text_size(px(12.))
-                    .child(message.clone()),
+                    .child(if self.pin_save_failed {
+                        self.language.text("贴图未保存", "PIN not saved").to_owned()
+                    } else {
+                        message.clone()
+                    })
+                    .when(self.pin_save_failed, |notice| {
+                        notice.child(
+                            div()
+                                .id("capture-pin-retry")
+                                .mt(px(6.))
+                                .cursor_pointer()
+                                .child(self.language.text("重试保存", "Retry save"))
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .on_click(cx.listener(|v, _, w, cx| {
+                                    v.schedule_pin(w, cx);
+                                    cx.notify();
+                                })),
+                        )
+                    }),
             );
         }
         if self.menu.is_some() {

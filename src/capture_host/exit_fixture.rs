@@ -294,7 +294,7 @@ async fn selection(d: &mut Drive, root: &std::path::Path, cx: &mut AsyncWindowCo
                         m.toolbar.show(true, m.now(), true);
                         m.toolbar_action(crate::full_toolbar::ToolAction::Screenshot, cx);
                     } else {
-                        m.start_screenshot(cx);
+                        m.capture_screen(false, "shortcut", cx);
                     }
                     let s = m.screens.as_ref().unwrap();
                     assert!(s.capture.is_some());

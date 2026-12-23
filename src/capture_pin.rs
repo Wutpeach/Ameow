@@ -60,26 +60,46 @@ impl PinStore {
         Ok(Self { root })
     }
 
+    #[cfg(any(test, all(feature = "screen-tools-fixture", debug_assertions)))]
     pub fn create<T: Serialize>(
         &self,
         document: &T,
         placement: PinPlacement,
     ) -> Result<String, String> {
-        placement.validate()?;
+        let id = self.reserve_id()?;
+        self.create_reserved(&id, document, placement)?;
+        Ok(id)
+    }
+
+    pub fn reserve_id(&self) -> Result<String, String> {
         let epoch = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_err(|error| format!("Read PIN timestamp: {error}"))?
             .as_nanos();
         let serial = NEXT_ID.fetch_add(1, Ordering::Relaxed);
-        let id = format!("{epoch:x}-{:x}-{serial:x}", std::process::id());
+        Ok(format!("{epoch:x}-{:x}-{serial:x}", std::process::id()))
+    }
+
+    pub fn create_reserved<T: Serialize>(
+        &self,
+        id: &str,
+        document: &T,
+        placement: PinPlacement,
+    ) -> Result<(), String> {
+        placement.validate()?;
+        let path = self.path(id)?;
+        if path.exists() {
+            // A previous commit may have succeeded before directory sync failed.
+            let _: PersistedPin<serde::de::IgnoredAny> = self.load(&path)?;
+            return self.save(id, document, placement);
+        }
         let record = PersistedPin {
             schema: SCHEMA,
-            id: id.clone(),
+            id: id.to_owned(),
             placement,
             document,
         };
-        self.write(&id, &record, false)?;
-        Ok(id)
+        self.write(id, &record, false)
     }
 
     pub fn save<T: Serialize>(
@@ -207,9 +227,17 @@ impl PinStore {
             pending.persist_noclobber(path)
         }
         .map_err(|error| format!("Commit PIN recovery record: {}", error.error))?;
+        #[cfg(all(feature = "screen-tools-fixture", debug_assertions))]
+        if std::env::var_os("AMEOW_CAPTURE_TRACE").is_some() {
+            eprintln!("capture_trace phase=pin_commit id={id} replace={replace}");
+        }
         sync_directory(&self.root)
     }
 }
+
+#[cfg(test)]
+#[path = "capture_pin/fast_tests.rs"]
+mod fast_tests;
 
 struct BoundedWriter<W> {
     inner: W,

@@ -431,7 +431,9 @@ impl Prototype {
                             });
                             if accepted {
                                 match kind {
-                                    ToolShortcut::Screenshot => m.capture_screen(false, "shortcut", cx),
+                                    ToolShortcut::Screenshot => {
+                                        m.capture_screen(false, "shortcut", cx)
+                                    }
                                     ToolShortcut::Stop => m.stop_screen_recording(cx),
                                 }
                             }
@@ -1311,12 +1313,15 @@ impl Prototype {
             s.notice = None;
         }
         s.sync_editor_options(cx.weak_entity(), cx);
+        let mut pin_settlement_pending = false;
         if !enabled && let Some(editor) = &mut s.editor {
-            if let Err(error) = editor.settle(cx) {
-                s.notice = Some(s.cleanup_notice(error));
-            } else {
-                s.editor = None;
-                s.pins_restored = false;
+            match editor.settle(cx) {
+                Err(error) => s.notice = Some(s.cleanup_notice(error)),
+                Ok(false) => pin_settlement_pending = true,
+                Ok(true) => {
+                    s.editor = None;
+                    s.pins_restored = false;
+                }
             }
         }
         if let Some(recorder) = &s.recorder {
@@ -1338,6 +1343,9 @@ impl Prototype {
             if settle {
                 self.start_screen_settlement(cx);
             }
+        }
+        if pin_settlement_pending {
+            self.start_screen_settlement(cx);
         }
         cx.notify();
     }
@@ -1496,7 +1504,9 @@ impl Prototype {
             return Ok(false);
         }
         if let Some(editor) = &mut s.editor {
-            editor.settle(cx)?;
+            if !editor.settle(cx)? {
+                return Ok(false);
+            }
         }
         s.editor = None;
         s.pins_restored = false;
@@ -1600,6 +1610,29 @@ impl Prototype {
                     }
                     if !ready {
                         return false;
+                    }
+                    if (disabled || quitting)
+                        && let Some(editor) = &mut s.editor
+                    {
+                        match editor.settle(cx) {
+                            Ok(false) => return false,
+                            Ok(true) => {
+                                s.editor = None;
+                                s.pins_restored = false;
+                            }
+                            Err(error) => {
+                                let error = s.cleanup_notice(error);
+                                s.settlement = None;
+                                if quitting {
+                                    m.cancel_notes_quit(cx);
+                                    if let Some(ui) = &mut m.downloads {
+                                        ui.cancel_local_exit();
+                                    }
+                                }
+                                m.screen_notice(error, cx);
+                                return true;
+                            }
+                        }
                     }
                     if let Err(error) = Self::close_screen_recorder(s, cx) {
                         let error = s.cleanup_notice(error);

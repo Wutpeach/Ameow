@@ -373,20 +373,33 @@ pub(crate) fn run(output: PathBuf) {
             cx.update(|w,cx|view.update(cx,|v,cx|v.action(Action::Pointer,w,cx))).unwrap();frame(cx).await;
             cx.update(|_w,cx|view.update(cx,|v,_|{assert!(!v.selection_controls.pointer);assert!(!ameow_next::screen_tools::Preferences::load(&output).unwrap().selection_pointer);let clean=v.render_pixels(true).unwrap();let original=v.doc.render_full().unwrap();assert_eq!(clean,original);})).unwrap();
             cx.update(|w,_|screenshot(w,&output.join("07-selection-controls.png"))).unwrap();
+            let started = Instant::now();
             cx.update(|w,cx|view.update(cx,|v,cx|{v.action(Action::Pin,w,cx);assert!(v.pin.is_some());})).unwrap();
+            let action_ms = started.elapsed().as_secs_f64()*1000.;
+            cx.update(|w,cx|{
+                w.refresh();
+                let _ = w.draw(cx);
+                assert!(!w.is_visible());
+                let v = view.read(cx);
+                assert_eq!(v.image.as_ref().unwrap().size(0).width.0 as u32, v.doc.source.width);
+            }).unwrap();
+            let drawn_ms = started.elapsed().as_secs_f64()*1000.;
             for _ in 0..60{
                 frame(cx).await;
                 if cx.update(|_,cx|view.read(cx).pin_task.is_none()).unwrap(){break;}
             }
             cx.update(|w,cx|{
+                let settled_ms = started.elapsed().as_secs_f64()*1000.;
                 screenshot(w,&output.join("05-pin.png"));
                 check_drafts(&view,w,cx,&output);
-                view.update(cx,|v,cx|{assert!(v.pin_task.is_none());v.save_pin(w,cx).unwrap();
+                view.update(cx,|v,cx|{assert!(v.pin_task.is_none());assert!(v.save_pin(w,cx).unwrap());
                     let restored=final_store.restore::<Document>();assert!(restored.errors.is_empty());assert_eq!(restored.pins.len(),1);
                     assert_eq!(restored.pins[0].document.objects,v.doc.objects);
+                    assert_eq!(restored.pins[0].document.source,v.doc.source);
                     let closed=final_store.create(&v.doc,v.placement(w,cx)).unwrap();final_store.close(&closed).unwrap();
                     assert_eq!(final_store.restore::<Document>().pins.len(),1);
                     std::fs::write(output.join("receipt.json"),serde_json::to_vec_pretty(&serde_json::json!({
+                        "pinActionMs":action_ms,"pinHiddenDrawMs":drawn_ms,"pinSaveObservedMs":settled_ms,
                         "source":source_identity,"nativeRender":true,"scriptedProductionCallbacks":true,
                         "actualSystemPointer":false,"actualPhysicalKeyboardIME":false,"platform":std::env::consts::OS,"night":night,"perDisplayOverlay":"NOT VERIFIED",
                         "objects":v.doc.objects.len(),"nativeChineseText":true,"compositionShortcutPriority":true,
