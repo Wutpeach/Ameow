@@ -518,3 +518,57 @@ fn slider_active_drag_cannot_retarget_another_parameter_panel() {
         );
     }
 }
+
+#[test]
+fn toolbar_keys_ignore_custom_radial_actions_and_allow_continuous_strokes() {
+    across_deactivation(
+        |v, w, cx| {
+            v.radial = false;
+            v.radial_layout.0 = [Some(RadialItem::Close); 8];
+            for (key, group) in ["1", "2", "3", "4", "5"].into_iter().zip(Group::ALL) {
+                v.key_down(&key_down(key), w, cx);
+                assert!(!v.closed);
+                assert!(v.tool.is_some());
+                assert_eq!(v.group(), group);
+            }
+            v.key_down(&key_down("7"), w, cx);
+            assert!(!v.closed);
+            assert!(!v.magnifier_visible());
+            v.key_down(&key_down("1"), w, cx);
+            for n in 1..=3 {
+                v.pointer_down(
+                    &gpui::MouseDownEvent {
+                        position: point(px(300.), px(200.)),
+                        button: MouseButton::Left,
+                        click_count: 1,
+                        ..Default::default()
+                    },
+                    w,
+                    cx,
+                );
+                move_pointer(v, 450., 350., true, w, cx);
+                assert_eq!(v.doc.objects.len(), n - 1);
+                if n == 3 {
+                    break;
+                }
+                let up = gpui::MouseUpEvent {
+                    position: point(px(450.), px(350.)),
+                    button: MouseButton::Left,
+                    ..Default::default()
+                };
+                v.pointer_up(&up, w, cx);
+                v.pointer_up(&up, w, cx);
+                assert_eq!(v.doc.objects.len(), n);
+                assert_eq!(v.tool, Some(Tool::Arrow));
+            }
+        },
+        |v, w, cx| {
+            assert!(v.drag.is_none());
+            assert_eq!(v.doc.objects.len(), 2);
+            v.toggle_tool(Group::Arrow, w, cx);
+            assert!(v.tool.is_none() && v.selected.is_none());
+            assert!(v.doc.undo());
+            assert_eq!(v.doc.objects.len(), 1);
+        },
+    );
+}

@@ -190,6 +190,52 @@ impl Annotation {
             self.style.width.max(1.) / 2.
         })
     }
+    fn paint_bounds(&self) -> Rect {
+        self.bounds().expanded((self.style.width * 5.).max(12.))
+    }
+
+    pub(crate) fn preview_patch(
+        &self,
+        bgra: &[u8],
+        width: u32,
+        height: u32,
+        origin: Point,
+    ) -> Result<Option<(Point, ImageData)>, String> {
+        self.validate()?;
+        let bounds = self.paint_bounds();
+        let area = Rect {
+            x: bounds.x - origin.x,
+            y: bounds.y - origin.y,
+            ..bounds
+        }
+        .clipped(width, height);
+        let left = area.x.floor() as u32;
+        let top = area.y.floor() as u32;
+        let right = (area.x + area.width).ceil().min(width as f32) as u32;
+        let bottom = (area.y + area.height).ceil().min(height as f32) as u32;
+        if right <= left || bottom <= top {
+            return Ok(None);
+        }
+        let mut rgba = Vec::with_capacity(((right - left) * (bottom - top) * 4) as usize);
+        for row in top..bottom {
+            let start = ((row * width + left) * 4) as usize;
+            rgba.extend_from_slice(&bgra[start..start + ((right - left) * 4) as usize]);
+        }
+        swap_red_blue(&mut rgba);
+        let mut patch = ImageData {
+            width: right - left,
+            height: bottom - top,
+            rgba,
+        };
+        let mut draft = self.clone();
+        for point in &mut draft.points {
+            point.x -= origin.x + left as f32;
+            point.y -= origin.y + top as f32;
+        }
+        render_object(&mut patch, &draft)?;
+        Ok(Some((Point::new(left as f32, top as f32), patch)))
+    }
+
     fn validate(&self) -> Result<(), String> {
         if self.points.is_empty()
             || self.points.len() > 1_000_000
@@ -497,6 +543,13 @@ impl Document {
     }
 }
 
+pub(crate) fn swap_red_blue(bytes: &mut [u8]) {
+    for pixel in bytes.as_chunks_mut::<4>().0 {
+        let [red, green, blue, alpha] = *pixel;
+        *pixel = [blue, green, red, alpha];
+    }
+}
+
 fn distance(a: Point, b: Point) -> f32 {
     (a.x - b.x).hypot(a.y - b.y)
 }
@@ -526,10 +579,7 @@ fn render_object(image: &mut ImageData, object: &Annotation) -> Result<(), Strin
         );
         return Ok(());
     }
-    let bounds = object
-        .bounds()
-        .expanded((object.style.width * 5.).max(12.))
-        .clipped(image.width, image.height);
+    let bounds = object.paint_bounds().clipped(image.width, image.height);
     let left = bounds.x.floor() as u32;
     let top = bounds.y.floor() as u32;
     let right = (bounds.x + bounds.width).ceil().min(image.width as f32) as u32;
@@ -617,6 +667,9 @@ fn render_object(image: &mut ImageData, object: &Annotation) -> Result<(), Strin
         let sources =
             &mask.pixels()[(row * mask.width()) as usize..((row + 1) * mask.width()) as usize];
         for (destination, source) in destinations.chunks_exact_mut(4).zip(sources) {
+            if source.alpha() == 0 {
+                continue;
+            }
             let c = source.demultiply();
             blend(destination, [c.red(), c.green(), c.blue(), c.alpha()]);
         }
@@ -638,6 +691,10 @@ fn render_object(image: &mut ImageData, object: &Annotation) -> Result<(), Strin
 
 fn blend(destination: &mut [u8], source: [u8; 4]) {
     let sa = u32::from(source[3]);
+    if sa == 255 {
+        destination.copy_from_slice(&source);
+        return;
+    }
     let da = u32::from(destination[3]);
     let alpha = sa * 255 + da * (255 - sa);
     if alpha == 0 {
@@ -1093,6 +1150,65 @@ mod tests {
         let mut object = Annotation::new(tool, from, Style::default());
         object.points.push(to);
         object
+    }
+
+    #[test]
+    fn draft_patch_matches_committed_pixels_without_entering_history() {
+        let mut source = image(380, 240, [0, 0, 0, 255]);
+        for (i, px) in source.rgba.chunks_exact_mut(4).enumerate() {
+            px[0] = i as u8;
+            px[2] = (i / 380) as u8;
+        }
+        let mut doc = Document::new(source).unwrap();
+        doc.add(region(
+            Tool::RegionFill,
+            Point::new(112., 94.),
+            Point::new(167., 114.),
+        ));
+        doc.selection = Rect {
+            x: 21.,
+            y: 12.,
+            width: 295.,
+            height: 182.,
+        };
+        for mut target in [doc.clone(), doc.cropped_for_pin().unwrap()] {
+            let mut base = target.render_full().unwrap();
+            swap_red_blue(&mut base.rgba);
+            for tool in [
+                Tool::Arrow,
+                Tool::RegionOutline,
+                Tool::RegionFill,
+                Tool::Mosaic,
+                Tool::Pen,
+                Tool::Highlight,
+            ] {
+                let draft = region(tool, Point::new(85.5, 81.5), Point::new(189.5, 137.5));
+                assert_eq!(draft.id, 0);
+                let (at, patch) = draft
+                    .preview_patch(&base.rgba, base.width, base.height, Point::default())
+                    .unwrap()
+                    .unwrap();
+                assert!(patch.width < base.width && patch.height < base.height);
+                let mut actual = base.clone();
+                swap_red_blue(&mut actual.rgba);
+                for (row, bytes) in patch
+                    .rgba
+                    .chunks_exact(patch.width as usize * 4)
+                    .enumerate()
+                {
+                    let i = ((row + at.y as usize) * base.width as usize + at.x as usize) * 4;
+                    actual.rgba[i..i + bytes.len()].copy_from_slice(bytes);
+                }
+                assert_ne!(actual.rgba, target.render_full().unwrap().rgba);
+                target.objects.push(draft.clone());
+                assert!(target.validate().is_err());
+                target.objects.pop();
+                target.add(draft);
+                assert!(actual == target.render_full().unwrap(), "{tool:?}");
+                assert!(target.undo());
+                assert_eq!(target.objects.len(), 1);
+            }
+        }
     }
 
     #[test]

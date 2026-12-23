@@ -137,6 +137,72 @@ fn screenshot(w: &mut Window, path: &Path) {
         .save(path)
         .unwrap();
 }
+fn check_drafts(view: &Entity<CaptureEditor>, w: &mut Window, cx: &mut App, output: &Path) {
+    let base = view.read(cx).image.clone().unwrap();
+    let count = view.read(cx).doc.objects.len();
+    for tool in [
+        Tool::Arrow,
+        Tool::RegionOutline,
+        Tool::RegionFill,
+        Tool::Mosaic,
+        Tool::Pen,
+        Tool::Highlight,
+    ] {
+        view.update(cx, |v, cx| {
+            v.tool = Some(tool);
+            v.pointer_down(
+                &MouseDownEvent {
+                    button: MouseButton::Left,
+                    position: mouse([185., 155.]),
+                    click_count: 1,
+                    ..Default::default()
+                },
+                w,
+                cx,
+            );
+            v.pointer_move(
+                &MouseMoveEvent {
+                    position: mouse([356., 243.]),
+                    pressed_button: Some(MouseButton::Left),
+                    ..Default::default()
+                },
+                w,
+                cx,
+            );
+        });
+        w.refresh();
+        let _ = w.draw(cx);
+        let v = view.read(cx);
+        assert!(Arc::ptr_eq(&base, v.image.as_ref().unwrap()));
+        assert!(v.draft_image.is_some(), "missing {tool:?} draft");
+        assert_eq!(v.doc.objects.len(), count);
+        if tool == Tool::Arrow {
+            let file = if v.pin.is_some() {
+                "draft-pin.png"
+            } else {
+                "draft-overlay.png"
+            };
+            screenshot(w, &output.join(file));
+        }
+        view.update(cx, |v, cx| {
+            v.key_down(
+                &KeyDownEvent {
+                    keystroke: Keystroke::parse("escape").unwrap(),
+                    is_held: false,
+                    prefer_character_input: false,
+                },
+                w,
+                cx,
+            );
+            assert!(v.drag.is_none());
+            v.tool = None;
+        });
+    }
+    w.refresh();
+    let _ = w.draw(cx);
+    assert!(view.read(cx).draft_image.is_none());
+    assert_eq!(view.read(cx).doc.objects.len(), count);
+}
 pub(crate) fn run(output: PathBuf) {
     let night = std::env::args().any(|a| a == "--capture-dark");
     let args = std::env::args().collect::<Vec<_>>();
@@ -225,6 +291,7 @@ pub(crate) fn run(output: PathBuf) {
                 assert!(v.selected_area);assert!(v.doc.selection.width>0.);
             })).unwrap();frame(cx).await;
             cx.update(|w,_|screenshot(w,&output.join("01-selection.png"))).unwrap();
+            cx.update(|w,cx|check_drafts(&view,w,cx,&output)).unwrap();
             cx.update(|w,cx|view.update(cx,|v,cx|{
                 stroke(v,Group::Arrow,[180.,160.],[380.,250.],w,cx);
                 stroke(v,Group::Region,[470.,145.],[700.,290.],w,cx);
@@ -237,6 +304,8 @@ pub(crate) fn run(output: PathBuf) {
                 v.input.update(cx,|i,cx|i.replace_and_mark_text_in_range(None,"zhong",Some(5..5),w,cx));
                 assert!(v.input.update(cx,|i,cx|i.marked_text_range(w,cx).is_some()));
                 v.key_down(&KeyDownEvent{keystroke:Keystroke{key:"p".into(),..Default::default()},is_held:false,prefer_character_input:false},w,cx);
+                v.key_down(&KeyDownEvent{keystroke:Keystroke::parse("2").unwrap(),is_held:false,prefer_character_input:false},w,cx);
+                assert_ne!(v.group(),Group::Region);
                 assert!(v.parameters.is_none());
                 v.input.update(cx,|i,cx|i.replace_text_in_range(None,"中文标注 · 可编辑",w,cx));v.commit_text(w,cx);
                 stroke(v,Group::Number,[770.,180.],[770.,180.],w,cx);
@@ -282,7 +351,7 @@ pub(crate) fn run(output: PathBuf) {
                 write_png(&clean,&output.join("pointer-default-off.png")).unwrap();
                 v.action(Action::Assist,w,cx);assert!(!v.selection_controls.assist);assert!(v.selection_saving);
             })).unwrap();frame(cx).await;
-            cx.update(|w,cx|view.update(cx,|v,cx|{assert!(v.selection_controls.assist);assert!(ameow_next::screen_tools::Preferences::load(&output).unwrap().selection_assist);assert_eq!(v.magnifier_cache.as_ref().unwrap().0,[350,300]);v.action(Action::Help,w,cx);})).unwrap();frame(cx).await;
+            cx.update(|w,cx|view.update(cx,|v,cx|{assert!(v.selection_controls.assist);assert!(ameow_next::screen_tools::Preferences::load(&output).unwrap().selection_assist);assert!(!v.magnifier_visible());assert_eq!(v.sample_pixel(w).0,[350,300]);v.action(Action::Help,w,cx);})).unwrap();frame(cx).await;
             cx.update(|w,cx|view.update(cx,|v,cx|v.action(Action::Pointer,w,cx))).unwrap();frame(cx).await;
             cx.update(|_,cx|view.update(cx,|v,_|{
                 assert!(v.selection_controls.pointer);
@@ -311,6 +380,7 @@ pub(crate) fn run(output: PathBuf) {
             }
             cx.update(|w,cx|{
                 screenshot(w,&output.join("05-pin.png"));
+                check_drafts(&view,w,cx,&output);
                 view.update(cx,|v,cx|{assert!(v.pin_task.is_none());v.save_pin(w,cx).unwrap();
                     let restored=final_store.restore::<Document>();assert!(restored.errors.is_empty());assert_eq!(restored.pins.len(),1);
                     assert_eq!(restored.pins[0].document.objects,v.doc.objects);

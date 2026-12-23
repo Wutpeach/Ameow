@@ -796,19 +796,7 @@ pub(super) fn run(output: PathBuf, night: bool) {
                 cx.update(|_, cx| {
                     edge_window
                         .update(cx, |_, w, cx| {
-                            assert!(edge.read(cx).magnifier_visible());
-                            edge.update(cx, |v, _| {
-                                v.color_copied_at = Some(Instant::now());
-                            });
-                            frames.push(frame(
-                                w,
-                                cx,
-                                &output,
-                                started,
-                                "lens-copy-feedback",
-                                &edge,
-                                Crop::Magnifier,
-                            ));
+                            assert!(!edge.read(cx).magnifier_visible());
                             let start = image_position(edge.read(cx), [899., 600.], w);
                             let end = image_position(edge.read(cx), [898., 600.], w);
                             w.dispatch_event(
@@ -830,6 +818,19 @@ pub(super) fn run(output: PathBuf, night: bool) {
                                 .to_platform_input(),
                                 cx,
                             );
+                            assert!(edge.read(cx).magnifier_visible());
+                            edge.update(cx, |v, _| {
+                                v.color_copied_at = Some(Instant::now());
+                            });
+                            frames.push(frame(
+                                w,
+                                cx,
+                                &output,
+                                started,
+                                "lens-copy-feedback",
+                                &edge,
+                                Crop::Magnifier,
+                            ));
                             assert!(edge.read(cx).doc.selection.width > narrow.width);
                             dispatch_key("escape", Modifiers::default(), w, cx);
                             assert_selection(edge.read(cx), narrow);
