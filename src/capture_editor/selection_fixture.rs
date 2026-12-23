@@ -565,6 +565,7 @@ pub(super) fn run(output: PathBuf, night: bool) {
                     cx.notify();
                 })).unwrap();
                 frames.push(cx.update(|w, cx| frame(w, cx, &output, started, "default-toolbar", &view, Crop::Window)).unwrap());
+                compact_proof(&view,&output,started,&mut frames,cx).await;
                 cx.update(|_,cx| view.update(cx,|v,cx| {
                     v.message=Some("E_CAPTURE_CLIPBOARD_BUSY: FixturePanel".into());
                     cx.notify();
@@ -650,7 +651,12 @@ pub(super) fn run(output: PathBuf, night: bool) {
                     v.tool = None;
                     v.begin_text(None, ImagePoint::new(180., 190.), w, cx);
                     v.input.update(cx, |i, cx| i.replace_and_mark_text_in_range(None, "zhong", Some(5..5), w, cx));
+                    v.radial=false;
                     key(v, "p", w, cx);
+                    key(v, "q", w, cx);
+                    key(v, "s", w, cx);
+                    assert!(v.tool.is_none());
+                    v.radial=true;
                     key(v, "f1", w, cx);
                     assert!(!v.help_open);
                     assert!(v.parameters.is_none());
@@ -822,6 +828,11 @@ pub(super) fn run(output: PathBuf, night: bool) {
                                 cx.notify();
                             });
                             frames.push(frame(w,cx,&output,started,"narrow-toolbar",&edge,Crop::Window));
+                            press_key(w,cx,"w");
+                            press_key(w,cx,"w");
+                            frames.push(frame(w,cx,&output,started,"narrow-style",&edge,Crop::Window));
+                            press_key(w,cx,"escape");
+                            press_key(w,cx,"escape");
                             dispatch_key("f1",Modifiers::default(),w,cx);
                             frames.push(frame(w,cx,&output,started,"narrow-help",&edge,Crop::Window));
                             dispatch_key("escape",Modifiers::default(),w,cx);
@@ -900,27 +911,28 @@ pub(super) fn run(output: PathBuf, night: bool) {
                                 &edge,
                                 Crop::Source(edge_roi),
                             ));
+                            edge.update(cx, |v,cx| {
+                                v.doc.set_selection(Rect{x:886.,width:2.,..narrow});
+                                v.changed(w,cx);
+                            });
+                            frames.push(frame(w,cx,&output,started,"tiny-history",&edge,Crop::Window));
+                            dispatch_key("z", Modifiers{control:cfg!(windows),platform:cfg!(target_os="macos"),..Default::default()}, w,cx);
+                            assert_selection(edge.read(cx),narrow);
                             let v = edge.read(cx);
-                            let tool = v.tool_width();
-                            let [x, y, width, _] = v.screen_rect(narrow, w);
-                            let bar = toolbar_size(v.viewport(w)[0] - 16., Some(tool), false, false);
-                            let left = x + width - bar[0] + 5.;
-                            let center = y - 8. - bar[1] + 21.;
-                            let click_tool = |x, w: &mut Window, cx: &mut App| {
-                                let at = position([x, center]);
-                                w.dispatch_event(MouseDownEvent { button: MouseButton::Left, position: at, click_count: 1, ..Default::default() }.to_platform_input(), cx);
-                                w.dispatch_event(MouseUpEvent { button: MouseButton::Left, position: at, click_count: 1, ..Default::default() }.to_platform_input(), cx);
-                                w.refresh();
-                                let _ = w.draw(cx);
-                            };
-                            click_tool(left + tool - 10., w, cx);
+                            let [x,y,width,_]=v.screen_rect(narrow,w);
+                            let left=x+width-468.;
+                            let center=y-8.-21.;
+                            let point=[left+28.,center];
+                            click(w,cx,MouseButton::Left,point);
+                            assert_eq!(edge.read(cx).tool,Some(Tool::Arrow));
+                            click(w,cx,MouseButton::Left,[point[0],center-37.]);
                             assert_eq!(edge.read(cx).parameters, Some(Group::Arrow));
                             frames.push(frame(w, cx, &output, started, "toolbar-dropdown", &edge, Crop::Source([0., 0., 900., 640.])));
                             dispatch_key("escape", Modifiers::default(), w, cx);
                             w.refresh();
                             let _ = w.draw(cx);
                             assert!(edge.read(cx).parameters.is_none());
-                            click_tool(left + 26., w, cx);
+                            click(w,cx,MouseButton::Left,point);
                             assert!(edge.read(cx).tool.is_none());
                             dispatch_key("3", Modifiers::default(), w, cx);
                             assert_eq!(edge.read(cx).tool, Some(Tool::Pen));
@@ -1018,16 +1030,15 @@ pub(super) fn run(output: PathBuf, night: bool) {
                             assert!(edge.read(cx).doc.selection.width > narrow.width);
                             dispatch_key("escape", Modifiers::default(), w, cx);
                             assert_selection(edge.read(cx), narrow);
-                            dispatch_key(
-                                "s",
-                                Modifiers {
-                                    control: cfg!(windows),
-                                    platform: cfg!(target_os = "macos"),
-                                    ..Default::default()
-                                },
-                                w,
-                                cx,
-                            );
+                            w.refresh();
+                            let _=w.draw(cx);
+                            click(w,cx,MouseButton::Left,[828.,522.]);
+                            assert!(edge.read(cx).compact.popup.is_some());
+                            dispatch_key("down",Modifiers::default(),w,cx);
+                            dispatch_key("escape",Modifiers::default(),w,cx);
+                            w.refresh();
+                            let _=w.draw(cx);
+                            click(w,cx,MouseButton::Left,[801.,522.]);
                         })
                         .unwrap()
                 })
@@ -1042,7 +1053,7 @@ pub(super) fn run(output: PathBuf, night: bool) {
                 }
                 let edge_export = cx.update(|_, cx| edge_window.update(cx, |_, w, cx| {
                     let v = edge.read(cx);
-                    let path = v.saved.as_ref().expect("keyboard Save wrote PNG");
+                    let path = v.saved.as_ref().expect("primary Save wrote PNG");
                     let image = image::open(path).unwrap().to_rgba8();
                     let bounds = v.physical_selection();
                     assert_eq!(image.dimensions(), (bounds.width, bounds.height));
@@ -1084,7 +1095,7 @@ pub(super) fn run(output: PathBuf, night: bool) {
                         "X-only and Y-only expansion","drag crossing original and opposite edge",
                         "annotation image coordinates and undo/redo retained","IME and tool priority"],
                     "edgeUi":{"firstManualSelection":[887,551,1,79],"keyboardPreferences":["I","F","F1"],
-                        "escapeRestoredSelection":true,"keyboardSavedPng":edge_export,"toolbarCloseClick":true,
+                        "escapeRestoredSelection":true,"primarySavePng":edge_export,"toolbarCloseClick":true,
                         "copyFeedback":"rendered using fixture state"},
                     "frames":frames,"physicalInput":false,"clipboardWritten":false,
                     "userUX":"NOT VERIFIED","night":night,"platform":std::env::consts::OS
@@ -1093,4 +1104,238 @@ pub(super) fn run(output: PathBuf, night: bool) {
             }).detach();
         }).unwrap();
     });
+}
+
+fn hover_at(w: &mut Window, cx: &mut App, at: [f32; 2]) {
+    w.dispatch_event(
+        MouseMoveEvent {
+            position: position(at),
+            ..Default::default()
+        }
+        .to_platform_input(),
+        cx,
+    );
+    w.refresh();
+    let _ = w.draw(cx);
+}
+fn press_key(w: &mut Window, cx: &mut App, key: &'static str) {
+    w.dispatch_event(
+        KeyDownEvent {
+            keystroke: Keystroke::parse(key).unwrap(),
+            is_held: false,
+            prefer_character_input: false,
+        }
+        .to_platform_input(),
+        cx,
+    );
+    w.refresh();
+    let _ = w.draw(cx);
+}
+
+async fn compact_proof(
+    view: &Entity<CaptureEditor>,
+    output: &Path,
+    started: Instant,
+    frames: &mut Vec<serde_json::Value>,
+    cx: &mut AsyncWindowContext,
+) {
+    let original = cx
+        .update(|w, cx| {
+            let original = view.update(cx, |v, cx| {
+                let doc = v.doc.clone();
+                v.doc.selection = Rect {
+                    x: 110.,
+                    y: 126.,
+                    width: 650.,
+                    height: 296.,
+                };
+                assert!(!v.doc.can_undo() && !v.doc.can_redo());
+                assert!(v.uses_compact());
+                w.focus(&v.focus, cx);
+                cx.notify();
+                doc
+            });
+            frames.push(frame(w, cx, output, started, "compact", view, Crop::Window));
+            press_key(w, cx, "q");
+            assert_eq!(view.read(cx).tool, Some(Tool::Arrow));
+            frames.push(frame(w, cx, output, started, "hot", view, Crop::Window));
+            press_key(w, cx, "q");
+            assert_eq!(view.read(cx).parameters, Some(Group::Arrow));
+            frames.push(frame(w, cx, output, started, "menu", view, Crop::Window));
+            press_key(w, cx, "q");
+            assert!(view.read(cx).parameters.is_none());
+            click(w, cx, MouseButton::Left, [320., 451.]);
+            assert!(view.read(cx).tool.is_none());
+            for y in [451., 435., 431., 429., 426., 421., 414.] {
+                hover_at(w, cx, [if y > 421. { 348. } else { 368. }, y]);
+            }
+            frames.push(frame(
+                w,
+                cx,
+                output,
+                started,
+                "hover-bridge",
+                view,
+                Crop::Window,
+            ));
+            click(w, cx, MouseButton::Left, [368., 414.]);
+            assert_eq!(view.read(cx).parameters, Some(Group::Region));
+            frames.push(frame(
+                w,
+                cx,
+                output,
+                started,
+                "region-style",
+                view,
+                Crop::Window,
+            ));
+            press_key(w, cx, "e");
+            assert!(view.read(cx).parameters.is_none());
+            assert_eq!(view.read(cx).tool, Some(Tool::Pen));
+            click(w, cx, MouseButton::Right, [416., 451.]);
+            assert_eq!(view.read(cx).parameters, Some(Group::Pen));
+            press_key(w, cx, "escape");
+            assert_eq!(view.read(cx).tool, Some(Tool::Pen));
+            press_key(w, cx, "escape");
+            original
+        })
+        .unwrap();
+    let mut timings = Vec::new();
+    for (name, x) in [
+        ("arrow-tip", 320.),
+        ("tip", 639.),
+        ("save-tip", 673.),
+        ("record-tip", 562.),
+    ] {
+        let at = Instant::now();
+        cx.update(|w, cx| hover_at(w, cx, [x, 451.])).unwrap();
+        cx.background_executor()
+            .timer(Duration::from_millis(320))
+            .await;
+        let early = cx
+            .update(|w, cx| {
+                let ms = at.elapsed().as_millis();
+                if ms < 500 {
+                    assert!(!view.read(cx).compact.tip_visible());
+                }
+                if name == "tip" {
+                    frames.push(frame(
+                        w,
+                        cx,
+                        output,
+                        started,
+                        "tip-before",
+                        view,
+                        Crop::Window,
+                    ));
+                }
+                ms
+            })
+            .unwrap();
+        cx.background_executor()
+            .timer(Duration::from_millis(220))
+            .await;
+        let late = cx
+            .update(|w, cx| {
+                let ms = at.elapsed().as_millis();
+                assert!(
+                    view.read(cx).compact.tip_visible(),
+                    "tooltip missing for {name}"
+                );
+                frames.push(frame(w, cx, output, started, name, view, Crop::Window));
+                hover_at(w, cx, [745., 570.]);
+                assert!(!view.read(cx).compact.tip_visible());
+                ms
+            })
+            .unwrap();
+        timings.push(serde_json::json!({"item":name,"earlyMs":early,"shownByMs":late}));
+    }
+    let received = Rc::new(std::cell::Cell::new(None));
+    let sink = received.clone();
+    let (closed, handler) = cx
+        .update(|w, cx| {
+            let (closed, handler) = view.update(cx, |v, _| {
+                let handler = v.recording_handler.replace(Rc::new(move |r, _| {
+                    sink.set(r);
+                    Ok(())
+                }));
+                (v.overlay_closed.take(), handler)
+            });
+            press_key(w, cx, "q");
+            view.update(cx, |v, cx| {
+                down(v, [205., 330.], w, cx);
+                move_to(v, [450., 216.], true, w, cx);
+            });
+            frames.push(frame(w, cx, output, started, "draw", view, Crop::Window));
+            view.update(cx, |v, cx| up(v, [450., 216.], w, cx));
+            frames.push(frame(w, cx, output, started, "history", view, Crop::Window));
+            assert_eq!(view.read(cx).doc.objects.len(), 1);
+            click(w, cx, MouseButton::Middle, [667., 153.]);
+            assert!(view.read(cx).pin.is_none());
+            click(w, cx, MouseButton::Left, [667., 153.]);
+            assert!(view.read(cx).doc.objects.is_empty());
+            frames.push(frame(w, cx, output, started, "redo", view, Crop::Window));
+            click(w, cx, MouseButton::Left, [697., 153.]);
+            assert_eq!(view.read(cx).doc.objects.len(), 1);
+            press_key(w, cx, "escape");
+            click(w, cx, MouseButton::Left, [205., 330.]);
+            assert!(view.read(cx).selected.is_some());
+            click(w, cx, MouseButton::Left, [700., 451.]);
+            assert!(view.read(cx).compact.popup.is_some());
+            press_key(w, cx, "down");
+            frames.push(frame(w, cx, output, started, "save", view, Crop::Window));
+            press_key(w, cx, "escape");
+            assert!(view.read(cx).compact.popup.is_none() && !view.read(cx).closed);
+            click(w, cx, MouseButton::Left, [700., 451.]);
+            click(w, cx, MouseButton::Left, [790., 540.]);
+            assert!(view.read(cx).drag.is_none() && view.read(cx).selected.is_some());
+            click(w, cx, MouseButton::Left, [733., 153.]);
+            assert!(view.read(cx).doc.objects.is_empty());
+            click(w, cx, MouseButton::Left, [667., 153.]);
+            let pixels = view.read(cx).render_pixels(false).unwrap();
+            assert_eq!(view.read(cx).doc.objects.len(), 1);
+            click(w, cx, MouseButton::Left, [562., 451.]);
+            assert!(received.get().is_none());
+            frames.push(frame(
+                w,
+                cx,
+                output,
+                started,
+                "record-confirm",
+                view,
+                Crop::Window,
+            ));
+            press_key(w, cx, "escape");
+            assert!(received.get().is_none() && view.read(cx).compact.popup.is_none());
+            click(w, cx, MouseButton::Left, [562., 451.]);
+            click(w, cx, MouseButton::Left, [645., 404.]);
+            assert_eq!(
+                received.get(),
+                Some(PixelRect {
+                    x: -790,
+                    y: 126,
+                    width: 650,
+                    height: 296
+                })
+            );
+            assert_eq!(view.read(cx).render_pixels(false).unwrap(), pixels);
+            (closed, handler)
+        })
+        .unwrap();
+    let region = received.get().unwrap();
+    cx.update(|w, cx| {
+        let v = view.read(cx);
+        crate::recording_window::fixture::capture_region(output, region, v.language, v.night, cx);
+        view.update(cx, |v, cx| {
+            v.doc = original;
+            v.overlay_closed = closed;
+            v.recording_handler = handler;
+            v.tool = None;
+            v.selected = None;
+            v.compact = Default::default();
+            v.changed(w, cx);
+        });
+    })
+    .unwrap();
+    std::fs::write(output.join("compact-receipt.json"),serde_json::to_vec_pretty(&serde_json::json!({"hover":timings,"region":[region.x,region.y,region.width,region.height],"configurationOnly":true,"microphoneOrScreenStarted":false,"source":"GPUI hidden generated image, dispatched window events"})).unwrap()).unwrap();
 }

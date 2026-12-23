@@ -62,6 +62,7 @@ use ui_tooltip::TooltipExt as _;
 
 const DIAGNOSTIC: &str = "Ameow · Phase 1 mock diagnostic\nE_MOCK_DOWNLOAD: simulated download failure\nNo backend request was made.";
 gpui_kit_assets::icon_assets!(WrenchAsset, [Wrench, ClipboardPaste, List, Pencil, Link, Image, Terminal, Files, Type, Camera, Video]);
+gpui_kit_assets::icon_assets!(CaptureAssets, [ArrowUpRight, Square, Save, Undo2, Redo2, ChevronUp]);
 gpui_kit_assets::icon_assets!(NotesActionAssets, [
     ArchiveRestore, Bold, ClipboardType, FileCode, FileText, Heading1, Heading2,
     Heading3, ImageOff, ImagePlus, Italic, ListTodo, Pilcrow, PinOff,
@@ -99,6 +100,7 @@ impl AssetSource for Assets {
                 Some(bytes) => Some(Cow::Owned(bytes)),
                 None => {
                     if let Some(bytes) = settings_window::SettingsAssets.load(path)? { return Ok(Some(bytes)); }
+                    if let Some(bytes) = CaptureAssets.load(path)? { return Ok(Some(bytes)); }
                     if let Some(bytes) = NotesActionAssets.load(path)? { return Ok(Some(bytes)); }
                     return gpui_kit_assets::Assets.load(path);
                 }
@@ -119,6 +121,7 @@ impl AssetSource for Assets {
             .filter(|path: &SharedString| path.starts_with(prefix))
             .collect();
         paths.extend(WrenchAsset.list(prefix)?);
+        paths.extend(CaptureAssets.list(prefix)?);
         paths.extend(NotesActionAssets.list(prefix)?);
         paths.extend(settings_window::SettingsAssets.list(prefix)?);
         paths.extend(gpui_kit_assets::Assets.list(prefix)?);

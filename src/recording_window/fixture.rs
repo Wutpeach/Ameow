@@ -474,3 +474,68 @@ pub(crate) fn exit_notify_capture_released(view: &Entity<RecordingWindow>, cx: &
         cx.emit(RecordingEvent::CaptureStateChanged);
     });
 }
+
+/// Exercise the real recorder configuration without enumerating windows or starting capture.
+pub(crate) fn capture_region(
+    output: &std::path::Path,
+    region: ameow_next::screen_capture::PixelRect,
+    language: Language,
+    night: bool,
+    cx: &mut App,
+) {
+    let path = output.to_owned();
+    let handle = cx
+        .open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                    point(px(-20000.), px(-20000.)),
+                    size(px(540.), px(560.)),
+                ))),
+                titlebar: None,
+                show: false,
+                focus: false,
+                ..Default::default()
+            },
+            |w, cx| {
+                cx.new(|cx| {
+                    RecordingWindow::new(
+                        path.clone(),
+                        path,
+                        language,
+                        night,
+                        String::new(),
+                        false,
+                        w,
+                        cx,
+                    )
+                })
+            },
+        )
+        .unwrap();
+    handle.update(cx, |r, w, cx| {
+        r.fixture_quiet = true;
+        r.targets = Some(RecordingTargets {
+            displays: vec![CaptureTarget {
+                id: 1,
+                label: "Display 1".into(),
+                bounds: CaptureRect { x: -900, y: 0, width: 900, height: 640 },
+            }],
+            windows: vec![],
+        });
+        r.page = Page::Preparing;
+        assert!(r.configure_region(Some(region), cx).is_err());
+        assert!(r.target.is_none());
+        r.page = Page::Configure;
+        r.configure_region(Some(region), cx).unwrap();
+        let Some(RecordingTarget::Region(b)) = r.target else { panic!("expected selected region") };
+        assert_eq!((b.x,b.y,b.width,b.height), (region.x,region.y,region.width,region.height));
+        assert!(r.page == Page::Configure && !r.capturing() && r.session.is_none() && !w.is_visible());
+        crate::capture_editor::native::place(w, Bounds::new(point(px(-20000.),px(-20000.)),size(px(540.),px(560.))), cx).unwrap();
+    }).unwrap();
+    AnyWindowHandle::from(handle)
+        .update(cx, |_, w, cx| {
+            raster(w, cx, output, "record-setup");
+            w.remove_window();
+        })
+        .unwrap();
+}

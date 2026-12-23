@@ -136,6 +136,11 @@ impl CaptureEditor {
         div()
             .id(id)
             .occlude()
+            .on_mouse_move(cx.listener(|v, _, _, cx| {
+                if v.compact.clear_hover() {
+                    cx.notify();
+                }
+            }))
             .rounded(px(10.))
             .bg(m.settings_film())
             .border_1()
@@ -250,10 +255,17 @@ impl CaptureEditor {
                         "1–8",
                     ));
             } else {
-                panel = panel.child(hint(lang.text("选择标注工具", "Choose a tool"), "1–5"));
+                panel = panel
+                    .child(hint(lang.text("选择工具", "Choose tool"), "Q W E A S"))
+                    .child(hint(
+                        lang.text("展开属性", "Tool style"),
+                        lang.text("再按一次 / P", "Repeat / P"),
+                    ));
+            }
+            if self.radial {
+                panel = panel.child(hint(lang.text("标注属性", "Tool style"), "P"));
             }
             panel = panel
-                .child(hint(lang.text("标注属性", "Tool style"), "P"))
                 .child(hint(lang.text("复制并退出", "Copy and exit"), "Enter"))
                 .child(hint(
                     lang.text("贴图", "Pin"),
@@ -290,12 +302,7 @@ impl CaptureEditor {
             );
         }
         let (below, anchor, h) = self.overlay_toolbar_position(rect, viewport);
-        let bw = toolbar_size(
-            (viewport[0] - 16.).max(0.),
-            (!self.radial).then(|| self.tool_width()),
-            false,
-            self.selected.is_some(),
-        )[0];
+        let bw = self.overlay_size(viewport[0])[0];
         let left = (x + width - bw).clamp(8., (viewport[0] - bw - 8.).max(8.));
         (
             Some(rect),
@@ -319,7 +326,7 @@ impl CaptureEditor {
                 80.,
             ))
         } else {
-            self.recording_handler.is_some().then_some((
+            (self.recording_handler.is_some() && !self.uses_compact()).then_some((
                 "capture-record",
                 lang.text("录屏", "Record"),
                 Action::Record,
@@ -402,6 +409,7 @@ impl CaptureEditor {
 
     pub(super) fn capture_controls(&self, w: &Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         if self.drag.is_some()
+            || self.compact.popup.is_some()
             || self.menu.is_some()
             || self.parameters.is_some()
             || self.text_target.is_some()

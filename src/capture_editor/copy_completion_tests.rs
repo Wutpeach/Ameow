@@ -417,3 +417,73 @@ fn pointer_and_redaction_pixels_match_the_frozen_crop() {
         assert!(v.handled && !v.closed);
     });
 }
+
+#[test]
+fn split_save_cancel_and_shortcuts_keep_default_save_and_number_tool_distinct() {
+    with_window(|editor, visual, _| {
+        visual.update(|w, cx| {
+            editor.update(cx, |v, cx| {
+                w.focus(&v.focus, cx);
+                key(v, "s", w, cx);
+                assert_eq!(v.tool, Some(Tool::Number));
+                assert!(!v.busy);
+                v.compact.popup = Some(super::compact::Popup::Save { save_as: false });
+                key(v, "down", w, cx);
+                key(v, "enter", w, cx);
+                assert!(v.compact.popup.is_none());
+            })
+        });
+        visual.run_until_parked();
+        assert!(visual.did_prompt_for_new_path());
+        visual.simulate_new_path_selection(|_| None);
+        visual.run_until_parked();
+        visual.update(|w, cx| {
+            editor.update(cx, |v, cx| {
+                assert!(!v.busy && !v.closed && v.saved.is_none());
+                key(
+                    v,
+                    if cfg!(target_os = "macos") {
+                        "cmd-shift-s"
+                    } else {
+                        "ctrl-shift-s"
+                    },
+                    w,
+                    cx,
+                );
+            })
+        });
+        visual.run_until_parked();
+        assert!(visual.did_prompt_for_new_path());
+        visual.simulate_new_path_selection(|dir| Some(dir.join("other.png")));
+        visual.run_until_parked();
+        visual.update(|w, cx| {
+            editor.update(cx, |v, cx| {
+                assert!(v.saved.as_ref().unwrap().ends_with("other.png"));
+                key(
+                    v,
+                    if cfg!(target_os = "macos") {
+                        "cmd-s"
+                    } else {
+                        "ctrl-s"
+                    },
+                    w,
+                    cx,
+                );
+            })
+        });
+        visual.run_until_parked();
+        visual.update(|_, cx| {
+            let v = editor.read(cx);
+            assert!(
+                v.saved
+                    .as_ref()
+                    .unwrap()
+                    .file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .starts_with("Screenshot-")
+            );
+            assert!(!v.closed && !v.busy && v.tool == Some(Tool::Number));
+        });
+    });
+}

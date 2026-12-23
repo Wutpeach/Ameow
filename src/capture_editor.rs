@@ -19,6 +19,7 @@ use std::{
     sync::Arc,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
+mod compact;
 mod controls;
 #[cfg(all(test, feature = "screen-tools-fixture"))]
 mod copy_completion_tests;
@@ -638,6 +639,9 @@ impl EditorOwner {
     pub fn set_radial(&mut self, radial: bool, cx: &mut App) {
         for v in self.windows.iter().filter_map(|v| v.upgrade()) {
             v.update(cx, |v, cx| {
+                if v.radial != radial {
+                    v.compact = Default::default();
+                }
                 v.radial = radial;
                 if !radial {
                     v.menu = None;
@@ -904,6 +908,7 @@ struct CaptureEditor {
     selection_handler: Option<SelectionHandler>,
     selection_saving: bool,
     help_open: bool,
+    compact: compact::Interaction,
     pointer_stamp: Option<Arc<pointer::PointerStamp>>,
     pointer_error: Option<String>,
     magnifier_cache: Option<([u32; 2], Arc<RenderImage>)>,
@@ -993,6 +998,7 @@ impl CaptureEditor {
             cx.observe_window_activation(w, |v, w, cx| {
                 if !w.is_window_active() {
                     v.help_open = false;
+                    v.compact = Default::default();
                     v.cancel_drag(w, cx);
                     if v.menu.as_ref().is_some_and(|menu| menu.held) {
                         v.menu = None;
@@ -1045,6 +1051,7 @@ impl CaptureEditor {
             selection_handler: None,
             selection_saving: false,
             help_open: false,
+            compact: Default::default(),
             pointer_stamp: None,
             pointer_error: None,
             magnifier_cache: None,
@@ -1462,6 +1469,7 @@ impl CaptureEditor {
             self.style = self.styles[self.tool.unwrap() as usize].clone();
         }
         self.help_open = false;
+        self.compact = Default::default();
         self.parameters = Some(g);
         self.parameter_from_menu = from_menu;
         self.parameter_anchor = self.pointer;
@@ -1469,7 +1477,10 @@ impl CaptureEditor {
     }
     fn dismiss_layer(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.double_click_selection = None;
-        if self.help_open {
+        self.compact.clear_hover();
+        if self.compact.popup.take().is_some() {
+            w.focus(&self.focus, cx);
+        } else if self.help_open {
             self.help_open = false;
             w.focus(&self.focus, cx);
         } else if self.drag.is_some() {
@@ -1533,7 +1544,7 @@ impl CaptureEditor {
         let first_selection = self.double_click_selection.take();
         self.pointer = [e.position.x.as_f32(), e.position.y.as_f32()];
         self.shift_color_pending = false;
-        if self.help_open || self.parameters.is_some() {
+        if self.help_open || self.parameters.is_some() || self.compact.popup.is_some() {
             self.dismiss_layer(w, cx);
             cx.stop_propagation();
             return;
@@ -1765,8 +1776,9 @@ impl CaptureEditor {
     fn pointer_move(&mut self, e: &MouseMoveEvent, w: &mut Window, cx: &mut Context<Self>) {
         self.trace_input();
         self.pointer = [e.position.x.as_f32(), e.position.y.as_f32()];
+        self.track_compact(e, w, cx);
         if let Some(g) = self.parameter_drag {
-            let (x, panel_width) = property_span(self.parameter_anchor[0], self.viewport(w)[0]);
+            let (x, panel_width, _, _, _) = self.property_placement(g, w);
             let slider_width = (panel_width - 28.).max(1.);
             let (min, max) = self.parameter_limits(g);
             let value = (min
@@ -1987,6 +1999,10 @@ impl CaptureEditor {
             }
             return;
         }
+        if self.compact_key(e, w, cx) {
+            cx.stop_propagation();
+            return;
+        }
         let primary = if cfg!(target_os = "macos") {
             mods.platform
         } else {
@@ -2112,8 +2128,8 @@ impl CaptureEditor {
         }
         let action = match (key, primary, mods.shift) {
             ("c", true, _) => Some(Action::CopyKeep),
-            ("s", true, true) => Some(Action::SaveAs),
-            ("s", true, false) => Some(Action::Save),
+            ("s", true, true) if !mods.alt => Some(Action::SaveAs),
+            ("s", true, false) if !mods.alt => Some(Action::Save),
             ("z", true, true) => Some(Action::Redo),
             ("z", true, false) => Some(Action::Undo),
             ("y", true, _) => Some(Action::Redo),
@@ -2196,6 +2212,10 @@ impl CaptureEditor {
     fn action(&mut self, a: Action, w: &mut Window, cx: &mut Context<Self>) {
         if self.closed {
             return;
+        }
+        self.compact.clear_hover();
+        if !matches!(a, Action::Back) {
+            self.compact.popup = None;
         }
         if !matches!(
             a,
@@ -2300,7 +2320,11 @@ impl CaptureEditor {
                 cx.notify();
             }
             Action::Record => {
-                if self.busy {
+                if self.busy
+                    || self.pin.is_some()
+                    || self.selection_complete.is_some()
+                    || self.drag.is_some()
+                {
                     return;
                 }
                 if self.text_target.is_some() {
@@ -2955,16 +2979,8 @@ impl CaptureEditor {
             .on_click(cx.listener(move |v, _, w, cx| v.action(action, w, cx)))
             .child(label.into())
     }
-    fn tool_width(&self) -> f32 {
-        if self.pin.is_some() {
-            56.
-        } else if self.language == Language::Chinese {
-            76.
-        } else {
-            92.
-        }
-    }
-    fn tool_button(&self, g: Group, cx: &mut Context<Self>) -> Stateful<Div> {
+
+    fn pin_tool_button(&self, g: Group, cx: &mut Context<Self>) -> Stateful<Div> {
         let active = (self.tool.is_some() || self.selected.is_some()) && self.group() == g;
         let p = Palette::new(self.night);
         let m = NeutralMaterial::new(self.night);
@@ -2973,7 +2989,7 @@ impl CaptureEditor {
             .role(Role::Button)
             .aria_label(g.label(self.language == Language::Chinese))
             .h(px(32.))
-            .w(px(self.tool_width()))
+            .w(px(56.))
             .flex_shrink_0()
             .flex()
             .items_center()
@@ -3005,12 +3021,7 @@ impl CaptureEditor {
                     .items_center()
                     .justify_center()
                     .gap(px(3.))
-                    .child(img(self.icons[g.index()][usize::from(active)].clone()).size(px(20.)))
-                    .children(
-                        self.pin
-                            .is_none()
-                            .then_some(g.label(self.language == Language::Chinese)),
-                    ),
+                    .child(img(self.icons[g.index()][usize::from(active)].clone()).size(px(20.))),
             )
             .child(
                 div()
@@ -3052,12 +3063,12 @@ impl CaptureEditor {
         let [width, height] = self.viewport(w);
         let [x, y, selection_width, selection_height] = self.screen_rect(self.doc.selection, w);
         let pinned = self.pin.is_some();
-        let full = if pinned { self.pin_tools } else { !self.radial };
+        let full = pinned && self.pin_tools;
         let selected = self.selected.is_some();
         let lang = self.language;
         let available = (width - 16.).max(0.);
         let [bar_width, bar_height, output_width] =
-            toolbar_size(available, full.then(|| self.tool_width()), pinned, selected);
+            toolbar_size(available, full.then_some(56.), pinned, selected);
         let mut bar = div()
             .id("capture-toolbar")
             .occlude()
@@ -3077,7 +3088,7 @@ impl CaptureEditor {
             .on_scroll(|_, _, cx| cx.stop_propagation());
         if full {
             for group in Group::ALL {
-                bar = bar.child(self.tool_button(group, cx));
+                bar = bar.child(self.pin_tool_button(group, cx));
             }
             for (enabled, id, label, action) in [
                 (
@@ -3206,17 +3217,12 @@ impl CaptureEditor {
     }
     fn overlay_toolbar_position(
         &self,
-        [_, y, _, selection_height]: [f32; 4],
+        rect: [f32; 4],
         [width, height]: [f32; 2],
     ) -> (bool, f32, f32) {
-        let bar_height = toolbar_size(
-            (width - 16.).max(0.),
-            (!self.radial).then(|| self.tool_width()),
-            false,
-            self.selected.is_some(),
-        )[1]
-        .min((height - 16.).max(0.));
-        let below = y + selection_height + 8.;
+        let [_, y, _, selection_height] = rect;
+        let bar_height = self.overlay_size(width)[1].min((height - 16.).max(0.));
+        let below = y + selection_height + self.compact_gap(rect, width);
         if below + bar_height <= height - 8. {
             (true, below, bar_height)
         } else if y - 8. - bar_height >= 8. {
@@ -3356,16 +3362,14 @@ impl CaptureEditor {
     fn property_view(&self, g: Group, w: &Window, cx: &mut Context<Self>) -> AnyElement {
         let p = Palette::new(self.night);
         let m = NeutralMaterial::new(self.night);
-        let [width, height] = self.viewport(w);
-        let (x, panel_width) = property_span(self.parameter_anchor[0], width);
-        let y = self.parameter_anchor[1];
-        let above = y > height / 2.;
+        let (x, panel_width, y, above, room) = self.property_placement(g, w);
         let slider_width = (panel_width - 28.).max(1.);
         let mut panel = div()
             .id("capture-properties-panel")
             .occlude()
+            .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
             .w(px(panel_width))
-            .max_h(px((height - 16.).clamp(0., 360.)))
+            .max_h(px(room.clamp(0., 360.)))
             .overflow_y_scroll()
             .p(px(14.))
             .flex()
@@ -3745,7 +3749,7 @@ impl CaptureEditor {
             } else {
                 Anchor::TopLeft
             })
-            .position(point(px(x), px(if above { y - 24. } else { y + 24. })))
+            .position(point(px(x), px(y)))
             .snap_to_window_with_margin(Edges::all(px(8.)))
             .child(panel)
             .into_any_element()
@@ -3900,6 +3904,16 @@ impl Render for CaptureEditor {
             .font(tokens::desktop_ui_font())
             .text_color(p.primary_text())
             .track_focus(&self.focus)
+            .capture_any_mouse_down(cx.listener(|v, _, _, cx| {
+                if v.compact.clear_hover() {
+                    cx.notify();
+                }
+            }))
+            .on_mouse_exit(cx.listener(|v, _, _, cx| {
+                if v.compact.clear_hover() {
+                    cx.notify();
+                }
+            }))
             .on_key_down(cx.listener(Self::key_down))
             .on_key_up(cx.listener(Self::key_up))
             .on_modifiers_changed(cx.listener(Self::modifiers_changed))
@@ -3925,7 +3939,7 @@ impl Render for CaptureEditor {
             .on_mouse_down(
                 MouseButton::Middle,
                 cx.listener(|v, _, w, cx| {
-                    if v.help_open {
+                    if v.help_open || v.compact.popup.is_some() || v.parameters.is_some() {
                         v.dismiss_layer(w, cx);
                     } else if v.selected_area && v.selection_complete.is_none() {
                         v.action(Action::Pin, w, cx);
@@ -4162,7 +4176,11 @@ impl Render for CaptureEditor {
         root = root.children(size_badge);
         if self.selected_area && self.selection_complete.is_none() && !self.help_replaces_toolbar(w)
         {
-            root = root.child(self.toolbar(w, cx));
+            if self.uses_compact() {
+                root = root.children(self.compact_toolbar(w, cx));
+            } else {
+                root = root.child(self.toolbar(w, cx));
+            }
         }
         if self.has_controls() {
             root = root.children(self.capture_controls(w, cx));

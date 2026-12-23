@@ -623,3 +623,76 @@ fn passive_monitor_never_opens_help_or_magnifier() {
         |_, _, _| {},
     );
 }
+
+#[test]
+fn compact_tool_keys_cycle_without_timeouts_and_leave_other_modes_alone() {
+    across_deactivation(
+        |v, w, cx| {
+            v.key_down(&key_down("q"), w, cx);
+            assert!(v.tool.is_none());
+            v.radial = false;
+            v.selected_area = false;
+            v.key_down(&key_down("q"), w, cx);
+            assert!(v.tool.is_none());
+            v.selected_area = true;
+            for (key, group) in ["q", "w", "e", "a", "s"].into_iter().zip(Group::ALL) {
+                v.key_down(&key_down(key), w, cx);
+                assert_eq!(v.group(), group);
+                assert!(v.tool.is_some() && v.parameters.is_none());
+                let tool = v.tool;
+                v.key_down(
+                    &KeyDownEvent {
+                        is_held: true,
+                        ..key_down(key)
+                    },
+                    w,
+                    cx,
+                );
+                assert!(v.parameters.is_none());
+                v.key_down(&key_down(key), w, cx);
+                assert_eq!(v.parameters, Some(group));
+                v.key_down(&key_down(key), w, cx);
+                assert!(v.parameters.is_none());
+                assert_eq!(v.tool, tool);
+                v.key_down(&key_down(key), w, cx);
+                v.key_down(&key_down("escape"), w, cx);
+                assert!(v.parameters.is_none() && !v.closed);
+                assert_eq!(v.tool, tool);
+                v.key_down(&key_down("p"), w, cx);
+                assert_eq!(v.parameters, Some(group));
+            }
+            v.key_down(&key_down("e"), w, cx);
+            assert!(v.parameters.is_none());
+            for key in ["shift-q", "alt-w", "ctrl-a", "ctrl-alt-s"] {
+                v.key_down(&key_down(key), w, cx);
+            }
+            assert_eq!(v.tool, Some(Tool::Pen));
+            assert!(!v.busy);
+            v.pointer_down(
+                &gpui::MouseDownEvent {
+                    button: MouseButton::Left,
+                    position: point(px(350.), px(320.)),
+                    click_count: 1,
+                    ..Default::default()
+                },
+                w,
+                cx,
+            );
+            v.key_down(&key_down("a"), w, cx);
+            assert!(matches!(v.drag, Some(Drag::Draw { .. })));
+            assert_eq!(v.tool, Some(Tool::Pen));
+        },
+        |v, w, cx| {
+            assert!(v.drag.is_none() && v.doc.objects.is_empty());
+            v.key_down(&key_down("s"), w, cx);
+            assert_eq!(v.tool, Some(Tool::Number));
+            v.pin = Some("fixture-pin".into());
+            v.key_down(&key_down("w"), w, cx);
+            assert_eq!(v.tool, Some(Tool::Number));
+            v.pin = None;
+            v.selection_complete = Some(Rc::new(RefCell::new(None)));
+            v.key_down(&key_down("e"), w, cx);
+            assert_eq!(v.tool, Some(Tool::Number));
+        },
+    );
+}
