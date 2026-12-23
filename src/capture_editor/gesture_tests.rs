@@ -509,8 +509,15 @@ fn slider_active_drag_cannot_retarget_another_parameter_panel() {
             |view, window, cx| {
                 view.pointer_up(&Default::default(), window, cx);
                 assert_eq!(view.edit_revision, 1);
-                assert_eq!(view.defaults.as_ref().unwrap().borrow().value.styles[Tool::Arrow as usize].width, 3.);
-                assert_eq!(view.defaults.as_ref().unwrap().borrow().value.styles[Tool::Pen as usize].width, 32.);
+                assert_eq!(
+                    view.defaults.as_ref().unwrap().borrow().value.styles[Tool::Arrow as usize]
+                        .width,
+                    3.
+                );
+                assert_eq!(
+                    view.defaults.as_ref().unwrap().borrow().value.styles[Tool::Pen as usize].width,
+                    32.
+                );
                 view.parameters(Group::Arrow, from_menu, cx);
                 assert_eq!(view.tool, Some(Tool::Arrow));
                 assert_eq!(view.style.width, 3.);
@@ -570,5 +577,49 @@ fn toolbar_keys_ignore_custom_radial_actions_and_allow_continuous_strokes() {
             assert!(v.doc.undo());
             assert_eq!(v.doc.objects.len(), 1);
         },
+    );
+}
+
+#[test]
+fn help_is_local_and_closes_on_focus_loss_without_changing_saved_options() {
+    across_deactivation(
+        |v, w, cx| {
+            v.selection_controls.help = true;
+            v.selection_handler = Some(Rc::new(|_, _| panic!("help must not write preferences")));
+            v.key_down(&key_down("f1"), w, cx);
+            v.key_down(
+                &KeyDownEvent {
+                    is_held: true,
+                    ..key_down("f1")
+                },
+                w,
+                cx,
+            );
+            assert!(v.help_open && !v.selection_saving);
+        },
+        |v, w, cx| {
+            assert!(!v.help_open && v.selection_controls.help);
+            v.key_down(&key_down("f1"), w, cx);
+            v.key_down(&key_down("ctrl-tab"), w, cx);
+            assert!(!v.help_open && v.menu.is_some());
+            v.key_down(&key_down("f1"), w, cx);
+            assert!(!v.help_open);
+        },
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn passive_monitor_never_opens_help_or_magnifier() {
+    across_deactivation(
+        |v, w, cx| {
+            v.monitor_selection = true;
+            v.overlay_follower = Some(Default::default());
+            v.selected_area = false;
+            v.selection_controls.assist = true;
+            v.key_down(&key_down("f1"), w, cx);
+            assert!(!v.has_controls() && !v.help_open && !v.magnifier_visible());
+        },
+        |_, _, _| {},
     );
 }

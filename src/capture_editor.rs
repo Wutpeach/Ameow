@@ -19,6 +19,7 @@ use std::{
     sync::Arc,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
+mod controls;
 #[cfg(all(test, feature = "screen-tools-fixture"))]
 mod copy_completion_tests;
 mod defaults;
@@ -122,80 +123,6 @@ struct OverlayOpening {
     focus: bool,
     revision: Option<u64>,
 }
-fn candidate_warning(candidates: &CandidateSnapshot, language: Language) -> Option<String> {
-    candidates
-        .warnings
-        .iter()
-        .find(|warning| !warning.starts_with("E_CAPTURE_ACCESSIBILITY_CHANGED:"))
-        .map(|warning| {
-            if warning.starts_with("E_CAPTURE_ACCESSIBILITY_PARTIAL:") {
-                language
-                    .text(
-                        "部分界面元素未完整读取，可手动框选或调整",
-                        "Some elements could not be read. Select or adjust a region manually",
-                    )
-                    .to_owned()
-            } else {
-                warning.clone()
-            }
-        })
-}
-
-#[cfg(test)]
-mod candidate_warning_tests {
-    use super::{CandidateSnapshot, Language, candidate_warning};
-
-    const CHANGED: &str = "E_CAPTURE_ACCESSIBILITY_CHANGED: hwnd=196900 source identity or geometry changed; late elements discarded";
-
-    fn snapshot(warnings: &[&str]) -> CandidateSnapshot {
-        CandidateSnapshot {
-            warnings: warnings
-                .iter()
-                .map(|warning| (*warning).to_owned())
-                .collect(),
-            ..Default::default()
-        }
-    }
-
-    #[test]
-    fn changed_candidates_remain_diagnostic_without_a_visible_warning() {
-        let candidates = snapshot(&[CHANGED, CHANGED]);
-        for language in [Language::Chinese, Language::English] {
-            assert_eq!(candidate_warning(&candidates, language), None);
-        }
-        assert_eq!(candidates.warnings, [CHANGED, CHANGED]);
-    }
-
-    #[test]
-    fn changed_candidate_does_not_hide_a_later_partial_hint() {
-        let candidates = snapshot(&[CHANGED, "E_CAPTURE_ACCESSIBILITY_PARTIAL: time"]);
-        assert_eq!(
-            candidate_warning(&candidates, Language::Chinese).as_deref(),
-            Some("部分界面元素未完整读取，可手动框选或调整")
-        );
-        assert_eq!(
-            candidate_warning(&candidates, Language::English).as_deref(),
-            Some("Some elements could not be read. Select or adjust a region manually")
-        );
-    }
-
-    #[test]
-    fn actual_errors_keep_their_message_and_visible_order() {
-        let error = "E_CAPTURE_ACCESSIBILITY_TIMEOUT: provider unavailable";
-        for warnings in [vec![CHANGED, error], vec![error, CHANGED]] {
-            assert_eq!(
-                candidate_warning(&snapshot(&warnings), Language::English).as_deref(),
-                Some(error)
-            );
-        }
-        let candidates = snapshot(&[CHANGED, "E_CAPTURE_ACCESSIBILITY_PARTIAL: time", error]);
-        assert_eq!(
-            candidate_warning(&candidates, Language::English).as_deref(),
-            Some("Some elements could not be read. Select or adjust a region manually")
-        );
-    }
-}
-
 pub(crate) struct EditorOwner {
     store: PinStore,
     windows: Vec<WeakEntity<CaptureEditor>>,
@@ -748,10 +675,6 @@ impl EditorOwner {
                 {
                     return;
                 }
-                let previous_warning = candidate_warning(&v.candidates, v.language);
-                if v.message.is_none() || v.message == previous_warning {
-                    v.message = candidate_warning(&candidates, v.language);
-                }
                 v.candidates = candidates.clone();
                 v.refresh_candidate();
                 cx.notify();
@@ -940,6 +863,7 @@ enum Action {
     Parameters,
     Tools,
     Confirm,
+    Radial,
     Back,
 }
 struct CaptureEditor {
@@ -979,6 +903,7 @@ struct CaptureEditor {
     selection_controls: SelectionOptions,
     selection_handler: Option<SelectionHandler>,
     selection_saving: bool,
+    help_open: bool,
     pointer_stamp: Option<Arc<pointer::PointerStamp>>,
     pointer_error: Option<String>,
     magnifier_cache: Option<([u32; 2], Arc<RenderImage>)>,
@@ -1014,6 +939,7 @@ struct CaptureEditor {
     input: Entity<InputState>,
     text_target: Option<(Option<u64>, ImagePoint)>,
     message: Option<String>,
+    success_at: Option<Instant>,
     saved: Option<PathBuf>,
     busy: bool,
     export_failed: bool,
@@ -1066,6 +992,7 @@ impl CaptureEditor {
             }),
             cx.observe_window_activation(w, |v, w, cx| {
                 if !w.is_window_active() {
+                    v.help_open = false;
                     v.cancel_drag(w, cx);
                     if v.menu.as_ref().is_some_and(|menu| menu.held) {
                         v.menu = None;
@@ -1104,7 +1031,8 @@ impl CaptureEditor {
             monitor_selection: false,
             #[cfg(windows)]
             overlay_follower: None,
-            message: candidate_warning(&candidates, language),
+            message: None,
+            success_at: None,
             candidates,
             language,
             night,
@@ -1116,6 +1044,7 @@ impl CaptureEditor {
             selection_controls: SelectionOptions::default(),
             selection_handler: None,
             selection_saving: false,
+            help_open: false,
             pointer_stamp: None,
             pointer_error: None,
             magnifier_cache: None,
@@ -1458,6 +1387,7 @@ impl CaptureEditor {
         }
     }
     fn toggle_tool(&mut self, group: Group, w: &mut Window, cx: &mut Context<Self>) {
+        self.help_open = false;
         if self.tool.is_some() && self.group() == group {
             self.finish_parameter_drag(w, cx);
             self.tool = None;
@@ -1470,6 +1400,7 @@ impl CaptureEditor {
         }
     }
     fn choose(&mut self, g: Group, w: &mut Window, cx: &mut Context<Self>) {
+        self.help_open = false;
         self.finish_parameter_drag(w, cx);
         if let Some(defaults) = &self.defaults {
             self.styles = defaults.borrow().value.styles.clone();
@@ -1530,6 +1461,7 @@ impl CaptureEditor {
             });
             self.style = self.styles[self.tool.unwrap() as usize].clone();
         }
+        self.help_open = false;
         self.parameters = Some(g);
         self.parameter_from_menu = from_menu;
         self.parameter_anchor = self.pointer;
@@ -1537,7 +1469,10 @@ impl CaptureEditor {
     }
     fn dismiss_layer(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.double_click_selection = None;
-        if self.drag.is_some() {
+        if self.help_open {
+            self.help_open = false;
+            w.focus(&self.focus, cx);
+        } else if self.drag.is_some() {
             self.cancel_drag(w, cx);
         } else if self.parameters.take().is_some() {
             if !self.parameter_from_menu {
@@ -1598,7 +1533,7 @@ impl CaptureEditor {
         let first_selection = self.double_click_selection.take();
         self.pointer = [e.position.x.as_f32(), e.position.y.as_f32()];
         self.shift_color_pending = false;
-        if self.parameters.is_some() {
+        if self.help_open || self.parameters.is_some() {
             self.dismiss_layer(w, cx);
             cx.stop_propagation();
             return;
@@ -1840,7 +1775,7 @@ impl CaptureEditor {
             self.set_parameter_value(g, value, false, w, cx);
             return;
         }
-        if self.parameters.is_some() {
+        if self.help_open || self.parameters.is_some() {
             return;
         }
         if let Some(menu) = &mut self.menu {
@@ -2002,6 +1937,32 @@ impl CaptureEditor {
         self.image_dirty |= edits_pixels;
         self.edit_changed(w, cx);
     }
+    fn open_radial(&mut self, held: bool, w: &Window) {
+        self.help_open = false;
+        self.parameters = None;
+        let resume = self
+            .menu
+            .as_ref()
+            .filter(|m| m.closing.is_some())
+            .map(|m| m.progress(self.reduced));
+        let mut menu = Menu::new(self.pointer, self.viewport(w));
+        menu.held = held;
+        menu.layout = self.radial_layout;
+        menu.chinese = self.language == Language::Chinese;
+        if let Some(progress) = resume {
+            menu.opened = Instant::now()
+                - Duration::from_secs_f32(
+                    progress
+                        * (if self.reduced {
+                            radial::REDUCED_MS
+                        } else {
+                            radial::ENTER_MS
+                        }) as f32
+                        / 1000.,
+                );
+        }
+        self.menu = Some(menu);
+    }
     fn key_down(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
         self.trace_input();
         self.shift_color_pending = false;
@@ -2031,6 +1992,10 @@ impl CaptureEditor {
         } else {
             mods.control
         };
+        if self.help_open && !matches!(key, "f1" | "?" | "f" | "i" | "escape") {
+            self.help_open = false;
+            cx.notify();
+        }
         if self.magnifier_keys_active()
             && !mods.control
             && !mods.platform
@@ -2094,28 +2059,7 @@ impl CaptureEditor {
             if e.is_held {
                 return;
             }
-            self.parameters = None;
-            let resume = self
-                .menu
-                .as_ref()
-                .filter(|m| m.closing.is_some())
-                .map(|m| m.progress(self.reduced));
-            let mut menu = Menu::new(self.pointer, self.viewport(w));
-            menu.layout = self.radial_layout;
-            menu.chinese = self.language == Language::Chinese;
-            if let Some(progress) = resume {
-                menu.opened = Instant::now()
-                    - Duration::from_secs_f32(
-                        progress
-                            * (if self.reduced {
-                                radial::REDUCED_MS
-                            } else {
-                                radial::ENTER_MS
-                            }) as f32
-                            / 1000.,
-                    );
-            }
-            self.menu = Some(menu);
+            self.open_radial(true, w);
             cx.stop_propagation();
             cx.notify();
             return;
@@ -2126,13 +2070,15 @@ impl CaptureEditor {
                 cx.stop_propagation();
                 return;
             }
-            if key == "i" {
+            if key == "i" && self.selection_complete.is_none() {
                 self.action(Action::Pointer, w, cx);
                 cx.stop_propagation();
                 return;
             }
             if matches!(key, "f1" | "?") {
-                self.action(Action::Help, w, cx);
+                if !e.is_held {
+                    self.action(Action::Help, w, cx);
+                }
                 cx.stop_propagation();
                 return;
             }
@@ -2251,6 +2197,12 @@ impl CaptureEditor {
         if self.closed {
             return;
         }
+        if !matches!(
+            a,
+            Action::Help | Action::Pointer | Action::Assist | Action::Back
+        ) {
+            self.help_open = false;
+        }
         if self.busy && matches!(a, Action::Copy | Action::CopyKeep) {
             self.message = Some(
                 self.language
@@ -2282,15 +2234,36 @@ impl CaptureEditor {
             self.commit_text(w, cx);
         }
         match a {
-            Action::Pointer | Action::Assist | Action::Help => {
-                if self.selection_saving {
+            Action::Radial => {
+                self.open_radial(false, w);
+                cx.notify();
+            }
+            Action::Help => {
+                if self.pin.is_some()
+                    || !self.has_controls()
+                    || self.drag.is_some()
+                    || self.menu.is_some()
+                    || self.parameters.is_some()
+                    || self.text_target.is_some()
+                {
+                    return;
+                }
+                self.double_click_selection = None;
+                self.help_open = !self.help_open;
+                w.focus(&self.focus, cx);
+                cx.notify();
+            }
+            Action::Pointer | Action::Assist => {
+                if self.selection_saving
+                    || (matches!(a, Action::Pointer) && self.selection_complete.is_some())
+                {
                     return;
                 }
                 let mut next = self.selection_controls;
-                match a {
-                    Action::Pointer => next.pointer = !next.pointer,
-                    Action::Assist => next.assist = !next.assist,
-                    _ => next.help = !next.help,
+                if matches!(a, Action::Pointer) {
+                    next.pointer = !next.pointer;
+                } else {
+                    next.assist = !next.assist;
                 }
                 if matches!(a, Action::Pointer) && next.pointer && self.pointer_error.is_some() {
                     self.message = self.pointer_error.clone();
@@ -2311,7 +2284,13 @@ impl CaptureEditor {
                         match result {
                             Ok(()) => {
                                 v.apply_selection_options(next);
-                                v.message = None;
+                                if v.message.as_ref().is_some_and(|m| {
+                                    m.starts_with("E_SCREEN_SETTINGS")
+                                        || (matches!(a, Action::Pointer)
+                                            && m.starts_with("E_CAPTURE_POINTER"))
+                                }) {
+                                    v.message = None;
+                                }
                             }
                             Err(error) => v.message = Some(error),
                         }
@@ -2393,9 +2372,10 @@ impl CaptureEditor {
                     match result {
                         Ok(()) => {
                             self.handled = true;
-                            self.message = Some(self.language.text("已复制", "Copied").into());
                             if matches!(a, Action::Copy) && self.pin.is_none() {
                                 self.close(w, cx);
+                            } else {
+                                self.success(self.language.text("已复制", "Copied"), cx);
                             }
                             cx.notify();
                         }
@@ -2424,8 +2404,8 @@ impl CaptureEditor {
                         match result {
                             Ok(Ok(Some(path))) => v.export(Some(path), w, cx),
                             Ok(Ok(None)) => {}
-                            Ok(Err(error)) => v.message = Some(error.to_string()),
-                            Err(error) => v.message = Some(error.to_string()),
+                            Ok(Err(error)) => v.message = Some(format!("Save failed: {error}")),
+                            Err(error) => v.message = Some(format!("Save failed: {error}")),
                         }
                         cx.notify();
                     });
@@ -2467,6 +2447,7 @@ impl CaptureEditor {
                         self.finish_overlay(cx);
                         self.doc = document;
                         self.pin = Some(id);
+                        self.message = None;
                         self.menu = None;
                         self.parameters = None;
                         self.tool = None;
@@ -2531,11 +2512,11 @@ impl CaptureEditor {
                         v.export_failed = false;
                         v.handled = v.edit_revision == revision;
                         v.saved = Some(path);
-                        v.message = Some(v.language.text("已保存", "Saved").into());
+                        v.success(v.language.text("已保存", "Saved"), cx);
                     }
                     Err(e) => {
                         v.export_failed = true;
-                        v.message = Some(e);
+                        v.message = Some(format!("Save failed: {e}"));
                     }
                 }
                 cx.notify();
@@ -2706,107 +2687,10 @@ mod output_tests {
 }
 
 impl CaptureEditor {
-    fn selection_button(
-        &self,
-        id: &'static str,
-        label: &'static str,
-        action: Action,
-        active: bool,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let p = Palette::new(self.night);
-        let m = NeutralMaterial::new(self.night);
-        div()
-            .id(id)
-            .aria_label(label)
-            .h(px(28.))
-            .px(px(8.))
-            .flex()
-            .items_center()
-            .gap(px(4.))
-            .rounded(px(6.))
-            .bg(if active {
-                p.blue.opacity(0.10)
-            } else {
-                transparent_black()
-            })
-            .text_color(if active { p.blue } else { p.primary_text() })
-            .text_size(px(12.))
-            .hover(|s| s.bg(m.well()))
-            .opacity(if self.selection_saving { 0.6 } else { 1. })
-            .on_click(cx.listener(move |v, _, w, cx| v.action(action, w, cx)))
-            .child(label)
-            .into_any_element()
-    }
-    fn capture_controls(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if self.pin.is_some()
-            || (self.selection_handler.is_none() && self.recording_handler.is_none())
-        {
-            return None;
-        }
-        let p = Palette::new(self.night);
-        let m = NeutralMaterial::new(self.night);
-        let mut bar = div()
-            .id("capture-options")
-            .absolute()
-            .top(px(12.))
-            .left(px(12.))
-            .flex()
-            .items_center()
-            .gap(px(4.))
-            .p(px(4.))
-            .rounded(px(10.))
-            .bg(m.settings_film())
-            .border_1()
-            .border_color(m.control_edge())
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
-        if self.selection_complete.is_none() && self.recording_handler.is_some() {
-            bar = bar
-                .child(
-                    div()
-                        .px(px(8.))
-                        .text_size(px(13.))
-                        .text_color(p.blue)
-                        .child(self.language.text("截图", "Screenshot")),
-                )
-                .child(self.button(
-                    "capture-record",
-                    self.language.text("录屏", "Record"),
-                    Action::Record,
-                    cx,
-                ));
-        }
-        if self.selection_handler.is_some() {
-            if self.selection_complete.is_none() {
-                bar = bar.child(self.selection_button(
-                    "capture-pointer",
-                    self.language.text("包含指针", "Pointer"),
-                    Action::Pointer,
-                    self.selection_controls.pointer,
-                    cx,
-                ));
-            }
-            bar = bar
-                .child(self.selection_button(
-                    "capture-assist",
-                    self.language.text("定位辅助", "Magnifier"),
-                    Action::Assist,
-                    self.selection_controls.assist,
-                    cx,
-                ))
-                .child(self.selection_button(
-                    "capture-help",
-                    self.language.text("快捷键帮助", "Shortcut help"),
-                    Action::Help,
-                    self.selection_controls.help,
-                    cx,
-                ));
-        }
-        Some(bar.into_any_element())
-    }
     fn magnifier_visible(&self) -> bool {
         self.has_controls()
             && self.pin.is_none()
+            && !self.help_open
             && self.selection_controls.assist
             && self.shows_size_badge()
             && self.menu.is_none()
@@ -2892,7 +2776,7 @@ impl CaptureEditor {
                 }
             }
         }
-        at
+        self.clear_lens(w, at)
     }
     fn source_dimensions(&self, r: Rect) -> String {
         let bounds =
@@ -3007,19 +2891,17 @@ impl CaptureEditor {
                             .child(div().text_color(p.neutral).child(coordinate_space))
                             .child(format!("{}, {}", coordinates[0], coordinates[1])),
                     )
-                    .child(
-                        div()
-                            .px(px(4.))
-                            .rounded(px(4.))
-                            .bg(m.well())
-                            .text_size(px(11.))
-                            .text_color(if copied { p.primary_text() } else { p.neutral })
-                            .child(if copied {
-                                self.language.text("已复制", "Copied")
-                            } else {
-                                "F1"
-                            }),
-                    ),
+                    .when(copied, |row| {
+                        row.child(
+                            div()
+                                .px(px(4.))
+                                .rounded(px(4.))
+                                .bg(m.well())
+                                .text_size(px(11.))
+                                .text_color(p.primary_text())
+                                .child(self.language.text("已复制", "Copied")),
+                        )
+                    }),
             )
             .child(
                 div()
@@ -4043,7 +3925,9 @@ impl Render for CaptureEditor {
             .on_mouse_down(
                 MouseButton::Middle,
                 cx.listener(|v, _, w, cx| {
-                    if v.selected_area && v.selection_complete.is_none() {
+                    if v.help_open {
+                        v.dismiss_layer(w, cx);
+                    } else if v.selected_area && v.selection_complete.is_none() {
                         v.action(Action::Pin, w, cx);
                     }
                     cx.stop_propagation();
@@ -4276,151 +4160,12 @@ impl Render for CaptureEditor {
             root = root.child(self.magnifier(w));
         }
         root = root.children(size_badge);
-        if self.selected_area && self.selection_complete.is_none() {
+        if self.selected_area && self.selection_complete.is_none() && !self.help_replaces_toolbar(w)
+        {
             root = root.child(self.toolbar(w, cx));
         }
-        if self.has_controls()
-            && let Some(controls) = self.capture_controls(cx)
-        {
-            root = root.child(controls);
-        }
-        if self.has_controls() && self.pin.is_none() && self.selection_controls.help {
-            let lang = self.language;
-            root = root.child(
-                div()
-                    .absolute()
-                    .top(px(54.))
-                    .left(px(12.))
-                    .max_w(px((width - 24.).min(432.).max(0.)))
-                    .px(px(10.))
-                    .py(px(7.))
-                    .rounded(px(8.))
-                    .bg(m.menu_fill())
-                    .border_1()
-                    .border_color(m.control_edge())
-                    .text_size(px(12.))
-                    .line_height(px(19.))
-                    .child(div().child(lang.text(
-                        "F 定位辅助 · I 指针 · F1 帮助 · Esc 返回",
-                        "F Magnifier · I Pointer · F1 Help · Esc Back",
-                    )))
-                    .child(div().child(lang.text(
-                        "定位辅助：Shift 切换 HEX / RGB · C 复制颜色 · P 切换坐标",
-                        "Magnifier: Shift HEX / RGB · C Copy color · P Coordinate space",
-                    )))
-                    .when(self.selection_complete.is_none() && !self.radial, |panel| {
-                        panel.child(div().child(lang.text(
-                            "1–5 选择工具 · P 属性 · 再点当前工具回到选择",
-                            "1–5 Tools · P Style · Click the active tool to deselect",
-                        )))
-                    })
-                    .when(self.selection_complete.is_none() && self.radial, |panel| {
-                        panel.child(div().child(lang.text(
-                            "Ctrl+Tab 圆盘 · 1–8 固定方向 · 标注时 P 属性",
-                            "Ctrl+Tab Radial · 1–8 Directions · P Annotation style",
-                        )))
-                    }),
-            );
-        }
-        if self.selection_complete.is_some() {
-            root = root.child(
-                div()
-                    .absolute()
-                    .bottom(px(16.))
-                    .left(px(16.))
-                    .p(px(10.))
-                    .rounded(px(10.))
-                    .bg(m.menu_fill())
-                    .text_size(px(13.))
-                    .child(self.language.text(
-                        "拖动选区 · Enter 确认 · Esc 取消",
-                        "Drag a region · Enter to confirm · Esc to cancel",
-                    ))
-                    .child(self.button(
-                        "capture-confirm",
-                        self.language.text("使用选区", "Use region"),
-                        Action::Confirm,
-                        cx,
-                    ))
-                    .child(self.button(
-                        "capture-cancel",
-                        self.language.text("取消", "Cancel"),
-                        Action::Close,
-                        cx,
-                    )),
-            );
-        } else if self.radial && self.pin.is_none() && self.selected_area {
-            let label = if self.tool.is_some() {
-                self.group().label(self.language == Language::Chinese)
-            } else {
-                self.language.text("选择", "Select")
-            };
-            root = root.child(
-                div()
-                    .id("capture-hint")
-                    .absolute()
-                    .bottom(px(16.))
-                    .left(px(16.))
-                    .p(px(9.))
-                    .rounded(px(10.))
-                    .bg(m.settings_film())
-                    .border_1()
-                    .border_color(m.control_edge())
-                    .text_size(px(12.))
-                    .child(format!(
-                        "{label}{}   Ctrl+Tab{}   Esc",
-                        if self.tool.is_some() {
-                            format!("  {:.0}px", self.parameter_value(self.group()))
-                        } else {
-                            String::new()
-                        },
-                        if self.tool.is_some() || self.selected.is_some() {
-                            "   P"
-                        } else {
-                            ""
-                        }
-                    ))
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_click(cx.listener(|v, _, _, cx| v.parameters(v.group(), false, cx))),
-            );
-        }
-        if self.has_controls()
-            && let Some(message) = &self.message
-        {
-            root = root.child(
-                div()
-                    .absolute()
-                    .bottom(px(16.))
-                    .right(px(16.))
-                    .max_w(px((width - 32.).clamp(0., 420.)))
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
-                    .p(px(10.))
-                    .rounded(px(10.))
-                    .bg(m.menu_fill())
-                    .border_1()
-                    .border_color(m.control_edge())
-                    .text_size(px(12.))
-                    .child(if self.pin_save_failed {
-                        self.language.text("贴图未保存", "PIN not saved").to_owned()
-                    } else {
-                        message.clone()
-                    })
-                    .when(self.pin_save_failed, |notice| {
-                        notice.child(
-                            div()
-                                .id("capture-pin-retry")
-                                .mt(px(6.))
-                                .cursor_pointer()
-                                .child(self.language.text("重试保存", "Retry save"))
-                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                                .on_click(cx.listener(|v, _, w, cx| {
-                                    v.schedule_pin(w, cx);
-                                    cx.notify();
-                                })),
-                        )
-                    }),
-            );
+        if self.has_controls() {
+            root = root.children(self.capture_controls(w, cx));
         }
         if self.menu.is_some() {
             root = root.child(self.radial_view(w, cx));

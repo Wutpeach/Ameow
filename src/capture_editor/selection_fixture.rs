@@ -23,6 +23,31 @@ fn foreground(phase: &str) -> serde_json::Value {
 fn position(at: [f32; 2]) -> Point<Pixels> {
     point(px(at[0]), px(at[1]))
 }
+fn click(w: &mut Window, cx: &mut App, button: MouseButton, at: [f32; 2]) {
+    let position = position(at);
+    w.dispatch_event(
+        MouseDownEvent {
+            button,
+            position,
+            click_count: 1,
+            ..Default::default()
+        }
+        .to_platform_input(),
+        cx,
+    );
+    w.dispatch_event(
+        MouseUpEvent {
+            button,
+            position,
+            click_count: 1,
+            ..Default::default()
+        }
+        .to_platform_input(),
+        cx,
+    );
+    w.refresh();
+    let _ = w.draw(cx);
+}
 fn image_position(v: &CaptureEditor, at: [f32; 2], w: &Window) -> Point<Pixels> {
     let [x, y, _, _] = v.screen_rect(
         Rect {
@@ -153,6 +178,7 @@ fn targets() -> CandidateSnapshot {
     }
 }
 enum Crop {
+    Window,
     Source([f32; 4]),
     Magnifier,
 }
@@ -173,6 +199,7 @@ fn frame(
         .expect("hidden native editor rendered scene");
     let v = view.read(cx);
     let crop = match crop {
+        Crop::Window => [0., 0., v.viewport(w)[0], v.viewport(w)[1]],
         Crop::Source([x, y, width, height]) => v.screen_rect(
             Rect {
                 x,
@@ -464,13 +491,93 @@ pub(super) fn run(output: PathBuf, night: bool) {
                     move_to(v, [850., 600.], false, w, cx);
                     assert!(v.candidate_choice.is_none());
                 })).unwrap();
-                cx.update(|_, cx| owner.update_candidates(targets(), cx)).unwrap();
+                cx.update(|_, cx| {
+                    view.update(cx, |v, _| {
+                        v.language = if night {Language::English} else {Language::Chinese};
+                        v.selection_controls.help = true;
+                        v.recording_handler = Some(Rc::new(|_, _| Err("E_SCREEN_RECORDING_WINDOW: fixture".into())));
+                        v.selection_handler = Some(Rc::new(|_, _| Ok(())));
+                    });
+                    let mut snapshot = targets();
+                    snapshot.warnings.push("E_CAPTURE_AX_PERMISSION: FixturePanel".into());
+                    owner.update_candidates(snapshot,cx);
+                }).unwrap();
+                frames.push(cx.update(|w,cx|frame(w,cx,&output,started,"permission",&view,Crop::Window)).unwrap());
+                cx.update(|_,cx| {
+                    let mut snapshot = targets();
+                    snapshot.warnings.push("E_CAPTURE_ACCESSIBILITY_PARTIAL: FixturePanel".into());
+                    snapshot.warnings.push("E_CAPTURE_ACCESSIBILITY_EMPTY: FixturePanel exposes no selectable internal elements".into());
+                    owner.update_candidates(snapshot, cx);
+                }).unwrap();
+                frames.push(cx.update(|w,cx| {
+                    view.update(cx,|v,cx|move_to(v,[42.,444.],false,w,cx));
+                    frame(w,cx,&output,started,"before-selection",&view,Crop::Window)
+                }).unwrap());
+                frames.push(cx.update(|w,cx| {
+                    view.update(cx,|v,cx|key(v,"f1",w,cx));
+                    frame(w,cx,&output,started,"before-help",&view,Crop::Window)
+                }).unwrap());
+                cx.update(|w,cx|view.update(cx,|v,cx|key(v,"escape",w,cx))).unwrap();
                 cx.update(|w, cx| view.update(cx, |v, cx| {
                     v.reduced = false;
                     move_to(v, [230., 200.], false, w, cx);
                     down(v, [230., 200.], w, cx);
                     up(v, [230., 200.], w, cx);
                     assert_selection(v, Rect { x: 110., y: 120., width: 240., height: 160. });
+                })).unwrap();
+                frames.push(cx.update(|w, cx| frame(w, cx, &output, started, "saved-radial", &view, Crop::Window)).unwrap());
+                cx.update(|w,cx| {
+                    let selection = view.read(cx).doc.selection;
+                    click(w,cx,MouseButton::Middle,[208.,605.]);
+                    assert!(view.read(cx).pin.is_none());
+                    click(w,cx,MouseButton::Left,[208.,605.]);
+                    assert!(view.read(cx).help_open);
+                    click(w,cx,MouseButton::Middle,[66.,401.]);
+                    assert!(view.read(cx).help_open && view.read(cx).pin.is_none());
+                    click(w,cx,MouseButton::Left,[66.,401.]);
+                    assert!(view.read(cx).help_open && view.read(cx).drag.is_none());
+                    click(w,cx,MouseButton::Right,[66.,401.]);
+                    assert!(!view.read(cx).help_open && !view.read(cx).closed);
+                    click(w,cx,MouseButton::Left,[208.,605.]);
+                    click(w,cx,MouseButton::Left,[450.,480.]);
+                    assert!(!view.read(cx).help_open && view.read(cx).drag.is_none());
+                    assert_selection(view.read(cx),selection);
+                    click(w,cx,MouseButton::Left,[110.,605.]);
+                    assert!(view.read(cx).menu.as_ref().is_some_and(|m| !m.held));
+                    view.update(cx,|v,cx| {v.menu = None;cx.notify();});
+                }).unwrap();
+                cx.update(|w,cx| view.update(cx,|v,cx| {
+                    assert!(v.radial && !v.selection_controls.assist && v.selection_controls.help && !v.help_open);
+                    key(v,"f",w,cx);
+                    assert!(v.message.is_none() && !v.candidates.warnings.is_empty());
+                })).unwrap();
+                cx.update(|w,cx| view.update(cx,|v,cx| {
+                    assert!(v.selection_controls.assist && v.selection_controls.help);
+                    key(v,"f1",w,cx);
+                    assert!(v.help_open);
+                })).unwrap();
+                frames.push(cx.update(|w, cx| frame(w, cx, &output, started, "saved-help", &view, Crop::Window)).unwrap());
+                cx.update(|w,cx| view.update(cx,|v,cx| {
+                    key(v,"f1",w,cx);
+                    assert!(!v.help_open && v.selection_controls.help);
+                    v.radial = false;
+                    v.selection_controls.help = false;
+                    cx.notify();
+                })).unwrap();
+                frames.push(cx.update(|w, cx| frame(w, cx, &output, started, "default-toolbar", &view, Crop::Window)).unwrap());
+                cx.update(|_,cx| view.update(cx,|v,cx| {
+                    v.message=Some("E_CAPTURE_CLIPBOARD_BUSY: FixturePanel".into());
+                    cx.notify();
+                })).unwrap();
+                frames.push(cx.update(|w, cx| frame(w, cx, &output, started, "copy-failed", &view, Crop::Window)).unwrap());
+                frames.push(cx.update(|w,cx| {
+                    view.update(cx,|v,cx|{v.message=Some("Save failed: FixturePanel".into());cx.notify();});
+                    frame(w,cx,&output,started,"save-failed",&view,Crop::Window)
+                }).unwrap());
+                cx.update(|_,cx| view.update(cx,|v,cx| {
+                    v.message=None;
+                    v.radial=true;
+                    cx.notify();
                 })).unwrap();
                 cx.update(|_, cx| {
                     owner.update_candidates(CandidateSnapshot::default(), cx);
@@ -544,6 +651,8 @@ pub(super) fn run(output: PathBuf, night: bool) {
                     v.begin_text(None, ImagePoint::new(180., 190.), w, cx);
                     v.input.update(cx, |i, cx| i.replace_and_mark_text_in_range(None, "zhong", Some(5..5), w, cx));
                     key(v, "p", w, cx);
+                    key(v, "f1", w, cx);
+                    assert!(!v.help_open);
                     assert!(v.parameters.is_none());
                     assert!(v.text_target.is_some());
                     assert!(!v.magnifier_visible());
@@ -606,7 +715,25 @@ pub(super) fn run(output: PathBuf, night: bool) {
                 cx.update(|_, cx| {
                     assert!(old.read(cx).closed && !region.read(cx).closed);
                     let handle = region.read(cx).handle;
-                    handle.update(cx, |_, w, cx| region.update(cx, |v, cx| v.close(w, cx))).unwrap();
+                    handle.update(cx, |_, w, cx| {
+                        native::place(w,Bounds::new(position([-20000.,-20000.]),size(px(900.),px(640.))),cx).unwrap();
+                        region.update(cx,|v,cx| {
+                            v.language=if night {Language::English}else{Language::Chinese};
+                            v.selection_handler=Some(Rc::new(|_,_|panic!("region cannot toggle pointer")));
+                            v.selection_controls.help=true;
+                            assert!(!v.help_open);
+                            key(v,"i",w,cx);
+                            assert!(!v.selection_controls.pointer && !v.selection_saving);
+                            down(v,[10.,450.],w,cx);
+                            up(v,[260.,635.],w,cx);
+                            assert!(v.selected_area);
+                            move_to(v,[70.,490.],false,w,cx);
+                        });
+                        frames.push(frame(w,cx,&output,started,"recording-region",&region,Crop::Window));
+                        region.update(cx,|v,cx|key(v,"f1",w,cx));
+                        frames.push(frame(w,cx,&output,started,"recording-help",&region,Crop::Window));
+                        region.update(cx, |v, cx| {key(v,"escape",w,cx);assert!(!v.help_open && !v.closed);key(v,"escape",w,cx);assert!(v.closed);});
+                    }).unwrap();
                 }).unwrap();
                 cx.background_executor().timer(Duration::from_millis(20)).await;
                 assert_eq!(region_count.get(), 1);
@@ -629,6 +756,7 @@ pub(super) fn run(output: PathBuf, night: bool) {
                             } else {
                                 Language::Chinese
                             };
+                            v.recording_handler=Some(Rc::new(|_,_|Err("E_SCREEN_RECORDING_WINDOW: fixture".into())));
                             v.selection_handler = Some(Rc::new(move |options, _| {
                                 let mut preferences =
                                     ameow_next::screen_tools::Preferences::load(&preferences_root)?;
@@ -681,6 +809,32 @@ pub(super) fn run(output: PathBuf, night: bool) {
                             let focus = edge.read(cx).focus.clone();
                             w.focus(&focus, cx);
                             let _ = w.draw(cx);
+                            edge.update(cx,|v,cx| {
+                                v.radial=false;
+                                v.selected_area=true;
+                                v.doc.selection=Rect{x:0.,y:470.,width:216.,height:170.};
+                                cx.notify();
+                            });
+                            frames.push(frame(w,cx,&output,started,"left-edge",&edge,Crop::Window));
+                            native::place(w,Bounds::new(position([-20000.,-20000.]),size(px(320.),px(420.))),cx).unwrap();
+                            edge.update(cx,|v,cx| {
+                                v.doc.selection=Rect{x:0.,y:440.,width:400.,height:200.};
+                                cx.notify();
+                            });
+                            frames.push(frame(w,cx,&output,started,"narrow-toolbar",&edge,Crop::Window));
+                            dispatch_key("f1",Modifiers::default(),w,cx);
+                            frames.push(frame(w,cx,&output,started,"narrow-help",&edge,Crop::Window));
+                            dispatch_key("escape",Modifiers::default(),w,cx);
+                            native::place(w,Bounds::new(position([-20000.,-20000.]),size(px(900.),px(640.))),cx).unwrap();
+                            edge.update(cx,|v,cx| {
+                                assert!(!v.closed && !v.help_open);
+                                v.radial=true;
+                                v.selected_area=false;
+                                v.doc=Document::new(v.doc.source.clone()).unwrap();
+                                cx.notify();
+                            });
+                            w.refresh();
+                            let _=w.draw(cx);
                             let start = image_position(edge.read(cx), [887., 551.], w);
                             let end = image_position(edge.read(cx), [888., 630.], w);
                             w.dispatch_event(
@@ -805,7 +959,8 @@ pub(super) fn run(output: PathBuf, night: bool) {
                 cx.update(|_, cx| {
                     edge_window
                         .update(cx, |_, w, cx| {
-                            assert!(edge.read(cx).selection_controls.help);
+                            assert!(edge.read(cx).help_open);
+                            assert!(!edge.read(cx).selection_controls.help);
                             frames.push(frame(
                                 w,
                                 cx,
@@ -813,8 +968,10 @@ pub(super) fn run(output: PathBuf, night: bool) {
                                 started,
                                 "shortcut-help",
                                 &edge,
-                                Crop::Source([0., 0., 460., 130.]),
+                                Crop::Source([0., 0., 900., 640.]),
                             ));
+                            dispatch_key("escape", Modifiers::default(), w, cx);
+                            assert!(!edge.read(cx).help_open);
                             dispatch_key("f", Modifiers::default(), w, cx);
                         })
                         .unwrap()
