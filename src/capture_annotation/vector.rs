@@ -8,6 +8,8 @@ struct Geometry {
     feather: usize,
 }
 
+const ARROW_HEAD_ANGLE: f32 = 0.45;
+
 pub(super) fn paint(image: &mut ImageData, object: &Annotation) -> Result<(), String> {
     image.validate()?;
     object.validate()?;
@@ -191,6 +193,12 @@ fn geometry(object: &Annotation) -> Result<Geometry, String> {
                 if let Some(path) = path {
                     result.solids.push(path);
                 }
+            } else if object.tool == Tool::Arrow
+                && style.tip == Tip::Solid
+                && style.direction != Direction::Line
+                && distance(first, last) > 1.
+            {
+                solid_arrow_shaft(&mut result, first, last, style);
             } else {
                 let mut path = tiny_skia::PathBuilder::new();
                 path.move_to(first.x, first.y);
@@ -227,16 +235,47 @@ fn geometry(object: &Annotation) -> Result<Geometry, String> {
     Ok(result)
 }
 
+fn arrow_head_length(from: Point, tip: Point, style: &Style) -> f32 {
+    (style.width * 4.).max(10.).min(distance(from, tip) * 0.8)
+}
+
+fn solid_arrow_shaft(geometry: &mut Geometry, from: Point, tip: Point, style: &Style) {
+    let span = distance(from, tip);
+    let length = arrow_head_length(from, tip, style);
+    let sine = ARROW_HEAD_ANGLE.sin();
+    let cosine = ARROW_HEAD_ANGLE.cos();
+    // A round cap fits inside the triangle only up to its incircle radius.
+    let radius = (style.width / 2.).min(length * sine * cosine / (1. + sine));
+    geometry.stroke.width = radius * 2.;
+    let retreat = radius / sine;
+    let start = if style.direction == Direction::Both {
+        retreat
+    } else {
+        0.
+    };
+    if start + retreat >= span {
+        return;
+    }
+    let dx = (tip.x - from.x) / span;
+    let dy = (tip.y - from.y) / span;
+    let mut path = tiny_skia::PathBuilder::new();
+    path.move_to(from.x + dx * start, from.y + dy * start);
+    path.line_to(tip.x - dx * retreat, tip.y - dy * retreat);
+    if let Some(path) = path.finish() {
+        geometry.strokes.push(path);
+    }
+}
+
 fn arrow_head(geometry: &mut Geometry, from: Point, tip: Point, style: &Style) {
     let angle = (tip.y - from.y).atan2(tip.x - from.x);
-    let length = (style.width * 4.).max(10.).min(distance(from, tip) * 0.8);
+    let length = arrow_head_length(from, tip, style);
     let a = Point::new(
-        tip.x - length * (angle - 0.45).cos(),
-        tip.y - length * (angle - 0.45).sin(),
+        tip.x - length * (angle - ARROW_HEAD_ANGLE).cos(),
+        tip.y - length * (angle - ARROW_HEAD_ANGLE).sin(),
     );
     let b = Point::new(
-        tip.x - length * (angle + 0.45).cos(),
-        tip.y - length * (angle + 0.45).sin(),
+        tip.x - length * (angle + ARROW_HEAD_ANGLE).cos(),
+        tip.y - length * (angle + ARROW_HEAD_ANGLE).sin(),
     );
     let mut path = tiny_skia::PathBuilder::new();
     if style.tip == Tip::Solid {
@@ -438,6 +477,139 @@ mod tests {
         assert_eq!(alpha(&rendered(&arrow), 85, 43), 0);
         assert!(!picked(&arrow, 85, 43));
         assert!(picked(&arrow, 90, 41));
+    }
+
+    #[test]
+    fn solid_arrow_tips_have_no_round_cap_pixels_outside_the_triangle() {
+        for angle in [0_f32, 0.37, 0.9, 1.57, 2.4, 3.14, 4.2, 5.4] {
+            for (span, width) in [(80., 1.), (80., 6.), (20., 24.), (8., 80.)] {
+                for direction in [Direction::Forward, Direction::Both] {
+                    for dashed in [false, true] {
+                        for opacity in [43, 255] {
+                            let from = Point::new(
+                                80. - angle.cos() * span / 2.,
+                                60. - angle.sin() * span / 2.,
+                            );
+                            let tip = Point::new(
+                                80. + angle.cos() * span / 2.,
+                                60. + angle.sin() * span / 2.,
+                            );
+                            let mut arrow =
+                                object(Tool::Arrow, &[[from.x, from.y], [tip.x, tip.y]]);
+                            arrow.style.width = width;
+                            arrow.style.direction = direction;
+                            arrow.style.dashed = dashed;
+                            arrow.style.opacity = Some(opacity);
+                            let image = rendered(&arrow);
+                            assert!(image.rgba.chunks_exact(4).any(|pixel| pixel[3] > 0));
+                            assert!(image.rgba.chunks_exact(4).all(|pixel| pixel[3] <= opacity));
+                            let length = (width * 4_f32).max(10.).min(span * 0.8);
+                            for (head, sign) in [(tip, 1.), (from, -1.)] {
+                                if sign < 0. && direction != Direction::Both {
+                                    continue;
+                                }
+                                let dx = angle.cos() * sign;
+                                let dy = angle.sin() * sign;
+                                for y in 0..image.height as usize {
+                                    for x in 0..image.width as usize {
+                                        let vx = x as f32 + 0.5 - head.x;
+                                        let vy = y as f32 + 0.5 - head.y;
+                                        let behind = -(vx * dx + vy * dy);
+                                        let lateral = (-vx * dy + vy * dx).abs();
+                                        if behind < length * 0.25
+                                            && (behind < -1.5
+                                                || lateral * 0.45_f32.cos()
+                                                    - behind * 0.45_f32.sin()
+                                                    > 1.5)
+                                        {
+                                            assert_eq!(
+                                                alpha(&image, x, y),
+                                                0,
+                                                "angle={angle} span={span} width={width} direction={direction:?} dashed={dashed} at={x},{y}"
+                                            );
+                                        }
+                                    }
+                                }
+                                let outside = Point::new(head.x + dx * 1.5, head.y + dy * 1.5);
+                                assert!(!hit(&arrow, outside, 0.));
+                                assert!(hit(&arrow, outside, 2.));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn solid_arrow_shafts_join_heads_without_gaps_or_darker_overlap() {
+        for direction in [Direction::Forward, Direction::Both] {
+            for (span, width) in [(80., 6.), (24., 24.), (8., 80.)] {
+                let mut arrow = object(Tool::Arrow, &[[40., 60.], [40. + span, 60.]]);
+                arrow.style.width = width;
+                arrow.style.direction = direction;
+                arrow.style.opacity = Some(97);
+                let image = rendered(&arrow);
+                for x in 42..(40. + span - 2.) as usize {
+                    assert!(alpha(&image, x, 60) > 0, "span={span} width={width} at={x}");
+                    assert!(picked(&arrow, x, 60));
+                }
+                assert!(image.rgba.chunks_exact(4).all(|pixel| pixel[3] <= 97));
+            }
+        }
+    }
+
+    #[test]
+    fn open_arrow_line_and_brush_round_caps_remain_unchanged() {
+        for tool in [Tool::Arrow, Tool::Pen, Tool::Highlight] {
+            let mut annotation = object(tool, &[[40., 60.], [100., 60.]]);
+            annotation.style.width = 12.;
+            annotation.style.direction = Direction::Line;
+            let line = rendered(&annotation);
+            assert!(alpha(&line, 104, 60) > 0);
+            assert!(picked(&annotation, 104, 60));
+            if tool == Tool::Arrow {
+                annotation.style.direction = Direction::Forward;
+                annotation.style.tip = Tip::Open;
+                assert!(alpha(&rendered(&annotation), 104, 60) > 0);
+                assert!(picked(&annotation, 104, 60));
+            } else {
+                annotation.style.direction = Direction::Both;
+                assert_eq!(rendered(&annotation), line);
+            }
+        }
+    }
+
+    #[test]
+    fn solid_arrow_dashes_and_cropped_pixels_keep_the_same_geometry() {
+        let mut arrow = object(Tool::Arrow, &[[12., 50.], [146., 65.]]);
+        arrow.style.width = 4.;
+        arrow.style.direction = Direction::Both;
+        arrow.style.dashed = true;
+        let full = rendered(&arrow);
+        let mut cropped = ImageData {
+            width: 100,
+            height: 90,
+            rgba: vec![0; 100 * 90 * 4],
+        };
+        let mut translated = arrow.clone();
+        for point in &mut translated.points {
+            point.x -= 40.;
+        }
+        paint(&mut cropped, &translated).unwrap();
+        for y in 0..90usize {
+            assert_eq!(
+                &cropped.rgba[y * 100 * 4..(y + 1) * 100 * 4],
+                &full.rgba[(y * 160 + 40) * 4..(y * 160 + 140) * 4]
+            );
+        }
+        arrow.points = vec![Point::new(12., 60.), Point::new(146., 60.)];
+        let image = rendered(&arrow);
+        let gaps: Vec<_> = (40..115).filter(|x| alpha(&image, *x, 60) == 0).collect();
+        assert!(!gaps.is_empty());
+        for x in gaps {
+            assert!(picked(&arrow, x, 60));
+        }
     }
 
     #[test]
