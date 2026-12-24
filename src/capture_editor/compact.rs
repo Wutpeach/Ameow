@@ -28,6 +28,7 @@ pub(super) enum Popup {
 #[derive(Default)]
 pub(super) struct Interaction {
     pub(super) popup: Option<Popup>,
+    pub(super) fonts: bool,
     hover: Option<(Item, Instant)>,
     timer: Option<Task<()>>,
 }
@@ -80,6 +81,7 @@ impl Area {
 }
 
 struct Layout {
+    outward_up: bool,
     bar: Area,
     history: Option<Area>,
 }
@@ -99,7 +101,11 @@ impl Layout {
             let stride = (bar.w.min(248.) - 8.) / 5.;
             Area {
                 x: bar.x + 5. + g.index() as f32 * stride,
-                y: bar.y + 5.,
+                y: if split && !self.outward_up {
+                    bar.bottom() - 37.
+                } else {
+                    bar.y + 5.
+                },
                 w: stride - 2.,
                 h: 32.,
             }
@@ -111,7 +117,7 @@ impl Layout {
                 let width = t.w.min(34.);
                 Area {
                     x: t.center() - width / 2.,
-                    y: if bar.y >= 34. {
+                    y: if self.outward_up {
                         bar.y - 26.
                     } else {
                         bar.bottom()
@@ -153,7 +159,11 @@ impl Layout {
                             254.
                         }
                         + offset * scale,
-                    y: bar.bottom() - 37.,
+                    y: if split && !self.outward_up {
+                        bar.y + 5.
+                    } else {
+                        bar.bottom() - 37.
+                    },
                     w: width * scale,
                     h: 32.,
                 }
@@ -181,34 +191,6 @@ impl CaptureEditor {
             && !self.radial
             && self.selection_complete.is_none()
     }
-    pub(super) fn compact_gap(&self, rect: [f32; 4], width: f32) -> f32 {
-        if !self.uses_compact() {
-            return 8.;
-        }
-        let [bw, bh] = Layout::size(width);
-        let right = rect[0] + rect[2];
-        let x = (right - bw).clamp(8., (width - bw - 8.).max(8.));
-        let layout = Layout {
-            bar: Area {
-                x,
-                y: 0.,
-                w: bw,
-                h: bh,
-            },
-            history: None,
-        };
-        // Reserve room before hover, so exposing a tab never moves the buttons.
-        for g in Group::ALL {
-            let tab = layout.button(Style(g));
-            if [rect[0], right]
-                .into_iter()
-                .any(|corner| (corner - tab.center()).abs() < tab.w / 2. + 8.)
-            {
-                return 34.;
-            }
-        }
-        8.
-    }
     pub(super) fn overlay_size(&self, width: f32) -> [f32; 2] {
         if self.uses_compact() {
             return Layout::size(width);
@@ -229,7 +211,11 @@ impl CaptureEditor {
             w: bw,
             h: bh,
         };
-        let mut layout = Layout { bar, history: None };
+        let mut layout = Layout {
+            bar,
+            history: None,
+            outward_up: !below,
+        };
         if self.drag.is_some()
             || self.text_target.is_some()
             || self.parameters.is_some()
@@ -358,7 +344,7 @@ impl CaptureEditor {
         }
         cx.notify();
     }
-    pub(super) fn property_placement(&self, g: Group, w: &Window) -> (f32, f32, f32, bool, f32) {
+    pub(super) fn property_placement(&self, _g: Group, w: &Window) -> (f32, f32, f32, bool, f32) {
         let [width, height] = self.viewport(w);
         if !self.uses_compact() {
             let (x, pw) = property_span(self.parameter_anchor[0], width);
@@ -373,16 +359,13 @@ impl CaptureEditor {
             );
         }
         let layout = self.layout(w);
-        let center = layout.button(Tool(g)).center();
-        let (x, pw) = property_span(center - 138., width);
-        let top = layout.bar.y - 6.;
-        let bottom = layout.bar.bottom() + 6.;
-        let preferred = if g == Group::Arrow { 228. } else { 304. };
-        let above = top >= preferred || top + 12. >= height - bottom;
-        if above {
-            (x, pw, top, true, top - 8.)
+        let bar = layout.bar;
+        let pw = 468_f32.min((width - 16.).max(0.));
+        let x = (bar.x + bar.w - pw).clamp(8., (width - pw - 8.).max(8.));
+        if layout.outward_up {
+            (x, pw, bar.y - 6., true, bar.y - 14.)
         } else {
-            (x, pw, bottom, false, height - bottom - 8.)
+            (x, pw, bar.bottom() + 6., false, height - bar.bottom() - 14.)
         }
     }
     pub(super) fn compact_key(
@@ -403,11 +386,13 @@ impl CaptureEditor {
             return true;
         }
 
-        if self.parameter_drag.is_some() && (key == "p" || key.parse::<u8>().is_ok()) {
-            return true;
-        }
         let plain =
             !k.modifiers.control && !k.modifiers.platform && !k.modifiers.alt && !k.modifiers.shift;
+        if key == "escape" && self.compact.fonts {
+            self.compact.fonts = false;
+            cx.notify();
+            return true;
+        }
         if plain && let Some(index) = KEYS.iter().position(|t| key.eq_ignore_ascii_case(t)) {
             if e.is_held || self.drag.is_some() || self.parameter_drag.is_some() {
                 return true;
@@ -556,6 +541,7 @@ impl CaptureEditor {
         }
         let popup = self.compact.popup.take();
         self.parameters = None;
+        self.compact.fonts = false;
         w.focus(&self.focus, cx);
         match item {
             Tool(g) => self.toggle_tool(g, w, cx),
@@ -581,7 +567,7 @@ impl CaptureEditor {
         }
         cx.notify();
     }
-    fn icon_button(&self, item: Item, b: Area, cx: &mut Context<Self>) -> AnyElement {
+    fn icon_button(&self, item: Item, b: Area, up: bool, cx: &mut Context<Self>) -> AnyElement {
         let p = Palette::new(self.night);
         let m = NeutralMaterial::new(self.night);
         let active = match item {
@@ -630,10 +616,17 @@ impl CaptureEditor {
                     })
                 })
             })
+            .on_scroll(|_, _, cx| cx.stop_propagation())
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |v, event: &MouseDownEvent, w, cx| {
-                    if lift && event.position.y.as_f32() < b.y + 20. {
+                    if lift
+                        && (if up {
+                            event.position.y.as_f32() < b.y + 20.
+                        } else {
+                            event.position.y.as_f32() >= b.y + 6.
+                        })
+                    {
                         v.click_item(item, w, cx);
                     }
                     cx.stop_propagation();
@@ -677,7 +670,11 @@ impl CaptureEditor {
                 .into_any_element()
         } else {
             svg()
-                .path(item.icon())
+                .path(if !up && matches!(item, Style(_) | More) {
+                    "icons/chevron-down.svg"
+                } else {
+                    item.icon()
+                })
                 .size(px(icon_size))
                 .text_color(ink)
                 .into_any_element()
@@ -688,7 +685,7 @@ impl CaptureEditor {
                     .id("capture-lift-face")
                     .hover(move |s| s.bg(m.selected_segment()).text_color(p.blue))
                     .absolute()
-                    .top(px(0.))
+                    .top(px(if up { 0. } else { 6. }))
                     .w_full()
                     .h(px(20.))
                     .flex()
@@ -719,6 +716,7 @@ impl CaptureEditor {
         area.place(
             div()
                 .id(id)
+                .on_scroll(|_, _, cx| cx.stop_propagation())
                 .rounded(px(if id == "capture-toolbar" { 12. } else { 9. }))
                 .bg(m.settings_film())
                 .border_1()
@@ -744,8 +742,7 @@ impl CaptureEditor {
         let anchor = layout.button(if record { Record } else { More });
         let width = if record { 268_f32 } else { 208_f32 }.min((vw - 16.).max(0.));
         let x = (anchor.center() - width / 2.).clamp(8., (vw - width - 8.).max(8.));
-        let above = layout.bar.y >= if record { 124. } else { 90. }
-            || layout.bar.y > vh - layout.bar.bottom();
+        let above = layout.outward_up;
         let y = if above {
             layout.bar.y - 6.
         } else {
@@ -868,13 +865,52 @@ impl CaptureEditor {
             );
         }
         for item in layout.items() {
-            elements.push(self.icon_button(item, layout.button(item), cx));
+            elements.push(self.icon_button(item, layout.button(item), layout.outward_up, cx));
         }
         if let Some(group) = self.active_lift() {
-            elements.push(self.icon_button(Style(group), layout.button(Style(group)), cx));
+            elements.push(self.icon_button(
+                Style(group),
+                layout.button(Style(group)),
+                layout.outward_up,
+                cx,
+            ));
         }
         if let Some(popup) = self.compact.popup {
             elements.push(self.compact_popup(popup, &layout, w, cx));
+        } else if self.wheel.changed && self.parameters.is_none() {
+            let g = self.group();
+            elements.push(
+                anchored()
+                    .anchor(if layout.outward_up {
+                        Anchor::BottomCenter
+                    } else {
+                        Anchor::TopCenter
+                    })
+                    .position(point(
+                        px(layout.button(Tool(g)).center()),
+                        px(if layout.outward_up {
+                            bar.y - 30.
+                        } else {
+                            bar.bottom() + 30.
+                        }),
+                    ))
+                    .snap_to_window_with_margin(Edges::all(px(8.)))
+                    .child(
+                        div()
+                            .rounded(px(7.))
+                            .px(px(10.))
+                            .py(px(5.))
+                            .text_size(px(12.))
+                            .bg(m.menu_fill())
+                            .shadow(m.menu_shadow())
+                            .child(format!(
+                                "{}  {:.0} px",
+                                self.value_label(g),
+                                self.parameter_value(g)
+                            )),
+                    )
+                    .into_any_element(),
+            );
         } else if let Some(item) = self
             .compact
             .tip()
@@ -887,7 +923,10 @@ impl CaptureEditor {
                 Undo | Redo | Delete => (b.y - 9., b.bottom() + 9.),
                 _ => (bar.y - 7., bar.bottom() + 7.),
             };
-            let above = y >= 36.;
+            let above = y >= 36.
+                && (matches!(item, Undo | Redo | Delete)
+                    || layout.outward_up
+                    || below + 36. > self.viewport(w)[1]);
             let fill = NeutralMaterial::new(!self.night).menu_fill();
             let ink = Palette::new(!self.night).primary_text();
             let tip = div()
@@ -937,6 +976,7 @@ mod tests {
             let [w, h] = Layout::size(vw);
             assert_eq!([w, h], expected);
             let mut layout = Layout {
+                outward_up: true,
                 bar: Area {
                     x: 8.,
                     y: 80.,

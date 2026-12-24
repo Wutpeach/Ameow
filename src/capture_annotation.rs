@@ -190,6 +190,20 @@ impl Annotation {
             self.style.width.max(1.) / 2.
         })
     }
+    pub(crate) fn style_bounds(&self) -> Result<Rect, String> {
+        if self.tool != Tool::Text {
+            return Ok(self.paint_bounds());
+        }
+        // Native glyph metrics can be wider than the approximate selection box.
+        let text = raster_text(&self.text, &self.style, self.style.color)?;
+        Ok(Rect {
+            x: self.points[0].x.round(),
+            y: self.points[0].y.round(),
+            width: text.width as f32,
+            height: text.height as f32,
+        }
+        .expanded(1.))
+    }
     fn paint_bounds(&self) -> Rect {
         self.bounds().expanded((self.style.width * 5.).max(12.))
     }
@@ -547,8 +561,64 @@ impl Document {
         }
         self.crop(&image)
     }
+    /// Recompose from the source, including entire mosaic grids and subsequent occlusions.
+    pub(crate) fn style_patch(
+        &self,
+        id: u64,
+        before: Rect,
+        paint: impl FnOnce(&mut ImageData, Point),
+    ) -> Result<Option<(Point, ImageData)>, String> {
+        self.validate()?;
+        let Some(target) = self.objects.iter().find(|a| a.id == id) else {
+            return Ok(None);
+        };
+        let union = |a: Rect, b: Rect| {
+            Rect::from_points(
+                Point::new(a.x.min(b.x), a.y.min(b.y)),
+                Point::new(
+                    (a.x + a.width).max(b.x + b.width),
+                    (a.y + a.height).max(b.y + b.height),
+                ),
+            )
+        };
+        let mut area = union(before, target.style_bounds()?);
+        // Include overlapping chains even when the outermost block was drawn first.
+        let mut grids: Vec<_> = self
+            .objects
+            .iter()
+            .filter(|a| a.tool == Tool::Mosaic)
+            .map(Annotation::paint_bounds)
+            .collect();
+        while let Some(i) = grids.iter().position(|b| {
+            b.x < area.x + area.width
+                && b.y < area.y + area.height
+                && b.x + b.width > area.x
+                && b.y + b.height > area.y
+        }) {
+            area = union(area, grids.swap_remove(i));
+        }
+        let area = area.clipped(self.source.width, self.source.height);
+        if area.width <= 0. || area.height <= 0. {
+            return Ok(None);
+        }
+        let origin = Point::new(area.x.floor(), area.y.floor());
+        let mut image = Self::crop_area(&self.source, area)?;
+        paint(&mut image, origin);
+        for object in &self.objects {
+            let mut local = object.clone();
+            for p in &mut local.points {
+                p.x -= origin.x;
+                p.y -= origin.y;
+            }
+            render_object(&mut image, &local)?;
+        }
+        Ok(Some((origin, image)))
+    }
     fn crop(&self, full: &ImageData) -> Result<ImageData, String> {
-        let r = self.selection.clipped(full.width, full.height);
+        Self::crop_area(full, self.selection)
+    }
+    fn crop_area(full: &ImageData, selection: Rect) -> Result<ImageData, String> {
+        let r = selection.clipped(full.width, full.height);
         let x = r.x.floor() as u32;
         let y = r.y.floor() as u32;
         let right = (r.x + r.width).ceil().min(full.width as f32) as u32;
@@ -1331,6 +1401,56 @@ mod tests {
         assert_eq!(pin.render().unwrap(), before);
         assert_eq!(doc.source.width, 80);
         assert_eq!(doc.objects[0].points[0], Point::new(24., 14.));
+    }
+
+    #[test]
+    fn style_preview_matches_full_output_when_shrinking_below_occlusions() {
+        for tool in [
+            Tool::Arrow,
+            Tool::Pen,
+            Tool::Highlight,
+            Tool::RegionOutline,
+            Tool::Mosaic,
+            Tool::Number,
+            Tool::Text,
+        ] {
+            let mut doc = Document::new(image(600, 320, [212, 229, 255, 255])).unwrap();
+            let mut obj = region(tool, Point::new(140., 105.), Point::new(238., 172.));
+            obj.text = "Wide W".into();
+            obj.style.width = 7.;
+            obj.style.font_size = 28.;
+            let id = doc.add(obj);
+            doc.add(region(
+                Tool::Mosaic,
+                Point::new(165., 90.),
+                Point::new(267., 152.),
+            ));
+            doc.add(region(
+                Tool::RegionFill,
+                Point::new(143., 106.),
+                Point::new(151., 131.),
+            ));
+            let mut preview = doc.render_full().unwrap();
+            let old = doc.objects[0].style_bounds().unwrap();
+            doc.update(id, |a| {
+                a.style.width = 2.;
+                a.style.font_size = 17.;
+                a.style.mosaic_size = 3;
+            });
+            let (origin, patch) = doc.style_patch(id, old, |_, _| {}).unwrap().unwrap();
+            assert!(patch.width * patch.height < preview.width * preview.height / 2);
+            blit(&mut preview, &patch, origin.x as i32, origin.y as i32);
+            let expected = doc.render_full().unwrap();
+            assert!(
+                preview.rgba == expected.rgba,
+                "{tool:?} first mismatch {:?}",
+                preview
+                    .rgba
+                    .iter()
+                    .zip(&expected.rgba)
+                    .position(|(a, b)| a != b)
+            );
+        }
     }
 
     #[test]

@@ -242,6 +242,19 @@ impl CaptureEditor {
                 .child(label)
                 .child(div().text_color(p.neutral).child(key))
         };
+        panel = panel
+            .child(hint(
+                if self.selected_area {
+                    lang.text("拖动时微调", "Nudge on drag")
+                } else {
+                    lang.text("移动指针", "Move pointer")
+                },
+                "WASD / ←↑↓→",
+            ))
+            .child(hint(
+                lang.text("移动 10 像素", "Move 10 px"),
+                "Shift + ←↑↓→",
+            ));
         if !self.selected_area {
             panel = panel.child(hint(lang.text("切换吸附目标", "Cycle targets"), "Tab"));
         } else if region {
@@ -266,6 +279,10 @@ impl CaptureEditor {
                 panel = panel.child(hint(lang.text("标注属性", "Tool style"), "P"));
             }
             panel = panel
+                .child(hint(
+                    lang.text("粗细 / 字号 / 粒度", "Width / size / block"),
+                    lang.text("滚轮", "Wheel"),
+                ))
                 .child(hint(lang.text("复制并退出", "Copy and exit"), "Enter"))
                 .child(hint(
                     lang.text("贴图", "Pin"),

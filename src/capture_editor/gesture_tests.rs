@@ -696,3 +696,94 @@ fn compact_tool_keys_cycle_without_timeouts_and_leave_other_modes_alone() {
         },
     );
 }
+
+#[test]
+fn wheel_targets_selected_or_next_only_and_flushes_once_on_blur() {
+    across_deactivation(
+        |v, w, cx| {
+            let event = gpui::ScrollEvent {
+                delta: gpui::ScrollDelta::Lines(point(0., 3.)),
+                ..Default::default()
+            };
+            v.radial = false;
+            v.choose(Group::Pen, w, cx);
+            let old = v.doc.add(Annotation::new(
+                Tool::Pen,
+                ImagePoint::new(10., 10.),
+                v.style.clone(),
+            ));
+            let width = v.style.width;
+            v.wheel_adjust(&event, w, cx);
+            assert_eq!(v.doc.objects[0].style.width, width);
+            assert_eq!(v.style.width, width + 1.);
+            v.finish_wheel(cx);
+            v.selected = Some(old);
+            v.style = v.doc.objects[0].style.clone();
+            v.tool = None;
+            for _ in 0..3 {
+                v.wheel_adjust(&event, w, cx);
+            }
+            assert_eq!(v.doc.objects[0].style.width, width + 3.);
+            assert_eq!(
+                v.defaults.as_ref().unwrap().borrow().value.styles[Tool::Pen as usize].width,
+                width + 1.
+            );
+        },
+        |v, w, cx| {
+            let width = v.doc.objects[0].style.width;
+            assert_eq!(
+                v.defaults.as_ref().unwrap().borrow().value.styles[Tool::Pen as usize].width,
+                width
+            );
+            assert!(!v.wheel.changed);
+            v.action(Action::Undo, w, cx);
+            assert_eq!(v.doc.objects[0].style.width, width - 3.);
+            v.action(Action::Redo, w, cx);
+            assert_eq!(v.doc.objects[0].style.width, width);
+        },
+    );
+}
+
+#[test]
+fn wheel_respects_text_fill_filters_and_pixel_deltas() {
+    across_deactivation(
+        |v, w, cx| {
+            let mut event = gpui::ScrollEvent {
+                delta: gpui::ScrollDelta::Pixels(point(px(0.), px(12.))),
+                ..Default::default()
+            };
+            v.choose(Group::Text, w, cx);
+            let size = v.style.font_size;
+            for _ in 0..2 {
+                v.wheel_adjust(&event, w, cx);
+            }
+            assert_eq!(v.style.font_size, size);
+            v.wheel_adjust(&event, w, cx);
+            assert_eq!(v.style.font_size, size + 1.);
+            v.finish_wheel(cx);
+            event.delta = gpui::ScrollDelta::Pixels(point(px(0.), px(-432.)));
+            v.wheel_adjust(&event, w, cx);
+            assert_eq!(v.style.font_size, size);
+            v.finish_wheel(cx);
+            v.choose(Group::Number, w, cx);
+            let number = v.style.font_size;
+            v.wheel_adjust(&event, w, cx);
+            assert_eq!(v.style.font_size, number - 1.);
+            v.finish_wheel(cx);
+            v.choose(Group::Region, w, cx);
+            v.change_mode(Group::Region, Tool::RegionFill, w, cx);
+            let fill = v.style.clone();
+            v.wheel_adjust(&event, w, cx);
+            assert_eq!(v.style, fill);
+            v.change_mode(Group::Region, Tool::Mosaic, w, cx);
+            let block = v.style.mosaic_size;
+            v.wheel_adjust(&event, w, cx);
+            assert_eq!(v.style.mosaic_size, block - 1);
+            v.finish_wheel(cx);
+            v.begin_text(None, ImagePoint::new(3., 4.), w, cx);
+            v.wheel_adjust(&event, w, cx);
+            assert!(!v.wheel.changed);
+        },
+        |_, _, _| {},
+    );
+}

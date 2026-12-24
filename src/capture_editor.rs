@@ -33,13 +33,16 @@ mod monitor_overlay;
 #[cfg(all(windows, feature = "screen-tools-fixture", debug_assertions))]
 mod monitor_probe;
 pub(crate) mod native;
+mod nudge;
 #[cfg(all(test, feature = "screen-tools-fixture"))]
 mod pin_tests;
 mod pointer;
+mod properties;
 pub(crate) mod radial;
 mod selection;
 #[cfg(test)]
 mod toolbar_layout_tests;
+mod wheel;
 use ameow_next::screen_tools::SelectionOptions;
 pub(crate) use ameow_next::screen_tools::radial_layout::{RadialItem, RadialLayout};
 use radial::{Group, Menu};
@@ -403,6 +406,11 @@ impl EditorOwner {
                     .filter(|_| std::env::var_os("AMEOW_CAPTURE_TRACE").is_some());
                 let mut editor = None;
                 let overlay = cfg!(windows) && pin.is_none();
+                let cursor = if !hidden && pin.is_none() {
+                    nudge::Cursor::Native(mapping.clone())
+                } else {
+                    Default::default()
+                };
                 #[cfg(all(feature = "screen-tools-fixture", debug_assertions))]
                 let show_overlay = !hidden || self.fixture_show_overlay;
                 #[cfg(not(all(feature = "screen-tools-fixture", debug_assertions)))]
@@ -494,6 +502,7 @@ impl EditorOwner {
                                     );
                                     editor.entry_trace = Some(started);
                                 }
+                                editor.cursor = cursor;
                                 editor.radial_layout = radial_layout;
                                 editor.styles = defaults.borrow().value.styles.clone();
                                 editor.region = defaults.borrow().value.region;
@@ -832,6 +841,7 @@ enum Drag {
     Resize {
         original: Rect,
         handle: usize,
+        offset: ImagePoint,
     },
     MoveSelection {
         start: ImagePoint,
@@ -909,6 +919,8 @@ struct CaptureEditor {
     selection_saving: bool,
     help_open: bool,
     compact: compact::Interaction,
+    cursor: nudge::Cursor,
+    nudged: bool,
     pointer_stamp: Option<Arc<pointer::PointerStamp>>,
     pointer_error: Option<String>,
     magnifier_cache: Option<([u32; 2], Arc<RenderImage>)>,
@@ -929,6 +941,8 @@ struct CaptureEditor {
     parameter_from_menu: bool,
     parameter_anchor: [f32; 2],
     parameter_drag: Option<Group>,
+    scrub: Option<(f32, f32, bool)>,
+    wheel: wheel::Wheel,
     slider_focus: FocusHandle,
     pointer: [f32; 2],
     candidate: Option<Rect>,
@@ -997,6 +1011,7 @@ impl CaptureEditor {
             }),
             cx.observe_window_activation(w, |v, w, cx| {
                 if !w.is_window_active() {
+                    v.finish_wheel(cx);
                     v.help_open = false;
                     v.compact = Default::default();
                     v.cancel_drag(w, cx);
@@ -1052,6 +1067,8 @@ impl CaptureEditor {
             selection_saving: false,
             help_open: false,
             compact: Default::default(),
+            cursor: Default::default(),
+            nudged: false,
             pointer_stamp: None,
             pointer_error: None,
             magnifier_cache: None,
@@ -1079,6 +1096,8 @@ impl CaptureEditor {
             parameter_from_menu: false,
             parameter_anchor: [12., 12.],
             parameter_drag: None,
+            scrub: None,
+            wheel: Default::default(),
             slider_focus: cx.focus_handle(),
             pointer: [w.mouse_position().x.as_f32(), w.mouse_position().y.as_f32()],
             candidate: None,
@@ -1342,6 +1361,7 @@ impl CaptureEditor {
         }
     }
     fn close(&mut self, w: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.finish_wheel(cx);
         if self.pin_task.is_some() {
             self.close_when_saved = true;
             return false;
@@ -1408,6 +1428,7 @@ impl CaptureEditor {
     }
     fn choose(&mut self, g: Group, w: &mut Window, cx: &mut Context<Self>) {
         self.help_open = false;
+        self.compact.fonts = false;
         self.finish_parameter_drag(w, cx);
         if let Some(defaults) = &self.defaults {
             self.styles = defaults.borrow().value.styles.clone();
@@ -1476,6 +1497,7 @@ impl CaptureEditor {
         cx.notify();
     }
     fn dismiss_layer(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.finish_parameter_drag(w, cx);
         self.double_click_selection = None;
         self.compact.clear_hover();
         if self.compact.popup.take().is_some() {
@@ -1486,6 +1508,7 @@ impl CaptureEditor {
         } else if self.drag.is_some() {
             self.cancel_drag(w, cx);
         } else if self.parameters.take().is_some() {
+            self.compact.fonts = false;
             if !self.parameter_from_menu {
                 self.menu = None;
             }
@@ -1541,6 +1564,7 @@ impl CaptureEditor {
     }
     fn pointer_down(&mut self, e: &MouseDownEvent, w: &mut Window, cx: &mut Context<Self>) {
         self.trace_input();
+        self.nudged = false;
         let first_selection = self.double_click_selection.take();
         self.pointer = [e.position.x.as_f32(), e.position.y.as_f32()];
         self.shift_color_pending = false;
@@ -1586,14 +1610,19 @@ impl CaptureEditor {
         }
         let r = self.doc.selection;
         let scale = self.transform(w).0;
-        let corner = [
+        let corners = [
             ImagePoint::new(r.x, r.y),
             ImagePoint::new(r.x + r.width, r.y),
             ImagePoint::new(r.x + r.width, r.y + r.height),
             ImagePoint::new(r.x, r.y + r.height),
-        ]
-        .iter()
-        .position(|a| (p.x - a.x).hypot(p.y - a.y) < 8. / scale);
+        ];
+        let corner = corners
+            .iter()
+            .enumerate()
+            .map(|(i, a)| (i, (p.x - a.x).hypot(p.y - a.y)))
+            .filter(|(_, d)| *d < 8. / scale)
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(i, _)| i);
         let hit = self.doc.hit_test(p, 6. / scale);
         if self.selection_complete.is_none()
             && self.pin.is_none()
@@ -1677,6 +1706,7 @@ impl CaptureEditor {
                 self.drag = Some(Drag::Resize {
                     original: r,
                     handle,
+                    offset: ImagePoint::new(corners[handle].x - p.x, corners[handle].y - p.y),
                 });
             } else if r.contains(p) {
                 self.drag = Some(Drag::MoveSelection {
@@ -1778,6 +1808,18 @@ impl CaptureEditor {
         self.pointer = [e.position.x.as_f32(), e.position.y.as_f32()];
         self.track_compact(e, w, cx);
         if let Some(g) = self.parameter_drag {
+            if let Some((start, base, changed)) = self.scrub {
+                let (min, max) = self.value_limits(g);
+                let next = (base + ((self.pointer[0] - start) / 3.).round()).clamp(min, max);
+                if next != self.parameter_value(g) {
+                    if self.selected.is_some() && !changed {
+                        self.doc.checkpoint();
+                    }
+                    self.scrub = Some((start, base, true));
+                    self.set_parameter_value(g, next, false, w, cx);
+                }
+                return;
+            }
             let (x, panel_width, _, _, _) = self.property_placement(g, w);
             let slider_width = (panel_width - 28.).max(1.);
             let (min, max) = self.parameter_limits(g);
@@ -1818,7 +1860,15 @@ impl CaptureEditor {
                 #[cfg(windows)]
                 self.update_followers(Some(self.doc.selection), cx);
             }
-            Some(Drag::Resize { original, handle }) => {
+            Some(Drag::Resize {
+                original,
+                handle,
+                offset,
+            }) => {
+                let p = ImagePoint::new(
+                    (p.x + offset.x).clamp(0., self.doc.source.width as f32),
+                    (p.y + offset.y).clamp(0., self.doc.source.height as f32),
+                );
                 let r = *original;
                 let opposite = match handle {
                     0 => ImagePoint::new(r.x + r.width, r.y + r.height),
@@ -1826,7 +1876,25 @@ impl CaptureEditor {
                     2 => ImagePoint::new(r.x, r.y),
                     _ => ImagePoint::new(r.x + r.width, r.y),
                 };
-                self.doc.selection = Rect::from_points(opposite, p);
+                // A nudge onto the fixed corner must not collapse the selection.
+                let mut next = Rect::from_points(opposite, p);
+                if next.width == 0. {
+                    next.x = if *handle == 0 || *handle == 3 {
+                        opposite.x - 1.
+                    } else {
+                        opposite.x
+                    };
+                    next.width = 1.;
+                }
+                if next.height == 0. {
+                    next.y = if *handle <= 1 {
+                        opposite.y - 1.
+                    } else {
+                        opposite.y
+                    };
+                    next.height = 1.;
+                }
+                self.doc.selection = next;
             }
             Some(Drag::MoveSelection { start, original }) => {
                 let mut r = *original;
@@ -1873,8 +1941,16 @@ impl CaptureEditor {
         if self.parameter_drag.take().is_none() {
             return false;
         }
+        let scrub = self.scrub.take();
+        if matches!(scrub, Some((_, _, false))) {
+            return true;
+        }
         self.remember_properties();
-        self.changed(w, cx);
+        if scrub.is_none() || self.selected.is_some() {
+            self.changed(w, cx);
+        } else {
+            cx.notify();
+        }
         true
     }
     fn pointer_up(&mut self, e: &MouseUpEvent, w: &mut Window, cx: &mut Context<Self>) {
@@ -1930,7 +2006,8 @@ impl CaptureEditor {
                 self.selected = Some(self.doc.add(object));
             }
             Drag::Select { .. } => {
-                if self.doc.selection.width < 3. || self.doc.selection.height < 3. {
+                if !self.nudged && (self.doc.selection.width < 3. || self.doc.selection.height < 3.)
+                {
                     if let Some(r) = self.candidate {
                         self.doc.selection = r;
                     }
@@ -1976,6 +2053,7 @@ impl CaptureEditor {
         self.menu = Some(menu);
     }
     fn key_down(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
+        self.finish_wheel(cx);
         self.trace_input();
         self.shift_color_pending = false;
         let key = e.keystroke.key.as_str();
@@ -1999,7 +2077,11 @@ impl CaptureEditor {
             }
             return;
         }
-        if self.compact_key(e, w, cx) {
+        if self.scrub.is_some() && key != "escape" {
+            cx.stop_propagation();
+            return;
+        }
+        if self.nudge_key(e, w, cx) || self.compact_key(e, w, cx) {
             cx.stop_propagation();
             return;
         }
@@ -2024,6 +2106,10 @@ impl CaptureEditor {
             }
             if key == "c" {
                 let (_, color) = self.sample_pixel(w);
+                #[cfg(all(feature = "screen-tools-fixture", debug_assertions, not(test)))]
+                if !w.is_visible() {
+                    return;
+                }
                 cx.write_to_clipboard(ClipboardItem::new_string(self.color_format.label(color)));
                 let stamp = Instant::now();
                 self.color_copied_at = Some(stamp);
@@ -2210,7 +2296,14 @@ impl CaptureEditor {
         }
     }
     fn action(&mut self, a: Action, w: &mut Window, cx: &mut Context<Self>) {
+        self.finish_wheel(cx);
         if self.closed {
+            return;
+        }
+        #[cfg(all(feature = "screen-tools-fixture", debug_assertions, not(test)))]
+        if !w.is_visible() && matches!(a, Action::SaveAs | Action::Copy | Action::CopyKeep) {
+            self.message = Some("System output disabled in hidden fixtures".into());
+            cx.notify();
             return;
         }
         self.compact.clear_hover();
@@ -3222,7 +3315,20 @@ impl CaptureEditor {
     ) -> (bool, f32, f32) {
         let [_, y, _, selection_height] = rect;
         let bar_height = self.overlay_size(width)[1].min((height - 16.).max(0.));
-        let below = y + selection_height + self.compact_gap(rect, width);
+        let below = y + selection_height + 8.;
+        if self.uses_compact() {
+            // Choose a side for the whole stack before any menu opens.
+            let room_below = height - 8. - below - bar_height;
+            let room_above = y - 16. - bar_height;
+            let reserve = if width < 484. { 116. } else { 104. };
+            if room_below >= reserve || (room_below >= 48. && room_below >= room_above) {
+                return (true, below, bar_height);
+            }
+            if room_above >= 48. {
+                return (false, y - 8., bar_height);
+            }
+            return (false, height - 8., bar_height);
+        }
         if below + bar_height <= height - 8. {
             (true, below, bar_height)
         } else if y - 8. - bar_height >= 8. {
@@ -3362,6 +3468,9 @@ impl CaptureEditor {
     fn property_view(&self, g: Group, w: &Window, cx: &mut Context<Self>) -> AnyElement {
         let p = Palette::new(self.night);
         let m = NeutralMaterial::new(self.night);
+        if self.uses_compact() {
+            return self.style_row(g, w, cx);
+        }
         let (x, panel_width, y, above, room) = self.property_placement(g, w);
         let slider_width = (panel_width - 28.).max(1.);
         let mut panel = div()
@@ -3450,43 +3559,14 @@ impl CaptureEditor {
                         .cursor_pointer()
                         .child(label)
                         .on_click(cx.listener(move |v, _, w, cx| {
-                            let previous = if g == Group::Region { v.region } else { v.pen };
-                            v.styles[previous as usize] = v.style.clone();
-                            v.style = v.styles[tool as usize].clone();
-                            if g == Group::Region {
-                                v.region = tool;
-                            } else {
-                                v.pen = tool;
-                            }
-                            v.tool = Some(tool);
-                            if let Some(id) = v.selected {
-                                let style = v.style.clone();
-                                v.doc.update(id, |a| {
-                                    a.tool = tool;
-                                    a.style = style;
-                                });
-                                v.changed(w, cx);
-                            }
-                            v.update_selected_style(w, cx);
-                            cx.notify();
+                            v.change_mode(g, tool, w, cx);
                         })),
                 );
             }
             panel = panel.child(row);
         }
         let mut colors = div().flex().flex_wrap().gap(px(8.));
-        for (index, color) in [
-            [227, 71, 76, 255],
-            [24, 125, 244, 255],
-            [25, 154, 77, 255],
-            [239, 114, 13, 255],
-            [255, 218, 56, 255],
-            [255, 255, 255, 255],
-            [35, 36, 39, 255],
-        ]
-        .into_iter()
-        .enumerate()
-        {
+        for (index, color) in properties::COLORS.into_iter().enumerate() {
             let rgb_color = rgb((color[0] as u32) << 16 | (color[1] as u32) << 8 | color[2] as u32);
             colors = colors.child(
                 div()
@@ -3655,11 +3735,7 @@ impl CaptureEditor {
         }
         panel = panel.child(exact.child(format!("{value:.0}")));
         if matches!(g, Group::Text | Group::Number) {
-            let families = if cfg!(windows) {
-                ["Segoe UI", "Microsoft YaHei UI", "Consolas"]
-            } else {
-                ["Helvetica Neue", "PingFang SC", "Menlo"]
-            };
+            let families = properties::FONTS;
             let family = if self.style.font_family.is_empty() {
                 families[0].to_owned()
             } else {
@@ -3826,7 +3902,11 @@ impl CaptureEditor {
             if let Some(id) = self.selected {
                 if let Some(a) = self.doc.objects.iter_mut().find(|a| a.id == id) {
                     a.style = self.style.clone();
-                    self.image_dirty = true;
+                    if self.wheel.changed {
+                        self.wheel.dirty = true;
+                    } else {
+                        self.image_dirty = true;
+                    }
                 }
             }
             cx.notify();
@@ -3845,6 +3925,7 @@ impl Render for CaptureEditor {
         {
             self.menu = None;
         }
+        self.refresh_wheel_patch(w);
         if self.image_dirty {
             let image_started = Instant::now();
             let result = self.render_pixels(self.pin.is_none()).or_else(|error| {
@@ -3905,6 +3986,7 @@ impl Render for CaptureEditor {
             .text_color(p.primary_text())
             .track_focus(&self.focus)
             .capture_any_mouse_down(cx.listener(|v, _, _, cx| {
+                v.finish_wheel(cx);
                 if v.compact.clear_hover() {
                     cx.notify();
                 }
@@ -3956,6 +4038,8 @@ impl Render for CaptureEditor {
                         cx.notify();
                     }
                     cx.stop_propagation();
+                } else if v.pin.is_none() {
+                    v.wheel_adjust(e, w, cx);
                 }
             }));
         if let Some(old) = self.draft_image.take() {
@@ -3970,6 +4054,17 @@ impl Render for CaptureEditor {
                     .w(px(image_size[0] * scale))
                     .h(px(image_size[1] * scale)),
             );
+            if let Some((at, preview)) = self.wheel.patch.as_ref() {
+                let size = preview.size(0);
+                root = root.child(
+                    img(preview.clone())
+                        .absolute()
+                        .left(px(image_origin[0] + at.x * scale))
+                        .top(px(image_origin[1] + at.y * scale))
+                        .w(px(size.width.0 as f32 * scale))
+                        .h(px(size.height.0 as f32 * scale)),
+                );
+            }
             if let Some(Drag::Draw { object }) = &self.drag {
                 let size = image.size(0);
                 let width = size.width.0 as u32;

@@ -406,6 +406,39 @@ pub(super) fn run(output: PathBuf, night: bool) {
                     assert_eq!(v.sample_pixel(w), ([230, 200], [230, 228, 242]));
                     started.elapsed().as_millis()
                 })).unwrap();
+                cx.update(|w,cx|view.update(cx,|v,cx|{
+                    let original=v.doc.clone();
+                    v.cursor=nudge::Cursor::Simulated{at:(-670,200),foreground:true};
+                    key(v,"a",w,cx);key(v,"w",w,cx);
+                    assert_eq!(v.sample_pixel(w).0,[229,199]);
+                    assert_eq!(v.candidate_point,Some((-671,199)));
+                    v.modifiers_changed(&ModifiersChangedEvent{modifiers:Modifiers{shift:true,..Default::default()},..Default::default()},w,cx);
+                    v.key_down(&KeyDownEvent{keystroke:Keystroke::parse("shift-right").unwrap(),is_held:true,prefer_character_input:false},w,cx);
+                    v.modifiers_changed(&Default::default(),w,cx);
+                    assert_eq!(v.sample_pixel(w).0,[239,199]);
+                    assert!(v.color_format!=selection::ColorFormat::Rgb);
+                    down(v,[239.,199.],w,cx);key(v,"s",w,cx);key(v,"right",w,cx);
+                    assert_selection(v,Rect{x:239.,y:199.,width:1.,height:1.});
+                    up(v,[240.,200.],w,cx);assert_eq!(v.doc.selection.width,1.);
+                    v.doc.selection=Rect{x:100.,y:100.,width:140.,height:100.};
+                    down(v,[240.,200.],w,cx);key(v,"a",w,cx);
+                    assert_eq!(v.doc.selection.width,139.);assert!(v.tool.is_none());
+                    up(v,[239.,200.],w,cx);
+                    v.cursor=nudge::Cursor::Simulated{at:(-664,196),foreground:true};
+                    down(v,[236.,196.],w,cx);key(v,"d",w,cx);up(v,[237.,196.],w,cx);
+                    assert_selection(v,Rect{x:100.,y:100.,width:140.,height:100.});
+                    v.cursor=nudge::Cursor::Simulated{at:(-640,140),foreground:true};
+                    down(v,[260.,140.],w,cx);key(v,"w",w,cx);key(v,"a",w,cx);
+                    assert_selection(v,Rect{x:100.,y:100.,width:159.,height:100.});
+                    key(v,"escape",w,cx);assert_eq!(v.doc.selection.width,140.);
+                    v.selected_area=false;
+                    v.cursor=nudge::Cursor::Simulated{at:(-641,139),foreground:false};
+                    key(v,"right",w,cx);assert_eq!(v.sample_pixel(w).0,[259,139]);
+                    v.cursor=nudge::Cursor::Simulated{at:(-641,139),foreground:true};
+                    v.help_open=true;key(v,"right",w,cx);assert_eq!(v.sample_pixel(w).0,[259,139]);
+                    v.help_open=false;
+                    v.cursor=Default::default(); v.selected_area=false;v.doc=original;
+                })).unwrap();
                 for (name, at) in [("lens-center", [230.5, 200.5]), ("lens-top-left", [1.5, 1.5]),
                     ("lens-bottom-right", [899., 639.])] {
                     cx.update(|w, cx| view.update(cx, |v, cx| {
@@ -1118,6 +1151,19 @@ fn hover_at(w: &mut Window, cx: &mut App, at: [f32; 2]) {
     w.refresh();
     let _ = w.draw(cx);
 }
+fn dispatch_wheel(w: &mut Window, cx: &mut App, at: [f32; 2]) {
+    w.dispatch_event(
+        ScrollEvent {
+            position: position(at),
+            delta: ScrollDelta::Lines(point(0., 3.)),
+            ..Default::default()
+        }
+        .to_platform_input(),
+        cx,
+    );
+    w.refresh();
+    let _ = w.draw(cx);
+}
 fn press_key(w: &mut Window, cx: &mut App, key: &'static str) {
     w.dispatch_event(
         KeyDownEvent {
@@ -1162,12 +1208,52 @@ async fn compact_proof(
             press_key(w, cx, "q");
             assert_eq!(view.read(cx).parameters, Some(Group::Arrow));
             frames.push(frame(w, cx, output, started, "menu", view, Crop::Window));
+            let base = view.read(cx).style.width;
+            w.dispatch_event(
+                MouseDownEvent {
+                    position: position([494., 499.]),
+                    button: MouseButton::Left,
+                    click_count: 1,
+                    ..Default::default()
+                }
+                .to_platform_input(),
+                cx,
+            );
+            assert!(view.read(cx).scrub.is_some());
+            for x in [500., 494., 503.] {
+                w.dispatch_event(
+                    MouseMoveEvent {
+                        position: position([x, 499.]),
+                        pressed_button: Some(MouseButton::Left),
+                        ..Default::default()
+                    }
+                    .to_platform_input(),
+                    cx,
+                );
+            }
+            w.dispatch_event(
+                MouseUpEvent {
+                    position: position([503., 499.]),
+                    button: MouseButton::Left,
+                    ..Default::default()
+                }
+                .to_platform_input(),
+                cx,
+            );
+            assert!(view.read(cx).scrub.is_none());
+            assert_eq!(view.read(cx).style.width, base + 3.);
+            press_key(w, cx, "left");
+            assert_eq!(view.read(cx).style.width, base + 2.);
+            for _ in 0..2 {
+                click(w, cx, MouseButton::Left, [464., 499.]);
+            }
+            assert_eq!(view.read(cx).style.width, base);
             press_key(w, cx, "q");
             assert!(view.read(cx).parameters.is_none());
             click(w, cx, MouseButton::Left, [320., 451.]);
             assert!(view.read(cx).tool.is_none());
-            for y in [451., 435., 431., 429., 426., 421., 414.] {
-                hover_at(w, cx, [if y > 421. { 348. } else { 368. }, y]);
+            for y in [451., 466., 470., 472., 476., 481., 488.] {
+                hover_at(w, cx, [if y < 481. { 348. } else { 368. }, y]);
             }
             frames.push(frame(
                 w,
@@ -1178,7 +1264,7 @@ async fn compact_proof(
                 view,
                 Crop::Window,
             ));
-            click(w, cx, MouseButton::Left, [368., 414.]);
+            click(w, cx, MouseButton::Left, [368., 488.]);
             assert_eq!(view.read(cx).parameters, Some(Group::Region));
             frames.push(frame(
                 w,
@@ -1189,11 +1275,67 @@ async fn compact_proof(
                 view,
                 Crop::Window,
             ));
+            for (tool, name, x) in [
+                (Tool::RegionFill, "fill", 362.),
+                (Tool::Mosaic, "mosaic", 398.),
+                (Tool::RegionOutline, "outline", 316.),
+            ] {
+                click(w, cx, MouseButton::Left, [x, 499.]);
+                assert_eq!(view.read(cx).region, tool);
+                frames.push(frame(w, cx, output, started, name, view, Crop::Window));
+            }
             press_key(w, cx, "e");
             assert!(view.read(cx).parameters.is_none());
             assert_eq!(view.read(cx).tool, Some(Tool::Pen));
             click(w, cx, MouseButton::Right, [416., 451.]);
             assert_eq!(view.read(cx).parameters, Some(Group::Pen));
+            for (tool, name, x) in [
+                (Tool::Pen, "pen-style", 316.),
+                (Tool::Highlight, "highlight", 354.),
+                (Tool::Pen, "pen-reset", 316.),
+            ] {
+                click(w, cx, MouseButton::Left, [x, 499.]);
+                assert_eq!(view.read(cx).pen, tool);
+                frames.push(frame(w, cx, output, started, name, view, Crop::Window));
+            }
+            press_key(w, cx, "a");
+            press_key(w, cx, "a");
+            assert_eq!(view.read(cx).parameters, Some(Group::Text));
+            frames.push(frame(
+                w,
+                cx,
+                output,
+                started,
+                "text-style",
+                view,
+                Crop::Window,
+            ));
+            click(w, cx, MouseButton::Left, [338., 499.]);
+            assert!(view.read(cx).compact.fonts);
+            frames.push(frame(
+                w,
+                cx,
+                output,
+                started,
+                "font-choices",
+                view,
+                Crop::Window,
+            ));
+            click(w, cx, MouseButton::Left, [424., 531.]);
+            assert_eq!(view.read(cx).style.font_family, properties::FONTS[1]);
+            press_key(w, cx, "s");
+            press_key(w, cx, "s");
+            frames.push(frame(
+                w,
+                cx,
+                output,
+                started,
+                "number-style",
+                view,
+                Crop::Window,
+            ));
+            press_key(w, cx, "e");
+            press_key(w, cx, "e");
             press_key(w, cx, "escape");
             assert_eq!(view.read(cx).tool, Some(Tool::Pen));
             press_key(w, cx, "escape");
@@ -1270,6 +1412,41 @@ async fn compact_proof(
             view.update(cx, |v, cx| up(v, [450., 216.], w, cx));
             frames.push(frame(w, cx, output, started, "history", view, Crop::Window));
             assert_eq!(view.read(cx).doc.objects.len(), 1);
+            let initial = view.read(cx).style.width;
+            for _ in 0..3 {
+                dispatch_wheel(w, cx, [355., 278.]);
+            }
+            assert_eq!(view.read(cx).doc.objects[0].style.width, initial + 3.);
+            assert!(view.read(cx).wheel.patch.is_some());
+            frames.push(frame(w, cx, output, started, "wheel", view, Crop::Window));
+            press_key(w, cx, "q");
+            dispatch_wheel(w, cx, [440., 500.]);
+            assert_eq!(
+                view.read(cx).style.width,
+                initial + 3.,
+                "wheel must not leak through properties"
+            );
+            dispatch_wheel(w, cx, [355., 278.]);
+            assert_eq!(view.read(cx).style.width, initial + 4.);
+            frames.push(frame(
+                w,
+                cx,
+                output,
+                started,
+                "wheel-panel",
+                view,
+                Crop::Window,
+            ));
+            press_key(w, cx, "escape");
+            view.update(cx, |v, cx| {
+                v.action(Action::Undo, w, cx);
+                assert_eq!(v.doc.objects[0].style.width, initial + 3.);
+                v.action(Action::Undo, w, cx);
+                assert_eq!(v.doc.objects[0].style.width, initial);
+                v.selected = Some(v.doc.objects[0].id);
+                v.style = v.doc.objects[0].style.clone();
+            });
+            let _ = w.draw(cx);
             click(w, cx, MouseButton::Middle, [667., 153.]);
             assert!(view.read(cx).pin.is_none());
             click(w, cx, MouseButton::Left, [667., 153.]);
@@ -1287,8 +1464,13 @@ async fn compact_proof(
             press_key(w, cx, "escape");
             assert!(view.read(cx).compact.popup.is_none() && !view.read(cx).closed);
             click(w, cx, MouseButton::Left, [700., 451.]);
-            click(w, cx, MouseButton::Left, [790., 540.]);
-            assert!(view.read(cx).drag.is_none() && view.read(cx).selected.is_some());
+            click(w, cx, MouseButton::Left, [860., 590.]);
+            assert!(
+                view.read(cx).drag.is_none()
+                    && view.read(cx).selected.is_some()
+                    && !view.read(cx).busy
+                    && view.read(cx).compact.popup.is_none()
+            );
             click(w, cx, MouseButton::Left, [733., 153.]);
             assert!(view.read(cx).doc.objects.is_empty());
             click(w, cx, MouseButton::Left, [667., 153.]);
@@ -1308,7 +1490,12 @@ async fn compact_proof(
             press_key(w, cx, "escape");
             assert!(received.get().is_none() && view.read(cx).compact.popup.is_none());
             click(w, cx, MouseButton::Left, [562., 451.]);
-            click(w, cx, MouseButton::Left, [645., 404.]);
+            click(
+                w,
+                cx,
+                MouseButton::Left,
+                [645., if view.read(cx).night { 550. } else { 532. }],
+            );
             assert_eq!(
                 received.get(),
                 Some(PixelRect {
@@ -1337,5 +1524,5 @@ async fn compact_proof(
         });
     })
     .unwrap();
-    std::fs::write(output.join("compact-receipt.json"),serde_json::to_vec_pretty(&serde_json::json!({"hover":timings,"region":[region.x,region.y,region.width,region.height],"configurationOnly":true,"microphoneOrScreenStarted":false,"source":"GPUI hidden generated image, dispatched window events"})).unwrap()).unwrap();
+    std::fs::write(output.join("compact-receipt.json"),serde_json::to_vec_pretty(&serde_json::json!({"hover":timings,"region":[region.x,region.y,region.width,region.height],"configurationOnly":true,"simulatedPointer":true,"nudge":[1,10],"onePixelManual":true,"offCenterHandle":true,"wheelBurstUndo":true,"panelScrollIsolated":true,"scrubAndStep":true,"microphoneOrScreenStarted":false,"source":"GPUI hidden generated image, dispatched window events"})).unwrap()).unwrap();
 }
