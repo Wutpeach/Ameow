@@ -102,6 +102,50 @@ pub enum Tool {
     Number,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Direction {
+    Line,
+    #[default]
+    Forward,
+    Both,
+}
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Tip {
+    #[default]
+    Solid,
+    Open,
+}
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Shape {
+    #[default]
+    Rectangle,
+    Ellipse,
+}
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Brush {
+    #[default]
+    Round,
+    Square,
+}
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Mask {
+    #[default]
+    Rectangle,
+    Stroke,
+}
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Filter {
+    #[default]
+    Pixelate,
+    Blur,
+}
+
+fn default_brush_size() -> u32 {
+    32
+}
+fn first_number() -> u32 {
+    1
+}
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Style {
     pub color: [u8; 4],
@@ -112,6 +156,44 @@ pub struct Style {
     pub font_family: String,
     #[serde(default)]
     pub bold: bool,
+    #[serde(default)]
+    pub direction: Direction,
+    #[serde(default)]
+    pub tip: Tip,
+    #[serde(default)]
+    pub shape: Shape,
+    #[serde(default)]
+    pub radius: u32,
+    #[serde(default)]
+    pub fill: bool,
+    #[serde(default)]
+    pub dashed: bool,
+    #[serde(default)]
+    pub opacity: Option<u8>,
+    #[serde(default)]
+    pub brush: Brush,
+    #[serde(default)]
+    pub soft: bool,
+    #[serde(default)]
+    pub mask: Mask,
+    #[serde(default)]
+    pub filter: Filter,
+    #[serde(default = "default_brush_size")]
+    pub brush_size: u32,
+    #[serde(default)]
+    pub italic: bool,
+    #[serde(default)]
+    pub underline: bool,
+    #[serde(default)]
+    pub outline: Option<[u8; 4]>,
+    #[serde(default)]
+    pub background: Option<[u8; 4]>,
+    #[serde(default)]
+    pub letters: bool,
+    #[serde(default)]
+    pub hollow: bool,
+    #[serde(default = "first_number")]
+    pub start: u32,
 }
 
 impl Default for Style {
@@ -123,7 +205,45 @@ impl Default for Style {
             mosaic_size: 12,
             font_family: String::new(),
             bold: false,
+            direction: Direction::Forward,
+            tip: Tip::Solid,
+            shape: Shape::Rectangle,
+            radius: 0,
+            fill: false,
+            dashed: false,
+            opacity: None,
+            brush: Brush::Round,
+            soft: false,
+            mask: Mask::Rectangle,
+            filter: Filter::Pixelate,
+            brush_size: default_brush_size(),
+            italic: false,
+            underline: false,
+            outline: None,
+            background: None,
+            letters: false,
+            hollow: false,
+            start: first_number(),
         }
+    }
+}
+
+impl Style {
+    pub fn ink(&self, tool: Tool) -> [u8; 4] {
+        let mut color = self.color;
+        color[3] = self.opacity.unwrap_or_else(|| {
+            if tool == Tool::Highlight {
+                color[3].min(80)
+            } else {
+                color[3]
+            }
+        });
+        color
+    }
+    pub fn valid_parameters(&self) -> bool {
+        (1..=512).contains(&self.brush_size)
+            && self.radius <= 512
+            && (1..=9999).contains(&self.start)
     }
 }
 
@@ -257,6 +377,7 @@ impl Annotation {
                 .points
                 .iter()
                 .any(|p| !p.finite() || p.x.abs() > 1_000_000. || p.y.abs() > 1_000_000.)
+            || !self.style.valid_parameters()
             || !self.style.width.is_finite()
             || !(0.5..=256.).contains(&self.style.width)
             || !self.style.font_size.is_finite()
