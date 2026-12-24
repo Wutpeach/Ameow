@@ -1,5 +1,9 @@
 use serde::{Deserialize, Serialize};
 
+mod filter;
+pub(crate) mod glyphs;
+mod vector;
+
 const HISTORY_LIMIT: usize = 64;
 const MAX_IMAGE_BYTES: usize = 512 * 1024 * 1024;
 
@@ -272,6 +276,17 @@ impl Annotation {
         let Some(first) = self.points.first().copied() else {
             return Rect::default();
         };
+        if self.tool == Tool::Mosaic && self.style.mask == Mask::Stroke {
+            let mut min = first;
+            let mut max = first;
+            for p in &self.points {
+                min.x = min.x.min(p.x);
+                min.y = min.y.min(p.y);
+                max.x = max.x.max(p.x);
+                max.y = max.y.max(p.y);
+            }
+            return Rect::from_points(min, max).expanded(self.style.brush_size as f32 / 2.);
+        }
         if self.tool == Tool::Text {
             let width = self
                 .text
@@ -315,7 +330,7 @@ impl Annotation {
             return Ok(self.paint_bounds());
         }
         // Native glyph metrics can be wider than the approximate selection box.
-        let text = raster_text(&self.text, &self.style, self.style.color)?;
+        let text = glyphs::text(&self.text, &self.style)?;
         Ok(Rect {
             x: self.points[0].x.round(),
             y: self.points[0].y.round(),
@@ -325,6 +340,9 @@ impl Annotation {
         .expanded(1.))
     }
     fn paint_bounds(&self) -> Rect {
+        if self.tool == Tool::Mosaic {
+            return filter::bounds(self);
+        }
         self.bounds().expanded((self.style.width * 5.).max(12.))
     }
 
@@ -336,7 +354,7 @@ impl Annotation {
         origin: Point,
     ) -> Result<Option<(Point, ImageData)>, String> {
         self.validate()?;
-        let bounds = self.paint_bounds();
+        let bounds = self.style_bounds()?;
         let area = Rect {
             x: bounds.x - origin.x,
             y: bounds.y - origin.y,
@@ -567,28 +585,17 @@ impl Document {
         self.objects
             .iter()
             .rev()
-            .find(|a| {
-                if !a.bounds().expanded(tolerance).contains(point) {
-                    return false;
-                }
-                match a.tool {
-                    Tool::Arrow | Tool::Pen | Tool::Highlight => {
-                        a.points.windows(2).any(|p| {
-                            segment_distance(point, p[0], p[1]) <= tolerance + a.style.width / 2.
-                        }) || (a.points.len() == 1
-                            && distance(point, a.points[0]) <= tolerance + a.style.width / 2.)
-                    }
-                    Tool::RegionOutline => {
-                        let r = Rect::from_points(a.points[0], *a.points.last().unwrap());
-                        !Rect {
-                            x: r.x + tolerance,
-                            y: r.y + tolerance,
-                            width: (r.width - tolerance * 2.).max(0.),
-                            height: (r.height - tolerance * 2.).max(0.),
-                        }
-                        .contains(point)
-                    }
-                    _ => true,
+            .find(|a| match a.tool {
+                Tool::Mosaic => filter::hit(a, point, tolerance),
+                Tool::Text => a
+                    .style_bounds()
+                    .unwrap_or_else(|_| a.bounds())
+                    .expanded(tolerance)
+                    .contains(point),
+                Tool::Number => distance(point, a.points[0]) <= a.style.font_size * 0.7 + tolerance,
+                _ => {
+                    a.paint_bounds().expanded(tolerance).contains(point)
+                        && vector::hit(a, point, tolerance)
                 }
             })
             .map(|a| a.id)
@@ -782,128 +789,21 @@ fn segment_distance(p: Point, a: Point, b: Point) -> f32 {
 }
 
 fn render_object(image: &mut ImageData, object: &Annotation) -> Result<(), String> {
-    if object.tool == Tool::Mosaic {
-        mosaic(image, object);
-        return Ok(());
-    }
-    if object.tool == Tool::Text {
-        let text = raster_text(&object.text, &object.style, object.style.color)?;
-        blit(
-            image,
-            &text,
-            object.points[0].x.round() as i32,
-            object.points[0].y.round() as i32,
-        );
-        return Ok(());
-    }
-    let bounds = object.paint_bounds().clipped(image.width, image.height);
-    let left = bounds.x.floor() as u32;
-    let top = bounds.y.floor() as u32;
-    let right = (bounds.x + bounds.width).ceil().min(image.width as f32) as u32;
-    let bottom = (bounds.y + bounds.height).ceil().min(image.height as f32) as u32;
-    if right <= left || bottom <= top {
-        return Ok(());
-    }
-    let transform = tiny_skia::Transform::from_translate(-(left as f32), -(top as f32));
-    let mut mask = tiny_skia::Pixmap::new(right - left, bottom - top)
-        .ok_or("Could not allocate annotation surface")?;
-    let mut paint = tiny_skia::Paint::default();
-    let mut color = object.style.color;
-    if object.tool == Tool::Highlight {
-        color[3] = color[3].min(80);
-    }
-    paint.set_color_rgba8(color[0], color[1], color[2], color[3]);
-    paint.anti_alias = true;
-    let stroke = tiny_skia::Stroke {
-        width: object.style.width,
-        line_cap: tiny_skia::LineCap::Round,
-        line_join: tiny_skia::LineJoin::Round,
-        ..Default::default()
-    };
-    let first = object.points[0];
-    let last = *object.points.last().unwrap();
     match object.tool {
-        Tool::Arrow | Tool::Pen | Tool::Highlight => {
-            let mut path = tiny_skia::PathBuilder::new();
-            path.move_to(first.x, first.y);
-            if object.points.len() == 1 {
-                path.line_to(first.x + 0.01, first.y);
-            } else {
-                for p in &object.points[1..] {
-                    path.line_to(p.x, p.y);
-                }
-            }
-            if let Some(path) = path.finish() {
-                mask.stroke_path(&path, &paint, &stroke, transform, None);
-            }
-            if object.tool == Tool::Arrow && distance(first, last) > 1. {
-                let angle = (last.y - first.y).atan2(last.x - first.x);
-                let length = (object.style.width * 4.)
-                    .max(10.)
-                    .min(distance(first, last) * 0.8);
-                let mut head = tiny_skia::PathBuilder::new();
-                head.move_to(last.x, last.y);
-                head.line_to(
-                    last.x - length * (angle - 0.45).cos(),
-                    last.y - length * (angle - 0.45).sin(),
-                );
-                head.line_to(
-                    last.x - length * (angle + 0.45).cos(),
-                    last.y - length * (angle + 0.45).sin(),
-                );
-                head.close();
-                if let Some(path) = head.finish() {
-                    mask.fill_path(&path, &paint, tiny_skia::FillRule::Winding, transform, None);
-                }
-            }
+        Tool::Mosaic => filter::paint(image, object),
+        Tool::Text => {
+            let text = glyphs::text(&object.text, &object.style)?;
+            blit(
+                image,
+                &text,
+                object.points[0].x.round() as i32,
+                object.points[0].y.round() as i32,
+            );
+            Ok(())
         }
-        Tool::RegionOutline | Tool::RegionFill => {
-            let r = Rect::from_points(first, last);
-            if let Some(rect) =
-                tiny_skia::Rect::from_xywh(r.x, r.y, r.width.max(0.1), r.height.max(0.1))
-            {
-                let path = tiny_skia::PathBuilder::from_rect(rect);
-                if object.tool == Tool::RegionFill {
-                    mask.fill_path(&path, &paint, tiny_skia::FillRule::Winding, transform, None);
-                } else {
-                    mask.stroke_path(&path, &paint, &stroke, transform, None);
-                }
-            }
-        }
-        Tool::Number => {
-            let radius = object.style.font_size * 0.7;
-            if let Some(path) = tiny_skia::PathBuilder::from_circle(first.x, first.y, radius) {
-                mask.fill_path(&path, &paint, tiny_skia::FillRule::Winding, transform, None);
-            }
-        }
-        Tool::Text | Tool::Mosaic => unreachable!(),
+        Tool::Number => glyphs::paint_number(image, object),
+        _ => vector::paint(image, object),
     }
-    for row in 0..mask.height() {
-        let offset = ((top + row) as usize * image.width as usize + left as usize) * 4;
-        let destinations = &mut image.rgba[offset..offset + mask.width() as usize * 4];
-        let sources =
-            &mask.pixels()[(row * mask.width()) as usize..((row + 1) * mask.width()) as usize];
-        for (destination, source) in destinations.chunks_exact_mut(4).zip(sources) {
-            if source.alpha() == 0 {
-                continue;
-            }
-            let c = source.demultiply();
-            blend(destination, [c.red(), c.green(), c.blue(), c.alpha()]);
-        }
-    }
-    if object.tool == Tool::Number {
-        let label = object.number.to_string();
-        let mut label_style = object.style.clone();
-        label_style.font_size *= (1.8 / label.len().max(1) as f32).min(1.);
-        let text = raster_text(&label, &label_style, [255, 255, 255, 255])?;
-        blit(
-            image,
-            &text,
-            (first.x - text.width as f32 / 2.).round() as i32,
-            (first.y - text.height as f32 / 2.).round() as i32,
-        );
-    }
-    Ok(())
 }
 
 fn blend(destination: &mut [u8], source: [u8; 4]) {
@@ -979,6 +879,13 @@ fn mosaic(image: &mut ImageData, object: &Annotation) {
 
 #[cfg(windows)]
 fn raster_text(text: &str, style: &Style, color: [u8; 4]) -> Result<ImageData, String> {
+    if text.is_empty() {
+        return Ok(ImageData {
+            width: 1,
+            height: 1,
+            rgba: vec![0; 4],
+        });
+    }
     let size = style.font_size;
     use windows::Win32::{
         Foundation::{COLORREF, RECT},
