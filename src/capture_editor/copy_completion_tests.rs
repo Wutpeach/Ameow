@@ -572,3 +572,51 @@ fn masks_survive_crop_layering_copy_and_png_without_exposing_style_alpha() {
         }
     });
 }
+
+#[test]
+fn plain_pin_shortcuts_leave_objects_untouched_and_copy_the_same_pixels_as_png() {
+    with_window(|editor, visual, _| {
+        let copied = Rc::new(RefCell::new(Vec::new()));
+        let sink = copied.clone();
+        let expected = visual.update(|w, cx| {
+            editor.update(cx, |v, cx| {
+                w.focus(&v.focus, cx);
+                let mut arrow =
+                    Annotation::new(Tool::Arrow, ImagePoint::new(10., 12.), v.style.clone());
+                arrow.points.push(ImagePoint::new(43., 34.));
+                v.doc.add(arrow);
+                let flat = v.render_pixels(false).unwrap();
+                v.doc = v.pin_document().unwrap();
+                v.pin = Some("test-pin".into());
+                v.zoom = 0.25;
+                v.copy_image = Some(Rc::new(move |img| {
+                    *sink.borrow_mut() = img.rgba.clone();
+                    Ok(())
+                }));
+                for k in [
+                    "escape",
+                    "delete",
+                    "1",
+                    "p",
+                    if cfg!(windows) { "ctrl-z" } else { "cmd-z" },
+                ] {
+                    key(v, k, w, cx);
+                }
+                assert!(v.plain_pin() && !v.closed && v.tool.is_none() && v.parameters.is_none());
+                assert_eq!(v.doc.objects.len(), 1);
+                key(v, if cfg!(windows) { "ctrl-c" } else { "cmd-c" }, w, cx);
+                key(v, if cfg!(windows) { "ctrl-s" } else { "cmd-s" }, w, cx);
+                flat
+            })
+        });
+        visual.run_until_parked();
+        visual.update(|_, cx| {
+            let v = editor.read(cx);
+            assert!(v.plain_pin() && !v.closed && !v.busy);
+            let saved = image::open(v.saved.as_ref().unwrap()).unwrap().into_rgba8();
+            assert_eq!(saved.dimensions(), (expected.width, expected.height));
+            assert_eq!(*copied.borrow(), expected.rgba);
+            assert_eq!(saved.into_raw(), expected.rgba);
+        });
+    });
+}

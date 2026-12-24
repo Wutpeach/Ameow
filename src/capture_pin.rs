@@ -13,6 +13,8 @@ static NEXT_ID: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) struct PinPlacement {
+    #[serde(default)]
+    pub image_only: bool,
     pub bounds: [f32; 4],
     pub zoom: f32,
     #[serde(default)]
@@ -288,6 +290,7 @@ mod tests {
 
     fn placement() -> PinPlacement {
         PinPlacement {
+            image_only: true,
             bounds: [-300., 25., 240., 160.],
             zoom: 0.5,
             display: None,

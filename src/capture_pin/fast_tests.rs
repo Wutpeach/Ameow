@@ -5,6 +5,7 @@ use serde_json::{Value, json};
 
 fn placement() -> PinPlacement {
     PinPlacement {
+        image_only: true,
         bounds: [10., 20., 240., 160.],
         zoom: 1.5,
         display: None,

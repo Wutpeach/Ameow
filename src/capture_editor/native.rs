@@ -1,7 +1,49 @@
-use gpui::{App, Bounds, Pixels, Window};
+use gpui::{Bounds, Pixels, Window};
 
 #[cfg(windows)]
 const OVERLAY_HIT_TEST: usize = 0x414d4341;
+
+#[cfg(windows)]
+const PIN_FRAME: usize = 0x414d5049;
+
+#[cfg(windows)]
+unsafe extern "system" fn pin_frame(
+    hwnd: windows::Win32::Foundation::HWND,
+    message: u32,
+    wp: windows::Win32::Foundation::WPARAM,
+    lp: windows::Win32::Foundation::LPARAM,
+    id: usize,
+    _: usize,
+) -> windows::Win32::Foundation::LRESULT {
+    use windows::Win32::{
+        Foundation::LRESULT,
+        UI::{Shell::*, WindowsAndMessaging::*},
+    };
+    match message {
+        // Keep WS_THICKFRAME for DWM's shadow, but give every pixel to GPUI.
+        WM_NCCALCSIZE => return LRESULT(0),
+        WM_NCHITTEST => return LRESULT(HTCLIENT as isize),
+        // GPUI translates NC presses back into client presses. A posted move
+        // must reach the system directly or it will enqueue itself again.
+        WM_NCLBUTTONDOWN if wp.0 == HTCAPTION as usize => {
+            return unsafe { DefWindowProcW(hwnd, message, wp, lp) };
+        }
+        WM_GETMINMAXINFO => {
+            let result = unsafe { DefSubclassProc(hwnd, message, wp, lp) };
+            if lp.0 != 0 {
+                let limits = unsafe { &mut *(lp.0 as *mut MINMAXINFO) };
+                limits.ptMinTrackSize.x = 1;
+                limits.ptMinTrackSize.y = 1;
+            }
+            return result;
+        }
+        WM_NCDESTROY => {
+            let _ = unsafe { RemoveWindowSubclass(hwnd, Some(pin_frame), id) };
+        }
+        _ => {}
+    }
+    unsafe { DefSubclassProc(hwnd, message, wp, lp) }
+}
 
 #[cfg(windows)]
 unsafe extern "system" fn overlay_hit_test(
@@ -138,26 +180,77 @@ pub(crate) fn promote_pin(window: &Window) -> Result<(), String> {
     unsafe {
         use windows::Win32::{
             Graphics::Dwm::*,
-            UI::{Shell::RemoveWindowSubclass, WindowsAndMessaging::*},
+            UI::{
+                Controls::MARGINS,
+                Shell::{RemoveWindowSubclass, SetWindowSubclass},
+                WindowsAndMessaging::*,
+            },
         };
         let hwnd = hwnd(window)?;
+        if !SetWindowSubclass(hwnd, Some(pin_frame), PIN_FRAME, 0).as_bool() {
+            return Err("PIN client frame could not be installed".into());
+        }
         let _ = RemoveWindowSubclass(hwnd, Some(overlay_hit_test), OVERLAY_HIT_TEST);
-        let style = (GetWindowLongPtrW(hwnd, GWL_STYLE) as u32 & !WS_POPUP.0)
-            | WS_SYSMENU.0
-            | WS_THICKFRAME.0
-            | WS_MAXIMIZEBOX.0;
-        let extended =
-            (GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32 & !WS_EX_TOOLWINDOW.0) | WS_EX_APPWINDOW.0;
+        let style = (GetWindowLongPtrW(hwnd, GWL_STYLE) as u32
+            & !(WS_CAPTION | WS_SYSMENU | WS_MAXIMIZEBOX | WS_MINIMIZEBOX | WS_DISABLED).0)
+            | (WS_POPUP | WS_THICKFRAME | WS_CLIPCHILDREN | WS_CLIPSIBLINGS).0;
+        let extended = (GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32
+            & !(WS_EX_APPWINDOW
+                | WS_EX_WINDOWEDGE
+                | WS_EX_CLIENTEDGE
+                | WS_EX_DLGMODALFRAME
+                | WS_EX_STATICEDGE
+                | WS_EX_NOACTIVATE
+                | WS_EX_TRANSPARENT)
+                .0)
+            | WS_EX_TOOLWINDOW.0;
         SetWindowLongPtrW(hwnd, GWL_STYLE, style as isize);
         SetWindowLongPtrW(hwnd, GWL_EXSTYLE, extended as isize);
-        let disabled = windows::core::BOOL(0);
+        // Windows may derive WS_EX_WINDOWEDGE from WS_THICKFRAME. NCCALCSIZE
+        // controls the client rectangle. Verify only the flags we depend on.
+        let actual = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32;
+        let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+        if (actual ^ style) & (WS_POPUP | WS_THICKFRAME | WS_DISABLED | WS_CAPTION).0 != 0
+            || (ex ^ extended)
+                & (WS_EX_TOOLWINDOW | WS_EX_APPWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT).0
+                != 0
+        {
+            return Err(format!(
+                "PIN window style could not be applied ({actual:x}/{ex:x})"
+            ));
+        }
+        let policy = DWMNCRP_ENABLED;
         DwmSetWindowAttribute(
             hwnd,
-            DWMWA_CLOAK,
-            &disabled as *const _ as *const _,
-            std::mem::size_of_val(&disabled) as u32,
+            DWMWA_NCRENDERING_POLICY,
+            (&policy as *const DWMNCRENDERINGPOLICY).cast(),
+            std::mem::size_of_val(&policy) as u32,
         )
-        .map_err(|error| format!("Reveal PIN window: {error}"))?;
+        .map_err(|error| format!("Enable PIN shadow: {error}"))?;
+        let margins = MARGINS {
+            cxLeftWidth: 1,
+            cxRightWidth: 1,
+            cyTopHeight: 1,
+            cyBottomHeight: 1,
+        };
+        DwmExtendFrameIntoClientArea(hwnd, &margins)
+            .map_err(|error| format!("Compose PIN shadow: {error}"))?;
+        // Windows 10 ignores these Windows 11 attributes.
+        let no_border = DWMWA_COLOR_NONE;
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_BORDER_COLOR,
+            (&no_border as *const u32).cast(),
+            std::mem::size_of_val(&no_border) as u32,
+        );
+        let corner = DWMWCP_DONOTROUND;
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_WINDOW_CORNER_PREFERENCE,
+            (&corner as *const DWM_WINDOW_CORNER_PREFERENCE).cast(),
+            std::mem::size_of_val(&corner) as u32,
+        );
+        let disabled = windows::core::BOOL(0);
         DwmSetWindowAttribute(
             hwnd,
             DWMWA_TRANSITIONS_FORCEDISABLED,
@@ -167,16 +260,109 @@ pub(crate) fn promote_pin(window: &Window) -> Result<(), String> {
         .map_err(|error| format!("Restore PIN transitions: {error}"))?;
         SetWindowPos(
             hwnd,
-            None,
+            Some(HWND_TOPMOST),
             0,
             0,
             0,
             0,
-            SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+            SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER,
         )
-        .map_err(|error| format!("Restore PIN window: {error}"))?;
+        .map_err(|error| format!("Apply PIN frame: {error}"))?;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        use objc2_app_kit::{NSColor, NSWindowStyleMask, NSWindowTitleVisibility};
+        use objc2_foundation::NSSize;
+        let native = crate::native::handle(window)
+            .window()
+            .ok_or("PIN native window unavailable")?;
+        let style = NSWindowStyleMask::Borderless
+            | (native.styleMask() & NSWindowStyleMask::NonactivatingPanel);
+        native.setStyleMask(style);
+        native.setMinSize(NSSize::new(1., 1.));
+        native.setContentMinSize(NSSize::new(1., 1.));
+        native.setTitleVisibility(NSWindowTitleVisibility::Hidden);
+        native.setTitlebarAppearsTransparent(true);
+        native.setLevel(3);
+        native.setHidesOnDeactivate(false);
+        native.setMovable(true);
+        native.setMovableByWindowBackground(false);
+        native.setOpaque(false);
+        // Match GPUI's nonzero transparent backing, which keeps AppKit shadows.
+        let background = NSColor::colorWithSRGBRed_green_blue_alpha(0., 0., 0., 0.0001);
+        native.setBackgroundColor(Some(&background));
+        native.setHasShadow(true);
+        native.invalidateShadow();
     }
     let _ = window;
+    Ok(())
+}
+
+pub(super) fn pin_bounds(window: &Window) -> Bounds<Pixels> {
+    #[cfg(windows)]
+    if let Ok(hwnd) = hwnd(window) {
+        use windows::Win32::{
+            Foundation::{POINT, RECT},
+            Graphics::Gdi::ClientToScreen,
+            UI::{HiDpi::GetDpiForWindow, WindowsAndMessaging::GetClientRect},
+        };
+        let mut rect = RECT::default();
+        let mut origin = POINT::default();
+        unsafe {
+            let dpi = GetDpiForWindow(hwnd);
+            if dpi != 0
+                && GetClientRect(hwnd, &mut rect).is_ok()
+                && ClientToScreen(hwnd, &mut origin).as_bool()
+            {
+                let logical = |value: i32| gpui::px(value as f32 * 96. / dpi as f32);
+                return Bounds::new(
+                    gpui::point(logical(origin.x), logical(origin.y)),
+                    gpui::size(
+                        logical(rect.right - rect.left),
+                        logical(rect.bottom - rect.top),
+                    ),
+                );
+            }
+        }
+    }
+    #[cfg(target_os = "macos")]
+    if let Some(native) = crate::native::handle(window).window() {
+        let rect = native.contentRectForFrameRect(native.frame());
+        return Bounds::new(
+            gpui::point(
+                gpui::px(rect.origin.x as f32),
+                gpui::px((crate::native::desktop_top() - rect.origin.y - rect.size.height) as f32),
+            ),
+            gpui::size(
+                gpui::px(rect.size.width as f32),
+                gpui::px(rect.size.height as f32),
+            ),
+        );
+    }
+    window.bounds()
+}
+
+pub(super) fn start_pin_move(window: &Window) -> Result<(), String> {
+    #[cfg(windows)]
+    unsafe {
+        use windows::Win32::{
+            Foundation::{LPARAM, WPARAM},
+            UI::{Input::KeyboardAndMouse::ReleaseCapture, WindowsAndMessaging::*},
+        };
+        // GPUI 0.3.11's Windows backend inherits a no-op start_window_move.
+        // Post the move so the system modal loop starts after the GPUI borrow.
+        let hwnd = hwnd(window)?;
+        let _ = ReleaseCapture();
+        PostMessageW(
+            Some(hwnd),
+            WM_NCLBUTTONDOWN,
+            WPARAM(HTCAPTION as usize),
+            LPARAM(GetMessagePos() as isize),
+        )
+        .map_err(|error| format!("Move PIN window: {error}"))?;
+    }
+    #[cfg(not(windows))]
+    window.start_window_move();
     Ok(())
 }
 
@@ -303,45 +489,60 @@ pub(crate) fn pointer_inside(window: &Window) -> bool {
     }
 }
 
+#[cfg(windows)]
+pub(super) fn place_client(
+    hwnd: windows::Win32::Foundation::HWND,
+    bounds: Bounds<Pixels>,
+    scale: f32,
+) -> Result<(), String> {
+    use windows::Win32::{
+        Foundation::{POINT, RECT},
+        Graphics::Gdi::ClientToScreen,
+        UI::{HiDpi::GetDpiForWindow, WindowsAndMessaging::*},
+    };
+    let coord = |p: Pixels| (p.as_f32() * scale).round() as i32;
+    unsafe {
+        // A monitor transition can synchronously re-size the window for DPI.
+        // Reapply the requested pixel rectangle only if that happened.
+        for _ in 0..2 {
+            let dpi = GetDpiForWindow(hwnd);
+            let mut outer = RECT::default();
+            let mut client = RECT::default();
+            let mut origin = POINT::default();
+            GetWindowRect(hwnd, &mut outer).map_err(|e| e.to_string())?;
+            GetClientRect(hwnd, &mut client).map_err(|e| e.to_string())?;
+            if !ClientToScreen(hwnd, &mut origin).as_bool() {
+                return Err("Read screenshot client origin failed".into());
+            }
+            // DefWindowProc otherwise enforces a caption-sized minimum even
+            // with a 1px tracking minimum on a borderless thick frame.
+            SetWindowPos(
+                hwnd,
+                Some(HWND_TOPMOST),
+                coord(bounds.left()) + outer.left - origin.x,
+                coord(bounds.top()) + outer.top - origin.y,
+                coord(bounds.size.width).max(1) + outer.right - outer.left - client.right,
+                coord(bounds.size.height).max(1) + outer.bottom - outer.top - client.bottom,
+                SWP_NOACTIVATE | SWP_NOSENDCHANGING | SWP_NOOWNERZORDER,
+            )
+            .map_err(|e| e.to_string())?;
+            if dpi == GetDpiForWindow(hwnd) {
+                break;
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(any(not(windows), all(feature = "screen-tools-fixture", debug_assertions)))]
 pub(crate) fn place(
     window: &mut Window,
     bounds: Bounds<Pixels>,
-    cx: &mut App,
+    cx: &mut gpui::App,
 ) -> Result<(), String> {
     #[cfg(windows)]
-    unsafe {
-        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-        use windows::Win32::{
-            Foundation::{HWND, POINT, RECT},
-            Graphics::Gdi::ClientToScreen,
-            UI::{HiDpi::GetDpiForWindow, WindowsAndMessaging::*},
-        };
-        let RawWindowHandle::Win32(handle) = HasWindowHandle::window_handle(window)
-            .map_err(|e| e.to_string())?
-            .as_raw()
-        else {
-            return Err("Screenshot native handle unavailable".into());
-        };
-        let hwnd = HWND(handle.hwnd.get() as *mut _);
-        let mut outer = RECT::default();
-        let mut client = RECT::default();
-        let mut origin = POINT::default();
-        GetWindowRect(hwnd, &mut outer).map_err(|e| e.to_string())?;
-        GetClientRect(hwnd, &mut client).map_err(|e| e.to_string())?;
-        if !ClientToScreen(hwnd, &mut origin).as_bool() {
-            return Err("Read screenshot client origin failed".into());
-        }
-        let scale = GetDpiForWindow(hwnd) as f32 / 96.;
-        SetWindowPos(
-            hwnd,
-            Some(HWND_TOPMOST),
-            (bounds.origin.x.as_f32() * scale) as i32 - (origin.x - outer.left),
-            (bounds.origin.y.as_f32() * scale) as i32 - (origin.y - outer.top),
-            (bounds.size.width.as_f32() * scale) as i32 + outer.right - outer.left - client.right,
-            (bounds.size.height.as_f32() * scale) as i32 + outer.bottom - outer.top - client.bottom,
-            SWP_NOACTIVATE,
-        )
-        .map_err(|e| e.to_string())?;
+    {
+        place_client(hwnd(window)?, bounds, window.scale_factor())?;
         window.bounds_changed(cx);
     }
     #[cfg(target_os = "macos")]

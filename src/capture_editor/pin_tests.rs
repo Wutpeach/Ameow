@@ -48,7 +48,7 @@ fn failed_first_save_keeps_pin_and_retry_persists_it() {
         })
     });
     std::fs::create_dir(&pin_dir).unwrap();
-    visual.update(|w, cx| editor.update(cx, |v, cx| v.schedule_pin(w, cx)));
+    visual.update(|w, cx| editor.update(cx, |v, cx| v.action(super::Action::PinRetry, w, cx)));
     visual.run_until_parked();
     visual.executor().advance_clock(Duration::from_millis(200));
     visual.run_until_parked();

@@ -23,7 +23,7 @@ fn foreground(phase: &str) -> serde_json::Value {
 fn position(at: [f32; 2]) -> Point<Pixels> {
     point(px(at[0]), px(at[1]))
 }
-fn click(w: &mut Window, cx: &mut App, button: MouseButton, at: [f32; 2]) {
+pub(super) fn click(w: &mut Window, cx: &mut App, button: MouseButton, at: [f32; 2]) {
     let position = position(at);
     w.dispatch_event(
         MouseDownEvent {
@@ -1164,7 +1164,7 @@ fn dispatch_wheel(w: &mut Window, cx: &mut App, at: [f32; 2]) {
     w.refresh();
     let _ = w.draw(cx);
 }
-fn press_key(w: &mut Window, cx: &mut App, key: &'static str) {
+pub(super) fn press_key(w: &mut Window, cx: &mut App, key: &'static str) {
     w.dispatch_event(
         KeyDownEvent {
             keystroke: Keystroke::parse(key).unwrap(),

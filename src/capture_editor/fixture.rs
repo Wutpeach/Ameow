@@ -485,6 +485,7 @@ pub(crate) fn run(output: PathBuf) {
             cx.update(|_w,cx|view.update(cx,|v,_|{assert!(!v.selection_controls.pointer);assert!(!ameow_next::screen_tools::Preferences::load(&output).unwrap().selection_pointer);let clean=v.render_pixels(true).unwrap();let original=v.doc.render_full().unwrap();assert_eq!(clean,original);})).unwrap();
             cx.update(|w,_|screenshot(w,&output.join("07-selection-controls.png"))).unwrap();
             if extended{cx.update(|_,cx|write_png(&view.read(cx).render_pixels(false).unwrap(),&output.join("before-pin.png")).unwrap()).unwrap();}
+            if night {cx.update(|_,cx|view.update(cx,|v,_|v.language=Language::English)).unwrap();}
             let started = Instant::now();
             cx.update(|w,cx|view.update(cx,|v,cx|{v.action(Action::Pin,w,cx);assert!(v.pin.is_some());})).unwrap();
             let action_ms = started.elapsed().as_secs_f64()*1000.;
@@ -500,10 +501,9 @@ pub(crate) fn run(output: PathBuf) {
                 frame(cx).await;
                 if cx.update(|_,cx|view.read(cx).pin_task.is_none()).unwrap(){break;}
             }
+            let settled_ms = started.elapsed().as_secs_f64()*1000.;
+            pin_proof(&view,&output,cx).await;
             cx.update(|w,cx|{
-                let settled_ms = started.elapsed().as_secs_f64()*1000.;
-                screenshot(w,&output.join("05-pin.png"));
-                check_drafts(&view,w,cx,&output);
                 view.update(cx,|v,cx|{assert!(v.pin_task.is_none());assert!(v.save_pin(w,cx).unwrap());
                     let restored=final_store.restore::<Document>();assert!(restored.errors.is_empty());assert_eq!(restored.pins.len(),1);
                     assert_eq!(restored.pins[0].document.objects,v.doc.objects);
@@ -540,7 +540,15 @@ fn run_restore(output: PathBuf, source: PathBuf, night: bool) {
         assert_eq!(restored.len(),1);let view=restored[0].clone();let handle=view.read(cx).handle;let store=owner.store.clone();
         handle.update(cx,|_,w,cx|{w.spawn(cx,async move|cx|{
             frame(cx).await;
+            cx.update(|w,cx|{
+                assert!(view.read(cx).plain_pin() && !w.is_visible());
+                screenshot(w,&output.join("restored-plain.png"));
+                pin_frame_proof(w,&output);
+                selection_fixture::press_key(w,cx,"space");
+            }).unwrap();
+            frame(cx).await;
             cx.update(|w,cx|view.update(cx,|v,cx|{
+                assert!(v.pin_return.is_some());
                 if v.doc.objects.len()==10 {
                     assert!(v.doc.objects.iter().any(|a|a.style.letters && a.style.hollow && a.number==27));
                     assert!(v.doc.objects.iter().any(|a|a.style.mask==Mask::Stroke && a.style.filter==Filter::Blur && a.style.brush_size==47));
@@ -570,4 +578,205 @@ fn run_restore(output: PathBuf, source: PathBuf, night: bool) {
             }).unwrap();
         }).detach();}).unwrap();
     });
+}
+
+fn pin_frame_proof(w: &Window, _output: &Path) {
+    assert!(!w.is_visible());
+    #[cfg(windows)]
+    unsafe {
+        use windows::Win32::{
+            Foundation::{POINT, RECT},
+            Graphics::{Dwm::*, Gdi::ClientToScreen},
+            UI::WindowsAndMessaging::*,
+        };
+        let hwnd = native::hwnd(w).unwrap();
+        assert!(!IsWindowVisible(hwnd).as_bool());
+        assert_ne!(GetForegroundWindow(), hwnd);
+        let (mut outer, mut inner, mut origin) =
+            (RECT::default(), RECT::default(), POINT::default());
+        GetWindowRect(hwnd, &mut outer).unwrap();
+        GetClientRect(hwnd, &mut inner).unwrap();
+        assert!(ClientToScreen(hwnd, &mut origin).as_bool());
+        assert_eq!(
+            (
+                outer.left,
+                outer.top,
+                outer.right - outer.left,
+                outer.bottom - outer.top
+            ),
+            (origin.x, origin.y, inner.right, inner.bottom)
+        );
+        assert_eq!(GetWindowLongPtrW(hwnd, GWL_STYLE) as u32 & WS_CAPTION.0, 0);
+        assert_ne!(
+            GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0,
+            0
+        );
+        let mut nc = 0u32;
+        let ok = DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_NCRENDERING_ENABLED,
+            (&mut nc as *mut u32).cast(),
+            4,
+        )
+        .is_ok();
+        std::fs::write(_output.join("pin-frame.json"),serde_json::json!({"outerMatchesClient":true,"visible":false,"client":[origin.x,origin.y,inner.right,inner.bottom],"topmost":true,"ncEnabled":ok.then_some(nc),"visibleShadow":"not observed"}).to_string()).unwrap();
+    }
+}
+async fn pin_proof(view: &Entity<CaptureEditor>, output: &Path, cx: &mut AsyncWindowContext) {
+    use selection_fixture::{click, press_key};
+    let original = cx
+        .update(|w, cx| {
+            let v = view.read(cx);
+            assert!(v.plain_pin());
+            assert!(v.pin_task.is_none());
+            assert!(v.message.is_none(), "{:?}", v.message);
+            pin_frame_proof(w, output);
+            screenshot(w, &output.join("05-pin.png"));
+            write_png(
+                &v.render_pixels(false).unwrap(),
+                &output.join("pin-flat.png"),
+            )
+            .unwrap();
+            let b = native::pin_bounds(w);
+            assert_eq!(b.size, w.viewport_size());
+            b
+        })
+        .unwrap();
+    for attempt in 0..3 {
+        cx.update(|w, cx| {
+            assert!(!w.is_visible());
+            click(w, cx, MouseButton::Right, [12., 12.]);
+        })
+        .unwrap();
+        frame(cx).await;
+        cx.update(|w, cx| {
+            assert_eq!(native::pin_bounds(w), original);
+            let popup = view.read(cx).pin_menu.expect("right click opens menu");
+            popup
+                .update(cx, |_, menu, cx| {
+                    assert!(!menu.is_visible());
+                    menu.refresh();
+                    let _ = menu.draw(cx);
+                    if attempt == 0 {
+                        press_key(menu, cx, "down");
+                        screenshot(menu, &output.join("pin-menu.png"));
+                        press_key(menu, cx, "escape");
+                    }
+                    if attempt == 2 {
+                        click(menu, cx, MouseButton::Left, [100., 130.]);
+                    }
+                })
+                .unwrap();
+            if attempt == 1 {
+                click(w, cx, MouseButton::Left, [20., 20.]);
+            }
+        })
+        .unwrap();
+        frame(cx).await;
+        cx.update(|w, cx| {
+            let v = view.read(cx);
+            assert!(v.pin_menu.is_none() && !v.closed);
+            assert_eq!(v.pin_return.is_some(), attempt == 2);
+            assert_eq!(v.pin_image_bounds(w), original);
+        })
+        .unwrap();
+    }
+    cx.update(|w, cx| {
+        screenshot(w, &output.join("pin-edit.png"));
+        check_drafts(view, w, cx, output);
+        press_key(w, cx, "1");
+        press_key(w, cx, "p");
+        assert!(view.read(cx).parameters.is_some());
+        press_key(w, cx, "escape");
+        assert!(view.read(cx).tool.is_some() && view.read(cx).parameters.is_none());
+        press_key(w, cx, "escape");
+        assert!(view.read(cx).pin_return.is_some() && view.read(cx).tool.is_none());
+        press_key(w, cx, "escape");
+    })
+    .unwrap();
+    frame(cx).await;
+    cx.update(|w, cx| {
+        press_key(w, cx, "escape");
+        let v = view.read(cx);
+        assert!(v.plain_pin() && !v.closed);
+        assert_eq!(native::pin_bounds(w), original);
+        screenshot(w, &output.join("pin-done.png"));
+        w.dispatch_event(
+            ScrollEvent {
+                position: mouse([400., 245.]),
+                delta: ScrollDelta::Lines(point(0., -3.)),
+                ..Default::default()
+            }
+            .to_platform_input(),
+            cx,
+        );
+    })
+    .unwrap();
+    frame(cx).await;
+    cx.update(|w, cx| {
+        assert!(native::pin_bounds(w).size.width < original.size.width);
+        screenshot(w, &output.join("pin-zoom.png"));
+        assert_eq!(
+            view.read(cx).doc.render().unwrap(),
+            view.read(cx).render_pixels(false).unwrap()
+        );
+        native::place(w, Bounds::new(original.origin, size(px(32.), px(20.))), cx).unwrap();
+    })
+    .unwrap();
+    frame(cx).await;
+    cx.update(|w, cx| {
+        assert_eq!(
+            w.viewport_size(),
+            size(px(32.), px(20.)),
+            "{:?}",
+            native::pin_bounds(w)
+        );
+        screenshot(w, &output.join("tiny.png"));
+        press_key(w, cx, "space");
+    })
+    .unwrap();
+    frame(cx).await;
+    cx.update(|w, cx| {
+        assert!(view.read(cx).pin_return.is_some());
+        screenshot(w, &output.join("tiny-edit.png"));
+        press_key(w, cx, "space");
+    })
+    .unwrap();
+    frame(cx).await;
+    cx.update(|w, cx| {
+        assert_eq!(w.viewport_size(), size(px(32.), px(20.)));
+        click(w, cx, MouseButton::Right, [4., 4.]);
+    })
+    .unwrap();
+    frame(cx).await;
+    cx.update(|_, cx| {
+        view.read(cx)
+            .pin_menu
+            .unwrap()
+            .update(cx, |_, menu, cx| {
+                assert!(!menu.is_visible());
+                menu.refresh();
+                let _ = menu.draw(cx);
+                screenshot(menu, &output.join("tiny-menu.png"));
+                click(menu, cx, MouseButton::Left, [100., 164.]);
+            })
+            .unwrap();
+    })
+    .unwrap();
+    for _ in 0..60 {
+        frame(cx).await;
+        if cx.update(|_, cx| view.read(cx).pin_task.is_none()).unwrap() {
+            break;
+        }
+    }
+    cx.update(|w, cx| {
+        let v = view.read(cx);
+        assert!(v.plain_pin() && v.pin_menu.is_none());
+        assert_eq!(
+            (w.viewport_size().width.as_f32() * w.scale_factor()).round() as u32,
+            v.doc.source.width
+        );
+        screenshot(w, &output.join("pin-reset.png"));
+    })
+    .unwrap();
 }

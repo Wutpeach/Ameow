@@ -237,28 +237,40 @@ pub(super) fn run(output: std::path::PathBuf) {
                     pins.selection_controls.pointer = false;
                     pins.open_prepared(repeat_snapshot(first.read(cx)),CandidateSnapshot::default(),output.clone(),Language::Chinese,
                         false,true,true,cx).unwrap();
-                    let pin=pins.windows[0].upgrade().unwrap();
+                    pins.windows[0].upgrade().unwrap()
+                }).unwrap();
+                // Exercise conversion after the actual overlay frame is installed.
+                for _ in 0..90 {
+                    if cx.update(|_,cx|pin.read(cx).handle.update(cx,|_,w,_|window_state(w)["thickFrame"]==false && window_state(w)["cloaked"]==true).unwrap()).unwrap(){break;}
+                    cx.background_executor().timer(Duration::from_millis(10)).await;
+                }
+                let before_pin=cx.update(|_,cx| {
                     pin.read(cx).handle.update(cx,|_,w,cx| {
-                        assert_eq!(window_state(w)["visible"],false);
+                        let before=window_state(w);
+                        assert_eq!(before["visible"],false);
+                        assert_eq!(before["cloaked"],true);
+                        assert_eq!(before["thickFrame"],false);
                         pin.update(cx,|v,cx| {
                             v.doc.set_selection(Rect { x:40.,y:40.,width:240.,height:180. });
                             v.selected_area=true;
                             v.action(Action::Pin,w,cx);
                             assert!(v.pin.is_some());
                         });
-                    }).unwrap();
-                    pin
+                        before
+                    }).unwrap()
                 }).unwrap();
                 cx.background_executor().timer(Duration::from_millis(80)).await;
                 let pin_state=cx.update(|_,cx|pin.read(cx).handle.update(cx,|_,w,_| {
-                    assert!(w.is_resizable());
+                    assert_eq!(native::pin_bounds(w).size,w.viewport_size());
                     window_state(w)
                 }).unwrap()).unwrap();
                 assert_eq!(pin_state["visible"],false);
-                assert_eq!(pin_state["popup"],false);
+                assert_eq!(pin_state["client"],serde_json::json!([0,0,240,180]));
+                for i in 0..2 {assert_eq!(pin_state["outer"][i].as_i64().unwrap(),before_pin["outer"][i].as_i64().unwrap()+40);}
+                assert_eq!(pin_state["popup"],true);
                 assert_eq!(pin_state["thickFrame"],true);
-                assert_eq!(pin_state["toolWindow"],false);
-                assert_eq!(pin_state["appWindow"],true);
+                assert_eq!(pin_state["toolWindow"],true);
+                assert_eq!(pin_state["appWindow"],false);
                 let final_foreground = unsafe{GetForegroundWindow()};
                 let foreground_same = initial_foreground == final_foreground;
                 let mut foreground_pid = 0;
@@ -271,7 +283,7 @@ pub(super) fn run(output: std::path::PathBuf) {
                     "scope":if reentry { "AsyncApp update -> production open_prepared/open_document at real monitor coordinates; shown but DWM-cloaked throughout, no focus or private capture; not visible end-to-end latency" } else { "AsyncApp update -> production open_prepared/open_document; native show offscreen without focus; not visible DWM frames" },
                     "created_ms":created_ms,"all_native_shown_observed_ms":shown_ms,"owned_input_observed_ms":input_ms,
                     "initial":before,"native_samples":samples,"first_message_drag_selection":selection,
-                    "shared_initial_image":true,"converted_pin_window":pin_state,"gesture":gesture,"outside_drag":outside_drag,
+                    "shared_initial_image":true,"before_pin":before_pin,"converted_pin_window":pin_state,"gesture":gesture,"outside_drag":outside_drag,
                     "esc_closed":true,"reopened_overlays":reopened,"recording_region":region_expected,
                     "foreground_same_at_end":foreground_same,"foreground":foreground,"physical_input":false,"private_desktop_capture":false,"async_app_borrow":true,"real_geometry_cloaked":reentry
                 })).unwrap()).unwrap();

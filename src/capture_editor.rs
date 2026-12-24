@@ -35,8 +35,10 @@ mod monitor_overlay;
 mod monitor_probe;
 pub(crate) mod native;
 mod nudge;
+mod pin_menu;
 #[cfg(all(test, feature = "screen-tools-fixture"))]
 mod pin_tests;
+mod pin_view;
 mod pointer;
 mod properties;
 pub(crate) mod radial;
@@ -361,7 +363,7 @@ impl EditorOwner {
             for (index, display) in displays.into_iter().enumerate() {
                 let bounds = pin
                     .as_ref()
-                    .map(|(_, p)| recover_bounds(p.bounds, p.display, cx))
+                    .map(|(_, p)| pin_view::recover(*p, document.as_ref().unwrap().selection, cx))
                     .unwrap_or_else(|| display.bounds());
                 #[cfg(all(feature = "screen-tools-fixture", debug_assertions))]
                 let cloaked_geometry = self.fixture_cloaked_geometry;
@@ -423,15 +425,15 @@ impl EditorOwner {
                     .open_window(
                         WindowOptions {
                             window_bounds: Some(WindowBounds::Windowed(bounds)),
-                            show: !hidden && !overlay,
-                            focus: !hidden && !overlay,
+                            show: !hidden && !cfg!(windows),
+                            focus: !hidden && !cfg!(windows),
                             display_id: Some(display.id()),
                             titlebar: None,
                             app_owns_titlebar_drag: true,
                             is_movable: true,
-                            is_resizable: true,
+                            is_resizable: pin.is_none(),
                             is_minimizable: false,
-                            window_min_size: Some(size(px(180.), px(140.))),
+                            window_min_size: Some(size(px(1.), px(1.))),
                             kind: if overlay {
                                 WindowKind::PopUp
                             } else {
@@ -448,7 +450,7 @@ impl EditorOwner {
                                 );
                             }
                             #[cfg(windows)]
-                            let position_error = if overlay {
+                            if overlay {
                                 let rect = if hidden && !cloaked_geometry && starting_display.is_none() {
                                     let scale = w.scale_factor();
                                     PixelRect {
@@ -470,12 +472,12 @@ impl EditorOwner {
                                     physical
                                 };
                                 overlay_rect = Some(rect);
-                                None
-                            } else {
-                                native::place(w, bounds, cx).err()
-                            };
+                            }
                             #[cfg(not(windows))]
-                            let position_error = native::place(w, bounds, cx).err();
+                            let position_error = {
+                                let frame = if pin.is_some() { native::promote_pin(w) } else { Ok(()) };
+                                frame.and(native::place(w, bounds, cx)).err()
+                            };
                             let view = cx.new(|cx| {
                                 let new_started = Instant::now();
                                 let mut editor = CaptureEditor::new(
@@ -531,10 +533,14 @@ impl EditorOwner {
                                 if selection_controls.pointer && editor.pointer_error.is_some() {
                                     editor.message = editor.pointer_error.clone();
                                 }
+                                #[cfg(not(windows))]
                                 if let Some(error) = position_error {
                                     editor.message = Some(error);
                                 }
-                                if !overlay {
+                                #[cfg(not(windows))]
+                                if editor.pin.is_some() {
+                                    editor.pin_saved = Some((0, editor.placement(w, cx)));
+                                } else {
                                     editor.update_candidate_at(w);
                                 }
                                 editor
@@ -548,7 +554,9 @@ impl EditorOwner {
                 peers.borrow_mut().push(view.downgrade());
                 self.windows.push(view.downgrade());
                 #[cfg(windows)]
-                if let Some(rect) = overlay_rect {
+                if view.read(cx).pin.is_some() {
+                    view.update(cx, |v, cx| v.position_pin(bounds, true, Some(!hidden), cx));
+                } else if let Some(rect) = overlay_rect {
                     let view = view.downgrade();
                     // SetWindowPos synchronously reports monitor changes. Run native
                     // preparation after releasing AppCell, before requesting a frame.
@@ -877,6 +885,8 @@ enum Action {
     Delete,
     Parameters,
     Tools,
+    PinOriginal,
+    PinRetry,
     Confirm,
     Radial,
     Back,
@@ -889,7 +899,8 @@ struct CaptureEditor {
     output_dir: PathBuf,
     store: PinStore,
     pin: Option<String>,
-    pin_tools: bool,
+    pin_return: Option<Bounds<Pixels>>,
+    pin_menu: Option<AnyWindowHandle>,
     zoom: f32,
     closed: bool,
     selected_area: bool,
@@ -1034,7 +1045,8 @@ impl CaptureEditor {
             output_dir,
             store,
             pin: pin.as_ref().map(|p| p.0.clone()),
-            pin_tools: false,
+            pin_return: None,
+            pin_menu: None,
             zoom: pin.as_ref().map(|p| p.1.zoom).unwrap_or(1.),
             closed: false,
             selected_area,
@@ -1150,14 +1162,21 @@ impl CaptureEditor {
             self.view_rect
         };
         let [width, height] = self.viewport(w);
-        let top = if self.pin.is_some() { 38. } else { 0. };
-        let scale = (width / r.width).min((height - top) / r.height).max(0.001)
-            * if self.pin.is_some() { self.zoom } else { 1. };
+        let height = (height - self.pin_footer(width)).max(1.);
+        let fit = (width / r.width).min(height / r.height).max(0.001);
+        let scale = if let Some(image) = self.pin_return {
+            fit.min(
+                (image.size.width.as_f32().max(160.) / r.width)
+                    .min(image.size.height.as_f32().max(120.) / r.height),
+            )
+        } else {
+            fit
+        };
         (
             scale,
             [
                 (width - r.width * scale) / 2.,
-                top + (height - top - r.height * scale) / 2.,
+                (height - r.height * scale) / 2.,
             ],
             r,
         )
@@ -1213,8 +1232,9 @@ impl CaptureEditor {
         )
     }
     fn placement(&self, w: &Window, cx: &App) -> PinPlacement {
-        let b = w.bounds();
+        let b = self.pin_image_bounds(w);
         PinPlacement {
+            image_only: true,
             bounds: [
                 b.origin.x.as_f32(),
                 b.origin.y.as_f32(),
@@ -1360,6 +1380,7 @@ impl CaptureEditor {
         }
     }
     fn close(&mut self, w: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.dismiss_pin_menu(cx);
         self.finish_wheel(cx);
         if self.pin_task.is_some() {
             self.close_when_saved = true;
@@ -1554,7 +1575,9 @@ impl CaptureEditor {
         } else if self.tool.is_some() || self.selected.is_some() {
             self.tool = None;
             self.selected = None;
-        } else {
+        } else if self.pin_return.is_some() {
+            self.pin_edit(w, cx);
+        } else if self.pin.is_none() {
             self.close(w, cx);
         }
         cx.notify();
@@ -1593,6 +1616,21 @@ impl CaptureEditor {
     }
     fn pointer_down(&mut self, e: &MouseDownEvent, w: &mut Window, cx: &mut Context<Self>) {
         self.trace_input();
+        if self.dismiss_pin_menu(cx) {
+            cx.stop_propagation();
+            return;
+        }
+        if self.plain_pin() {
+            w.focus(&self.focus, cx);
+            if w.is_visible()
+                && let Err(error) = native::start_pin_move(w)
+            {
+                self.message = Some(error);
+                cx.notify();
+            }
+            cx.stop_propagation();
+            return;
+        }
         self.nudged = false;
         let first_selection = self.double_click_selection.take();
         self.pointer = [e.position.x.as_f32(), e.position.y.as_f32()];
@@ -1620,6 +1658,14 @@ impl CaptureEditor {
             return;
         }
         w.focus(&self.focus, cx);
+        if self.pin_return.is_some() {
+            let [x, y, width, height] = self.screen_rect(self.doc.selection, w);
+            if !(x..x + width).contains(&self.pointer[0])
+                || !(y..y + height).contains(&self.pointer[1])
+            {
+                return;
+            }
+        }
         let p = self.image_point(e.position, w);
         if self.selection_complete.is_some()
             && self.selected_area
@@ -1814,6 +1860,9 @@ impl CaptureEditor {
         }
     }
     fn pointer_move(&mut self, e: &MouseMoveEvent, w: &mut Window, cx: &mut Context<Self>) {
+        if self.plain_pin() {
+            return;
+        }
         self.trace_input();
         self.pointer = [e.position.x.as_f32(), e.position.y.as_f32()];
         self.track_compact(e, w, cx);
@@ -2087,7 +2136,7 @@ impl CaptureEditor {
             cx.stop_propagation();
             return;
         }
-        if self.nudge_key(e, w, cx) || self.compact_key(e, w, cx) {
+        if self.pin_key(e, w, cx) || self.nudge_key(e, w, cx) || self.compact_key(e, w, cx) {
             cx.stop_propagation();
             return;
         }
@@ -2454,9 +2503,12 @@ impl CaptureEditor {
                     w.remove_window();
                 }
             }
-            Action::Tools => {
-                self.pin_tools = !self.pin_tools;
-                cx.notify();
+            Action::Tools => self.pin_edit(w, cx),
+            Action::PinOriginal => self.zoom_pin(None, w, cx),
+            Action::PinRetry => {
+                if self.pin_save_failed {
+                    self.schedule_pin(w, cx);
+                }
             }
             Action::Close => {
                 self.close(w, cx);
@@ -2539,23 +2591,16 @@ impl CaptureEditor {
                 if self.pin.is_some() {
                     return;
                 }
-                let b = w.bounds();
-                let r = self.doc.selection;
-                let screen = self.screen_rect(r, w);
-                let scale = w.scale_factor();
-                let placement = PinPlacement {
-                    bounds: [
-                        b.origin.x.as_f32() + screen[0],
-                        b.origin.y.as_f32() + screen[1],
-                        (r.width / scale).clamp(180., 1000.),
-                        (r.height / scale + 38.).clamp(140., 800.),
-                    ],
-                    zoom: 1.,
-                    display: w
-                        .display(cx)
-                        .and_then(|d| d.uuid().ok())
-                        .map(|id| *id.as_bytes()),
-                };
+                #[cfg(windows)]
+                let (scale, origin, view) = (1. / w.scale_factor(), [0., 0.], self.view_rect);
+                #[cfg(not(windows))]
+                let (scale, origin, view) = self.transform(w);
+                let b = self.pin_image_bounds(w);
+                let selection = self.doc.selection;
+                let start = point(
+                    b.origin.x + px(origin[0] + (selection.x.floor() - view.x) * scale),
+                    b.origin.y + px(origin[1] + (selection.y.floor() - view.y) * scale),
+                );
                 let document = match self.pin_document() {
                     Ok(doc) => doc,
                     Err(error) => {
@@ -2568,27 +2613,28 @@ impl CaptureEditor {
                     Ok(id) => {
                         self.close_peers(cx);
                         self.finish_overlay(cx);
+                        let size = size(
+                            px(document.source.width as f32 * scale),
+                            px(document.source.height as f32 * scale),
+                        );
                         self.doc = document;
                         self.pin = Some(id);
                         self.message = None;
                         self.menu = None;
                         self.parameters = None;
+                        self.selected = None;
                         self.tool = None;
-                        let bounds = recover_bounds(placement.bounds, placement.display, cx);
-                        let handle = self.handle;
-                        let weak = cx.weak_entity();
-                        cx.defer(move |cx| {
-                            let _ = handle.update(cx, |_, w, cx| {
-                                if let Err(error) = native::promote_pin(w)
-                                    .and_then(|()| native::place(w, bounds, cx))
-                                {
-                                    let _ = weak.update(cx, |v, cx| {
-                                        v.message = Some(error);
-                                        cx.notify();
-                                    });
-                                }
-                            });
-                        });
+                        self.compact = Default::default();
+                        self.zoom = (scale * w.scale_factor()).clamp(0.05, 16.);
+                        self.cursor = Default::default();
+                        self.double_click_selection = None;
+                        #[cfg(windows)]
+                        {
+                            self.monitor_selection = false;
+                            self.overlay_opening = None;
+                        }
+                        let bounds = Bounds::new(start, size);
+                        self.resize_pin(bounds, true, cx);
                         self.changed(w, cx);
                     }
                     Err(e) => {
@@ -2698,42 +2744,6 @@ fn render_bgra(image: ImageData) -> Arc<RenderImage> {
     Arc::new(RenderImage::new(vec![image::Frame::new(
         image::RgbaImage::from_raw(image.width, image.height, image.rgba).unwrap(),
     )]))
-}
-fn recover_bounds(saved: [f32; 4], preferred: Option<[u8; 16]>, cx: &App) -> Bounds<Pixels> {
-    let displays = cx.displays();
-    let mut bounds = Bounds::new(
-        point(px(saved[0]), px(saved[1])),
-        size(
-            px(saved[2].clamp(180., 4000.)),
-            px(saved[3].clamp(140., 3000.)),
-        ),
-    );
-    if let Some(display) = displays
-        .iter()
-        .find(|d| preferred.is_some() && d.uuid().ok().map(|id| *id.as_bytes()) == preferred)
-        .or_else(|| {
-            displays
-                .iter()
-                .find(|d| d.bounds().contains(&bounds.origin))
-        })
-        .or_else(|| displays.iter().find(|d| d.bounds().intersects(&bounds)))
-        .or(displays.first())
-    {
-        let available = display.visible_bounds();
-        bounds.size.width = bounds.size.width.min(available.size.width);
-        bounds.size.height = bounds.size.height.min(available.size.height);
-        bounds.origin.x = bounds
-            .origin
-            .x
-            .max(available.left())
-            .min(available.right() - bounds.size.width);
-        bounds.origin.y = bounds
-            .origin
-            .y
-            .max(available.top())
-            .min(available.bottom() - bounds.size.height);
-    }
-    bounds
 }
 fn display_source_rect(
     display: &dyn PlatformDisplay,
@@ -3172,7 +3182,7 @@ impl CaptureEditor {
         let [width, height] = self.viewport(w);
         let [x, y, selection_width, selection_height] = self.screen_rect(self.doc.selection, w);
         let pinned = self.pin.is_some();
-        let full = pinned && self.pin_tools;
+        let full = self.pin_return.is_some();
         let selected = self.selected.is_some();
         let lang = self.language;
         let available = (width - 16.).max(0.);
@@ -3268,7 +3278,11 @@ impl CaptureEditor {
                 lang.text(if pinned { "另存" } else { "另存为" }, "Save as"),
                 Action::SaveAs,
             ),
-            ("capture-close", lang.text("关闭", "Close"), Action::Close),
+            if pinned {
+                ("pin-done", lang.text("完成", "Done"), Action::Tools)
+            } else {
+                ("capture-close", lang.text("关闭", "Close"), Action::Close)
+            },
         ]
         .into_iter()
         .zip(OUTPUT_WIDTHS)
@@ -3290,11 +3304,7 @@ impl CaptureEditor {
         if pinned {
             let left =
                 (x + selection_width - bar_width).clamp(8., (width - bar_width - 8.).max(8.));
-            let top = if full {
-                38.
-            } else {
-                (height - bar_height - 8.).max(38.)
-            };
+            let top = (height - bar_height - 8.).max(0.);
             return bar
                 .absolute()
                 .left(px(left))
@@ -3680,8 +3690,14 @@ impl Render for CaptureEditor {
             .on_mouse_move(cx.listener(Self::pointer_move))
             .on_mouse_down(
                 MouseButton::Right,
-                cx.listener(|v, _, w, cx| {
-                    if let Some(menu) = &v.menu {
+                cx.listener(|v, e: &MouseDownEvent, w, cx| {
+                    if v.pin.is_some()
+                        && v.parameters.is_none()
+                        && v.drag.is_none()
+                        && v.text_target.is_none()
+                    {
+                        v.open_pin_menu(e.position, w, cx);
+                    } else if let Some(menu) = &v.menu {
                         if let Some(g) = menu.hit(v.pointer, false).and_then(Group::from_item) {
                             v.parameters(g, true, cx);
                         } else {
@@ -3705,15 +3721,10 @@ impl Render for CaptureEditor {
                 }),
             )
             .on_scroll(cx.listener(|v, e: &ScrollEvent, w, cx| {
-                if v.pin.is_some() && v.parameters.is_none() && v.text_target.is_none() {
-                    let delta = e.delta.pixel_delta(px(24.)).y.as_f32();
-                    if delta != 0. {
-                        v.zoom = (v.zoom * (if delta > 0. { 1.1 } else { 0.9 })).clamp(0.1, 8.);
-                        v.schedule_pin(w, cx);
-                        cx.notify();
-                    }
+                if v.pin.is_some() {
+                    v.zoom_pin(Some(e), w, cx);
                     cx.stop_propagation();
-                } else if v.pin.is_none() {
+                } else {
                     v.wheel_adjust(e, w, cx);
                 }
             }));
@@ -3727,7 +3738,10 @@ impl Render for CaptureEditor {
                     .left(px(image_origin[0]))
                     .top(px(image_origin[1]))
                     .w(px(image_size[0] * scale))
-                    .h(px(image_size[1] * scale)),
+                    .h(px(image_size[1] * scale))
+                    .when(self.plain_pin(), |el| {
+                        el.left_0().top_0().size_full().object_fit(ObjectFit::Fill)
+                    }),
             );
             if let Some((at, preview)) = self.wheel.patch.as_ref() {
                 let size = preview.size(0);
@@ -3882,7 +3896,9 @@ impl Render for CaptureEditor {
                 }
             }
         }
-        if let Some(id) = self.selected {
+        if !self.plain_pin()
+            && let Some(id) = self.selected
+        {
             if let Some(a) = self.doc.objects.iter().find(|a| a.id == id) {
                 let bounds = if a.tool == Tool::Text {
                     a.style_bounds().unwrap_or_else(|_| a.bounds())
@@ -3902,54 +3918,14 @@ impl Render for CaptureEditor {
                 );
             }
         }
-        if self.pin.is_some() {
-            root = root.child(
-                div()
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .right_0()
-                    .h(px(36.))
-                    .flex()
-                    .items_center()
-                    .px(px(10.))
-                    .bg(m.settings_film())
-                    .child(
-                        div()
-                            .flex_1()
-                            .h_full()
-                            .flex()
-                            .items_center()
-                            .window_control_area(WindowControlArea::Drag)
-                            .on_mouse_down(MouseButton::Left, |_, w, cx| {
-                                w.start_window_move();
-                                cx.stop_propagation();
-                            })
-                            .text_size(px(12.))
-                            .child(format!(
-                                "PIN  {:.0}%",
-                                self.transform(w).0 * w.scale_factor() * 100.
-                            )),
-                    )
-                    .child(self.button(
-                        "pin-tools",
-                        self.language.text("标注", "Annotate"),
-                        Action::Tools,
-                        cx,
-                    ))
-                    .child(self.button(
-                        "pin-close",
-                        self.language.text("关闭", "Close"),
-                        Action::Close,
-                        cx,
-                    )),
-            );
-        }
         if self.magnifier_visible() && self.magnifier_inside_view(w) {
             root = root.child(self.magnifier(w));
         }
         root = root.children(size_badge);
-        if self.selected_area && self.selection_complete.is_none() && !self.help_replaces_toolbar(w)
+        if !self.plain_pin()
+            && self.selected_area
+            && self.selection_complete.is_none()
+            && !self.help_replaces_toolbar(w)
         {
             if self.uses_compact() {
                 root = root.children(self.compact_toolbar(w, cx));
