@@ -380,7 +380,7 @@ impl CaptureEditor {
             cx.notify();
         }
         let mask_key = self.selected_area
-            && self.pin.is_none()
+            && !self.plain_pin()
             && self.selection_complete.is_none()
             && self.has_controls()
             && self.menu.is_none()

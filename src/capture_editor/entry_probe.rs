@@ -268,7 +268,7 @@ pub(super) fn run(output: std::path::PathBuf) {
                 assert_eq!(pin_state["client"],serde_json::json!([0,0,240,180]));
                 for i in 0..2 {assert_eq!(pin_state["outer"][i].as_i64().unwrap(),before_pin["outer"][i].as_i64().unwrap()+40);}
                 assert_eq!(pin_state["popup"],true);
-                assert_eq!(pin_state["thickFrame"],true);
+                assert_eq!(pin_state["thickFrame"],false);
                 assert_eq!(pin_state["toolWindow"],true);
                 assert_eq!(pin_state["appWindow"],false);
                 let final_foreground = unsafe{GetForegroundWindow()};

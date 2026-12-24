@@ -1,5 +1,13 @@
 use gpui::{Bounds, Pixels, Window};
 
+#[cfg(target_os = "macos")]
+mod pin_light_macos;
+#[cfg(windows)]
+mod pin_shadow;
+mod shadow_raster;
+#[cfg(target_os = "macos")]
+pub(super) use pin_light_macos::PinLight;
+
 #[cfg(windows)]
 const OVERLAY_HIT_TEST: usize = 0x414d4341;
 
@@ -20,7 +28,7 @@ unsafe extern "system" fn pin_frame(
         UI::{Shell::*, WindowsAndMessaging::*},
     };
     match message {
-        // Keep WS_THICKFRAME for DWM's shadow, but give every pixel to GPUI.
+        // Give every pixel to GPUI. The separate shadow never changes this rect.
         WM_NCCALCSIZE => return LRESULT(0),
         WM_NCHITTEST => return LRESULT(HTCLIENT as isize),
         // GPUI translates NC presses back into client presses. A posted move
@@ -192,8 +200,14 @@ pub(crate) fn promote_pin(window: &Window) -> Result<(), String> {
         }
         let _ = RemoveWindowSubclass(hwnd, Some(overlay_hit_test), OVERLAY_HIT_TEST);
         let style = (GetWindowLongPtrW(hwnd, GWL_STYLE) as u32
-            & !(WS_CAPTION | WS_SYSMENU | WS_MAXIMIZEBOX | WS_MINIMIZEBOX | WS_DISABLED).0)
-            | (WS_POPUP | WS_THICKFRAME | WS_CLIPCHILDREN | WS_CLIPSIBLINGS).0;
+            & !(WS_CAPTION
+                | WS_THICKFRAME
+                | WS_SYSMENU
+                | WS_MAXIMIZEBOX
+                | WS_MINIMIZEBOX
+                | WS_DISABLED)
+                .0)
+            | (WS_POPUP | WS_CLIPCHILDREN | WS_CLIPSIBLINGS).0;
         let extended = (GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32
             & !(WS_EX_APPWINDOW
                 | WS_EX_WINDOWEDGE
@@ -206,8 +220,7 @@ pub(crate) fn promote_pin(window: &Window) -> Result<(), String> {
             | WS_EX_TOOLWINDOW.0;
         SetWindowLongPtrW(hwnd, GWL_STYLE, style as isize);
         SetWindowLongPtrW(hwnd, GWL_EXSTYLE, extended as isize);
-        // Windows may derive WS_EX_WINDOWEDGE from WS_THICKFRAME. NCCALCSIZE
-        // controls the client rectangle. Verify only the flags we depend on.
+        // NCCALCSIZE controls the client rectangle. Verify required flags only.
         let actual = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32;
         let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
         if (actual ^ style) & (WS_POPUP | WS_THICKFRAME | WS_DISABLED | WS_CAPTION).0 != 0
@@ -219,30 +232,17 @@ pub(crate) fn promote_pin(window: &Window) -> Result<(), String> {
                 "PIN window style could not be applied ({actual:x}/{ex:x})"
             ));
         }
-        let policy = DWMNCRP_ENABLED;
+        let policy = DWMNCRP_DISABLED;
         DwmSetWindowAttribute(
             hwnd,
             DWMWA_NCRENDERING_POLICY,
             (&policy as *const DWMNCRENDERINGPOLICY).cast(),
             std::mem::size_of_val(&policy) as u32,
         )
-        .map_err(|error| format!("Enable PIN shadow: {error}"))?;
-        let margins = MARGINS {
-            cxLeftWidth: 1,
-            cxRightWidth: 1,
-            cyTopHeight: 1,
-            cyBottomHeight: 1,
-        };
+        .map_err(|error| format!("Disable PIN non-client rendering: {error}"))?;
+        let margins = MARGINS::default();
         DwmExtendFrameIntoClientArea(hwnd, &margins)
-            .map_err(|error| format!("Compose PIN shadow: {error}"))?;
-        // Windows 10 ignores these Windows 11 attributes.
-        let no_border = DWMWA_COLOR_NONE;
-        let _ = DwmSetWindowAttribute(
-            hwnd,
-            DWMWA_BORDER_COLOR,
-            (&no_border as *const u32).cast(),
-            std::mem::size_of_val(&no_border) as u32,
-        );
+            .map_err(|error| format!("Clear PIN non-client margins: {error}"))?;
         let corner = DWMWCP_DONOTROUND;
         let _ = DwmSetWindowAttribute(
             hwnd,
@@ -268,6 +268,7 @@ pub(crate) fn promote_pin(window: &Window) -> Result<(), String> {
             SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER,
         )
         .map_err(|error| format!("Apply PIN frame: {error}"))?;
+        pin_shadow::install(hwnd)?;
     }
     #[cfg(target_os = "macos")]
     {
@@ -296,6 +297,36 @@ pub(crate) fn promote_pin(window: &Window) -> Result<(), String> {
     }
     let _ = window;
     Ok(())
+}
+
+#[cfg(all(windows, not(test)))]
+pub(super) fn set_pin_selected(window: &Window, selected: bool) -> Result<(), String> {
+    pin_shadow::set_selected(hwnd(window)?, selected)
+}
+
+#[cfg(all(feature = "screen-tools-fixture", debug_assertions))]
+pub(super) fn pin_shadow_evidence(
+    window: &Window,
+    screenshot: &image::RgbaImage,
+) -> Result<image::RgbaImage, String> {
+    #[cfg(windows)]
+    return pin_shadow::evidence(hwnd(window)?, screenshot);
+    #[cfg(not(windows))]
+    {
+        let _ = (window, screenshot);
+        Err("PIN shadow pixel evidence is implemented on Windows".into())
+    }
+}
+
+#[cfg(all(feature = "screen-tools-fixture", debug_assertions))]
+pub(super) fn pin_shadow_receipt(window: &Window) -> Result<serde_json::Value, String> {
+    #[cfg(windows)]
+    return pin_shadow::receipt(hwnd(window)?);
+    #[cfg(not(windows))]
+    {
+        let _ = window;
+        Err("PIN shadow native receipt is implemented on Windows".into())
+    }
 }
 
 pub(super) fn pin_bounds(window: &Window) -> Bounds<Pixels> {
@@ -398,15 +429,19 @@ pub(crate) fn show_overlay(window: &Window, focus: bool) -> Result<(), String> {
 pub(super) fn cloak_overlay(window: &Window, hidden: bool) -> Result<(), String> {
     use windows::Win32::Graphics::Dwm::*;
     let cloak = windows::core::BOOL(i32::from(hidden));
+    let handle = hwnd(window)?;
+    pin_shadow::set_cloaked(handle, hidden);
     unsafe {
         DwmSetWindowAttribute(
-            hwnd(window)?,
+            handle,
             DWMWA_CLOAK,
             &cloak as *const _ as *const _,
             std::mem::size_of_val(&cloak) as u32,
         )
     }
-    .map_err(|error| format!("Set screenshot composition visibility: {error}"))
+    .map_err(|error| format!("Set screenshot composition visibility: {error}"))?;
+    pin_shadow::refresh(handle);
+    Ok(())
 }
 
 #[cfg(windows)]

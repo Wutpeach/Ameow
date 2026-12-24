@@ -85,11 +85,15 @@ impl CaptureEditor {
     pub(super) fn pin_image_bounds(&self, w: &Window) -> Bounds<Pixels> {
         #[cfg(test)]
         {
-            self.pin_return.unwrap_or_else(|| w.bounds())
+            self.pin_return
+                .or(self.viewer.pending)
+                .unwrap_or_else(|| w.bounds())
         }
         #[cfg(not(test))]
         {
-            self.pin_return.unwrap_or_else(|| native::pin_bounds(w))
+            self.pin_return
+                .or(self.viewer.pending)
+                .unwrap_or_else(|| native::pin_bounds(w))
         }
     }
     pub(super) fn pin_footer(&self, width: f32) -> f32 {
@@ -137,6 +141,7 @@ impl CaptureEditor {
         restore: Option<bool>,
         cx: &mut Context<Self>,
     ) {
+        self.viewer.pending = Some(bounds);
         let handle = self.handle;
         // Position outside the App borrow: a monitor change can synchronously
         // notify GPUI. Never activate a restored window or show a fixture.
@@ -144,7 +149,10 @@ impl CaptureEditor {
             let Some(view) = view.upgrade() else { return };
             let Ok(Some((frame, placement))) = handle.update(cx, |_, w, cx| {
                 let editor = view.read(cx);
-                if editor.closed || editor.pin.is_none() {
+                if editor.closed
+                    || editor.pin.is_none()
+                    || (!promote && editor.viewer.pending != Some(bounds))
+                {
                     return None;
                 }
                 let frame = if promote {
@@ -172,6 +180,9 @@ impl CaptureEditor {
             let _ = handle.update(cx, |_, w, cx| {
                 w.bounds_changed(cx);
                 view.update(cx, |v, cx| {
+                    if v.viewer.pending == Some(bounds) {
+                        v.viewer.pending = None;
+                    }
                     if let Err(e) = frame.and(placement) {
                         v.message = Some(e);
                     }
@@ -203,7 +214,9 @@ impl CaptureEditor {
         let bounds = if let Some(image) = self.pin_return.take() {
             image
         } else {
-            let image = self.pin_image_bounds(w);
+            let image = self.full_pin_bounds(w, cx);
+            self.viewer.cancel();
+            self.viewer.lens = None;
             self.pin_return = Some(image);
             self.edit_bounds(image, w, cx)
         };
@@ -218,6 +231,7 @@ impl CaptureEditor {
         cx: &mut Context<Self>,
     ) {
         if self.pin.is_none()
+            || self.viewer.busy()
             || self.drag.is_some()
             || self.scrub.is_some()
             || self.pin_menu.is_some()
@@ -227,7 +241,15 @@ impl CaptureEditor {
             return;
         }
         let b = self.pin_image_bounds(w);
-        let r = self.doc.selection;
+        let mut r = self.doc.selection;
+        if let Some(lens) = self.viewer.lens
+            && lens.is_crop()
+            && scroll.is_some()
+        {
+            let image = lens.image(b.size);
+            r.width *= b.size.width / image.size.width;
+            r.height *= b.size.height / image.size.height;
+        }
         let dpi = w.scale_factor();
         let (scale, at) = if let Some(e) = scroll {
             let y = e.delta.pixel_delta(px(24.)).y.as_f32();
@@ -278,7 +300,18 @@ impl CaptureEditor {
                 target = inside(target, area);
             }
         }
-        if target.size == b.size {
+        if let Some(lens) = self.viewer.lens {
+            if scroll.is_some() {
+                if target.size != b.size {
+                    let mut lens = lens.at_dpi(dpi);
+                    lens.reanchor(self.full_pin_bounds(w, cx), target);
+                    self.viewer.lens = Some(lens);
+                    self.resize_pin(target, false, cx);
+                }
+                return;
+            }
+            self.viewer.lens = None;
+        } else if target.size == b.size {
             return;
         }
         self.zoom = (target.size.width.as_f32() * dpi / r.width).clamp(0.05, 16.);
@@ -302,6 +335,13 @@ impl CaptureEditor {
         }
         let key = e.keystroke.key.as_str();
         let m = e.keystroke.modifiers;
+        if self.viewer.busy() {
+            if key == "escape" {
+                self.viewer.cancel();
+                cx.notify();
+            }
+            return true;
+        }
         if self.pin_menu.is_some() {
             if key == "escape" {
                 self.dismiss_pin_menu(cx);
@@ -310,6 +350,11 @@ impl CaptureEditor {
         }
         let primary = if cfg!(windows) { m.control } else { m.platform };
         let a = match (key, primary, m.shift) {
+            ("r" | "R", false, false)
+                if self.plain_pin() && !m.alt && !m.control && !m.platform =>
+            {
+                Action::PinToggle
+            }
             ("space", false, false) if !m.alt && !m.control && !m.platform => Action::Tools,
             ("0", true, false) if !m.alt => Action::PinOriginal,
             ("w", true, false) if !m.alt => Action::Close,

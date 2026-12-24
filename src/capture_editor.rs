@@ -35,6 +35,8 @@ mod monitor_overlay;
 mod monitor_probe;
 pub(crate) mod native;
 mod nudge;
+mod pin_inspect;
+mod pin_lens;
 mod pin_menu;
 #[cfg(all(test, feature = "screen-tools-fixture"))]
 mod pin_tests;
@@ -885,6 +887,7 @@ enum Action {
     Delete,
     Parameters,
     Tools,
+    PinToggle,
     PinOriginal,
     PinRetry,
     Confirm,
@@ -899,6 +902,7 @@ struct CaptureEditor {
     output_dir: PathBuf,
     store: PinStore,
     pin: Option<String>,
+    viewer: pin_inspect::Viewer,
     pin_return: Option<Bounds<Pixels>>,
     pin_menu: Option<AnyWindowHandle>,
     zoom: f32,
@@ -1017,11 +1021,14 @@ impl CaptureEditor {
         let subscriptions = vec![
             cx.observe_window_bounds(w, |v, w, cx| {
                 if v.pin.is_some() {
+                    #[cfg(all(target_os = "macos", not(test)))]
+                    v.viewer.sync_light(w);
                     v.schedule_pin(w, cx);
                 }
             }),
             cx.observe_window_activation(w, |v, w, cx| {
                 if !w.is_window_active() {
+                    v.pin_focus_lost(w);
                     v.finish_wheel(cx);
                     v.help_open = false;
                     v.compact = Default::default();
@@ -1045,6 +1052,7 @@ impl CaptureEditor {
             output_dir,
             store,
             pin: pin.as_ref().map(|p| p.0.clone()),
+            viewer: Default::default(),
             pin_return: None,
             pin_menu: None,
             zoom: pin.as_ref().map(|p| p.1.zoom).unwrap_or(1.),
@@ -1232,7 +1240,7 @@ impl CaptureEditor {
         )
     }
     fn placement(&self, w: &Window, cx: &App) -> PinPlacement {
-        let b = self.pin_image_bounds(w);
+        let b = self.full_pin_bounds(w, cx);
         PinPlacement {
             image_only: true,
             bounds: [
@@ -1621,13 +1629,7 @@ impl CaptureEditor {
             return;
         }
         if self.plain_pin() {
-            w.focus(&self.focus, cx);
-            if w.is_visible()
-                && let Err(error) = native::start_pin_move(w)
-            {
-                self.message = Some(error);
-                cx.notify();
-            }
+            self.pin_press(e, w, cx);
             cx.stop_propagation();
             return;
         }
@@ -1861,6 +1863,7 @@ impl CaptureEditor {
     }
     fn pointer_move(&mut self, e: &MouseMoveEvent, w: &mut Window, cx: &mut Context<Self>) {
         if self.plain_pin() {
+            self.pin_motion(e, w, cx);
             return;
         }
         self.trace_input();
@@ -2007,6 +2010,10 @@ impl CaptureEditor {
         true
     }
     fn pointer_up(&mut self, e: &MouseUpEvent, w: &mut Window, cx: &mut Context<Self>) {
+        if self.plain_pin() {
+            self.pin_release(e, w, cx);
+            return;
+        }
         if self.finish_parameter_drag(w, cx) {
             return;
         }
@@ -2504,6 +2511,7 @@ impl CaptureEditor {
                 }
             }
             Action::Tools => self.pin_edit(w, cx),
+            Action::PinToggle => self.toggle_pin(w, cx),
             Action::PinOriginal => self.zoom_pin(None, w, cx),
             Action::PinRetry => {
                 if self.pin_save_failed {
@@ -3670,7 +3678,10 @@ impl Render for CaptureEditor {
             .font(tokens::desktop_ui_font())
             .text_color(p.primary_text())
             .track_focus(&self.focus)
-            .capture_any_mouse_down(cx.listener(|v, _, _, cx| {
+            .capture_any_mouse_down(cx.listener(|v, _, w, cx| {
+                if v.pin.is_some() {
+                    v.pin_light(true, w);
+                }
                 v.finish_wheel(cx);
                 if v.compact.clear_hover() {
                     cx.notify();
@@ -3685,13 +3696,19 @@ impl Render for CaptureEditor {
             .on_key_up(cx.listener(Self::key_up))
             .on_modifiers_changed(cx.listener(Self::modifiers_changed))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::pointer_down))
+            .on_mouse_up(MouseButton::Right, cx.listener(Self::pin_release))
+            .on_mouse_up_out(MouseButton::Right, cx.listener(Self::pin_release))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::pointer_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::pointer_up))
             .on_mouse_move(cx.listener(Self::pointer_move))
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(|v, e: &MouseDownEvent, w, cx| {
-                    if v.pin.is_some()
+                    if v.plain_pin() {
+                        if !v.dismiss_pin_menu(cx) {
+                            v.pin_press(e, w, cx);
+                        }
+                    } else if v.pin.is_some()
                         && v.parameters.is_none()
                         && v.drag.is_none()
                         && v.text_target.is_none()
@@ -3740,7 +3757,12 @@ impl Render for CaptureEditor {
                     .w(px(image_size[0] * scale))
                     .h(px(image_size[1] * scale))
                     .when(self.plain_pin(), |el| {
-                        el.left_0().top_0().size_full().object_fit(ObjectFit::Fill)
+                        let b = self.viewer.image(w.viewport_size());
+                        el.left(b.left())
+                            .top(b.top())
+                            .w(b.size.width)
+                            .h(b.size.height)
+                            .object_fit(ObjectFit::Fill)
                     }),
             );
             if let Some((at, preview)) = self.wheel.patch.as_ref() {
@@ -3783,6 +3805,9 @@ impl Render for CaptureEditor {
                     Err(error) => self.message = Some(error),
                 }
             }
+        }
+        if self.plain_pin() {
+            root = root.children(self.viewer.selection(w));
         }
         let mut size_badge = None;
         #[cfg(windows)]

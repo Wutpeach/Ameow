@@ -2,6 +2,7 @@ use super::*;
 
 const WIDTH: f32 = 280.;
 const HEIGHT: f32 = 228.;
+const VIEW_HINT_HEIGHT: f32 = 49.;
 
 #[derive(Clone, Copy)]
 struct Placement {
@@ -23,16 +24,111 @@ fn placement(at: Point<Pixels>, work: Bounds<Pixels>, scale: f32, height: f32) -
     }
 }
 
-fn action(index: usize, retry: bool) -> Action {
-    match index {
-        0 => Action::CopyKeep,
-        1 => Action::Save,
-        2 => Action::SaveAs,
-        3 => Action::Tools,
-        4 => Action::PinOriginal,
-        5 if retry => Action::PinRetry,
-        _ => Action::Close,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Item {
+    Copy,
+    Save,
+    SaveAs,
+    Tools { editing: bool },
+    Toggle { reduced: bool },
+    Original,
+    Retry,
+    Close,
+}
+
+impl Item {
+    fn action(self) -> Action {
+        match self {
+            Self::Copy => Action::CopyKeep,
+            Self::Save => Action::Save,
+            Self::SaveAs => Action::SaveAs,
+            Self::Tools { .. } => Action::Tools,
+            Self::Toggle { .. } => Action::PinToggle,
+            Self::Original => Action::PinOriginal,
+            Self::Retry => Action::PinRetry,
+            Self::Close => Action::Close,
+        }
     }
+
+    fn label(self, language: Language) -> &'static str {
+        match self {
+            Self::Copy => language.text("复制", "Copy"),
+            Self::Save => language.text("保存", "Save"),
+            Self::SaveAs => language.text("另存为…", "Save as…"),
+            Self::Tools { editing: true } => language.text("完成标注", "Finish annotating"),
+            Self::Tools { editing: false } => language.text("标注", "Annotate"),
+            Self::Toggle { reduced: true } => language.text("恢复完整图", "Show full image"),
+            Self::Toggle { reduced: false } => language.text("缩成小图", "Shrink to thumbnail"),
+            Self::Original => language.text("恢复原始大小", "Original size"),
+            Self::Retry => language.text("重试保存贴图", "Retry saving pin"),
+            Self::Close => language.text("关闭", "Close"),
+        }
+    }
+
+    fn shortcut(self) -> Option<(&'static str, bool, bool)> {
+        Some(match self {
+            Self::Copy => ("c", true, false),
+            Self::Save => ("s", true, false),
+            Self::SaveAs => ("s", true, true),
+            Self::Tools { .. } => ("space", false, false),
+            Self::Toggle { .. } => ("r", false, false),
+            Self::Original => ("0", true, false),
+            Self::Retry => return None,
+            Self::Close => ("w", true, false),
+        })
+    }
+
+    fn shortcut_label(self) -> String {
+        let Some((key, primary, shift)) = self.shortcut() else {
+            return String::new();
+        };
+        let modifier = if !primary {
+            ""
+        } else if cfg!(target_os = "macos") {
+            "Cmd+"
+        } else {
+            "Ctrl+"
+        };
+        let key = if key == "space" {
+            "Space".to_owned()
+        } else {
+            key.to_uppercase()
+        };
+        format!("{modifier}{}{key}", if shift { "Shift+" } else { "" })
+    }
+
+    fn starts_group(self, previous: Option<Self>) -> bool {
+        matches!(self, Self::Tools { .. } | Self::Retry)
+            || (self == Self::Close && previous != Some(Self::Retry))
+    }
+}
+
+fn items(viewing: bool, editing: bool, reduced: bool, retry: bool) -> Vec<Item> {
+    let mut items = vec![
+        Item::Copy,
+        Item::Save,
+        Item::SaveAs,
+        Item::Tools { editing },
+    ];
+    if viewing {
+        items.push(Item::Toggle { reduced });
+    }
+    items.push(Item::Original);
+    if retry {
+        items.push(Item::Retry);
+    }
+    items.push(Item::Close);
+    items
+}
+
+fn menu_height(items: &[Item]) -> f32 {
+    HEIGHT
+        + (items.len() - 6) as f32 * 32.
+        + if items.iter().any(|item| matches!(item, Item::Toggle { .. })) {
+            VIEW_HINT_HEIGHT
+        } else {
+            0.
+        }
 }
 
 struct PinMenu {
@@ -42,8 +138,7 @@ struct PinMenu {
     focus: FocusHandle,
     language: Language,
     night: bool,
-    editing: bool,
-    retry: bool,
+    items: Vec<Item>,
     selected: Option<usize>,
     keyboard: bool,
     closing: bool,
@@ -57,7 +152,7 @@ impl PinMenu {
         parent: AnyWindowHandle,
         language: Language,
         night: bool,
-        editing: bool,
+        items: Vec<Item>,
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -87,6 +182,7 @@ impl PinMenu {
                     let _ = editor.update(cx, |v, cx| {
                         if v.pin_menu == Some(handle) {
                             v.pin_menu = None;
+                            v.pin_menu_ended(cx);
                             cx.notify();
                         }
                     });
@@ -100,8 +196,7 @@ impl PinMenu {
             focus,
             language,
             night,
-            editing,
-            retry: false,
+            items,
             selected: None,
             keyboard: false,
             closing: false,
@@ -141,6 +236,13 @@ impl PinMenu {
                     });
                 });
             }
+            if current {
+                let _ = editor.update(cx, |v, cx| {
+                    if v.pin_menu.is_none() {
+                        v.pin_menu_ended(cx);
+                    }
+                });
+            }
         });
     }
 
@@ -149,7 +251,7 @@ impl PinMenu {
             cx.stop_propagation();
             return;
         }
-        let rows = 6 + usize::from(self.retry);
+        let rows = self.items.len();
         let key = e.keystroke.key.as_str();
         let mods = e.keystroke.modifiers;
         let primary = if cfg!(target_os = "macos") {
@@ -170,49 +272,25 @@ impl PinMenu {
             self.keyboard = true;
             cx.notify();
         } else if !e.is_held && !mods.alt {
-            let selected = match (key, primary, mods.shift) {
-                ("c", true, false) => Some(Action::CopyKeep),
-                ("s", true, false) => Some(Action::Save),
-                ("s", true, true) => Some(Action::SaveAs),
-                ("0", true, false) => Some(Action::PinOriginal),
-                ("w", true, false) => Some(Action::Close),
-                ("space", false, false) => Some(Action::Tools),
-                ("enter", false, false) => self.selected.map(|i| action(i, self.retry)),
-                _ => None,
+            let selected = if key == "enter" && !primary && !mods.shift {
+                self.selected.and_then(|i| self.items.get(i)).copied()
+            } else {
+                self.items
+                    .iter()
+                    .copied()
+                    .find(|item| item.shortcut() == Some((key, primary, mods.shift)))
             };
             if let Some(selected) = selected {
-                self.finish(Some(selected), w, cx);
+                self.finish(Some(selected.action()), w, cx);
             }
         }
         cx.stop_propagation();
     }
 
     fn row(&self, index: usize, cx: &mut Context<Self>) -> AnyElement {
-        let lang = self.language;
-        let label = match index {
-            0 => lang.text("复制", "Copy"),
-            1 => lang.text("保存", "Save"),
-            2 => lang.text("另存为…", "Save as…"),
-            3 if self.editing => lang.text("完成标注", "Finish annotating"),
-            3 => lang.text("标注", "Annotate"),
-            4 => lang.text("恢复原始大小", "Original size"),
-            5 if self.retry => lang.text("重试保存贴图", "Retry saving pin"),
-            _ => lang.text("关闭", "Close"),
-        };
-        let primary = if cfg!(target_os = "macos") {
-            "Cmd"
-        } else {
-            "Ctrl"
-        };
-        let shortcut = match index {
-            0 => format!("{primary}+C"),
-            1 => format!("{primary}+S"),
-            2 => format!("{primary}+Shift+S"),
-            3 => "Space".to_owned(),
-            4 => format!("{primary}+0"),
-            5 if self.retry => String::new(),
-            _ => format!("{primary}+W"),
-        };
+        let item = self.items[index];
+        let label = item.label(self.language);
+        let shortcut = item.shortcut_label();
         let p = Palette::new(self.night);
         let m = NeutralMaterial::new(self.night);
         div()
@@ -239,7 +317,11 @@ impl PinMenu {
             .text_color(p.primary_text())
             .cursor_pointer()
             .role(Role::MenuItem)
-            .aria_label(format!("{label}, {shortcut}"))
+            .aria_label(if shortcut.is_empty() {
+                label.to_owned()
+            } else {
+                format!("{label}, {shortcut}")
+            })
             .on_hover(cx.listener(move |menu, inside: &bool, _, cx| {
                 if *inside {
                     menu.keyboard = false;
@@ -250,9 +332,7 @@ impl PinMenu {
                     cx.notify();
                 }
             }))
-            .on_click(cx.listener(move |menu, _, w, cx| {
-                menu.finish(Some(action(index, menu.retry)), w, cx)
-            }))
+            .on_click(cx.listener(move |menu, _, w, cx| menu.finish(Some(item.action()), w, cx)))
             .child(div().min_w(px(0.)).truncate().child(label))
             .child(div().flex_none().text_color(p.neutral).child(shortcut))
             .into_any_element()
@@ -281,8 +361,8 @@ impl Render for PinMenu {
             .role(Role::Menu)
             .aria_label(self.language.text("贴图操作", "Pinned image actions"))
             .on_mouse_down_out(cx.listener(|menu, _, w, cx| menu.finish(None, w, cx)));
-        for index in 0..(6 + usize::from(self.retry)) {
-            if index == 3 || index == 5 {
+        for index in 0..self.items.len() {
+            if self.items[index].starts_group(index.checked_sub(1).map(|i| self.items[i])) {
                 panel = panel.child(
                     div()
                         .h(px(1.))
@@ -293,6 +373,36 @@ impl Render for PinMenu {
                 );
             }
             panel = panel.child(self.row(index, cx));
+        }
+        if self
+            .items
+            .iter()
+            .any(|item| matches!(item, Item::Toggle { .. }))
+        {
+            panel = panel
+                .child(
+                    div()
+                        .h(px(1.))
+                        .flex_none()
+                        .mx(px(6.))
+                        .my(px(4.))
+                        .bg(m.control_edge()),
+                )
+                .child(
+                    div()
+                        .id("pin-menu-view-hint")
+                        .h(px(40.))
+                        .flex_none()
+                        .px(px(10.))
+                        .py(px(4.))
+                        .text_size(px(11.))
+                        .line_height(px(16.))
+                        .text_color(p.neutral)
+                        .child(self.language.text(
+                            "右键拖动查看局部\nShift+拖动平移局部",
+                            "Right-drag to view a detail\nShift-drag to pan the detail",
+                        )),
+                );
         }
         div()
             .id("pin-menu-root")
@@ -315,8 +425,14 @@ impl CaptureEditor {
         let Some(handle) = self.pin_menu.take() else {
             return false;
         };
+        let editor = cx.weak_entity();
         cx.defer(move |cx| {
             let _ = handle.update(cx, |_, popup, _| popup.remove_window());
+            let _ = editor.update(cx, |v, cx| {
+                if v.pin_menu.is_none() {
+                    v.pin_menu_ended(cx);
+                }
+            });
         });
         cx.notify();
         true
@@ -334,7 +450,14 @@ impl CaptureEditor {
         }
         let show = w.is_visible();
         let retry = self.pin_save_failed;
-        let height = if retry { HEIGHT + 32. } else { HEIGHT };
+        let viewing = self.plain_pin();
+        let items = items(
+            viewing,
+            self.pin_return.is_some(),
+            self.pin_reduced(),
+            retry,
+        );
+        let height = menu_height(&items);
         let place = if show {
             match popup_space(w, at) {
                 Ok((at, work, scale)) => placement(at, work, scale, height),
@@ -352,7 +475,7 @@ impl CaptureEditor {
         };
         let editor = cx.weak_entity();
         let parent = self.handle;
-        let (language, night, editing) = (self.language, self.night, self.pin_return.is_some());
+        let (language, night) = (self.language, self.night);
         let opened = cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(place.bounds)),
@@ -367,12 +490,7 @@ impl CaptureEditor {
                 ..Default::default()
             },
             |popup, cx| {
-                cx.new(|cx| {
-                    let mut menu =
-                        PinMenu::new(editor.clone(), parent, language, night, editing, popup, cx);
-                    menu.retry = retry;
-                    menu
-                })
+                cx.new(|cx| PinMenu::new(editor.clone(), parent, language, night, items, popup, cx))
             },
         );
         match opened {
@@ -570,7 +688,78 @@ fn place_popup(
 
 #[cfg(test)]
 mod tests {
-    use super::{Bounds, HEIGHT, WIDTH, placement, point, px, size};
+    use super::{
+        Action, Bounds, HEIGHT, Item, Language, WIDTH, items, menu_height, placement, point, px,
+        size,
+    };
+
+    #[test]
+    fn view_toggle_and_retry_keep_labels_keys_and_row_actions_together() {
+        for reduced in [false, true] {
+            for retry in [false, true] {
+                let rows = items(true, false, reduced, retry);
+                assert_eq!(rows[4], Item::Toggle { reduced });
+                assert_eq!(rows[4].shortcut(), Some(("r", false, false)));
+                assert_eq!(rows[4].shortcut_label(), "R");
+                assert!(matches!(rows[4].action(), Action::PinToggle));
+                assert_eq!(
+                    rows[4].label(Language::Chinese),
+                    if reduced {
+                        "恢复完整图"
+                    } else {
+                        "缩成小图"
+                    }
+                );
+                assert_eq!(rows[5], Item::Original);
+                assert_eq!(rows[5].shortcut(), Some(("0", true, false)));
+                assert!(matches!(rows[5].action(), Action::PinOriginal));
+                assert_eq!(rows.last(), Some(&Item::Close));
+                if retry {
+                    assert_eq!(rows[6], Item::Retry);
+                    assert_eq!(rows[6].shortcut(), None);
+                    assert!(matches!(rows[6].action(), Action::PinRetry));
+                }
+                assert_eq!(menu_height(&rows), if retry { 341. } else { 309. });
+            }
+        }
+    }
+
+    #[test]
+    fn annotation_menu_keeps_old_rows_and_has_no_r_shortcut() {
+        for retry in [false, true] {
+            let rows = items(false, true, true, retry);
+            assert!(
+                !rows
+                    .iter()
+                    .any(|item| item.shortcut() == Some(("r", false, false)))
+            );
+            assert_eq!(rows[3].label(Language::Chinese), "完成标注");
+            assert_eq!(rows[3].shortcut(), Some(("space", false, false)));
+            assert_eq!(rows[4], Item::Original);
+            assert_eq!(rows[5], if retry { Item::Retry } else { Item::Close });
+            assert_eq!(menu_height(&rows), if retry { 260. } else { HEIGHT });
+            let groups = rows
+                .iter()
+                .enumerate()
+                .filter(|(index, item)| item.starts_group(index.checked_sub(1).map(|i| rows[i])))
+                .count();
+            assert_eq!(groups, 2);
+        }
+    }
+
+    #[test]
+    fn expanded_view_menu_remains_within_display_work_area() {
+        let work = Bounds::new(point(px(-1920.), px(-100.)), size(px(1920.), px(1080.)));
+        let height = menu_height(&items(true, false, true, true));
+        let placed = placement(point(px(-10.), px(970.)), work, 1.5, height);
+        assert_eq!(placed.bounds.size, size(px(WIDTH), px(341.)));
+        assert!(placed.bounds.right() <= work.right());
+        assert!(placed.bounds.bottom() <= work.bottom());
+        let small_work = Bounds::new(point(px(0.), px(0.)), size(px(200.), px(190.)));
+        let placed = placement(point(px(180.), px(170.)), small_work, 1., height);
+        assert_eq!(placed.bounds.size, size(px(192.), px(182.)));
+        assert_eq!(placed.bounds.origin, point(px(4.), px(4.)));
+    }
 
     #[test]
     fn popup_can_extend_beyond_a_small_image_and_stays_inside_work_area() {

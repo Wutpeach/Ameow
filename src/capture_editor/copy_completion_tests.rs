@@ -589,6 +589,16 @@ fn plain_pin_shortcuts_leave_objects_untouched_and_copy_the_same_pixels_as_png()
                 v.doc = v.pin_document().unwrap();
                 v.pin = Some("test-pin".into());
                 v.zoom = 0.25;
+                let bounds =
+                    gpui::Bounds::new(point(px(0.), px(0.)), gpui::size(px(120.), px(120.)));
+                let (lens, _) = super::pin_lens::Lens::crop(
+                    bounds,
+                    point(px(40.), px(40.)),
+                    point(px(70.), px(80.)),
+                    1.,
+                )
+                .unwrap();
+                v.viewer.lens = Some(lens);
                 v.copy_image = Some(Rc::new(move |img| {
                     *sink.borrow_mut() = img.rgba.clone();
                     Ok(())

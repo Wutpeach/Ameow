@@ -642,6 +642,7 @@ async fn pin_proof(view: &Entity<CaptureEditor>, output: &Path, cx: &mut AsyncWi
             b
         })
         .unwrap();
+    inspect_pin(view, output, cx, original).await;
     for attempt in 0..3 {
         cx.update(|w, cx| {
             assert!(!w.is_visible());
@@ -684,6 +685,9 @@ async fn pin_proof(view: &Entity<CaptureEditor>, output: &Path, cx: &mut AsyncWi
     cx.update(|w, cx| {
         screenshot(w, &output.join("pin-edit.png"));
         check_drafts(view, w, cx, output);
+        press_key(w, cx, "r");
+        assert_eq!(view.read(cx).tool, Some(Tool::Mosaic));
+        press_key(w, cx, "escape");
         press_key(w, cx, "1");
         press_key(w, cx, "p");
         assert!(view.read(cx).parameters.is_some());
@@ -713,9 +717,42 @@ async fn pin_proof(view: &Entity<CaptureEditor>, output: &Path, cx: &mut AsyncWi
     })
     .unwrap();
     frame(cx).await;
+    let (zoomed, placement) = cx
+        .update(|w, cx| {
+            assert!(native::pin_bounds(w).size.width < original.size.width);
+            screenshot(w, &output.join("pin-zoom.png"));
+            let zoomed = native::pin_bounds(w);
+            let placement = view.read(cx).placement(w, cx);
+            press_key(w, cx, "r");
+            (zoomed, placement)
+        })
+        .unwrap();
+    frame(cx).await;
     cx.update(|w, cx| {
-        assert!(native::pin_bounds(w).size.width < original.size.width);
-        screenshot(w, &output.join("pin-zoom.png"));
+        assert!(view.read(cx).pin_reduced());
+        w.dispatch_event(
+            ScrollEvent {
+                position: mouse([10., 7.]),
+                delta: ScrollDelta::Lines(point(0., 3.)),
+                ..Default::default()
+            }
+            .to_platform_input(),
+            cx,
+        );
+    })
+    .unwrap();
+    frame(cx).await;
+    cx.update(|w, cx| {
+        assert!(w.viewport_size().width > px(50.));
+        assert_eq!(view.read(cx).placement(w, cx), placement);
+        press_key(w, cx, "r");
+    })
+    .unwrap();
+    frame(cx).await;
+    cx.update(|w, cx| {
+        assert_eq!(native::pin_bounds(w), zoomed);
+        assert_eq!(view.read(cx).placement(w, cx), placement);
+        screenshot(w, &output.join("pin-zoom-return.png"));
         assert_eq!(
             view.read(cx).doc.render().unwrap(),
             view.read(cx).render_pixels(false).unwrap()
@@ -758,7 +795,7 @@ async fn pin_proof(view: &Entity<CaptureEditor>, output: &Path, cx: &mut AsyncWi
                 menu.refresh();
                 let _ = menu.draw(cx);
                 screenshot(menu, &output.join("tiny-menu.png"));
-                click(menu, cx, MouseButton::Left, [100., 164.]);
+                click(menu, cx, MouseButton::Left, [100., 194.]);
             })
             .unwrap();
     })
@@ -777,6 +814,226 @@ async fn pin_proof(view: &Entity<CaptureEditor>, output: &Path, cx: &mut AsyncWi
             v.doc.source.width
         );
         screenshot(w, &output.join("pin-reset.png"));
+        press_key(w, cx, "r");
     })
     .unwrap();
+    frame(cx).await;
+    cx.update(|w, cx| {
+        let v = view.read(cx);
+        assert!(v.pin_reduced());
+        assert!(v.pin_task.is_none());
+        assert_eq!(
+            v.placement(w, cx).bounds[2],
+            v.doc.source.width as f32 / w.scale_factor()
+        );
+        screenshot(w, &output.join("before-restart.png"));
+    })
+    .unwrap();
+}
+
+async fn inspect_pin(
+    view: &Entity<CaptureEditor>,
+    output: &Path,
+    cx: &mut AsyncWindowContext,
+    full: Bounds<Pixels>,
+) {
+    use MouseButton::{Left, Right};
+    use selection_fixture::{click, press_key};
+    fn event(w: &mut Window, cx: &mut App, button: MouseButton, at: [f32; 2], phase: &str) {
+        let modifiers = Modifiers {
+            shift: button == MouseButton::Left,
+            ..Default::default()
+        };
+        let position = mouse(at);
+        let input = match phase {
+            "down" => MouseDownEvent {
+                button,
+                click_count: 1,
+                position,
+                modifiers,
+                ..Default::default()
+            }
+            .to_platform_input(),
+            "move" => MouseMoveEvent {
+                pressed_button: Some(button),
+                position,
+                modifiers,
+            }
+            .to_platform_input(),
+            _ => MouseUpEvent {
+                button,
+                click_count: 1,
+                position,
+                modifiers,
+                ..Default::default()
+            }
+            .to_platform_input(),
+        };
+        w.dispatch_event(input, cx);
+    }
+    fn draw(w: &mut Window, cx: &mut App) {
+        w.refresh();
+        let _ = w.draw(cx);
+        assert!(!w.is_visible());
+    }
+    #[cfg(windows)]
+    let shadow = |w: &mut Window, name: &str| {
+        let image = w.render_to_image().unwrap();
+        native::pin_shadow_evidence(w, &image)
+            .unwrap()
+            .save(output.join(format!("{name}.png")))
+            .unwrap();
+        let receipt = native::pin_shadow_receipt(w).unwrap();
+        assert_eq!(receipt["shadowVisible"], false);
+        assert_eq!(receipt["uploadedCurrentPixels"], true);
+        assert_eq!(receipt["clientPixels"], receipt["windowPixels"]);
+        assert_eq!(
+            receipt["selected"],
+            !matches!(name, "shadow-rest" | "shadow-blur")
+        );
+        std::fs::write(
+            output.join(format!("{name}.json")),
+            serde_json::to_vec_pretty(&receipt).unwrap(),
+        )
+        .unwrap();
+    };
+    let (base, revision, placement) = cx
+        .update(|w, cx| {
+            assert!(!w.is_visible());
+            #[cfg(windows)]
+            shadow(w, "shadow-rest");
+            click(w, cx, Left, [200., 100.]);
+            #[cfg(windows)]
+            shadow(w, "shadow-selected");
+            event(w, cx, Right, [80., 90.], "down");
+            event(w, cx, Right, [160., 220.], "move");
+            view.update(cx, |v, _| v.pin_focus_lost(w));
+            event(w, cx, Right, [160., 220.], "up");
+            draw(w, cx);
+            #[cfg(windows)]
+            shadow(w, "shadow-blur");
+            assert!(!view.read(cx).pin_reduced() && view.read(cx).pin_menu.is_none());
+            event(w, cx, Right, [80., 90.], "down");
+            event(w, cx, Right, [160., 220.], "move");
+            press_key(w, cx, "escape");
+            event(w, cx, Right, [160., 220.], "up");
+            assert!(!view.read(cx).pin_reduced() && view.read(cx).pin_menu.is_none());
+            let v = view.read(cx);
+            let before = (
+                v.image.clone().unwrap(),
+                v.edit_revision,
+                v.placement(w, cx),
+            );
+            press_key(w, cx, "r");
+            w.dispatch_event(
+                KeyDownEvent {
+                    keystroke: Keystroke::parse("r").unwrap(),
+                    is_held: true,
+                    prefer_character_input: false,
+                }
+                .to_platform_input(),
+                cx,
+            );
+            before
+        })
+        .unwrap();
+    frame(cx).await;
+    cx.update(|w, cx| {
+        assert!(view.read(cx).pin_reduced());
+        assert!((w.viewport_size().width.as_f32() - 50.).abs() <= 0.5);
+        assert_eq!(view.read(cx).placement(w, cx), placement);
+        screenshot(w, &output.join("thumbnail.png"));
+        #[cfg(windows)]
+        shadow(w, "thumbnail-shadow");
+        event(w, cx, Right, [8., 9.], "down");
+        event(w, cx, Right, [10., 10.], "move");
+        event(w, cx, Right, [10., 10.], "up");
+    })
+    .unwrap();
+    frame(cx).await;
+    cx.update(|w, cx| {
+        #[cfg(windows)]
+        shadow(w, "thumbnail-menu-active");
+        view.read(cx)
+            .pin_menu
+            .unwrap()
+            .update(cx, |_, menu, cx| {
+                draw(menu, cx);
+                screenshot(menu, &output.join("restore-menu.png"));
+                click(menu, cx, Left, [100., 164.]);
+            })
+            .unwrap();
+    })
+    .unwrap();
+    frame(cx).await;
+    cx.update(|w, cx| {
+        assert_eq!(native::pin_bounds(w), full);
+        assert!(!view.read(cx).pin_reduced());
+        screenshot(w, &output.join("thumbnail-reset.png"));
+        event(w, cx, Right, [48., 212.], "down");
+        event(w, cx, Right, [408., 352.], "move");
+        draw(w, cx);
+        screenshot(w, &output.join("right-drag.png"));
+        event(w, cx, Right, [408., 352.], "up");
+    })
+    .unwrap();
+    frame(cx).await;
+    cx.update(|w,cx|{
+        let region=native::pin_bounds(w);
+        assert_eq!(region,Bounds::new(full.origin+mouse([48.,212.]),size(px(360.),px(140.))));
+        assert_eq!(view.read(cx).placement(w,cx),placement);
+        screenshot(w,&output.join("detail.png"));
+        #[cfg(windows)] shadow(w,"detail-shadow");
+        event(w,cx,Left,[200.,90.],"down");
+        let start=Instant::now();
+        for i in 1..=120 {event(w,cx,Left,[200.-i as f32,90.-i as f32/2.],"move");}
+        let elapsed=start.elapsed().as_secs_f64()*1000.;
+        event(w,cx,Left,[80.,30.],"up");draw(w,cx);
+        assert_eq!(native::pin_bounds(w),region);
+        screenshot(w,&output.join("pan.png"));
+        let v=view.read(cx);
+        assert!(Arc::ptr_eq(&base,v.image.as_ref().unwrap()));
+        assert_eq!(v.edit_revision,revision);assert!(v.pin_task.is_none());
+        write_png(&v.render_pixels(false).unwrap(),&output.join("detail-output.png")).unwrap();
+        std::fs::write(output.join("view.json"),serde_json::json!({"events":120,"dispatchMs":elapsed,"scope":"Hidden GPUI Shift drag dispatch without frame presentation", "sameImage":true,"noViewWrite":true,"noRevisionChange":true,"noPhysicalInput":true}).to_string()).unwrap();
+        press_key(w,cx,"r");
+    }).unwrap();
+    frame(cx).await;
+    cx.update(|w, cx| {
+        assert_eq!(native::pin_bounds(w), full);
+        assert_eq!(view.read(cx).placement(w, cx), placement);
+        screenshot(w, &output.join("detail-reset.png"));
+        press_key(w, cx, "r");
+    })
+    .unwrap();
+    frame(cx).await;
+    cx.update(|w, cx| {
+        let mut b = native::pin_bounds(w);
+        b.origin += mouse([80., 40.]);
+        native::place(w, b, cx).unwrap();
+        press_key(w, cx, "r");
+    })
+    .unwrap();
+    frame(cx).await;
+    cx.update(|w, cx| {
+        let moved = native::pin_bounds(w);
+        assert_eq!(moved.size, full.size);
+        let error = moved.origin - full.origin - mouse([80., 40.]);
+        assert!(error.x.as_f32().abs() <= 1. && error.y.as_f32().abs() <= 1.);
+        native::place(w, full, cx).unwrap();
+        press_key(w, cx, "r");
+    })
+    .unwrap();
+    frame(cx).await;
+    cx.update(|w, cx| press_key(w, cx, "space")).unwrap();
+    frame(cx).await;
+    cx.update(|w, cx| {
+        assert_eq!(view.read(cx).pin_return, Some(full));
+        assert!(!view.read(cx).pin_reduced());
+        press_key(w, cx, "space");
+    })
+    .unwrap();
+    frame(cx).await;
+    cx.update(|w, _| assert_eq!(native::pin_bounds(w), full))
+        .unwrap();
 }
