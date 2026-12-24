@@ -42,7 +42,11 @@ pub(super) fn paint(image: &mut ImageData, object: &Annotation) -> Result<(), St
     let transform =
         tiny_skia::Transform::from_translate(margin as f32 - x as f32, margin as f32 - y as f32);
     draw(&mut surface, &geometry, transform, 0., false);
-    let mut coverage: Vec<u8> = surface.pixels().iter().map(|pixel| pixel.alpha()).collect();
+    let mut coverage: Vec<u8> = if geometry.feather > 0 || geometry.wash.is_some() {
+        surface.pixels().iter().map(|pixel| pixel.alpha()).collect()
+    } else {
+        Vec::new()
+    };
     if geometry.feather > 0 {
         feather(
             &mut coverage,
@@ -72,11 +76,17 @@ pub(super) fn paint(image: &mut ImageData, object: &Annotation) -> Result<(), St
         let source = (row + (top as i32 - y) as usize + margin as usize) * surface.width() as usize
             + (left as i32 - x) as usize
             + margin as usize;
-        for (pixel, coverage) in image.rgba[destination..destination + count * 4]
+        for (offset, pixel) in image.rgba[destination..destination + count * 4]
             .chunks_exact_mut(4)
-            .zip(&coverage[source..source + count])
+            .enumerate()
         {
-            let alpha = ((u16::from(ink[3]) * u16::from(*coverage) + 127) / 255) as u8;
+            let index = source + offset;
+            let amount = if coverage.is_empty() {
+                surface.pixels()[index].alpha()
+            } else {
+                coverage[index]
+            };
+            let alpha = ((u16::from(ink[3]) * u16::from(amount) + 127) / 255) as u8;
             if alpha != 0 {
                 blend(pixel, [ink[0], ink[1], ink[2], alpha]);
             }

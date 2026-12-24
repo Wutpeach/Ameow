@@ -953,7 +953,7 @@ pub(super) fn run(output: PathBuf, night: bool) {
                             assert_selection(edge.read(cx),narrow);
                             let v = edge.read(cx);
                             let [x,y,width,_]=v.screen_rect(narrow,w);
-                            let left=x+width-468.;
+                            let left=x+width-compact::WIDTH;
                             let center=y-8.-21.;
                             let point=[left+28.,center];
                             click(w,cx,MouseButton::Left,point);
@@ -1250,10 +1250,10 @@ async fn compact_proof(
             assert_eq!(view.read(cx).style.width, base);
             press_key(w, cx, "q");
             assert!(view.read(cx).parameters.is_none());
-            click(w, cx, MouseButton::Left, [320., 451.]);
+            click(w, cx, MouseButton::Left, [272., 451.]);
             assert!(view.read(cx).tool.is_none());
             for y in [451., 466., 470., 472., 476., 481., 488.] {
-                hover_at(w, cx, [if y < 481. { 348. } else { 368. }, y]);
+                hover_at(w, cx, [if y < 481. { 300. } else { 320. }, y]);
             }
             frames.push(frame(
                 w,
@@ -1264,7 +1264,7 @@ async fn compact_proof(
                 view,
                 Crop::Window,
             ));
-            click(w, cx, MouseButton::Left, [368., 488.]);
+            click(w, cx, MouseButton::Left, [320., 488.]);
             assert_eq!(view.read(cx).parameters, Some(Group::Region));
             frames.push(frame(
                 w,
@@ -1275,29 +1275,71 @@ async fn compact_proof(
                 view,
                 Crop::Window,
             ));
-            for (tool, name, x) in [
-                (Tool::RegionFill, "fill", 362.),
-                (Tool::Mosaic, "mosaic", 398.),
-                (Tool::RegionOutline, "outline", 316.),
-            ] {
-                click(w, cx, MouseButton::Left, [x, 499.]);
-                assert_eq!(view.read(cx).region, tool);
-                frames.push(frame(w, cx, output, started, name, view, Crop::Window));
-            }
+            click(
+                w,
+                cx,
+                MouseButton::Left,
+                [if view.read(cx).night { 338. } else { 305. }, 499.],
+            );
+            assert_eq!(view.read(cx).style.shape, Shape::Ellipse);
+            click(w, cx, MouseButton::Left, [303., 532.]);
+            assert!(view.read(cx).style.fill);
+            frames.push(frame(w, cx, output, started, "ellipse", view, Crop::Window));
+            click(w, cx, MouseButton::Left, [269., 499.]);
+            assert_eq!(view.read(cx).style.shape, Shape::Rectangle);
+            click(
+                w,
+                cx,
+                MouseButton::Left,
+                [if view.read(cx).night { 349. } else { 341. }, 532.],
+            );
+            assert_eq!(view.read(cx).region, Tool::RegionFill);
+            frames.push(frame(w, cx, output, started, "fill", view, Crop::Window));
+            click(w, cx, MouseButton::Left, [267., 532.]);
+            assert_eq!(view.read(cx).region, Tool::RegionOutline);
+            frames.push(frame(w, cx, output, started, "outline", view, Crop::Window));
+            press_key(w, cx, "r");
+            press_key(w, cx, "r");
+            assert_eq!(view.read(cx).parameters, Some(Group::Mosaic));
+            frames.push(frame(w, cx, output, started, "mosaic", view, Crop::Window));
+            click(w, cx, MouseButton::Left, [309., 499.]);
+            assert_eq!(view.read(cx).style.mask, Mask::Stroke);
+            frames.push(frame(
+                w,
+                cx,
+                output,
+                started,
+                "mask-brush",
+                view,
+                Crop::Window,
+            ));
+            click(w, cx, MouseButton::Left, [505., 499.]);
+            assert_eq!(view.read(cx).style.filter, Filter::Blur);
+            frames.push(frame(w, cx, output, started, "blur", view, Crop::Window));
+            press_key(w, cx, "r");
+            assert!(view.read(cx).parameters.is_none());
             press_key(w, cx, "e");
             assert!(view.read(cx).parameters.is_none());
             assert_eq!(view.read(cx).tool, Some(Tool::Pen));
-            click(w, cx, MouseButton::Right, [416., 451.]);
+            click(w, cx, MouseButton::Right, [368., 451.]);
             assert_eq!(view.read(cx).parameters, Some(Group::Pen));
             for (tool, name, x) in [
-                (Tool::Pen, "pen-style", 316.),
-                (Tool::Highlight, "highlight", 354.),
-                (Tool::Pen, "pen-reset", 316.),
+                (Tool::Pen, "pen-style", 267.),
+                (Tool::Highlight, "highlight", 313.),
+                (Tool::Pen, "pen-reset", 267.),
             ] {
                 click(w, cx, MouseButton::Left, [x, 499.]);
                 assert_eq!(view.read(cx).pen, tool);
                 frames.push(frame(w, cx, output, started, name, view, Crop::Window));
             }
+            click(
+                w,
+                cx,
+                MouseButton::Left,
+                [if view.read(cx).night { 368. } else { 342. }, 499.],
+            );
+            assert!(view.read(cx).style.soft);
+            frames.push(frame(w, cx, output, started, "soft", view, Crop::Window));
             press_key(w, cx, "a");
             press_key(w, cx, "a");
             assert_eq!(view.read(cx).parameters, Some(Group::Text));
@@ -1321,8 +1363,46 @@ async fn compact_proof(
                 view,
                 Crop::Window,
             ));
-            click(w, cx, MouseButton::Left, [424., 531.]);
+            click(w, cx, MouseButton::Left, [376., 531.]);
             assert_eq!(view.read(cx).style.font_family, properties::FONTS[1]);
+            let night = view.read(cx).night;
+            click(w, cx, MouseButton::Left, [269., 532.]);
+            click(
+                w,
+                cx,
+                MouseButton::Left,
+                [if night { 335. } else { 307. }, 532.],
+            );
+            click(
+                w,
+                cx,
+                MouseButton::Left,
+                [if night { 465. } else { 420. }, 532.],
+            );
+            click(
+                w,
+                cx,
+                MouseButton::Left,
+                [if night { 496. } else { 467. }, 532.],
+            );
+            click(w, cx, MouseButton::Left, [737., 499.]);
+            frames.push(frame(
+                w,
+                cx,
+                output,
+                started,
+                "decorated",
+                view,
+                Crop::Window,
+            ));
+            let style = &view.read(cx).style;
+            assert!(
+                style.italic
+                    && style.underline
+                    && style.background.is_some()
+                    && style.outline.is_some(),
+                "{style:?}"
+            );
             press_key(w, cx, "s");
             press_key(w, cx, "s");
             frames.push(frame(
@@ -1334,6 +1414,20 @@ async fn compact_proof(
                 view,
                 Crop::Window,
             ));
+            click(w, cx, MouseButton::Left, [305., 532.]);
+            click(
+                w,
+                cx,
+                MouseButton::Left,
+                [if night { 544. } else { 511. }, 532.],
+            );
+            click(w, cx, MouseButton::Left, [454., 532.]);
+            frames.push(frame(w, cx, output, started, "letters", view, Crop::Window));
+            let style = &view.read(cx).style;
+            assert!(
+                style.letters && style.hollow && style.start == 2,
+                "{style:?}"
+            );
             press_key(w, cx, "e");
             press_key(w, cx, "e");
             press_key(w, cx, "escape");
@@ -1344,7 +1438,8 @@ async fn compact_proof(
         .unwrap();
     let mut timings = Vec::new();
     for (name, x) in [
-        ("arrow-tip", 320.),
+        ("arrow-tip", 272.),
+        ("mask-tip", 416.),
         ("tip", 639.),
         ("save-tip", 673.),
         ("record-tip", 562.),
@@ -1524,5 +1619,5 @@ async fn compact_proof(
         });
     })
     .unwrap();
-    std::fs::write(output.join("compact-receipt.json"),serde_json::to_vec_pretty(&serde_json::json!({"hover":timings,"region":[region.x,region.y,region.width,region.height],"configurationOnly":true,"simulatedPointer":true,"nudge":[1,10],"onePixelManual":true,"offCenterHandle":true,"wheelBurstUndo":true,"panelScrollIsolated":true,"scrubAndStep":true,"microphoneOrScreenStarted":false,"source":"GPUI hidden generated image, dispatched window events"})).unwrap()).unwrap();
+    std::fs::write(output.join("compact-receipt.json"),serde_json::to_vec_pretty(&serde_json::json!({"hover":timings,"region":[region.x,region.y,region.width,region.height],"configurationOnly":true,"simulatedPointer":true,"nudge":[1,10],"onePixelManual":true,"offCenterHandle":true,"wheelBurstUndo":true,"panelScrollIsolated":true,"scrubAndStep":true,"maskToggle":true,"softPen":true,"ellipseAndFill":true,"textDecorations":true,"hollowLetters":true,"microphoneOrScreenStarted":false,"source":"GPUI hidden generated image, dispatched window events"})).unwrap()).unwrap();
 }

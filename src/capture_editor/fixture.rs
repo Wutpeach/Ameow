@@ -52,30 +52,49 @@ impl EditorOwner {
 
     #[cfg(windows)]
     pub(crate) fn exit_fixture_has_host_marker(&self, cx: &App) -> bool {
-        self.active_peers.borrow().iter().filter_map(|view| view.upgrade()).any(|view| {
-            view.read(cx).doc.source.rgba.starts_with(&[231, 84, 70, 255])
-        })
+        self.active_peers
+            .borrow()
+            .iter()
+            .filter_map(|view| view.upgrade())
+            .any(|view| {
+                view.read(cx)
+                    .doc
+                    .source
+                    .rgba
+                    .starts_with(&[231, 84, 70, 255])
+            })
     }
 
     #[cfg(windows)]
     pub(crate) fn exit_fixture_snap_raster(&self, output: &Path, cx: &mut App) {
-        let editor = self.windows.iter().filter_map(|view| view.upgrade())
+        let editor = self
+            .windows
+            .iter()
+            .filter_map(|view| view.upgrade())
             .find(|view| view.read(cx).candidate.is_some())
             .expect("initial window candidate on the pointer's display");
         let view = editor.read(cx);
         let candidate = view.candidate.unwrap();
-        view.handle.update(cx, |_, window, cx| {
-            let view = editor.read(cx);
-            let [x, y, width, height] = view.screen_rect(candidate, window);
-            let scale = window.scale_factor();
-            let raster = window.render_to_image().unwrap();
-            let left = ((x - 16.) * scale).clamp(0., (raster.width() - 1) as f32) as u32;
-            let top = ((y - 32.) * scale).clamp(0., (raster.height() - 1) as f32) as u32;
-            let right = ((x + width + 16.) * scale).clamp((left + 1) as f32, raster.width() as f32) as u32;
-            let bottom = ((y + height + 16.) * scale).clamp((top + 1) as f32, raster.height() as f32) as u32;
-            image::imageops::crop_imm(&raster, left, top, right - left, bottom - top)
-                .to_image().save(output).unwrap();
-        }).unwrap();
+        view.handle
+            .update(cx, |_, window, cx| {
+                let view = editor.read(cx);
+                let [x, y, width, height] = view.screen_rect(candidate, window);
+                let scale = window.scale_factor();
+                let raster = window.render_to_image().unwrap();
+                let left = ((x - 16.) * scale).clamp(0., (raster.width() - 1) as f32) as u32;
+                let top = ((y - 32.) * scale).clamp(0., (raster.height() - 1) as f32) as u32;
+                let right = ((x + width + 16.) * scale)
+                    .clamp((left + 1) as f32, raster.width() as f32)
+                    as u32;
+                let bottom = ((y + height + 16.) * scale)
+                    .clamp((top + 1) as f32, raster.height() as f32)
+                    as u32;
+                image::imageops::crop_imm(&raster, left, top, right - left, bottom - top)
+                    .to_image()
+                    .save(output)
+                    .unwrap();
+            })
+            .unwrap();
     }
 }
 
@@ -203,6 +222,87 @@ fn check_drafts(view: &Entity<CaptureEditor>, w: &mut Window, cx: &mut App, outp
     assert!(view.read(cx).draft_image.is_none());
     assert_eq!(view.read(cx).doc.objects.len(), count);
 }
+fn extended_example(v: &mut CaptureEditor, w: &mut Window, cx: &mut Context<CaptureEditor>) {
+    for a in &mut v.doc.objects {
+        let style = &mut a.style;
+        match a.tool {
+            Tool::Arrow => {
+                style.width = 6.;
+                style.tip = Tip::Open;
+                style.direction = Direction::Both;
+                style.dashed = true;
+            }
+            Tool::RegionOutline => {
+                style.shape = Shape::Ellipse;
+                style.fill = true;
+                style.color = properties::COLORS[1];
+                style.width = 5.;
+                style.dashed = true;
+            }
+            Tool::RegionFill => {
+                style.radius = 19;
+                style.color = properties::COLORS[2];
+                style.opacity = Some(175);
+            }
+            Tool::Pen => {
+                style.soft = true;
+                style.width = 16.;
+                style.color = properties::COLORS[1];
+            }
+            Tool::Highlight => {
+                style.width = 26.;
+                style.opacity = Some(149);
+                style.brush = Brush::Square;
+            }
+            Tool::Number => {
+                a.number = 27;
+                style.start = 27;
+                style.font_size = 62.;
+                style.letters = true;
+                style.hollow = true;
+            }
+            Tool::Text => {
+                style.font_size = 34.;
+                style.bold = true;
+                style.underline = true;
+                style.italic = true;
+                style.background = Some([24, 31, 54, 255]);
+                style.color = properties::COLORS[1];
+                style.outline = Some([255; 4]);
+            }
+            Tool::Mosaic => {}
+        }
+    }
+    let mut shape = Annotation::new(
+        Tool::RegionOutline,
+        ImagePoint::new(145., 295.),
+        Style {
+            radius: 14,
+            dashed: true,
+            color: properties::COLORS[3],
+            width: 3.,
+            ..Default::default()
+        },
+    );
+    shape.points.push(ImagePoint::new(463., 402.));
+    v.doc.add(shape);
+    v.styles[Tool::Mosaic as usize] = Style {
+        mask: Mask::Stroke,
+        filter: Filter::Blur,
+        brush_size: 41,
+        mosaic_size: 15,
+        ..Default::default()
+    };
+    stroke(v, Group::Mosaic, [723., 327.], [824., 431.], w, cx);
+    let id = v.selected.unwrap();
+    assert_eq!(v.doc.objects.last().unwrap().style.mask, Mask::Stroke);
+    v.doc.update(id, |a| a.style.brush_size = 47);
+    assert!(v.doc.undo());
+    assert!(v.doc.redo());
+    v.selected = None;
+    v.tool = None;
+    v.changed(w, cx);
+}
 pub(crate) fn run(output: PathBuf) {
     let night = std::env::args().any(|a| a == "--capture-dark");
     let args = std::env::args().collect::<Vec<_>>();
@@ -229,6 +329,7 @@ pub(crate) fn run(output: PathBuf) {
     }
     assert!(output.is_absolute());
     std::fs::create_dir_all(&output).unwrap();
+    let extended = args.iter().any(|a| a == "--capture-annotation-proof");
     let synthetic = args.iter().any(|arg| arg == "--capture-synthetic-source");
     let mut desktop = screen_capture::displays()
         .unwrap()
@@ -246,7 +347,16 @@ pub(crate) fn run(output: PathBuf) {
                 .flat_map(|index| {
                     let x = index % desktop.width;
                     let y = index / desktop.width;
-                    if x > 120 && x < 880 && y > 120 && y < 580 {
+                    if extended
+                        && (335..430).contains(&y)
+                        && ((480..680).contains(&x) || (707..840).contains(&x))
+                    {
+                        if (x / 5 + y / 8) % 3 == 0 {
+                            [57, 77, 106, 255]
+                        } else {
+                            [244, 248, 255, 255]
+                        }
+                    } else if x > 120 && x < 880 && y > 120 && y < 580 {
                         [232, 238, 246, 255]
                     } else {
                         [249, 249, 250, 255]
@@ -295,7 +405,7 @@ pub(crate) fn run(output: PathBuf) {
             cx.update(|w,cx|view.update(cx,|v,cx|{
                 stroke(v,Group::Arrow,[180.,160.],[380.,250.],w,cx);
                 stroke(v,Group::Region,[470.,145.],[700.,290.],w,cx);
-                v.region=Tool::Mosaic;stroke(v,Group::Region,[480.,335.],[680.,430.],w,cx);
+                stroke(v,Group::Mosaic,[480.,335.],[680.,430.],w,cx);
                 v.region=Tool::RegionFill;stroke(v,Group::Region,[480.,475.],[620.,520.],w,cx);
                 v.pen=Tool::Pen;stroke(v,Group::Pen,[160.,490.],[385.,505.],w,cx);
                 v.pen=Tool::Highlight;v.styles[Tool::Highlight as usize].width=18.;v.styles[Tool::Highlight as usize].color=[255,220,0,255];
@@ -310,6 +420,7 @@ pub(crate) fn run(output: PathBuf) {
                 v.input.update(cx,|i,cx|i.replace_text_in_range(None,"中文标注 · 可编辑",w,cx));v.commit_text(w,cx);
                 stroke(v,Group::Number,[770.,180.],[770.,180.],w,cx);
                 assert_eq!(v.doc.objects.len(),8);
+                if extended{extended_example(v,w,cx);}
                 let before=v.doc.render().unwrap();v.doc.undo();v.doc.redo();assert_eq!(v.doc.render().unwrap(),before);
                 let source=v.doc.source.clone();let arrow=v.doc.objects[0].id;v.doc.move_object(arrow,20.,10.);assert_eq!(v.doc.source,source);
                 v.changed(w,cx);v.tool=None;v.selected=None;v.menu=Some(Menu::new([430.,310.],v.viewport(w)));
@@ -373,6 +484,7 @@ pub(crate) fn run(output: PathBuf) {
             cx.update(|w,cx|view.update(cx,|v,cx|v.action(Action::Pointer,w,cx))).unwrap();frame(cx).await;
             cx.update(|_w,cx|view.update(cx,|v,_|{assert!(!v.selection_controls.pointer);assert!(!ameow_next::screen_tools::Preferences::load(&output).unwrap().selection_pointer);let clean=v.render_pixels(true).unwrap();let original=v.doc.render_full().unwrap();assert_eq!(clean,original);})).unwrap();
             cx.update(|w,_|screenshot(w,&output.join("07-selection-controls.png"))).unwrap();
+            if extended{cx.update(|_,cx|write_png(&view.read(cx).render_pixels(false).unwrap(),&output.join("before-pin.png")).unwrap()).unwrap();}
             let started = Instant::now();
             cx.update(|w,cx|view.update(cx,|v,cx|{v.action(Action::Pin,w,cx);assert!(v.pin.is_some());})).unwrap();
             let action_ms = started.elapsed().as_secs_f64()*1000.;
@@ -429,7 +541,18 @@ fn run_restore(output: PathBuf, source: PathBuf, night: bool) {
         handle.update(cx,|_,w,cx|{w.spawn(cx,async move|cx|{
             frame(cx).await;
             cx.update(|w,cx|view.update(cx,|v,cx|{
-                assert_eq!(v.doc.objects.len(),8);let original=v.doc.source.clone();
+                if v.doc.objects.len()==10 {
+                    assert!(v.doc.objects.iter().any(|a|a.style.letters && a.style.hollow && a.number==27));
+                    assert!(v.doc.objects.iter().any(|a|a.style.mask==Mask::Stroke && a.style.filter==Filter::Blur && a.style.brush_size==47));
+                    assert!(v.doc.objects.iter().any(|a|a.style.outline.is_some()&&a.style.background.is_some()&&a.style.italic&&a.style.underline));
+                    let saved=v.doc.objects.clone();
+                    assert!(v.doc.undo()); // Last action moved the arrow.
+                    assert_ne!(v.doc.objects[0].points,saved[0].points);
+                    assert!(v.doc.undo());assert_eq!(v.doc.objects.last().unwrap().style.brush_size,41);
+                    assert!(v.doc.redo() && v.doc.redo());assert_eq!(v.doc.objects,saved);
+                    write_png(&v.doc.render().unwrap(),&output.join("before-edit.png")).unwrap();
+                }else{assert_eq!(v.doc.objects.len(),8);}
+                let original=v.doc.source.clone();
                 let text=v.doc.objects.iter().find(|a|a.tool==Tool::Text).unwrap();let id=text.id;let at=text.points[0];
                 v.begin_text(Some(id),at,w,cx);v.input.update(cx,|i,cx|i.set_value("重启后仍可修改",w,cx));v.commit_text(w,cx);
                 let arrow=v.doc.objects.iter().find(|a|a.tool==Tool::Arrow).unwrap().id;v.doc.move_object(arrow,8.,4.);v.doc.undo();v.doc.redo();

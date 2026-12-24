@@ -1531,3 +1531,154 @@ mod tests {
         assert_eq!(document.render().unwrap(), before);
     }
 }
+
+#[cfg(test)]
+mod output_checks {
+    use super::*;
+    #[test]
+    fn megapixel_drafts_and_wheel_recomposition_match_final_pixels() {
+        let mut image = ImageData {
+            width: 2560,
+            height: 1440,
+            rgba: vec![255; 2560 * 1440 * 4],
+        };
+        for (i, p) in image.rgba.chunks_exact_mut(4).enumerate() {
+            p[0] = (i % 217) as u8;
+            p[1] = (i / 123) as u8;
+        }
+        let mut base = Document::new(image).unwrap();
+        let mut pen = Annotation::new(
+            Tool::Pen,
+            Point::new(1080., 629.),
+            Style {
+                soft: true,
+                brush: Brush::Square,
+                width: 17.,
+                ..Default::default()
+            },
+        );
+        pen.points.push(Point::new(1331., 713.));
+        base.add(pen);
+        let first = base.render_full().unwrap();
+        let mut bgra = first.rgba.clone();
+        swap_red_blue(&mut bgra);
+        for mask in [Mask::Stroke, Mask::Rectangle] {
+            for filter in [Filter::Pixelate, Filter::Blur] {
+                let mut doc = base.clone();
+                let mut obj = Annotation::new(
+                    Tool::Mosaic,
+                    Point::new(1178., 612.),
+                    Style {
+                        filter,
+                        mask,
+                        brush_size: 28,
+                        mosaic_size: 14,
+                        ..Default::default()
+                    },
+                );
+                obj.points.push(Point::new(1270., 679.));
+                obj.points.push(Point::new(1423., 763.));
+                let mut preview = first.clone();
+                let (at, patch) = obj
+                    .preview_patch(&bgra, first.width, first.height, Point::default())
+                    .unwrap()
+                    .unwrap();
+                assert!(patch.width * patch.height < first.width * first.height / 20);
+                blit(&mut preview, &patch, at.x as i32, at.y as i32);
+                let old = obj.style_bounds().unwrap();
+                let id = doc.add(obj);
+                assert!(
+                    doc.render_full().unwrap() == preview,
+                    "draft {mask:?} {filter:?}"
+                );
+                doc.update(id, |a| a.style.mosaic_size = 8);
+                let (at, patch) = doc.style_patch(id, old, |_, _| {}).unwrap().unwrap();
+                assert!(patch.width * patch.height < first.width * first.height / 20);
+                blit(&mut preview, &patch, at.x as i32, at.y as i32);
+                assert!(
+                    doc.render_full().unwrap() == preview,
+                    "wheel {mask:?} {filter:?}"
+                );
+                if std::env::var_os("AMEOW_MEASURE_ANNOTATIONS").is_some() {
+                    for round in 0..6 {
+                        for full in [round % 2 == 0, round % 2 != 0] {
+                            let started = std::time::Instant::now();
+                            let mut pixels = if full {
+                                doc.render_full().unwrap()
+                            } else {
+                                doc.style_patch(id, old, |_, _| {}).unwrap().unwrap().1
+                            };
+                            swap_red_blue(&mut pixels.rgba);
+                            std::hint::black_box(&pixels);
+                            println!(
+                                "raster {mask:?} {filter:?} {round} {full} {}",
+                                started.elapsed().as_micros()
+                            );
+                        }
+                    }
+                }
+                println!(
+                    "{mask:?} {filter:?} patch={}x{} source=2560x1440",
+                    patch.width, patch.height
+                );
+            }
+        }
+    }
+    #[test]
+    fn legacy_document_with_history_keeps_tool_identity_and_full_filter_coverage() {
+        let mut doc = Document::new(ImageData {
+            width: 64,
+            height: 40,
+            rgba: (0..2560)
+                .flat_map(|i| [(i % 239) as u8, 87, 127, 255])
+                .collect(),
+        })
+        .unwrap();
+        for tool in [Tool::Mosaic, Tool::Highlight] {
+            let mut obj = Annotation::new(tool, Point::new(5., 4.), Style::default());
+            obj.points.push(Point::new(32., 22.));
+            doc.add(obj);
+        }
+        doc.undo();
+        let mut raw = serde_json::to_value(&doc).unwrap();
+        fn strip(x: &mut serde_json::Value) {
+            match x {
+                serde_json::Value::Object(obj) => {
+                    if let Some(serde_json::Value::Object(st)) = obj.get_mut("style") {
+                        st.retain(|k, _| {
+                            matches!(
+                                k.as_str(),
+                                "color"
+                                    | "width"
+                                    | "font_size"
+                                    | "mosaic_size"
+                                    | "bold"
+                                    | "font_family"
+                            )
+                        });
+                    }
+                    for child in obj.values_mut() {
+                        strip(child);
+                    }
+                }
+                serde_json::Value::Array(items) => {
+                    for child in items {
+                        strip(child)
+                    }
+                }
+                _ => {}
+            }
+        }
+        strip(&mut raw);
+        let mut restored: Document = serde_json::from_value(raw).unwrap();
+        restored.validate().unwrap();
+        assert_eq!(restored.objects[0].style.mask, Mask::Rectangle);
+        assert_eq!(doc.render().unwrap(), restored.render().unwrap());
+        assert!(restored.redo());
+        assert!(doc.redo());
+        assert_eq!(restored.objects[1].style.ink(Tool::Highlight)[3], 80);
+        assert_eq!(restored.render().unwrap(), doc.render().unwrap());
+        assert!(restored.undo());
+        assert_eq!(restored.objects[0].tool, Tool::Mosaic);
+    }
+}

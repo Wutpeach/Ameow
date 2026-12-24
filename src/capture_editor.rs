@@ -1,6 +1,7 @@
 pub(crate) use crate::capture_annotation::swap_red_blue;
 use crate::capture_annotation::{
-    Annotation, Document, ImageData, Point as ImagePoint, Rect, Style, Tool,
+    Annotation, Brush, Direction, Document, Filter, ImageData, Mask, Point as ImagePoint, Rect,
+    Shape, Style, Tip, Tool, glyphs,
 };
 use crate::capture_pin::{PinPlacement, PinStore};
 use crate::{
@@ -63,7 +64,7 @@ fn toolbar_size(available: f32, tool: Option<f32>, pinned: bool, selected: bool)
         width = width.max(used);
     };
     if let Some(tool) = tool {
-        for _ in Group::ALL {
+        for _ in Group::BUTTONS {
             add(tool);
         }
         for _ in 0..3 {
@@ -940,10 +941,9 @@ struct CaptureEditor {
     parameters: Option<Group>,
     parameter_from_menu: bool,
     parameter_anchor: [f32; 2],
-    parameter_drag: Option<Group>,
-    scrub: Option<(f32, f32, bool)>,
+    scrub: Option<properties::Scrub>,
     wheel: wheel::Wheel,
-    slider_focus: FocusHandle,
+    slider_focus: [FocusHandle; 5],
     pointer: [f32; 2],
     candidate: Option<Rect>,
     candidate_motion: Option<selection::CandidateMotion>,
@@ -1095,10 +1095,9 @@ impl CaptureEditor {
             parameters: None,
             parameter_from_menu: false,
             parameter_anchor: [12., 12.],
-            parameter_drag: None,
             scrub: None,
             wheel: Default::default(),
-            slider_focus: cx.focus_handle(),
+            slider_focus: std::array::from_fn(|_| cx.focus_handle()),
             pointer: [w.mouse_position().x.as_f32(), w.mouse_position().y.as_f32()],
             candidate: None,
             candidate_motion: None,
@@ -1400,17 +1399,52 @@ impl CaptureEditor {
         self.schedule_pin(w, cx);
         cx.notify();
     }
-    fn group(&self) -> Group {
-        match self
-            .selected
+    fn sync_selected_style(&mut self) {
+        let Some(id) = self.selected else {
+            return;
+        };
+        let Some(a) = self.doc.objects.iter().find(|obj| obj.id == id) else {
+            self.selected = None;
+            if self.tool.is_none() {
+                self.parameters = None;
+                self.compact = Default::default();
+            }
+            return;
+        };
+        self.style = a.style.clone();
+        if self.tool.is_some() {
+            self.tool = Some(a.tool);
+        }
+        match a.tool {
+            Tool::RegionOutline | Tool::RegionFill => self.region = a.tool,
+            Tool::Pen | Tool::Highlight => self.pen = a.tool,
+            _ => {}
+        }
+    }
+    fn current_tool(&self) -> Option<Tool> {
+        self.selected
             .and_then(|id| self.doc.objects.iter().find(|a| a.id == id).map(|a| a.tool))
             .or(self.tool)
-        {
-            Some(Tool::RegionOutline | Tool::RegionFill | Tool::Mosaic) => Group::Region,
+    }
+    fn group(&self) -> Group {
+        match self.current_tool() {
+            Some(Tool::RegionOutline | Tool::RegionFill) => Group::Region,
+            Some(Tool::Mosaic) => Group::Mosaic,
             Some(Tool::Pen | Tool::Highlight) => Group::Pen,
             Some(Tool::Text) => Group::Text,
             Some(Tool::Number) => Group::Number,
             _ => Group::Arrow,
+        }
+    }
+    fn tool_for(&self, g: Group) -> Tool {
+        match g {
+            Group::Arrow => Tool::Arrow,
+            Group::Mosaic => Tool::Mosaic,
+            Group::Region if self.region == Tool::RegionFill => Tool::RegionFill,
+            Group::Region => Tool::RegionOutline,
+            Group::Pen => self.pen,
+            Group::Text => Tool::Text,
+            Group::Number => Tool::Number,
         }
     }
     fn toggle_tool(&mut self, group: Group, w: &mut Window, cx: &mut Context<Self>) {
@@ -1429,19 +1463,17 @@ impl CaptureEditor {
     fn choose(&mut self, g: Group, w: &mut Window, cx: &mut Context<Self>) {
         self.help_open = false;
         self.compact.fonts = false;
+        self.compact.ink = Default::default();
         self.finish_parameter_drag(w, cx);
         if let Some(defaults) = &self.defaults {
             self.styles = defaults.borrow().value.styles.clone();
             self.region = defaults.borrow().value.region;
             self.pen = defaults.borrow().value.pen;
         }
-        self.tool = Some(match g {
-            Group::Arrow => Tool::Arrow,
-            Group::Region => self.region,
-            Group::Pen => self.pen,
-            Group::Text => Tool::Text,
-            Group::Number => Tool::Number,
-        });
+        self.tool = Some(self.tool_for(g));
+        if g == Group::Region {
+            self.region = self.tool_for(g);
+        }
         self.style = self.styles[self.tool.unwrap() as usize].clone();
         self.selected = None;
         self.parameters = None;
@@ -1475,18 +1507,15 @@ impl CaptureEditor {
         }
     }
     fn parameters(&mut self, g: Group, from_menu: bool, cx: &mut Context<Self>) {
-        if self.parameter_drag.is_some() {
+        if self.scrub.is_some() {
             return;
         }
         if g != self.group() || (self.selected.is_none() && self.tool.is_none()) {
             self.selected = None;
-            self.tool = Some(match g {
-                Group::Arrow => Tool::Arrow,
-                Group::Region => self.region,
-                Group::Pen => self.pen,
-                Group::Text => Tool::Text,
-                Group::Number => Tool::Number,
-            });
+            self.tool = Some(self.tool_for(g));
+            if g == Group::Region {
+                self.region = self.tool_for(g);
+            }
             self.style = self.styles[self.tool.unwrap() as usize].clone();
         }
         self.help_open = false;
@@ -1644,18 +1673,7 @@ impl CaptureEditor {
         {
             self.selected = Some(id);
             self.tool = None;
-            if let Some(a) = self.doc.objects.iter().find(|a| a.id == id) {
-                self.style = a.style.clone();
-                if matches!(
-                    a.tool,
-                    Tool::RegionOutline | Tool::RegionFill | Tool::Mosaic
-                ) {
-                    self.region = a.tool;
-                }
-                if matches!(a.tool, Tool::Pen | Tool::Highlight) {
-                    self.pen = a.tool;
-                }
-            }
+            self.sync_selected_style();
             if e.click_count >= 2
                 && self
                     .doc
@@ -1685,15 +1703,7 @@ impl CaptureEditor {
             }
             let mut object = Annotation::new(tool, p, self.style.clone());
             if tool == Tool::Number {
-                object.number = self
-                    .doc
-                    .objects
-                    .iter()
-                    .filter(|a| a.tool == Tool::Number)
-                    .map(|a| a.number)
-                    .max()
-                    .unwrap_or(0)
-                    + 1;
+                object.number = self.next_number();
                 self.selected = Some(self.doc.add(object));
                 self.changed(w, cx);
                 return;
@@ -1807,26 +1817,19 @@ impl CaptureEditor {
         self.trace_input();
         self.pointer = [e.position.x.as_f32(), e.position.y.as_f32()];
         self.track_compact(e, w, cx);
-        if let Some(g) = self.parameter_drag {
-            if let Some((start, base, changed)) = self.scrub {
-                let (min, max) = self.value_limits(g);
-                let next = (base + ((self.pointer[0] - start) / 3.).round()).clamp(min, max);
-                if next != self.parameter_value(g) {
-                    if self.selected.is_some() && !changed {
-                        self.doc.checkpoint();
-                    }
-                    self.scrub = Some((start, base, true));
-                    self.set_parameter_value(g, next, false, w, cx);
+        if let Some(mut scrub) = self.scrub {
+            let g = scrub.group;
+            let (min, max) = self.field_limits(g, scrub.field);
+            let value =
+                (scrub.initial + ((self.pointer[0] - scrub.x) / 3.).round()).clamp(min, max);
+            if value != self.field_value(g, scrub.field) {
+                if !scrub.changed && self.selected.is_some() {
+                    self.doc.checkpoint();
                 }
-                return;
+                scrub.changed = true;
+                self.scrub = Some(scrub);
+                self.adjust(g, scrub.field, value, false, w, cx);
             }
-            let (x, panel_width, _, _, _) = self.property_placement(g, w);
-            let slider_width = (panel_width - 28.).max(1.);
-            let (min, max) = self.parameter_limits(g);
-            let value = (min
-                + (self.pointer[0] - x - 14.).clamp(0., slider_width) / slider_width * (max - min))
-                .round();
-            self.set_parameter_value(g, value, false, w, cx);
             return;
         }
         if self.help_open || self.parameters.is_some() {
@@ -1916,7 +1919,9 @@ impl CaptureEditor {
                 self.image_dirty = true;
             }
             Some(Drag::Draw { object }) => {
-                if matches!(object.tool, Tool::Pen | Tool::Highlight) {
+                if matches!(object.tool, Tool::Pen | Tool::Highlight)
+                    || (object.tool == Tool::Mosaic && object.style.mask == Mask::Stroke)
+                {
                     if object
                         .points
                         .last()
@@ -1938,15 +1943,14 @@ impl CaptureEditor {
         cx.notify();
     }
     fn finish_parameter_drag(&mut self, w: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.parameter_drag.take().is_none() {
+        let Some(scrub) = self.scrub.take() else {
             return false;
-        }
-        let scrub = self.scrub.take();
-        if matches!(scrub, Some((_, _, false))) {
+        };
+        if !scrub.changed {
             return true;
         }
         self.remember_properties();
-        if scrub.is_none() || self.selected.is_some() {
+        if self.selected.is_some() {
             self.changed(w, cx);
         } else {
             cx.notify();
@@ -1998,7 +2002,9 @@ impl CaptureEditor {
                 self.doc.set_selection(selection);
             }
             Drag::Draw { object } => {
-                if object.points.iter().all(|p| *p == object.points[0]) {
+                if object.points.iter().all(|p| *p == object.points[0])
+                    && !(object.tool == Tool::Mosaic && object.style.mask == Mask::Stroke)
+                {
                     cx.notify();
                     return;
                 }
@@ -2077,7 +2083,7 @@ impl CaptureEditor {
             }
             return;
         }
-        if self.scrub.is_some() && key != "escape" {
+        if self.scrub.is_some() && key != "escape" && !(self.radial && key.parse::<u8>().is_ok()) {
             cx.stop_propagation();
             return;
         }
@@ -2458,12 +2464,12 @@ impl CaptureEditor {
             Action::Parameters => self.parameters(self.group(), false, cx),
             Action::Undo => {
                 self.doc.undo();
-                self.selected = None;
+                self.sync_selected_style();
                 self.changed(w, cx);
             }
             Action::Redo => {
                 self.doc.redo();
-                self.selected = None;
+                self.sync_selected_style();
                 self.changed(w, cx);
             }
             Action::Delete => {
@@ -3114,7 +3120,17 @@ impl CaptureEditor {
                     .items_center()
                     .justify_center()
                     .gap(px(3.))
-                    .child(img(self.icons[g.index()][usize::from(active)].clone()).size(px(20.))),
+                    .child(if g == Group::Mosaic {
+                        svg()
+                            .path("icons/layout-grid.svg")
+                            .size(px(18.))
+                            .text_color(if active { p.blue } else { p.primary_text() })
+                            .into_any_element()
+                    } else {
+                        img(self.icons[g.index()][usize::from(active)].clone())
+                            .size(px(20.))
+                            .into_any_element()
+                    }),
             )
             .child(
                 div()
@@ -3180,7 +3196,7 @@ impl CaptureEditor {
             .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
             .on_scroll(|_, _, cx| cx.stop_propagation());
         if full {
-            for group in Group::ALL {
+            for group in Group::BUTTONS {
                 bar = bar.child(self.pin_tool_button(group, cx));
             }
             for (enabled, id, label, action) in [
@@ -3320,7 +3336,11 @@ impl CaptureEditor {
             // Choose a side for the whole stack before any menu opens.
             let room_below = height - 8. - below - bar_height;
             let room_above = y - 16. - bar_height;
-            let reserve = if width < 484. { 116. } else { 104. };
+            let reserve = if width < compact::WIDTH + 16. {
+                172.
+            } else {
+                112.
+            };
             if room_below >= reserve || (room_below >= 48. && room_below >= room_above) {
                 return (true, below, bar_height);
             }
@@ -3466,380 +3486,57 @@ impl CaptureEditor {
         layer.into_any_element()
     }
     fn property_view(&self, g: Group, w: &Window, cx: &mut Context<Self>) -> AnyElement {
-        let p = Palette::new(self.night);
-        let m = NeutralMaterial::new(self.night);
-        if self.uses_compact() {
-            return self.style_row(g, w, cx);
-        }
-        let (x, panel_width, y, above, room) = self.property_placement(g, w);
-        let slider_width = (panel_width - 28.).max(1.);
-        let mut panel = div()
-            .id("capture-properties-panel")
-            .occlude()
-            .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
-            .w(px(panel_width))
-            .max_h(px(room.clamp(0., 360.)))
-            .overflow_y_scroll()
-            .p(px(14.))
-            .flex()
-            .flex_col()
-            .gap(px(12.))
-            .rounded(px(14.))
-            .bg(m.menu_fill())
-            .border_1()
-            .border_color(m.control_edge())
-            .shadow(m.menu_shadow())
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_scroll(|_, _, cx| cx.stop_propagation())
-            .on_mouse_down(
-                MouseButton::Right,
-                cx.listener(|v, _, w, cx| {
-                    v.dismiss_layer(w, cx);
-                    cx.stop_propagation();
-                }),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        div()
-                            .text_size(px(15.))
-                            .child(g.label(self.language == Language::Chinese)),
-                    )
-                    .child(self.button(
-                        "properties-close",
-                        self.language.text("返回", "Back"),
-                        Action::Back,
-                        cx,
-                    )),
-            );
-        let modes = match g {
-            Group::Region => vec![
-                (Tool::RegionOutline, self.language.text("描边", "Outline")),
-                (Tool::RegionFill, self.language.text("填充", "Fill")),
-                (Tool::Mosaic, self.language.text("马赛克", "Mosaic")),
-            ],
-            Group::Pen => vec![
-                (Tool::Pen, self.language.text("普通", "Pen")),
-                (Tool::Highlight, self.language.text("高亮", "Highlight")),
-            ],
-            _ => Vec::new(),
-        };
-        if !modes.is_empty() {
-            let mut row = div()
-                .flex()
-                .flex_wrap()
-                .gap(px(4.))
-                .p(px(4.))
-                .rounded(px(10.))
-                .bg(m.well());
-            for (tool, label) in modes {
-                let active = if g == Group::Region {
-                    self.region == tool
-                } else {
-                    self.pen == tool
-                };
-                row = row.child(
-                    div()
-                        .id(("capture-mode", tool as usize))
-                        .h(px(30.))
-                        .px(px(8.))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .rounded(px(6.))
-                        .bg(if active {
-                            m.selected_segment()
-                        } else {
-                            m.control_fill()
-                        })
-                        .text_size(px(12.))
-                        .cursor_pointer()
-                        .child(label)
-                        .on_click(cx.listener(move |v, _, w, cx| {
-                            v.change_mode(g, tool, w, cx);
-                        })),
-                );
-            }
-            panel = panel.child(row);
-        }
-        let mut colors = div().flex().flex_wrap().gap(px(8.));
-        for (index, color) in properties::COLORS.into_iter().enumerate() {
-            let rgb_color = rgb((color[0] as u32) << 16 | (color[1] as u32) << 8 | color[2] as u32);
-            colors = colors.child(
-                div()
-                    .id(("capture-color", index))
-                    .size(px(26.))
-                    .rounded(px(6.))
-                    .bg(rgb_color)
-                    .border_2()
-                    .border_color(if self.style.color == color {
-                        p.blue
-                    } else {
-                        m.control_edge()
-                    })
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |v, _, w, cx| {
-                        v.style.color = color;
-                        v.update_selected_style(w, cx);
-                        cx.notify();
-                    })),
-            );
-        }
-        panel = panel.child(colors);
-        let (min, max) = self.parameter_limits(g);
-        let value = self.parameter_value(g);
-        let fraction = ((value - min) / (max - min)).clamp(0., 1.);
-        panel = panel.child(
-            div()
-                .id("capture-parameter-slider")
-                .relative()
-                .w_full()
-                .h(px(18.))
-                .cursor_pointer()
-                .track_focus(&self.slider_focus)
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |v, e: &MouseDownEvent, w, cx| {
-                        w.focus(&v.slider_focus, cx);
-                        if let Some(id) = v.selected {
-                            if v.doc.objects.iter().any(|a| a.id == id) {
-                                v.doc.checkpoint();
-                            }
-                        }
-                        v.parameter_drag = Some(g);
-                        let value = (min
-                            + (e.position.x.as_f32() - x - 14.).clamp(0., slider_width)
-                                / slider_width
-                                * (max - min))
-                            .round();
-                        v.set_parameter_value(g, value, false, w, cx);
-                        cx.stop_propagation();
-                    }),
-                )
-                .on_key_down(cx.listener(move |v, e: &KeyDownEvent, w, cx| {
-                    let delta = match e.keystroke.key.as_str() {
-                        "left" | "down" => -1.,
-                        "right" | "up" => 1.,
-                        _ => return,
-                    };
-                    let value = (v.parameter_value(g) + delta).clamp(min, max);
-                    v.set_parameter_value(g, value, true, w, cx);
-                    cx.stop_propagation();
-                }))
-                .child(
-                    div()
-                        .absolute()
-                        .left_0()
-                        .right_0()
-                        .top(px(7.))
-                        .h(px(4.))
-                        .rounded(px(2.))
-                        .bg(m.well()),
-                )
-                .child(
-                    div()
-                        .absolute()
-                        .left(px(fraction * (slider_width - 14.).max(0.)))
-                        .top(px(2.))
-                        .size(px(14.))
-                        .rounded_full()
-                        .bg(p.blue),
-                ),
-        );
-        let sizes: Vec<f32> = if matches!(g, Group::Text | Group::Number) {
-            vec![16., 24., 32., 48.]
-        } else if g == Group::Region && self.region == Tool::Mosaic {
-            vec![6., 12., 20., 32.]
-        } else {
-            vec![2., 4., 8., 16.]
-        };
-        let mut row = div().flex().flex_wrap().items_center().gap(px(6.)).child(
-            div()
-                .text_size(px(12.))
-                .child(if matches!(g, Group::Text | Group::Number) {
-                    self.language.text("字号", "Size")
-                } else {
-                    self.language.text("粗细", "Width")
-                }),
-        );
-        for (index, value) in sizes.into_iter().enumerate() {
-            row = row.child(
-                div()
-                    .id(("capture-width", index))
-                    .h(px(28.))
-                    .px(px(9.))
-                    .flex()
-                    .items_center()
-                    .rounded(px(6.))
-                    .bg(m.well())
-                    .text_size(px(12.))
-                    .cursor_pointer()
-                    .child(format!("{value:.0}"))
-                    .on_click(cx.listener(move |v, _, w, cx| {
-                        if matches!(g, Group::Text | Group::Number) {
-                            v.style.font_size = value;
-                        } else if g == Group::Region && v.region == Tool::Mosaic {
-                            v.style.mosaic_size = value as u32;
-                        } else {
-                            v.style.width = value;
-                        }
-                        v.update_selected_style(w, cx);
-                        cx.notify();
-                    })),
-            );
-        }
-        panel = panel.child(row);
-        let value = if matches!(g, Group::Text | Group::Number) {
-            self.style.font_size
-        } else if g == Group::Region && self.region == Tool::Mosaic {
-            self.style.mosaic_size as f32
-        } else {
-            self.style.width
-        };
-        let mut exact = div()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap(px(8.))
-            .text_size(px(13.))
-            .child(self.language.text("精确值", "Value"));
-        for (index, (label, delta)) in [("−", -1.), ("+", 1.)].into_iter().enumerate() {
-            exact = exact.child(
-                div()
-                    .id(("capture-step", index))
-                    .h(px(28.))
-                    .w(px(30.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(px(6.))
-                    .bg(m.well())
-                    .cursor_pointer()
-                    .child(label)
-                    .on_click(cx.listener(move |v, _, w, cx| {
-                        if matches!(g, Group::Text | Group::Number) {
-                            v.style.font_size = (v.style.font_size + delta).clamp(4., 512.);
-                        } else if g == Group::Region && v.region == Tool::Mosaic {
-                            v.style.mosaic_size =
-                                (v.style.mosaic_size as f32 + delta).clamp(2., 256.) as u32;
-                        } else {
-                            v.style.width = (v.style.width + delta).clamp(1., 256.);
-                        }
-                        v.update_selected_style(w, cx);
-                        cx.notify();
-                    })),
-            );
-        }
-        panel = panel.child(exact.child(format!("{value:.0}")));
-        if matches!(g, Group::Text | Group::Number) {
-            let families = properties::FONTS;
-            let family = if self.style.font_family.is_empty() {
-                families[0].to_owned()
-            } else {
-                self.style.font_family.clone()
-            };
-            let current = families.iter().position(|f| *f == family).unwrap_or(0);
-            panel = panel.child(
-                div()
-                    .flex()
-                    .gap(px(8.))
-                    .items_center()
-                    .child(
-                        div()
-                            .id("capture-font")
-                            .h(px(32.))
-                            .px(px(10.))
-                            .flex_1()
-                            .min_w(px(0.))
-                            .flex()
-                            .items_center()
-                            .overflow_hidden()
-                            .rounded(px(10.))
-                            .bg(m.well())
-                            .text_size(px(13.))
-                            .cursor_pointer()
-                            .child(family)
-                            .on_click(cx.listener(move |v, _, w, cx| {
-                                v.style.font_family =
-                                    families[(current + 1) % families.len()].into();
-                                v.update_selected_style(w, cx);
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        div()
-                            .id("capture-bold")
-                            .h(px(32.))
-                            .px(px(10.))
-                            .flex()
-                            .items_center()
-                            .rounded(px(6.))
-                            .bg(if self.style.bold {
-                                m.selected_segment()
-                            } else {
-                                m.well()
-                            })
-                            .text_size(px(13.))
-                            .cursor_pointer()
-                            .child(self.language.text("粗体", "Bold"))
-                            .on_click(cx.listener(|v, _, w, cx| {
-                                v.style.bold = !v.style.bold;
-                                v.update_selected_style(w, cx);
-                                cx.notify();
-                            })),
-                    ),
-            );
-        }
-        if let Some(id) = self.selected {
-            if self
-                .doc
-                .objects
-                .iter()
-                .any(|a| a.id == id && a.tool == Tool::Text)
-            {
-                panel = panel.child(
-                    div()
-                        .id("capture-edit-text")
-                        .h(px(30.))
-                        .flex()
-                        .items_center()
-                        .text_size(px(13.))
-                        .cursor_pointer()
-                        .child(self.language.text("修改文字", "Edit text"))
-                        .on_click(cx.listener(move |v, _, w, cx| {
-                            if let Some(a) = v.doc.objects.iter().find(|a| a.id == id) {
-                                let at = a.points[0];
-                                v.parameters = None;
-                                v.begin_text(Some(id), at, w, cx);
-                            }
-                        })),
-                );
-            }
-        }
-        anchored()
-            .anchor(if above {
-                Anchor::BottomLeft
-            } else {
-                Anchor::TopLeft
+        self.style_row(g, w, cx)
+    }
+    fn next_number(&self) -> u32 {
+        self.doc
+            .objects
+            .iter()
+            .rev()
+            .find(|a| {
+                a.tool == Tool::Number
+                    && a.style.letters == self.style.letters
+                    && a.style.start == self.style.start
             })
-            .position(point(px(x), px(y)))
-            .snap_to_window_with_margin(Edges::all(px(8.)))
-            .child(panel)
-            .into_any_element()
+            .map_or(self.style.start, |a| a.number.saturating_add(1))
     }
     fn update_selected_style(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if let Some(tool) = self.tool {
+        self.apply_style(true, false, w, cx);
+    }
+    fn apply_style(
+        &mut self,
+        history: bool,
+        renumber: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(tool) = self.current_tool() {
             self.styles[tool as usize] = self.style.clone();
         }
         if let Some(id) = self.selected {
             let style = self.style.clone();
-            self.doc.update(id, |a| a.style = style);
-            self.changed(w, cx);
+            let apply = |a: &mut Annotation| {
+                if renumber && a.tool == Tool::Number {
+                    a.number = style.start;
+                }
+                a.style = style;
+            };
+            if history {
+                if self.doc.update(id, apply) {
+                    self.changed(w, cx);
+                }
+            } else if let Some(a) = self.doc.objects.iter_mut().find(|a| a.id == id) {
+                apply(a);
+                if self.wheel.changed {
+                    self.wheel.dirty = true;
+                } else {
+                    self.image_dirty = true;
+                }
+            }
         }
-        self.remember_properties();
+        if history {
+            self.remember_properties();
+        }
         cx.notify();
     }
     fn remember_properties(&mut self) {
@@ -3854,25 +3551,20 @@ impl CaptureEditor {
         if let Some(tool) = tool {
             next.styles[tool as usize] = self.style.clone();
         }
-        next.region = self.region;
-        next.pen = self.pen;
+        if matches!(tool, Some(Tool::RegionOutline | Tool::RegionFill)) {
+            next.region = self.region;
+        }
+        if matches!(tool, Some(Tool::Pen | Tool::Highlight)) {
+            next.pen = self.pen;
+        }
         if let Err(error) = store.borrow_mut().save(next) {
             self.message = Some(error);
-        }
-    }
-    fn parameter_limits(&self, g: Group) -> (f32, f32) {
-        if matches!(g, Group::Text | Group::Number) {
-            (4., 128.)
-        } else if g == Group::Region && self.region == Tool::Mosaic {
-            (2., 64.)
-        } else {
-            (1., 32.)
         }
     }
     fn parameter_value(&self, g: Group) -> f32 {
         if matches!(g, Group::Text | Group::Number) {
             self.style.font_size
-        } else if g == Group::Region && self.region == Tool::Mosaic {
+        } else if g == Group::Mosaic {
             self.style.mosaic_size as f32
         } else {
             self.style.width
@@ -3888,29 +3580,12 @@ impl CaptureEditor {
     ) {
         if matches!(g, Group::Text | Group::Number) {
             self.style.font_size = value;
-        } else if g == Group::Region && self.region == Tool::Mosaic {
+        } else if g == Group::Mosaic {
             self.style.mosaic_size = value as u32;
         } else {
             self.style.width = value;
         }
-        if history {
-            self.update_selected_style(w, cx);
-        } else {
-            if let Some(tool) = self.tool {
-                self.styles[tool as usize] = self.style.clone();
-            }
-            if let Some(id) = self.selected {
-                if let Some(a) = self.doc.objects.iter_mut().find(|a| a.id == id) {
-                    a.style = self.style.clone();
-                    if self.wheel.changed {
-                        self.wheel.dirty = true;
-                    } else {
-                        self.image_dirty = true;
-                    }
-                }
-            }
-            cx.notify();
-        }
+        self.apply_style(history, false, w, cx);
     }
 }
 impl Render for CaptureEditor {
@@ -4209,7 +3884,12 @@ impl Render for CaptureEditor {
         }
         if let Some(id) = self.selected {
             if let Some(a) = self.doc.objects.iter().find(|a| a.id == id) {
-                let [x, y, rw, rh] = self.screen_rect(a.bounds().expanded(3.), w);
+                let bounds = if a.tool == Tool::Text {
+                    a.style_bounds().unwrap_or_else(|_| a.bounds())
+                } else {
+                    a.bounds()
+                };
+                let [x, y, rw, rh] = self.screen_rect(bounds.expanded(3.), w);
                 root = root.child(
                     div()
                         .absolute()

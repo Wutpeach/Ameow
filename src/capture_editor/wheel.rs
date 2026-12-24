@@ -7,6 +7,7 @@ pub(super) struct Wheel {
     last: Option<Instant>,
     remainder: f32,
     pub(super) changed: bool,
+    pub(super) opacity: bool,
     before: Option<Rect>,
     pub(super) dirty: bool,
     pub(super) patch: Option<(ImagePoint, Arc<RenderImage>)>,
@@ -56,31 +57,40 @@ impl CaptureEditor {
             || self.selection_complete.is_some()
             || !self.has_controls()
             || self.drag.is_some()
-            || self.parameter_drag.is_some()
+            || self.scrub.is_some()
             || self.text_target.is_some()
             || self.input.read(cx).focus_handle(cx).is_focused(w)
             || self.menu.is_some()
             || self.help_open
             || self.compact.popup.is_some()
-            || e.modifiers.control
-            || e.modifiers.platform
+            || (if cfg!(target_os = "macos") {
+                e.modifiers.control
+            } else {
+                e.modifiers.platform
+            })
             || e.modifiers.alt
             || e.modifiers.shift
         {
             return;
         }
-        let tool = match self.selected {
-            Some(id) => self.doc.objects.iter().find(|a| a.id == id).map(|a| a.tool),
-            None => self.tool,
-        };
-        let Some(tool) = tool.filter(|t| *t != Tool::RegionFill) else {
+        let Some(tool) = self.current_tool() else {
             return;
         };
+        let opacity = e.modifiers.control || e.modifiers.platform;
+        if opacity && !matches!(self.group(), Group::Arrow | Group::Region | Group::Pen)
+            || !opacity && tool == Tool::RegionFill
+        {
+            return;
+        }
         let target = Some((self.selected, tool));
-        if self.wheel.target != target || self.wheel.last.is_some_and(|t| t.elapsed() >= IDLE) {
+        if self.wheel.target != target
+            || self.wheel.opacity != opacity
+            || self.wheel.last.is_some_and(|t| t.elapsed() >= IDLE)
+        {
             self.finish_wheel(cx);
         }
         self.wheel.target = target;
+        self.wheel.opacity = opacity;
         self.wheel.last = Some(Instant::now());
         self.wheel.timer = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(IDLE).await;
@@ -92,9 +102,14 @@ impl CaptureEditor {
             return;
         }
         let g = self.group();
-        let (min, max) = self.value_limits(g);
-        let value = self.parameter_value(g);
-        let next = (value + step).clamp(min, max);
+        let field = if opacity {
+            properties::Field::Opacity
+        } else {
+            properties::Field::Primary
+        };
+        let (min, max) = self.field_limits(g, field);
+        let value = self.field_value(g, field);
+        let next = (value + step * if opacity { 5. } else { 1. }).clamp(min, max);
         if next == value {
             return;
         }
@@ -117,7 +132,7 @@ impl CaptureEditor {
         self.wheel.changed = true;
         self.compact.clear_hover();
         self.double_click_selection = None;
-        self.set_parameter_value(g, next, false, w, cx);
+        self.adjust(g, field, next, false, w, cx);
         if self.selected.is_some() {
             self.edit_changed(w, cx);
         }

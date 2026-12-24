@@ -269,19 +269,29 @@ impl CaptureEditor {
                     ));
             } else {
                 panel = panel
-                    .child(hint(lang.text("选择工具", "Choose tool"), "Q W E A S"))
+                    .child(hint(lang.text("选择工具", "Choose tool"), "Q W E R A S"))
                     .child(hint(
                         lang.text("展开属性", "Tool style"),
                         lang.text("再按一次 / P", "Repeat / P"),
                     ));
             }
             if self.radial {
-                panel = panel.child(hint(lang.text("标注属性", "Tool style"), "P"));
+                panel = panel
+                    .child(hint(lang.text("马赛克", "Mosaic"), "R"))
+                    .child(hint(lang.text("标注属性", "Tool style"), "P"));
             }
             panel = panel
                 .child(hint(
                     lang.text("粗细 / 字号 / 粒度", "Width / size / block"),
                     lang.text("滚轮", "Wheel"),
+                ))
+                .child(hint(
+                    lang.text("透明度", "Opacity"),
+                    if cfg!(windows) {
+                        lang.text("Ctrl + 滚轮", "Ctrl + Wheel")
+                    } else {
+                        lang.text("⌘ + 滚轮", "⌘ + Wheel")
+                    },
                 ))
                 .child(hint(lang.text("复制并退出", "Copy and exit"), "Enter"))
                 .child(hint(
@@ -421,7 +431,7 @@ impl CaptureEditor {
 
     pub(super) fn help_replaces_toolbar(&self, w: &Window) -> bool {
         // On compact displays the wrapped toolbar can leave less than one row for help.
-        self.help_open && self.viewport(w)[0] < 500. && self.pin.is_none()
+        self.help_open && self.viewport(w)[0] < compact::WIDTH + 32. && self.pin.is_none()
     }
 
     pub(super) fn capture_controls(&self, w: &Window, cx: &mut Context<Self>) -> Vec<AnyElement> {

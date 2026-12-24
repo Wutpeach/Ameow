@@ -16,6 +16,7 @@ pub enum Group {
     Pen,
     Text,
     Number,
+    Mosaic,
 }
 impl Group {
     pub const ALL: [Self; 5] = [
@@ -25,8 +26,20 @@ impl Group {
         Self::Text,
         Self::Number,
     ];
+    // The five numeric shortcuts and radial indices retain their original order.
+    pub const BUTTONS: [Self; 6] = [
+        Self::Arrow,
+        Self::Region,
+        Self::Pen,
+        Self::Mosaic,
+        Self::Text,
+        Self::Number,
+    ];
+    pub fn slot(self) -> usize {
+        Self::BUTTONS.iter().position(|g| *g == self).unwrap()
+    }
     pub fn index(self) -> usize {
-        Self::ALL.iter().position(|x| *x == self).unwrap()
+        self as usize
     }
     pub fn from_item(item: RadialItem) -> Option<Self> {
         Self::ALL.get(item.index()).copied()
@@ -34,12 +47,14 @@ impl Group {
     pub fn label(self, chinese: bool) -> &'static str {
         match (self, chinese) {
             (Self::Arrow, true) => "箭头",
-            (Self::Region, true) => "区域",
+            (Self::Region, true) => "形状",
+            (Self::Mosaic, true) => "马赛克",
             (Self::Pen, true) => "画笔",
             (Self::Text, true) => "文字",
             (Self::Number, true) => "序号",
             (Self::Arrow, false) => "Arrow",
-            (Self::Region, false) => "Region",
+            (Self::Region, false) => "Shape",
+            (Self::Mosaic, false) => "Mosaic",
             (Self::Pen, false) => "Pen",
             (Self::Text, false) => "Text",
             (Self::Number, false) => "Number",

@@ -487,3 +487,88 @@ fn split_save_cancel_and_shortcuts_keep_default_save_and_number_tool_distinct() 
         });
     });
 }
+
+#[test]
+fn masks_survive_crop_layering_copy_and_png_without_exposing_style_alpha() {
+    use super::{Filter, Mask, Style, write_png};
+    with_editor(|v, w, cx, _| {
+        let source = ImageData {
+            width: 64,
+            height: 64,
+            rgba: (0..4096)
+                .flat_map(|i| {
+                    let b = if (i % 64 + i / 64) % 2 == 0 { 0 } else { 255 };
+                    [b, b, b, 255]
+                })
+                .collect(),
+        };
+        let observed = Rc::new(RefCell::new(Vec::new()));
+        let copied = observed.clone();
+        v.copy_image = Some(Rc::new(move |image| {
+            assert_eq!((image.width, image.height), (48, 48));
+            *copied.borrow_mut() = image.rgba.clone();
+            Ok(())
+        }));
+        for filter in [Filter::Blur, Filter::Pixelate] {
+            for mask in [Mask::Rectangle, Mask::Stroke] {
+                let mut doc = Document::new(source.clone()).unwrap();
+                doc.selection = v.doc.selection;
+                let mut underneath =
+                    Annotation::new(Tool::RegionFill, ImagePoint::new(4., 15.), Style::default());
+                underneath.points.push(ImagePoint::new(58., 21.));
+                doc.add(underneath);
+                let mut cover = Annotation::new(
+                    Tool::Mosaic,
+                    ImagePoint::new(3., 12.),
+                    Style {
+                        filter,
+                        mask,
+                        opacity: Some(0),
+                        color: [0; 4],
+                        brush_size: 28,
+                        mosaic_size: 10,
+                        ..Style::default()
+                    },
+                );
+                cover.points.push(ImagePoint::new(60., 53.));
+                let id = doc.add(cover);
+                let mut top = Annotation::new(
+                    Tool::RegionFill,
+                    ImagePoint::new(10., 10.),
+                    Style {
+                        color: [200, 6, 10, 255],
+                        ..Style::default()
+                    },
+                );
+                top.points.push(ImagePoint::new(19., 19.));
+                doc.add(top);
+                let full = doc.render_full().unwrap();
+                let flat = doc.render().unwrap();
+                for y in 0..48 {
+                    assert_eq!(
+                        &flat.rgba[y * 192..(y + 1) * 192],
+                        &full.rgba[((y + 8) * 64 + 8) * 4..((y + 8) * 64 + 56) * 4]
+                    );
+                }
+                assert_eq!(flat.rgba[(4 * 48 + 4) * 4..][..4], [200, 6, 10, 255]);
+                assert!((20..235).contains(&flat.rgba[(24 * 48 + 24) * 4]));
+                doc.update(id, |a| {
+                    a.style.opacity = Some(255);
+                    a.style.dashed = true;
+                    a.style.color = [255; 4];
+                });
+                assert_eq!(doc.render().unwrap(), flat);
+                v.doc = doc;
+                v.action(Action::CopyKeep, w, cx);
+                assert_eq!(*observed.borrow(), flat.rgba);
+                let path = v.output_dir.join(format!("{filter:?}-{mask:?}.png"));
+                write_png(&v.render_pixels(false).unwrap(), &path).unwrap();
+                assert_eq!(
+                    image::open(path).unwrap().into_rgba8().into_raw(),
+                    flat.rgba
+                );
+                assert_eq!(v.doc.source.as_ref(), &source);
+            }
+        }
+    });
+}

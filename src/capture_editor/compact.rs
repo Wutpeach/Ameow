@@ -1,6 +1,7 @@
 use super::*;
 
-const KEYS: [&str; 5] = ["Q", "W", "E", "A", "S"];
+const KEYS: [&str; 6] = ["Q", "W", "E", "R", "A", "S"];
+pub(super) const WIDTH: f32 = 516.;
 const DELAY: Duration = Duration::from_millis(500);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -29,6 +30,7 @@ pub(super) enum Popup {
 pub(super) struct Interaction {
     pub(super) popup: Option<Popup>,
     pub(super) fonts: bool,
+    pub(super) ink: properties::Ink,
     hover: Option<(Item, Instant)>,
     timer: Option<Task<()>>,
 }
@@ -88,19 +90,19 @@ struct Layout {
 impl Layout {
     fn size(viewport: f32) -> [f32; 2] {
         let available = (viewport - 16.).max(0.);
-        if available >= 468. {
-            [468., 42.]
+        if available >= WIDTH {
+            [WIDTH, 42.]
         } else {
-            [available.min(248.), 76.]
+            [available.min(296.), 76.]
         }
     }
     fn button(&self, item: Item) -> Area {
         let bar = self.bar;
         let split = bar.h > 42.;
         let tool = |g: Group| {
-            let stride = (bar.w.min(248.) - 8.) / 5.;
+            let stride = (bar.w.min(296.) - 8.) / 6.;
             Area {
-                x: bar.x + 5. + g.index() as f32 * stride,
+                x: bar.x + 5. + g.slot() as f32 * stride,
                 y: if split && !self.outward_up {
                     bar.bottom() - 37.
                 } else {
@@ -156,7 +158,7 @@ impl Layout {
                         + if split {
                             (bar.w - 209. * scale) / 2.
                         } else {
-                            254.
+                            302.
                         }
                         + offset * scale,
                     y: if split && !self.outward_up {
@@ -171,7 +173,7 @@ impl Layout {
         }
     }
     fn items(&self) -> impl Iterator<Item = Item> {
-        Group::ALL
+        Group::BUTTONS
             .into_iter()
             .map(Tool)
             .chain([Record, Copy, Pin, Save, More, Close])
@@ -275,7 +277,7 @@ impl CaptureEditor {
                     && a.bottom() <= vh - 8.
                     && !a.overlaps(bar)
                     && !(a.x < 158. && a.bottom() > vh - 62.)
-                    && !Group::ALL
+                    && !Group::BUTTONS
                         .into_iter()
                         .any(|g| a.overlaps(layout.button(Style(g))))
             });
@@ -360,7 +362,7 @@ impl CaptureEditor {
         }
         let layout = self.layout(w);
         let bar = layout.bar;
-        let pw = 468_f32.min((width - 16.).max(0.));
+        let pw = WIDTH.min((width - 16.).max(0.));
         let x = (bar.x + bar.w - pw).clamp(8., (width - pw - 8.).max(8.));
         if layout.outward_up {
             (x, pw, bar.y - 6., true, bar.y - 14.)
@@ -377,7 +379,14 @@ impl CaptureEditor {
         if self.compact.clear_hover() {
             cx.notify();
         }
-        if !self.uses_compact() || self.text_target.is_some() {
+        let mask_key = self.selected_area
+            && self.pin.is_none()
+            && self.selection_complete.is_none()
+            && self.has_controls()
+            && self.menu.is_none()
+            && e.keystroke.key.eq_ignore_ascii_case("r");
+        if (!self.uses_compact() && !mask_key && !self.compact.fonts) || self.text_target.is_some()
+        {
             return false;
         }
         let k = &e.keystroke;
@@ -393,17 +402,20 @@ impl CaptureEditor {
             cx.notify();
             return true;
         }
+        if !self.uses_compact() && !mask_key {
+            return false;
+        }
         if plain && let Some(index) = KEYS.iter().position(|t| key.eq_ignore_ascii_case(t)) {
-            if e.is_held || self.drag.is_some() || self.parameter_drag.is_some() {
+            if e.is_held || self.drag.is_some() || self.scrub.is_some() {
                 return true;
             }
-            let group = Group::ALL[index];
+            let group = Group::BUTTONS[index];
             self.compact.popup = None;
             self.help_open = false;
             self.double_click_selection = None;
             if self.parameters == Some(group) {
                 self.dismiss_layer(w, cx);
-            } else if self.tool.is_some() && self.group() == group {
+            } else if self.current_tool().is_some() && self.group() == group {
                 self.parameters(group, false, cx);
             } else {
                 self.choose(group, w, cx);
@@ -448,11 +460,12 @@ impl Item {
     fn description(self, lang: Language, can_escape: bool) -> (&'static str, &'static str) {
         let mac = cfg!(target_os = "macos");
         match self {
-            Tool(g) => (g.label(lang == Language::Chinese), KEYS[g.index()]),
+            Tool(g) => (g.label(lang == Language::Chinese), KEYS[g.slot()]),
             Style(g) => (
                 match g {
                     Group::Arrow => lang.text("箭头属性", "Arrow style"),
-                    Group::Region => lang.text("区域属性", "Region style"),
+                    Group::Region => lang.text("形状属性", "Shape style"),
+                    Group::Mosaic => lang.text("遮挡方式", "Mask settings"),
                     Group::Pen => lang.text("画笔属性", "Pen style"),
                     Group::Text => lang.text("文字属性", "Text style"),
                     Group::Number => lang.text("序号属性", "Number style"),
@@ -492,6 +505,7 @@ impl Item {
         match self {
             Tool(Group::Arrow) => "icons/arrow-up-right.svg",
             Tool(Group::Region) => "icons/square.svg",
+            Tool(Group::Mosaic) => "icons/layout-grid.svg",
             Tool(Group::Pen) => "icons/pencil.svg",
             Tool(Group::Text) => "icons/type.svg",
             Tool(Group::Number) => unreachable!(),
@@ -530,7 +544,7 @@ impl CaptureEditor {
         }
     }
     fn click_item(&mut self, item: Item, w: &mut Window, cx: &mut Context<Self>) {
-        if !self.enabled(item) || self.drag.is_some() || self.parameter_drag.is_some() {
+        if !self.enabled(item) || self.drag.is_some() || self.scrub.is_some() {
             return;
         }
         self.double_click_selection = None;
@@ -903,11 +917,7 @@ impl CaptureEditor {
                             .text_size(px(12.))
                             .bg(m.menu_fill())
                             .shadow(m.menu_shadow())
-                            .child(format!(
-                                "{}  {:.0} px",
-                                self.value_label(g),
-                                self.parameter_value(g)
-                            )),
+                            .child(self.wheel_label(g)),
                     )
                     .into_any_element(),
             );
@@ -963,15 +973,15 @@ impl CaptureEditor {
 
 #[cfg(test)]
 mod tests {
-    use super::{Area, Group, Item, Layout};
+    use super::{Area, Group, Item, Layout, WIDTH};
 
     #[test]
     fn controls_fit_two_rows_or_one_without_overlapping_or_moving_for_history() {
         for (vw, expected) in [
-            (320., [248., 76.]),
-            (483., [248., 76.]),
-            (484., [468., 42.]),
-            (1920., [468., 42.]),
+            (320., [296., 76.]),
+            (531., [296., 76.]),
+            (532., [WIDTH, 42.]),
+            (1920., [WIDTH, 42.]),
         ] {
             let [w, h] = Layout::size(vw);
             assert_eq!([w, h], expected);
@@ -1014,7 +1024,7 @@ mod tests {
                 let after = layout.button(i);
                 assert_eq!([b.x, b.y, b.w, b.h], [after.x, after.y, after.w, after.h]);
             }
-            for g in Group::ALL {
+            for g in Group::BUTTONS {
                 let t = layout.button(Item::Tool(g));
                 let style = layout.button(Item::Style(g));
                 assert_eq!(t.center(), style.center());

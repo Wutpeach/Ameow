@@ -135,12 +135,10 @@ fn begin_slider(
         let mut object = Annotation::new(Tool::Pen, ImagePoint::new(4., 4.), v.style.clone());
         object.points.push(ImagePoint::new(20., 20.));
         v.selected = Some(v.doc.add(object));
-        v.doc.checkpoint();
     }
     v.parameters(Group::Pen, false, cx);
     v.parameter_anchor = [12., 12.];
-    v.parameter_drag = Some(Group::Pen);
-    v.set_parameter_value(Group::Pen, 3., false, w, cx);
+    v.begin_scrub(Group::Pen, super::properties::Field::Primary, 108.);
 }
 
 #[test]
@@ -335,7 +333,7 @@ fn slider_normal_release_settles_once_before_deactivation() {
 }
 
 #[test]
-fn slider_unchanged_value_uses_normal_release_revision_semantics() {
+fn slider_unchanged_value_does_not_create_a_document_revision() {
     for normal_release in [false, true] {
         across_deactivation(
             |v, w, cx| {
@@ -347,9 +345,9 @@ fn slider_unchanged_value_uses_normal_release_revision_semantics() {
             |v, w, cx| {
                 assert_eq!(v.style.width, 3.);
                 assert_eq!(v.doc.objects[0].style.width, 3.);
-                assert_eq!(v.edit_revision, 1);
+                assert_eq!(v.edit_revision, 0);
                 v.pointer_up(&Default::default(), w, cx);
-                assert_eq!(v.edit_revision, 1);
+                assert_eq!(v.edit_revision, 0);
             },
         );
     }
@@ -363,7 +361,7 @@ fn slider_without_selected_object_persists_default_and_can_dismiss_panel() {
             move_pointer(v, 150., 40., true, w, cx);
         },
         |v, w, cx| {
-            assert_eq!(v.edit_revision, 1);
+            assert_eq!(v.edit_revision, 0);
             assert_eq!(v.styles[Tool::Pen as usize].width, 17.);
             assert!(v.doc.objects.is_empty());
             v.key_down(&key_down("escape"), w, cx);
@@ -371,7 +369,7 @@ fn slider_without_selected_object_persists_default_and_can_dismiss_panel() {
             v.pointer_up(&Default::default(), w, cx);
             move_pointer(v, 300., 40., false, w, cx);
             assert_eq!(v.style.width, 17.);
-            assert_eq!(v.edit_revision, 1);
+            assert_eq!(v.edit_revision, 0);
             assert!(!v.closed);
             v.choose(Group::Arrow, w, cx);
             v.choose(Group::Pen, w, cx);
@@ -385,7 +383,7 @@ fn font_and_mosaic_sliders_settle_their_own_defaults() {
     for (group, tool, value) in [
         (Group::Text, Tool::Text, 42.),
         (Group::Number, Tool::Number, 60.),
-        (Group::Region, Tool::Mosaic, 20.),
+        (Group::Mosaic, Tool::Mosaic, 20.),
     ] {
         across_deactivation(
             |v, w, cx| {
@@ -393,14 +391,14 @@ fn font_and_mosaic_sliders_settle_their_own_defaults() {
                 v.choose(group, w, cx);
                 assert_eq!(v.tool, Some(tool));
                 v.parameters(group, false, cx);
-                v.parameter_drag = Some(group);
-                v.set_parameter_value(group, value, false, w, cx);
+                v.begin_scrub(group, super::properties::Field::Primary, 0.);
+                move_pointer(v, (value - v.parameter_value(group)) * 3., 40., true, w, cx);
             },
             |v, w, cx| {
                 move_pointer(v, 300., 40., false, w, cx);
                 v.pointer_up(&Default::default(), w, cx);
                 assert_eq!(v.parameter_value(group), value);
-                assert_eq!(v.edit_revision, 1);
+                assert_eq!(v.edit_revision, 0);
                 let defaults = defaults::DefaultsStore::open(&v.output_dir).unwrap().value;
                 let style = &defaults.styles[tool as usize];
                 assert_eq!(
@@ -474,15 +472,15 @@ fn slider_switch_tool_settles_the_original_target_before_release_or_deactivation
                     view.radial_layout.0[0] = Some(RadialItem::Arrow);
                     view.key_down(&key_down("1"), window, cx);
                     assert_eq!(view.tool, Some(Tool::Arrow));
-                    move_pointer(view, 300., 40., true, window, cx);
+                    move_pointer(view, 195., 40., true, window, cx);
                     if released {
                         view.pointer_up(&Default::default(), window, cx);
                     }
                 },
                 |view, window, cx| {
                     view.pointer_up(&Default::default(), window, cx);
-                    assert_eq!(view.edit_revision, 1);
-                    assert!(view.parameter_drag.is_none());
+                    assert_eq!(view.edit_revision, u64::from(selected));
+                    assert!(view.scrub.is_none());
                     assert_eq!(view.style.width, 3., "a Pen gesture changed Arrow");
                     let defaults = view.defaults.as_ref().unwrap().borrow();
                     assert_eq!(defaults.value.styles[Tool::Arrow as usize].width, 3.);
@@ -504,11 +502,11 @@ fn slider_active_drag_cannot_retarget_another_parameter_panel() {
                 begin_slider(view, false, window, cx);
                 move_pointer(view, 150., 40., true, window, cx);
                 view.parameters(Group::Arrow, from_menu, cx);
-                move_pointer(view, 300., 40., true, window, cx);
+                move_pointer(view, 195., 40., true, window, cx);
             },
             |view, window, cx| {
                 view.pointer_up(&Default::default(), window, cx);
-                assert_eq!(view.edit_revision, 1);
+                assert_eq!(view.edit_revision, 0);
                 assert_eq!(
                     view.defaults.as_ref().unwrap().borrow().value.styles[Tool::Arrow as usize]
                         .width,
@@ -771,11 +769,12 @@ fn wheel_respects_text_fill_filters_and_pixel_deltas() {
             assert_eq!(v.style.font_size, number - 1.);
             v.finish_wheel(cx);
             v.choose(Group::Region, w, cx);
-            v.change_mode(Group::Region, Tool::RegionFill, w, cx);
+            v.region = Tool::RegionFill;
+            v.tool = Some(Tool::RegionFill);
             let fill = v.style.clone();
             v.wheel_adjust(&event, w, cx);
             assert_eq!(v.style, fill);
-            v.change_mode(Group::Region, Tool::Mosaic, w, cx);
+            v.choose(Group::Mosaic, w, cx);
             let block = v.style.mosaic_size;
             v.wheel_adjust(&event, w, cx);
             assert_eq!(v.style.mosaic_size, block - 1);
@@ -783,6 +782,105 @@ fn wheel_respects_text_fill_filters_and_pixel_deltas() {
             v.begin_text(None, ImagePoint::new(3., 4.), w, cx);
             v.wheel_adjust(&event, w, cx);
             assert!(!v.wheel.changed);
+        },
+        |_, _, _| {},
+    );
+}
+
+#[test]
+fn migrated_mask_defaults_do_not_steal_shape_key_and_modifier_wheel_ignores_masks() {
+    use super::Mask;
+    across_deactivation(
+        |v, w, cx| {
+            v.radial = false;
+            v.defaults.as_ref().unwrap().borrow_mut().value.region = Tool::Mosaic;
+            v.key_down(&key_down("w"), w, cx);
+            assert_eq!(v.tool, Some(Tool::RegionOutline));
+            v.key_down(&key_down("r"), w, cx);
+            assert_eq!(v.tool, Some(Tool::Mosaic));
+            let mut held = key_down("r");
+            held.is_held = true;
+            v.key_down(&held, w, cx);
+            assert_eq!(v.parameters, None);
+            v.key_down(&key_down("r"), w, cx);
+            assert_eq!(v.parameters, Some(Group::Mosaic));
+            v.key_down(&key_down("r"), w, cx);
+            assert_eq!(v.parameters, None);
+            v.style.mask = Mask::Stroke;
+            let mut event = gpui::ScrollEvent {
+                delta: gpui::ScrollDelta::Lines(point(0., -3.)),
+                ..Default::default()
+            };
+            event.modifiers.control = cfg!(windows);
+            event.modifiers.platform = cfg!(target_os = "macos");
+            let original = v.style.clone();
+            v.wheel_adjust(&event, w, cx);
+            assert_eq!(v.style, original);
+            v.key_down(&key_down("e"), w, cx);
+            let id = v.doc.add(Annotation::new(
+                Tool::Pen,
+                ImagePoint::new(25., 25.),
+                v.style.clone(),
+            ));
+            v.selected = Some(id);
+            let old = v.style.clone();
+            for _ in 0..4 {
+                v.wheel_adjust(&event, w, cx);
+            }
+            assert_eq!(v.doc.objects[0].style.opacity, Some(204));
+            assert_eq!(v.style.width, old.width);
+            v.action(Action::Undo, w, cx);
+            assert_eq!(v.doc.objects[0].style, old);
+            v.action(Action::Redo, w, cx);
+            assert_eq!(v.doc.objects[0].style.opacity, Some(204));
+            v.pin = Some("isolated".into());
+            v.wheel_adjust(&event, w, cx);
+            assert!(!v.wheel.changed);
+            v.pin = None;
+            v.key_down(&key_down("4"), w, cx);
+            assert_eq!(v.tool, Some(Tool::Text));
+            v.key_down(&key_down("5"), w, cx);
+            assert_eq!(v.tool, Some(Tool::Number));
+        },
+        |_, _, _| {},
+    );
+}
+
+#[test]
+fn letters_follow_the_last_visible_counter_and_preserve_edits_in_history() {
+    use super::{glyphs, properties::Field};
+    across_deactivation(
+        |v, w, cx| {
+            v.radial = false;
+            v.choose(Group::Number, w, cx);
+            v.style.letters = true;
+            v.adjust(Group::Number, Field::Start, 26., true, w, cx);
+            for (x, label) in [(120., "Z"), (180., "AA")] {
+                v.pointer_down(
+                    &gpui::MouseDownEvent {
+                        position: point(px(x), px(320.)),
+                        button: MouseButton::Left,
+                        click_count: 1,
+                        ..Default::default()
+                    },
+                    w,
+                    cx,
+                );
+                assert_eq!(
+                    glyphs::label(v.doc.objects.last().unwrap().number, true),
+                    label
+                );
+            }
+            v.adjust(Group::Number, Field::Start, 5., true, w, cx);
+            assert_eq!(v.doc.objects[1].number, 5);
+            assert_eq!(v.next_number(), 6);
+            v.action(Action::Undo, w, cx);
+            assert_eq!(v.doc.objects[1].number, 27);
+            assert_eq!(v.field_value(Group::Number, Field::Start), 27.);
+            v.action(Action::Redo, w, cx);
+            assert_eq!(v.doc.objects[1].number, 5);
+            v.choose(Group::Number, w, cx);
+            assert_eq!(v.next_number(), 6);
         },
         |_, _, _| {},
     );

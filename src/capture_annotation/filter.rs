@@ -31,8 +31,9 @@ fn integer_bounds(r: Rect) -> Rect {
     }
 }
 
-fn blur_radius(object: &Annotation) -> usize {
-    (object.style.mosaic_size / 2).max(1) as usize
+fn blur_radii(object: &Annotation) -> [usize; 3] {
+    let strength = object.style.mosaic_size as usize;
+    [strength / 2, strength / 2, strength.div_ceil(2)]
 }
 
 /// Includes every input pixel needed when this object is rendered on a cropped surface.
@@ -42,7 +43,7 @@ pub(super) fn bounds(object: &Annotation) -> Rect {
     }
     let mask = integer_bounds(mask_bounds(object));
     let support = match (object.style.mask, object.style.filter) {
-        (_, Filter::Blur) => (3 * blur_radius(object)) as f32,
+        (_, Filter::Blur) => blur_radii(object).into_iter().sum::<usize>() as f32,
         (Mask::Stroke, Filter::Pixelate) => object.style.mosaic_size as f32,
         (Mask::Rectangle, Filter::Pixelate) => 0.,
     };
@@ -217,7 +218,7 @@ pub(super) fn paint(image: &mut ImageData, object: &Annotation) -> Result<(), St
             &mut source,
             support.width(),
             support.height(),
-            blur_radius(object),
+            blur_radii(object),
         )?;
         for y in output.top..output.bottom {
             for x in output.left..output.right {
@@ -287,18 +288,24 @@ fn pixelate_stroke(
     }
 }
 
-fn blur(bytes: &mut [u8], width: usize, height: usize, radius: usize) -> Result<(), String> {
+fn blur(bytes: &mut [u8], width: usize, height: usize, radii: [usize; 3]) -> Result<(), String> {
     for pixel in bytes.chunks_exact_mut(4) {
+        if pixel[3] == 255 {
+            continue;
+        }
         for channel in 0..3 {
             pixel[channel] = ((u32::from(pixel[channel]) * u32::from(pixel[3]) + 127) / 255) as u8;
         }
     }
     let mut scratch = buffer(bytes.len())?;
-    for _ in 0..3 {
+    for radius in radii {
         box_pass(bytes, &mut scratch, width, height, radius, true);
         box_pass(&scratch, bytes, width, height, radius, false);
     }
     for pixel in bytes.chunks_exact_mut(4) {
+        if pixel[3] == 255 {
+            continue;
+        }
         for channel in 0..3 {
             pixel[channel] = if pixel[3] == 0 {
                 0
