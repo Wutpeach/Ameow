@@ -171,7 +171,7 @@ impl CaptureEditor {
         };
         lens.at_dpi(w.scale_factor()).restore(current, work)
     }
-    pub(super) fn toggle_pin(&mut self, w: &Window, cx: &mut Context<Self>) {
+    pub(super) fn toggle_pin(&mut self, at: Point<Pixels>, w: &Window, cx: &mut Context<Self>) {
         if !self.plain_pin() || self.viewer.busy() {
             return;
         }
@@ -179,7 +179,7 @@ impl CaptureEditor {
         let next = if self.viewer.lens.take().is_some() {
             full
         } else {
-            let (lens, small) = Lens::thumbnail(full, w.scale_factor());
+            let (lens, small) = Lens::square(full, at, w.scale_factor());
             if small == full {
                 return;
             }
@@ -198,7 +198,7 @@ impl CaptureEditor {
         if e.button == MouseButton::Right {
             self.viewer.gesture = Some(Gesture::Press(e.position));
         } else if e.modifiers.shift
-            && let Some(start) = self.viewer.lens.filter(|v| v.is_crop())
+            && let Some(start) = self.viewer.lens
         {
             self.viewer.gesture = Some(Gesture::Pan {
                 start,

@@ -887,7 +887,7 @@ enum Action {
     Delete,
     Parameters,
     Tools,
-    PinToggle,
+    PinToggle(Point<Pixels>),
     PinOriginal,
     PinRetry,
     Confirm,
@@ -2511,7 +2511,7 @@ impl CaptureEditor {
                 }
             }
             Action::Tools => self.pin_edit(w, cx),
-            Action::PinToggle => self.toggle_pin(w, cx),
+            Action::PinToggle(at) => self.toggle_pin(at, w, cx),
             Action::PinOriginal => self.zoom_pin(None, w, cx),
             Action::PinRetry => {
                 if self.pin_save_failed {

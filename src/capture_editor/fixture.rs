@@ -749,7 +749,7 @@ async fn pin_proof(view: &Entity<CaptureEditor>, output: &Path, cx: &mut AsyncWi
     .unwrap();
     frame(cx).await;
     cx.update(|w, cx| {
-        assert!(w.viewport_size().width > px(50.));
+        assert!(w.viewport_size().width > px(60.));
         assert_eq!(view.read(cx).placement(w, cx), placement);
         press_key(w, cx, "r");
     })
@@ -930,6 +930,14 @@ async fn inspect_pin(
                 v.edit_revision,
                 v.placement(w, cx),
             );
+            w.dispatch_event(
+                MouseMoveEvent {
+                    position: mouse([148., 283.]),
+                    ..Default::default()
+                }
+                .to_platform_input(),
+                cx,
+            );
             press_key(w, cx, "r");
             w.dispatch_event(
                 KeyDownEvent {
@@ -946,11 +954,31 @@ async fn inspect_pin(
     frame(cx).await;
     cx.update(|w, cx| {
         assert!(view.read(cx).pin_reduced());
-        assert!((w.viewport_size().width.as_f32() - 50.).abs() <= 0.5);
+        assert_eq!(w.viewport_size(), size(px(60.), px(60.)));
         assert_eq!(view.read(cx).placement(w, cx), placement);
-        screenshot(w, &output.join("thumbnail.png"));
+        screenshot(w, &output.join("square.png"));
         #[cfg(windows)]
-        shadow(w, "thumbnail-shadow");
+        shadow(w, "square-shadow");
+        let original = image::open(output.join("05-pin.png")).unwrap().into_rgba8();
+        let check_pixels = |file: &str, x| {
+            let actual = image::open(output.join(file)).unwrap().into_rgba8();
+            let expected = image::imageops::crop_imm(&original, x, 253, 60, 60).to_image();
+            assert!(
+                actual == expected,
+                "{file} should contain the unscaled source area"
+            );
+        };
+        if w.scale_factor() == 1. {
+            check_pixels("square.png", 118);
+        }
+        event(w, cx, Left, [46., 26.], "down");
+        event(w, cx, Left, [11., 26.], "move");
+        event(w, cx, Left, [11., 26.], "up");
+        draw(w, cx);
+        screenshot(w, &output.join("square-pan.png"));
+        if w.scale_factor() == 1. {
+            check_pixels("square-pan.png", 153);
+        }
         event(w, cx, Right, [8., 9.], "down");
         event(w, cx, Right, [10., 10.], "move");
         event(w, cx, Right, [10., 10.], "up");
@@ -959,7 +987,7 @@ async fn inspect_pin(
     frame(cx).await;
     cx.update(|w, cx| {
         #[cfg(windows)]
-        shadow(w, "thumbnail-menu-active");
+        shadow(w, "square-menu-active");
         view.read(cx)
             .pin_menu
             .unwrap()
@@ -972,10 +1000,24 @@ async fn inspect_pin(
     })
     .unwrap();
     frame(cx).await;
+    // The hidden owner stays inactive. Settle its delayed menu focus check
+    // before dispatching the next independent right drag.
+    #[cfg(windows)]
+    for _ in 0..10 {
+        if cx
+            .update(|w, _| native::pin_shadow_receipt(w).unwrap()["selected"] == false)
+            .unwrap()
+        {
+            break;
+        }
+        frame(cx).await;
+    }
     cx.update(|w, cx| {
         assert_eq!(native::pin_bounds(w), full);
         assert!(!view.read(cx).pin_reduced());
-        screenshot(w, &output.join("thumbnail-reset.png"));
+        #[cfg(windows)]
+        assert_eq!(native::pin_shadow_receipt(w).unwrap()["selected"], false);
+        screenshot(w, &output.join("square-reset.png"));
         event(w, cx, Right, [48., 212.], "down");
         event(w, cx, Right, [408., 352.], "move");
         draw(w, cx);
@@ -1062,6 +1104,10 @@ async fn check_square_pin(
         ("scaled", 800, 490, [244., 210.], [214, 180, 60]),
     ] {
         let origin = mouse([-20000., -20000.]);
+        let dpi = cx.update(|w, _| w.scale_factor()).unwrap();
+        let physical = |logical: u32| (logical as f32 * dpi).round() as u32;
+        let (width, height) = (physical(width), physical(height));
+        let expected = expected.map(physical);
         let pixels = (0..width * height)
             .flat_map(|i| {
                 let (x, y) = (i % width, i / width);
@@ -1163,16 +1209,28 @@ async fn check_square_pin(
             .unwrap();
         }
         frame(cx).await;
-        let result=cx.update(|w,cx|{
-            let b=native::pin_bounds(w);let delta=b.origin-full.origin;
-            let image=w.render_to_image().unwrap();image.save(output.join(format!("{name}-local.png"))).unwrap();
-            let [x,y,side]=expected;
-            let exact=image==image::imageops::crop_imm(&raster,x,y,side,side).to_image();
-            let correct=exact && delta==mouse([x as f32,y as f32]) && b.size==size(px(side as f32),px(side as f32));
-            let receipt=serde_json::json!({"case":name,"at":at,"expected":expected,"actual":[delta.x.as_f32(),delta.y.as_f32(),image.width(),image.height()],"samePixels":exact,"passed":correct});
-            assert_eq!(view.read(cx).placement(w,cx),placement);
-            press_key(w,cx,"r");receipt
-        }).unwrap();
+        let result = cx
+            .update(|w, cx| {
+                let b = native::pin_bounds(w);
+                let delta = b.origin - full.origin;
+                let image = w.render_to_image().unwrap();
+                image
+                    .save(output.join(format!("{name}-local.png")))
+                    .unwrap();
+                let [x, y, side] = expected;
+                let exact =
+                    image == image::imageops::crop_imm(&raster, x, y, side, side).to_image();
+                let correct = exact && (delta.x.as_f32()*dpi).round()==x as f32
+                    && (delta.y.as_f32()*dpi).round()==y as f32 && image.dimensions()==(side,side);
+                assert_eq!(view.read(cx).placement(w, cx), placement);
+                press_key(w, cx, "r");
+                serde_json::json!({
+                    "case":name,"dpi":dpi,"at":at,"expected":expected,
+                    "actual":[(delta.x.as_f32()*dpi).round(),(delta.y.as_f32()*dpi).round(),image.width(),image.height()],
+                    "samePixels":exact,"passed":correct
+                })
+            })
+            .unwrap();
         frame(cx).await;
         cx.update(|w, _| {
             assert_eq!(native::pin_bounds(w), full);

@@ -1,13 +1,6 @@
 use gpui::{Bounds, Pixels, Point, Size, point, px, size};
 
-#[derive(Clone, Copy, Debug)]
-enum View {
-    Thumbnail,
-    Crop {
-        extent: Size<Pixels>,
-        center: Point<Pixels>,
-    },
-}
+const DETAIL_SIDE: f32 = 60.;
 
 /// Temporary window geometry. Bounds must have finite, positive sizes.
 /// All coordinates and deltas are logical pixels; DPI is the physical scale factor.
@@ -16,36 +9,50 @@ pub(super) struct Lens {
     full: Bounds<Pixels>,
     initial: Bounds<Pixels>,
     dpi: f32,
-    view: View,
+    extent: Size<Pixels>,
+    center: Point<Pixels>,
 }
 
 impl Lens {
-    pub(super) fn thumbnail(full: Bounds<Pixels>, dpi: f32) -> (Self, Bounds<Pixels>) {
+    /// R chooses a local viewport in the current display scale. Snap its
+    /// origin once, so fractional DPI never adds a pixel to one edge.
+    pub(super) fn square(
+        full: Bounds<Pixels>,
+        pointer: Point<Pixels>,
+        dpi: f32,
+    ) -> (Self, Bounds<Pixels>) {
         let dpi = density(dpi);
-        let width = full.size.width.as_f32();
-        let height = full.size.height.as_f32();
-        let scale = (50. / width.max(height)).min(1.);
-        let bounds = if scale >= 1. {
-            full
+        let side = snap(px(DETAIL_SIDE), dpi)
+            .min(full.size.width)
+            .min(full.size.height);
+        let viewport = Bounds::new(Point::default(), full.size);
+        let at = if (px(0.)..full.size.width).contains(&pointer.x)
+            && (px(0.)..full.size.height).contains(&pointer.y)
+        {
+            pointer
         } else {
-            let width = snapped_length(width * scale, width, dpi);
-            let height = snapped_length(height * scale, height, dpi);
-            Bounds::new(
-                point(
-                    snap(full.origin.x + (full.size.width - width) / 2., dpi),
-                    snap(full.origin.y + (full.size.height - height) / 2., dpi),
-                ),
-                size(width, height),
-            )
+            center(viewport)
         };
+        let axis = |v: Pixels, limit: Pixels| snap(v - side / 2., dpi).clamp(px(0.), limit - side);
+        let origin = point(axis(at.x, full.size.width), axis(at.y, full.size.height));
+        Self::from_region(full, Bounds::new(origin, size(side, side)), dpi)
+    }
+
+    fn from_region(
+        full: Bounds<Pixels>,
+        region: Bounds<Pixels>,
+        dpi: f32,
+    ) -> (Self, Bounds<Pixels>) {
+        let initial = Bounds::new(full.origin + region.origin, region.size);
         (
             Self {
                 full,
-                initial: bounds,
+                initial,
                 dpi,
-                view: View::Thumbnail,
+                extent: region.size,
+                center: center(region),
             },
-            bounds,
+            initial,
         )
     }
 
@@ -58,19 +65,7 @@ impl Lens {
     ) -> Option<(Self, Bounds<Pixels>)> {
         let dpi = density(dpi);
         let region = selection(full.size, at, to, dpi)?;
-        let bounds = Bounds::new(full.origin + region.origin, region.size);
-        Some((
-            Self {
-                full,
-                initial: bounds,
-                dpi,
-                view: View::Crop {
-                    extent: region.size,
-                    center: center(region),
-                },
-            },
-            bounds,
-        ))
+        Some(Self::from_region(full, region, dpi))
     }
 
     /// Crop the visible image again, retaining one full-image restore target.
@@ -92,10 +87,8 @@ impl Lens {
                 full: self.restore(current, None),
                 initial: bounds,
                 dpi: self.dpi,
-                view: View::Crop {
-                    extent: size(region.size.width * sx, region.size.height * sy),
-                    center: point(selected_center.x * sx, selected_center.y * sy),
-                },
+                extent: size(region.size.width * sx, region.size.height * sy),
+                center: point(selected_center.x * sx, selected_center.y * sy),
             },
             bounds,
         ))
@@ -113,10 +106,8 @@ impl Lens {
         if dpi != self.dpi {
             let ratio = self.dpi / dpi;
             self.full.size = self.full.size.map(|v| v * ratio);
-            if let View::Crop { extent, center } = &mut self.view {
-                *extent = extent.map(|v| v * ratio);
-                *center = point(center.x * ratio, center.y * ratio);
-            }
+            self.extent = self.extent.map(|v| v * ratio);
+            self.center = point(self.center.x * ratio, self.center.y * ratio);
             self.dpi = dpi;
         }
         self
@@ -166,30 +157,24 @@ impl Lens {
 
     /// Bounds of the full image in the viewport. The caller clips its window.
     pub(super) fn image(&self, viewport: Size<Pixels>) -> Bounds<Pixels> {
-        match self.view {
-            View::Thumbnail => Bounds::new(Point::default(), viewport),
-            View::Crop { extent, center } => {
-                let scale = (viewport.width.as_f32() / extent.width.as_f32())
-                    .max(viewport.height.as_f32() / extent.height.as_f32());
-                let image = size(
-                    (self.full.size.width * scale).max(viewport.width),
-                    (self.full.size.height * scale).max(viewport.height),
-                );
-                Bounds::new(
-                    point(
-                        (viewport.width / 2. - center.x * scale)
-                            .clamp((viewport.width - image.width).min(px(0.)), px(0.)),
-                        (viewport.height / 2. - center.y * scale)
-                            .clamp((viewport.height - image.height).min(px(0.)), px(0.)),
-                    ),
-                    image,
-                )
-            }
-        }
+        let scale = (viewport.width / self.extent.width).max(viewport.height / self.extent.height);
+        let image = size(
+            (self.full.size.width * scale).max(viewport.width),
+            (self.full.size.height * scale).max(viewport.height),
+        );
+        Bounds::new(
+            point(
+                (viewport.width / 2. - self.center.x * scale)
+                    .clamp(viewport.width - image.width, px(0.)),
+                (viewport.height / 2. - self.center.y * scale)
+                    .clamp(viewport.height - image.height, px(0.)),
+            ),
+            image,
+        )
     }
 
     pub(super) fn pan(&mut self, delta: Point<Pixels>, viewport: Size<Pixels>) {
-        if !self.is_crop() || !delta.x.as_f32().is_finite() || !delta.y.as_f32().is_finite() {
+        if !delta.x.as_f32().is_finite() || !delta.y.as_f32().is_finite() {
             return;
         }
         let image = self.image(viewport);
@@ -201,16 +186,10 @@ impl Lens {
             .clamp((viewport.width - image.size.width).min(px(0.)), px(0.));
         let y = (image.origin.y + delta.y)
             .clamp((viewport.height - image.size.height).min(px(0.)), px(0.));
-        if let View::Crop { center, .. } = &mut self.view {
-            *center = point(
-                (viewport.width / 2. - x) / scale,
-                (viewport.height / 2. - y) / scale,
-            );
-        }
-    }
-
-    pub(super) fn is_crop(&self) -> bool {
-        matches!(self.view, View::Crop { .. })
+        self.center = point(
+            (viewport.width / 2. - x) / scale,
+            (viewport.height / 2. - y) / scale,
+        );
     }
 }
 
@@ -219,9 +198,6 @@ fn density(dpi: f32) -> f32 {
 }
 fn snap(value: Pixels, dpi: f32) -> Pixels {
     px((value.as_f32() * dpi).round() / dpi)
-}
-fn snapped_length(value: f32, limit: f32, dpi: f32) -> Pixels {
-    px(((value * dpi).round_ties_even().max(1.) / dpi).min(limit))
 }
 fn center(bounds: Bounds<Pixels>) -> Point<Pixels> {
     point(
@@ -276,38 +252,36 @@ mod tests {
     fn bounds(x: f32, y: f32, width: f32, height: f32) -> Bounds<Pixels> {
         Bounds::new(point(px(x), px(y)), size(px(width), px(height)))
     }
-    fn close(actual: Pixels, expected: f32) {
-        assert!(
-            (actual.as_f32() - expected).abs() < 0.001,
-            "{actual:?} != {expected}"
-        );
-    }
     fn covers(image: Bounds<Pixels>, viewport: Size<Pixels>) {
         assert!(image.origin.x <= px(0.) && image.origin.y <= px(0.));
         assert!(image.right() >= viewport.width && image.bottom() >= viewport.height);
     }
 
     #[test]
-    fn thumbnail_keeps_the_whole_image_centered_and_never_enlarges_small_images() {
-        let full = bounds(-830., -260., 800., 400.);
-        let (lens, small) = Lens::thumbnail(full, 1.25);
-        // At 125%, choose 62 by 31 physical pixels rather than stretching 63 by 31.
-        close(small.size.width, 49.6);
-        close(small.size.height, 24.8);
-        assert!((center(small).x - center(full).x).as_f32().abs() <= 0.401);
-        assert!((center(small).y - center(full).y).as_f32().abs() <= 0.401);
-        let image = lens.image(small.size);
-        assert!(image.origin.x >= px(0.) && image.origin.y >= px(0.));
-        assert!(image.right() <= small.size.width && image.bottom() <= small.size.height);
-        close(image.size.width, image.size.height.as_f32() * 2.);
-        assert_eq!(
-            lens.restore(small, Some(bounds(0., 0., 1920., 1080.))),
-            full
-        );
-        let tiny = bounds(-20.25, 30.75, 30.5, 8.25);
-        let (lens, small) = Lens::thumbnail(tiny, 2.);
-        assert_eq!(small, tiny);
-        assert_eq!(lens.restore(small, None), tiny);
+    fn square_keeps_scale_at_edges_and_falls_back_to_center_outside() {
+        let full = bounds(-800., 40., 800., 400.);
+        // At 125% the 75px viewport has an odd side. The centered origin
+        // rounds from (462.5, 212.5) to (463, 213) in physical pixels.
+        for (at, x, y) in [
+            (point(px(2.), px(1.)), 0., 0.),
+            (point(px(799.), px(395.)), 925., 425.),
+            (point(px(230.), px(94.)), 250., 80.),
+            (point(px(800.), px(1.)), 463., 213.),
+            (point(px(-1.), px(390.)), 463., 213.),
+        ] {
+            let (lens, b) = Lens::square(full, at, 1.25);
+            let offset = b.origin - full.origin;
+            let image = lens.image(b.size);
+            assert_eq!(b.size, size(px(60.), px(60.)));
+            assert_eq!(image.size, full.size);
+            for (position, origin, expected) in
+                [(offset.x, image.left(), x), (offset.y, image.top(), y)]
+            {
+                assert!((position.as_f32() * 1.25 - expected).abs() < 0.001);
+                assert!((origin.as_f32() * 1.25 + expected).abs() < 0.001);
+            }
+            assert_eq!(lens.restore(b, None), full);
+        }
     }
     #[test]
     fn crop_uses_local_coordinates_clips_reversed_drags_and_restores_exactly() {
@@ -330,7 +304,7 @@ mod tests {
     #[test]
     fn moved_views_expand_near_the_image_and_stay_in_the_work_area() {
         let full = bounds(100., 100., 400., 200.);
-        let (lens, small) = Lens::thumbnail(full, 2.);
+        let (lens, small) = Lens::square(full, point(px(-1.), px(-1.)), 2.);
         let moved = Bounds::new(small.origin + point(px(30.), px(-20.)), small.size);
         assert_eq!(lens.restore(moved, None), bounds(130., 80., 400., 200.));
         let work = bounds(-900., -400., 500., 300.);
@@ -397,42 +371,43 @@ mod tests {
     #[test]
     fn temporary_zoom_is_not_a_drag_and_moving_to_new_dpi_keeps_source_scale() {
         let full = bounds(-950., 40., 800., 490.);
-        let (mut lens, small) = Lens::thumbnail(full, 1.);
+        let (mut lens, small) = Lens::square(full, point(px(-1.), px(-1.)), 1.);
         let zoomed = bounds(
             small.left().as_f32() - 3.,
             small.top().as_f32() - 4.,
-            55.,
-            34.,
+            66.,
+            66.,
         );
         lens.reanchor(full, zoomed);
         assert_eq!(lens.restore(zoomed, None), full);
         let next = lens.at_dpi(2.).restore(
-            bounds(1020., 725., 55., 34.),
+            bounds(1020., 725., 66., 66.),
             Some(bounds(0., 0., 1080., 768.)),
         );
         assert_eq!(next, bounds(680., 523., 400., 245.));
     }
     #[test]
-    fn thumbnail_pixel_rounding_and_zoom_keep_the_full_image_visible() {
+    fn square_can_pan_without_changing_scale_or_adding_margins() {
         for dpi in [1., 1.25, 1.5, 2.] {
-            for (width, height) in [(800., 400.), (400., 800.), (10000., 2.)] {
-                let full = bounds(-901.25, 70.25, width, height);
-                let (mut lens, small) = Lens::thumbnail(full, dpi);
-                assert!(
-                    small.size.width <= full.size.width && small.size.height <= full.size.height
+            for (width, height, side) in [
+                (800., 400., 60.),
+                (400., 800., 60.),
+                (920., 72., 60.),
+                (60., 60., 60.),
+                (10000., 2., 2.),
+                (38., 500., 38.),
+                (32., 20., 20.),
+            ] {
+                let full = bounds(-800., 20., width, height);
+                let (mut lens, b) = Lens::square(full, point(px(0.), px(0.)), dpi);
+                assert_eq!(b, bounds(-800., 20., side, side));
+                assert_eq!(lens.image(b.size), bounds(0., 0., width, height));
+                lens.pan(point(px(-20000.), px(-20000.)), b.size);
+                assert_eq!(
+                    lens.image(b.size),
+                    bounds(side - width, side - height, width, height)
                 );
-                assert!(
-                    (small.size.width.max(small.size.height).as_f32() - 50.).abs()
-                        <= 0.5 / dpi + 0.001
-                );
-                let unchanged = lens.image(small.size);
-                lens.pan(point(px(40.), px(-20.)), small.size);
-                assert_eq!(lens.image(small.size), unchanged);
-                let zoomed = small.size.map(|value| value * 2.);
-                let image = lens.image(zoomed);
-                assert!(image.origin.x >= px(0.) && image.origin.y >= px(0.));
-                assert!(image.right() <= zoomed.width && image.bottom() <= zoomed.height);
-                assert_eq!(lens.restore(small, None), full);
+                assert_eq!(lens.restore(b, None), full);
             }
         }
     }

@@ -78,6 +78,24 @@ fn scale_bounds(image: Bounds<Pixels>, at: Point<Pixels>, next: Size<Pixels>) ->
     )
 }
 
+// The last GPUI mouse event can be stale after leaving or moving a pin.
+fn pin_pointer(w: &Window) -> Point<Pixels> {
+    if !w.is_visible() {
+        return w.mouse_position();
+    }
+    #[cfg(windows)]
+    if let Ok((x, y)) = native::cursor_position() {
+        let scale = w.scale_factor();
+        return point(px(x as f32 / scale), px(y as f32 / scale)) - native::pin_bounds(w).origin;
+    }
+    #[cfg(target_os = "macos")]
+    if let Some(native) = crate::native::handle(w).window() {
+        let at = native.mouseLocationOutsideOfEventStream();
+        return point(px(at.x as f32), w.viewport_size().height - px(at.y as f32));
+    }
+    point(w.viewport_size().width / 2., w.viewport_size().height / 2.)
+}
+
 impl CaptureEditor {
     pub(super) fn plain_pin(&self) -> bool {
         self.pin.is_some() && self.pin_return.is_none()
@@ -243,7 +261,6 @@ impl CaptureEditor {
         let b = self.pin_image_bounds(w);
         let mut r = self.doc.selection;
         if let Some(lens) = self.viewer.lens
-            && lens.is_crop()
             && scroll.is_some()
         {
             let image = lens.image(b.size);
@@ -353,7 +370,7 @@ impl CaptureEditor {
             ("r" | "R", false, false)
                 if self.plain_pin() && !m.alt && !m.control && !m.platform =>
             {
-                Action::PinToggle
+                Action::PinToggle(pin_pointer(w))
             }
             ("space", false, false) if !m.alt && !m.control && !m.platform => Action::Tools,
             ("0", true, false) if !m.alt => Action::PinOriginal,

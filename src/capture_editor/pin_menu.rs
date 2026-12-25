@@ -37,13 +37,13 @@ enum Item {
 }
 
 impl Item {
-    fn action(self) -> Action {
+    fn action(self, anchor: Point<Pixels>) -> Action {
         match self {
             Self::Copy => Action::CopyKeep,
             Self::Save => Action::Save,
             Self::SaveAs => Action::SaveAs,
             Self::Tools { .. } => Action::Tools,
-            Self::Toggle { .. } => Action::PinToggle,
+            Self::Toggle { .. } => Action::PinToggle(anchor),
             Self::Original => Action::PinOriginal,
             Self::Retry => Action::PinRetry,
             Self::Close => Action::Close,
@@ -58,7 +58,7 @@ impl Item {
             Self::Tools { editing: true } => language.text("完成标注", "Finish annotating"),
             Self::Tools { editing: false } => language.text("标注", "Annotate"),
             Self::Toggle { reduced: true } => language.text("恢复完整图", "Show full image"),
-            Self::Toggle { reduced: false } => language.text("缩成小图", "Shrink to thumbnail"),
+            Self::Toggle { reduced: false } => language.text("查看局部", "View detail"),
             Self::Original => language.text("恢复原始大小", "Original size"),
             Self::Retry => language.text("重试保存贴图", "Retry saving pin"),
             Self::Close => language.text("关闭", "Close"),
@@ -139,6 +139,7 @@ struct PinMenu {
     language: Language,
     night: bool,
     items: Vec<Item>,
+    anchor: Point<Pixels>,
     selected: Option<usize>,
     keyboard: bool,
     closing: bool,
@@ -153,6 +154,7 @@ impl PinMenu {
         language: Language,
         night: bool,
         items: Vec<Item>,
+        anchor: Point<Pixels>,
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -197,6 +199,7 @@ impl PinMenu {
             language,
             night,
             items,
+            anchor,
             selected: None,
             keyboard: false,
             closing: false,
@@ -281,7 +284,7 @@ impl PinMenu {
                     .find(|item| item.shortcut() == Some((key, primary, mods.shift)))
             };
             if let Some(selected) = selected {
-                self.finish(Some(selected.action()), w, cx);
+                self.finish(Some(selected.action(self.anchor)), w, cx);
             }
         }
         cx.stop_propagation();
@@ -332,7 +335,11 @@ impl PinMenu {
                     cx.notify();
                 }
             }))
-            .on_click(cx.listener(move |menu, _, w, cx| menu.finish(Some(item.action()), w, cx)))
+            .on_click(
+                cx.listener(move |menu, _, w, cx| {
+                    menu.finish(Some(item.action(menu.anchor)), w, cx)
+                }),
+            )
             .child(div().min_w(px(0.)).truncate().child(label))
             .child(div().flex_none().text_color(p.neutral).child(shortcut))
             .into_any_element()
@@ -490,7 +497,18 @@ impl CaptureEditor {
                 ..Default::default()
             },
             |popup, cx| {
-                cx.new(|cx| PinMenu::new(editor.clone(), parent, language, night, items, popup, cx))
+                cx.new(|cx| {
+                    PinMenu::new(
+                        editor.clone(),
+                        parent,
+                        language,
+                        night,
+                        items,
+                        at,
+                        popup,
+                        cx,
+                    )
+                })
             },
         );
         match opened {
@@ -697,27 +715,28 @@ mod tests {
     fn view_toggle_and_retry_keep_labels_keys_and_row_actions_together() {
         for reduced in [false, true] {
             for retry in [false, true] {
+                let anchor = point(px(52.), px(81.));
                 let rows = items(true, false, reduced, retry);
                 assert_eq!(rows[4], Item::Toggle { reduced });
                 assert_eq!(rows[4].shortcut(), Some(("r", false, false)));
                 assert_eq!(rows[4].shortcut_label(), "R");
-                assert!(matches!(rows[4].action(), Action::PinToggle));
+                assert!(matches!(rows[4].action(anchor), Action::PinToggle(at) if at==anchor));
                 assert_eq!(
                     rows[4].label(Language::Chinese),
                     if reduced {
                         "恢复完整图"
                     } else {
-                        "缩成小图"
+                        "查看局部"
                     }
                 );
                 assert_eq!(rows[5], Item::Original);
                 assert_eq!(rows[5].shortcut(), Some(("0", true, false)));
-                assert!(matches!(rows[5].action(), Action::PinOriginal));
+                assert!(matches!(rows[5].action(anchor), Action::PinOriginal));
                 assert_eq!(rows.last(), Some(&Item::Close));
                 if retry {
                     assert_eq!(rows[6], Item::Retry);
                     assert_eq!(rows[6].shortcut(), None);
-                    assert!(matches!(rows[6].action(), Action::PinRetry));
+                    assert!(matches!(rows[6].action(anchor), Action::PinRetry));
                 }
                 assert_eq!(menu_height(&rows), if retry { 341. } else { 309. });
             }
