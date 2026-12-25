@@ -4,6 +4,13 @@ use gpui::{Bounds, Pixels, Window};
 mod pin_light_macos;
 #[cfg(windows)]
 mod pin_shadow;
+#[cfg(all(windows, feature = "screen-tools-fixture", debug_assertions))]
+pub(super) fn pin_dark(
+    window: &Window,
+    image: &image::RgbaImage,
+) -> Result<image::RgbaImage, String> {
+    pin_shadow::evidence_dark(hwnd(window)?, image)
+}
 mod shadow_raster;
 #[cfg(target_os = "macos")]
 pub(super) use pin_light_macos::PinLight;
@@ -300,8 +307,12 @@ pub(crate) fn promote_pin(window: &Window) -> Result<(), String> {
 }
 
 #[cfg(all(windows, not(test)))]
-pub(super) fn set_pin_selected(window: &Window, selected: bool) -> Result<(), String> {
-    pin_shadow::set_selected(hwnd(window)?, selected)
+pub(super) fn set_pin_selected(
+    window: &Window,
+    selected: bool,
+    thumbnail: bool,
+) -> Result<(), String> {
+    pin_shadow::set_selected(hwnd(window)?, selected, thumbnail)
 }
 
 #[cfg(all(feature = "screen-tools-fixture", debug_assertions))]

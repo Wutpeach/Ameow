@@ -200,6 +200,7 @@ impl CaptureEditor {
                 view.update(cx, |v, cx| {
                     if v.viewer.pending == Some(bounds) {
                         v.viewer.pending = None;
+                        v.viewer.sync_light(w);
                     }
                     if let Err(e) = frame.and(placement) {
                         v.message = Some(e);

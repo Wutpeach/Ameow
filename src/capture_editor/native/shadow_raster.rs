@@ -15,7 +15,7 @@ pub(super) struct Pixels {
     pub(super) bgra: Vec<u8>,
 }
 
-pub(super) fn render(shape: Shape, selected: bool) -> Result<Pixels, String> {
+pub(super) fn render(shape: Shape, selected: bool, thumbnail: bool) -> Result<Pixels, String> {
     if shape.width == 0 || shape.height == 0 || !(48..=768).contains(&shape.dpi) {
         return Err("Invalid PIN shadow dimensions or DPI".into());
     }
@@ -90,10 +90,44 @@ pub(super) fn render(shape: Shape, selected: bool) -> Result<Pixels, String> {
                     premultiply(color[0]),
                     alpha,
                 ]);
+                if thumbnail {
+                    thumbnail_frame(
+                        &mut pixels.bgra[index..index + 4],
+                        x as f32 - padding as f32,
+                        y as f32 - padding as f32,
+                        shape,
+                        scale,
+                    );
+                }
             }
         }
     }
     Ok(pixels)
+}
+
+fn thumbnail_frame(pixel: &mut [u8], x: f32, y: f32, shape: Shape, scale: f32) {
+    let coverage = |outset: f32| {
+        let left = -outset;
+        let top = -outset;
+        let right = shape.width as f32 + outset;
+        let bottom = shape.height as f32 + outset;
+        (right.min(x + 1.) - left.max(x)).clamp(0., 1.)
+            * (bottom.min(y + 1.) - top.max(y)).clamp(0., 1.)
+    };
+    let blue = coverage(2. * scale);
+    let light = (coverage(3. * scale) - blue).clamp(0., 1.);
+    let remaining = (1. - blue - light).clamp(0., 1.);
+    // Premultiplied BGRA. Both bands are outside the unchanged client rectangle.
+    for (index, (blue_channel, light_channel)) in [255., 133., 2., 255.]
+        .into_iter()
+        .zip([252., 247., 244., 255.])
+        .enumerate()
+    {
+        pixel[index] =
+            (blue_channel * blue + light_channel * light + f32::from(pixel[index]) * remaining)
+                .round()
+                .clamp(0., 255.) as u8;
+    }
 }
 
 fn interval_blur(position: f32, length: f32, sigma: f32) -> f32 {
@@ -108,4 +142,115 @@ fn interval_blur(position: f32, length: f32, sigma: f32) -> f32 {
         0.5 * (1. + erf.copysign(x))
     };
     (cdf(position / sigma) - cdf((position - length) / sigma)).clamp(0., 1.)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pixel(pixels: &Pixels, x: u32, y: u32) -> [u8; 4] {
+        let offset = ((y * pixels.width + x) * 4) as usize;
+        pixels.bgra[offset..offset + 4].try_into().unwrap()
+    }
+
+    #[test]
+    fn thumbnail_frame_is_two_logical_blue_pixels_then_one_light_pixel_outside() {
+        for dpi in [96, 192] {
+            let scale = dpi / 96;
+            let shape = Shape {
+                width: 60 * scale,
+                height: 60 * scale,
+                dpi,
+            };
+            for selected in [false, true] {
+                let pixels = render(shape, selected, true).unwrap();
+                let middle = pixels.padding + shape.height / 2;
+                for distance in 1..=2 * scale {
+                    assert_eq!(
+                        pixel(&pixels, pixels.padding - distance, middle),
+                        [255, 133, 2, 255]
+                    );
+                    assert_eq!(
+                        pixel(&pixels, pixels.padding + shape.width - 1 + distance, middle),
+                        [255, 133, 2, 255]
+                    );
+                    assert_eq!(
+                        pixel(&pixels, middle, pixels.padding - distance),
+                        [255, 133, 2, 255]
+                    );
+                    assert_eq!(
+                        pixel(
+                            &pixels,
+                            middle,
+                            pixels.padding + shape.height - 1 + distance
+                        ),
+                        [255, 133, 2, 255]
+                    );
+                }
+                for distance in 2 * scale + 1..=3 * scale {
+                    assert_eq!(
+                        pixel(&pixels, pixels.padding - distance, middle),
+                        [252, 247, 244, 255]
+                    );
+                }
+                assert!(pixel(&pixels, pixels.padding - 3 * scale - 1, middle)[3] < 90);
+                for y in pixels.padding..pixels.padding + shape.height {
+                    for x in pixels.padding..pixels.padding + shape.width {
+                        assert_eq!(pixel(&pixels, x, y), [0; 4]);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn fractional_dpi_keeps_the_inner_band_and_antialiases_only_outside() {
+        let shape = Shape {
+            width: 75,
+            height: 75,
+            dpi: 120,
+        };
+        let pixels = render(shape, false, true).unwrap();
+        let y = pixels.padding + shape.height / 2;
+        assert_eq!(pixel(&pixels, pixels.padding, y), [0; 4]);
+        assert_eq!(pixel(&pixels, pixels.padding - 2, y), [255, 133, 2, 255]);
+        let mixed = pixel(&pixels, pixels.padding - 3, y);
+        assert_eq!(mixed, [254, 190, 123, 255]);
+        assert!(pixel(&pixels, pixels.padding - 4, y)[3] < 255);
+    }
+
+    #[test]
+    fn frame_depends_on_entry_flag_and_preserves_the_outer_shadow() {
+        for width in [60, 240] {
+            let shape = Shape {
+                width,
+                height: 60,
+                dpi: 96,
+            };
+            let plain = render(shape, false, false).unwrap();
+            let thumbnail = render(shape, false, true).unwrap();
+            let y = plain.padding + shape.height / 2;
+            assert!(pixel(&plain, plain.padding - 1, y)[3] < 90);
+            assert_eq!(
+                pixel(&thumbnail, thumbnail.padding - 1, y),
+                [255, 133, 2, 255]
+            );
+            assert_eq!(
+                pixel(&plain, plain.padding - 8, y),
+                pixel(&thumbnail, thumbnail.padding - 8, y)
+            );
+        }
+        let shape = Shape {
+            width: 60,
+            height: 60,
+            dpi: 96,
+        };
+        let resting = render(shape, false, true).unwrap();
+        let selected = render(shape, true, true).unwrap();
+        assert_ne!(resting.bgra, selected.bgra);
+        assert_eq!(
+            pixel(&resting, resting.padding - 1, resting.padding + 30),
+            pixel(&selected, selected.padding - 1, selected.padding + 30)
+        );
+    }
 }

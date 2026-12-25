@@ -977,7 +977,7 @@ async fn inspect_pin(
         draw(w, cx);
         screenshot(w, &output.join("square-pan.png"));
         if w.scale_factor() == 1. {
-            check_pixels("square-pan.png", 153);
+            check_pixels("square-pan.png", 118);
         }
         event(w, cx, Right, [8., 9.], "down");
         event(w, cx, Right, [10., 10.], "move");
@@ -1217,6 +1217,11 @@ async fn check_square_pin(
                 image
                     .save(output.join(format!("{name}-local.png")))
                     .unwrap();
+                assert!(view.read(cx).pin_thumbnail());
+                #[cfg(windows)]
+                if name=="wide" || name=="menu" {
+                    pan_probe::proof(w,output,name,true);
+                }
                 let [x, y, side] = expected;
                 let exact =
                     image == image::imageops::crop_imm(&raster, x, y, side, side).to_image();
@@ -1237,6 +1242,10 @@ async fn check_square_pin(
             assert_eq!(w.render_to_image().unwrap(), raster);
         })
         .unwrap();
+        #[cfg(windows)]
+        if name == "wide" {
+            pan_probe::check(view, output, cx, &raster).await;
+        }
         cases.push(result);
     }
     std::fs::write(
@@ -1249,3 +1258,6 @@ async fn check_square_pin(
         "R did not preserve the pointed pixels: {cases:?}"
     );
 }
+
+#[cfg(windows)]
+mod pan_probe;

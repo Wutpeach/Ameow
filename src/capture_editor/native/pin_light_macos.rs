@@ -7,10 +7,10 @@ use objc2_app_kit::{
 use objc2_foundation::{NSPoint, NSRect, NSSize};
 
 /// AppKit moves child windows with their parent. Only resize or backing-scale
-/// changes need a new bitmap while a pin is selected.
+/// changes or appearance switches need a new bitmap.
 #[derive(Default)]
 pub(crate) struct PinLight {
-    child: Option<(Shape, Retained<NSWindow>)>,
+    child: Option<((Shape, bool, bool), Retained<NSWindow>)>,
 }
 impl PinLight {
     fn clear(&mut self) {
@@ -22,8 +22,13 @@ impl PinLight {
             child.orderOut(None);
         }
     }
-    pub(crate) fn sync(&mut self, w: &gpui::Window, selected: bool) -> Result<(), String> {
-        if !selected || !w.is_visible() {
+    pub(crate) fn sync(
+        &mut self,
+        w: &gpui::Window,
+        selected: bool,
+        thumbnail: bool,
+    ) -> Result<(), String> {
+        if (!selected && !thumbnail) || !w.is_visible() {
             self.clear();
             return Ok(());
         }
@@ -41,10 +46,15 @@ impl PinLight {
             height: (f.size.height * scale).round() as u32,
             dpi: (scale * 96.).round() as u32,
         };
-        if self.child.as_ref().is_some_and(|(key, _)| *key == shape) {
+        let appearance = (shape, selected, thumbnail);
+        if self
+            .child
+            .as_ref()
+            .is_some_and(|(key, _)| *key == appearance)
+        {
             return Ok(());
         }
-        let mut pixels = shadow_raster::render(shape, true)?;
+        let mut pixels = shadow_raster::render(shape, selected, thumbnail)?;
         let padding = pixels.padding as f64 / scale;
         let size = NSSize::new(pixels.width as f64 / scale, pixels.height as f64 / scale);
         let frame = NSRect::new(
@@ -70,7 +80,7 @@ impl PinLight {
         if let Some((key, child)) = &mut self.child {
             child.setBackgroundColor(Some(&color));
             child.setFrame_display(frame, true);
-            *key = shape;
+            *key = appearance;
         } else {
             let child = unsafe {
                 NSWindow::initWithContentRect_styleMask_backing_defer(
@@ -94,7 +104,7 @@ impl PinLight {
                 owner.addChildWindow_ordered(&child, NSWindowOrderingMode::Below);
             }
             owner.setHasShadow(false);
-            self.child = Some((shape, child));
+            self.child = Some((appearance, child));
         }
         Ok(())
     }

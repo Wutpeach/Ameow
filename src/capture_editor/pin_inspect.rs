@@ -5,6 +5,8 @@ pub(super) struct Viewer {
     pub(super) lens: Option<Lens>,
     pub(super) pending: Option<Bounds<Pixels>>,
     gesture: Option<Gesture>,
+    #[cfg(all(windows, feature = "screen-tools-fixture", debug_assertions))]
+    pub(super) fixture_shift: bool,
     lit: bool,
     #[cfg(all(target_os = "macos", not(test)))]
     light: native::PinLight,
@@ -24,9 +26,17 @@ enum Gesture {
 }
 
 impl Viewer {
-    #[cfg(all(target_os = "macos", not(test)))]
     pub(super) fn sync_light(&mut self, w: &Window) {
-        if let Err(error) = self.light.sync(w, self.lit) {
+        #[cfg(not(test))]
+        let thumbnail = self.lens.is_some_and(|lens| lens.thumbnail);
+        #[cfg(all(target_os = "macos", not(test)))]
+        let result = self.light.sync(w, self.lit, thumbnail);
+        #[cfg(all(windows, not(test)))]
+        let result = native::set_pin_selected(w, self.lit, thumbnail);
+        #[cfg(test)]
+        let _ = w;
+        #[cfg(not(test))]
+        if let Err(error) = result {
             eprintln!("PIN light: {error}");
         }
     }
@@ -122,14 +132,10 @@ impl CaptureEditor {
             return;
         }
         self.viewer.lit = lit;
-        #[cfg(all(target_os = "macos", not(test)))]
         self.viewer.sync_light(w);
-        #[cfg(all(windows, not(test)))]
-        if let Err(error) = native::set_pin_selected(w, lit) {
-            eprintln!("PIN shadow: {error}");
-        }
-        #[cfg(test)]
-        let _ = w;
+    }
+    pub(super) fn pin_thumbnail(&self) -> bool {
+        self.viewer.lens.is_some_and(|lens| lens.thumbnail)
     }
     pub(super) fn pin_focus_lost(&mut self, w: &Window) {
         self.viewer.cancel();
@@ -195,11 +201,12 @@ impl CaptureEditor {
             cx.notify();
             return;
         }
+        let shift = e.modifiers.shift;
+        #[cfg(all(windows, feature = "screen-tools-fixture", debug_assertions))]
+        let shift = shift || (!w.is_visible() && self.viewer.fixture_shift);
         if e.button == MouseButton::Right {
             self.viewer.gesture = Some(Gesture::Press(e.position));
-        } else if e.modifiers.shift
-            && let Some(start) = self.viewer.lens
-        {
+        } else if shift && let Some(start) = self.viewer.lens.filter(|lens| !lens.thumbnail) {
             self.viewer.gesture = Some(Gesture::Pan {
                 start,
                 at: e.position,

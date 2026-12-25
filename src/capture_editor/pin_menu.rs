@@ -58,7 +58,7 @@ impl Item {
             Self::Tools { editing: true } => language.text("完成标注", "Finish annotating"),
             Self::Tools { editing: false } => language.text("标注", "Annotate"),
             Self::Toggle { reduced: true } => language.text("恢复完整图", "Show full image"),
-            Self::Toggle { reduced: false } => language.text("查看局部", "View detail"),
+            Self::Toggle { reduced: false } => language.text("缩成小图", "Shrink to thumbnail"),
             Self::Original => language.text("恢复原始大小", "Original size"),
             Self::Retry => language.text("重试保存贴图", "Retry saving pin"),
             Self::Close => language.text("关闭", "Close"),
@@ -131,6 +131,20 @@ fn menu_height(items: &[Item]) -> f32 {
         }
 }
 
+fn view_hint(language: Language, thumbnail: bool) -> &'static str {
+    if thumbnail {
+        language.text(
+            "右键拖动查看局部\nShift+左拖移动贴图",
+            "Right-drag to view a detail\nShift-drag to move the image",
+        )
+    } else {
+        language.text(
+            "右键拖动查看局部\n局部中 Shift+左拖平移内容",
+            "Right-drag to view a detail\nIn a detail, Shift-drag to pan",
+        )
+    }
+}
+
 struct PinMenu {
     editor: WeakEntity<CaptureEditor>,
     parent: AnyWindowHandle,
@@ -140,6 +154,7 @@ struct PinMenu {
     night: bool,
     items: Vec<Item>,
     anchor: Point<Pixels>,
+    view_hint: &'static str,
     selected: Option<usize>,
     keyboard: bool,
     closing: bool,
@@ -155,6 +170,7 @@ impl PinMenu {
         night: bool,
         items: Vec<Item>,
         anchor: Point<Pixels>,
+        view_hint: &'static str,
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -200,6 +216,7 @@ impl PinMenu {
             night,
             items,
             anchor,
+            view_hint,
             selected: None,
             keyboard: false,
             closing: false,
@@ -405,10 +422,7 @@ impl Render for PinMenu {
                         .text_size(px(11.))
                         .line_height(px(16.))
                         .text_color(p.neutral)
-                        .child(self.language.text(
-                            "右键拖动查看局部\nShift+拖动平移局部",
-                            "Right-drag to view a detail\nShift-drag to pan the detail",
-                        )),
+                        .child(self.view_hint),
                 );
         }
         div()
@@ -483,6 +497,7 @@ impl CaptureEditor {
         let editor = cx.weak_entity();
         let parent = self.handle;
         let (language, night) = (self.language, self.night);
+        let hint = view_hint(language, self.pin_thumbnail());
         let opened = cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(place.bounds)),
@@ -505,6 +520,7 @@ impl CaptureEditor {
                         night,
                         items,
                         at,
+                        hint,
                         popup,
                         cx,
                     )
@@ -708,7 +724,7 @@ fn place_popup(
 mod tests {
     use super::{
         Action, Bounds, HEIGHT, Item, Language, WIDTH, items, menu_height, placement, point, px,
-        size,
+        size, view_hint,
     };
 
     #[test]
@@ -726,7 +742,7 @@ mod tests {
                     if reduced {
                         "恢复完整图"
                     } else {
-                        "查看局部"
+                        "缩成小图"
                     }
                 );
                 assert_eq!(rows[5], Item::Original);
@@ -739,6 +755,31 @@ mod tests {
                     assert!(matches!(rows[6].action(anchor), Action::PinRetry));
                 }
                 assert_eq!(menu_height(&rows), if retry { 341. } else { 309. });
+            }
+        }
+    }
+
+    #[test]
+    fn thumbnail_hint_moves_the_window_while_custom_details_can_pan() {
+        assert_eq!(
+            view_hint(Language::Chinese, true),
+            "右键拖动查看局部\nShift+左拖移动贴图"
+        );
+        assert_eq!(
+            view_hint(Language::English, true),
+            "Right-drag to view a detail\nShift-drag to move the image"
+        );
+        assert_eq!(
+            view_hint(Language::Chinese, false),
+            "右键拖动查看局部\n局部中 Shift+左拖平移内容"
+        );
+        assert_eq!(
+            view_hint(Language::English, false),
+            "Right-drag to view a detail\nIn a detail, Shift-drag to pan"
+        );
+        for thumbnail in [false, true] {
+            for language in [Language::Chinese, Language::English] {
+                assert_eq!(view_hint(language, thumbnail).lines().count(), 2);
             }
         }
     }

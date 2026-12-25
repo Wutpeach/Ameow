@@ -13,19 +13,26 @@ const SUBCLASS: usize = 0x414d5348;
 #[derive(Default)]
 struct Cache {
     shape: Option<Shape>,
+    thumbnail: bool,
     variants: [Option<Arc<Pixels>>; 2],
     rasterizations: u64,
 }
 
 impl Cache {
-    fn get(&mut self, shape: Shape, selected: bool) -> Result<Arc<Pixels>, String> {
-        if self.shape != Some(shape) {
+    fn get(
+        &mut self,
+        shape: Shape,
+        selected: bool,
+        thumbnail: bool,
+    ) -> Result<Arc<Pixels>, String> {
+        if self.shape != Some(shape) || self.thumbnail != thumbnail {
             self.variants = [None, None];
             self.shape = Some(shape);
+            self.thumbnail = thumbnail;
         }
         let entry = &mut self.variants[usize::from(selected)];
         if entry.is_none() {
-            *entry = Some(Arc::new(render(shape, selected)?));
+            *entry = Some(Arc::new(render(shape, selected, thumbnail)?));
             self.rasterizations += 1;
         }
         Ok(entry.as_ref().unwrap().clone())
@@ -37,10 +44,11 @@ struct Shadow {
     window: HWND,
     hook: HWINEVENTHOOK,
     selected: bool,
+    thumbnail: bool,
     cloaked: bool,
     hidden: bool,
     cache: Cache,
-    uploaded: Option<(Shape, bool)>,
+    uploaded: Option<(Shape, bool, bool)>,
     uploads: u64,
     last_error: Option<String>,
 }
@@ -73,7 +81,7 @@ fn state(owner: HWND) -> Option<Shared> {
 
 pub(super) fn install(owner: HWND) -> Result<(), String> {
     if state(owner).is_some() {
-        return set_selected(owner, false);
+        return set_selected(owner, false, false);
     }
     let window = unsafe {
         // This is deliberately unowned: an owned popup is always above its owner.
@@ -99,6 +107,7 @@ pub(super) fn install(owner: HWND) -> Result<(), String> {
         window,
         hook: HWINEVENTHOOK::default(),
         selected: false,
+        thumbnail: false,
         cloaked: false,
         hidden: !unsafe { IsWindowVisible(owner) }.as_bool(),
         cache: Cache::default(),
@@ -157,12 +166,13 @@ unsafe extern "system" fn shadow_input(
     unsafe { DefSubclassProc(window, message, wp, lp) }
 }
 
-pub(super) fn set_selected(owner: HWND, selected: bool) -> Result<(), String> {
+pub(super) fn set_selected(owner: HWND, selected: bool, thumbnail: bool) -> Result<(), String> {
     let shared = state(owner).ok_or("PIN shadow is not installed")?;
     let mut shadow = shared
         .try_borrow_mut()
         .map_err(|_| "PIN shadow update is busy")?;
     shadow.selected = selected;
+    shadow.thumbnail = thumbnail;
     let result = shadow.sync();
     if let Err(error) = &result {
         shadow.last_error = Some(error.clone());
@@ -305,14 +315,14 @@ impl Shadow {
 
     fn position(&mut self, visibility: SET_WINDOW_POS_FLAGS) -> Result<(), String> {
         let (shape, rect) = self.geometry()?;
-        let pixels = self.cache.get(shape, self.selected)?;
+        let pixels = self.cache.get(shape, self.selected, self.thumbnail)?;
         let point = POINT {
             x: rect.left - pixels.padding as i32,
             y: rect.top - pixels.padding as i32,
         };
-        if self.uploaded != Some((shape, self.selected)) {
+        if self.uploaded != Some((shape, self.selected, self.thumbnail)) {
             upload(self.window, &pixels, point)?;
-            self.uploaded = Some((shape, self.selected));
+            self.uploaded = Some((shape, self.selected, self.thumbnail));
             self.uploads += 1;
         }
         unsafe {
@@ -421,6 +431,23 @@ pub(super) fn evidence(
     owner: HWND,
     screenshot: &image::RgbaImage,
 ) -> Result<image::RgbaImage, String> {
+    evidence_on(owner, screenshot, [244, 245, 247, 255])
+}
+
+#[cfg(all(feature = "screen-tools-fixture", debug_assertions))]
+pub(super) fn evidence_dark(
+    owner: HWND,
+    screenshot: &image::RgbaImage,
+) -> Result<image::RgbaImage, String> {
+    evidence_on(owner, screenshot, [35, 36, 39, 255])
+}
+
+#[cfg(all(feature = "screen-tools-fixture", debug_assertions))]
+fn evidence_on(
+    owner: HWND,
+    screenshot: &image::RgbaImage,
+    background: [u8; 4],
+) -> Result<image::RgbaImage, String> {
     let shared = state(owner).ok_or("PIN shadow is not installed")?;
     let mut shadow = shared
         .try_borrow_mut()
@@ -439,17 +466,19 @@ pub(super) fn evidence(
     // Exercise the same GDI upload and window placement without ever showing it.
     shadow.position(SWP_HIDEWINDOW)?;
     let selected = shadow.selected;
-    let pixels = shadow.cache.get(shape, selected)?;
-    Ok(composite(&pixels, screenshot))
+    let thumbnail = shadow.thumbnail;
+    let pixels = shadow.cache.get(shape, selected, thumbnail)?;
+    Ok(composite(&pixels, screenshot, background))
 }
 
 #[cfg(any(test, all(feature = "screen-tools-fixture", debug_assertions)))]
-fn composite(pixels: &Pixels, screenshot: &image::RgbaImage) -> image::RgbaImage {
-    let mut result = image::RgbaImage::from_pixel(
-        pixels.width,
-        pixels.height,
-        image::Rgba([244, 245, 247, 255]),
-    );
+fn composite(
+    pixels: &Pixels,
+    screenshot: &image::RgbaImage,
+    background: [u8; 4],
+) -> image::RgbaImage {
+    let mut result =
+        image::RgbaImage::from_pixel(pixels.width, pixels.height, image::Rgba(background));
     for (destination, source) in result.pixels_mut().zip(pixels.bgra.chunks_exact(4)) {
         let alpha = u32::from(source[3]);
         for (channel, source) in [source[2], source[1], source[0]].into_iter().enumerate() {
@@ -481,6 +510,10 @@ pub(super) fn receipt(owner: HWND) -> Result<serde_json::Value, String> {
     Ok(serde_json::json!({
         "platform": "windows",
         "selected": shadow.selected,
+        "thumbnail": shadow.thumbnail,
+        "thumbnailFrameLogicalPx": if shadow.thumbnail {
+            serde_json::json!({"blue": 2, "contrast": 1})
+        } else { serde_json::Value::Null },
         "dpi": shape.dpi,
         "clientPixels": [client.right - client.left, client.bottom - client.top],
         "windowPixels": [rect.right - rect.left, rect.bottom - rect.top],
@@ -490,7 +523,7 @@ pub(super) fn receipt(owner: HWND) -> Result<serde_json::Value, String> {
         "ownerCanShowShadow": shadow.visible(),
         "shadowVisible": unsafe { IsWindowVisible(shadow.window) }.as_bool(),
         "shadowExtendedStyle": unsafe { GetWindowLongPtrW(shadow.window, GWL_EXSTYLE) },
-        "uploadedCurrentPixels": shadow.uploaded == Some((shape, shadow.selected)),
+        "uploadedCurrentPixels": shadow.uploaded == Some((shape, shadow.selected, shadow.thumbnail)),
         "rasterizations": shadow.cache.rasterizations,
         "uploads": shadow.uploads,
         "lastError": shadow.last_error,
@@ -511,7 +544,7 @@ mod tests {
                     height: 31,
                     dpi,
                 };
-                let pixels = render(shape, selected).unwrap();
+                let pixels = render(shape, selected, false).unwrap();
                 for y in 0..pixels.height {
                     for x in 0..pixels.width {
                         let offset = ((y * pixels.width + x) * 4) as usize;
@@ -545,7 +578,8 @@ mod tests {
                     height: 1,
                     dpi: 192
                 },
-                true
+                true,
+                false
             )
             .is_ok()
         );
@@ -556,6 +590,7 @@ mod tests {
                     height: 1,
                     dpi: 96
                 },
+                false,
                 false
             )
             .is_err()
@@ -567,6 +602,7 @@ mod tests {
                     height: 100_000,
                     dpi: 96
                 },
+                false,
                 false
             )
             .is_err()
@@ -581,15 +617,23 @@ mod tests {
             height: 40,
             dpi: 96,
         };
-        let plain = cache.get(shape, false).unwrap();
-        let selected = cache.get(shape, true).unwrap();
+        let plain = cache.get(shape, false, false).unwrap();
+        let selected = cache.get(shape, true, false).unwrap();
         assert_ne!(plain.bgra, selected.bgra);
-        assert!(Arc::ptr_eq(&plain, &cache.get(shape, false).unwrap()));
-        assert!(Arc::ptr_eq(&selected, &cache.get(shape, true).unwrap()));
+        assert!(Arc::ptr_eq(
+            &plain,
+            &cache.get(shape, false, false).unwrap()
+        ));
+        assert!(Arc::ptr_eq(
+            &selected,
+            &cache.get(shape, true, false).unwrap()
+        ));
         assert_eq!(cache.rasterizations, 2);
         assert!(!Arc::ptr_eq(
             &plain,
-            &cache.get(Shape { dpi: 144, ..shape }, false).unwrap()
+            &cache
+                .get(Shape { dpi: 144, ..shape }, false, false)
+                .unwrap()
         ));
     }
 
@@ -605,8 +649,8 @@ mod tests {
             shape.height,
             image::Rgba([25, 75, 140, 255]),
         );
-        let pixels = render(shape, true).unwrap();
-        let result = composite(&pixels, &source);
+        let pixels = render(shape, true, false).unwrap();
+        let result = composite(&pixels, &source, [244, 245, 247, 255]);
         for y in 0..shape.height {
             for x in 0..shape.width {
                 assert_eq!(
@@ -620,6 +664,63 @@ mod tests {
             result.get_pixel(pixels.padding - 1, pixels.padding + 3).0,
             [244, 245, 247, 255]
         );
+    }
+
+    #[test]
+    fn same_size_entry_switch_invalidates_cache() {
+        let mut cache = Cache::default();
+        let shape = Shape {
+            width: 60,
+            height: 60,
+            dpi: 96,
+        };
+        let plain = cache.get(shape, false, false).unwrap();
+        let thumbnail = cache.get(shape, false, true).unwrap();
+        assert_ne!(plain.bgra, thumbnail.bgra);
+        assert_eq!(cache.rasterizations, 2);
+        assert!(Arc::ptr_eq(
+            &thumbnail,
+            &cache.get(shape, false, true).unwrap()
+        ));
+        let restored = cache.get(shape, false, false).unwrap();
+        assert_eq!(plain.bgra, restored.bgra);
+        assert_eq!(cache.rasterizations, 3);
+    }
+
+    #[test]
+    fn thumbnail_evidence_has_the_same_blue_frame_on_light_and_dark_bases() {
+        let shape = Shape {
+            width: 60,
+            height: 60,
+            dpi: 96,
+        };
+        let source = image::RgbaImage::from_pixel(60, 60, image::Rgba([8, 35, 72, 255]));
+        let pixels = render(shape, false, true).unwrap();
+        let light = composite(&pixels, &source, [244, 245, 247, 255]);
+        let dark = composite(&pixels, &source, [35, 36, 39, 255]);
+        for y in 0..60 {
+            for x in 0..60 {
+                assert_eq!(
+                    light.get_pixel(x + pixels.padding, y + pixels.padding),
+                    source.get_pixel(x, y)
+                );
+                assert_eq!(
+                    dark.get_pixel(x + pixels.padding, y + pixels.padding),
+                    source.get_pixel(x, y)
+                );
+            }
+        }
+        for result in [&light, &dark] {
+            assert_eq!(
+                result.get_pixel(pixels.padding - 1, pixels.padding + 30).0,
+                [2, 133, 255, 255]
+            );
+            assert_eq!(
+                result.get_pixel(pixels.padding - 3, pixels.padding + 30).0,
+                [244, 247, 252, 255]
+            );
+        }
+        assert_ne!(light.get_pixel(0, 0), dark.get_pixel(0, 0));
     }
 
     #[test]
@@ -650,7 +751,7 @@ mod tests {
             .unwrap()
         });
         install(parent.0).unwrap();
-        set_selected(parent.0, true).unwrap();
+        set_selected(parent.0, true, false).unwrap();
         let window = {
             let shared = state(parent.0).unwrap();
             let shadow = shared.borrow();
@@ -685,6 +786,13 @@ mod tests {
         }
         assert_eq!(shadow.uploads, 1);
         assert_eq!(shadow.cache.rasterizations, 1);
+        shadow.thumbnail = true;
+        shadow.position(SWP_HIDEWINDOW).unwrap();
+        assert_eq!(shadow.uploads, 2);
+        shadow.thumbnail = false;
+        shadow.position(SWP_HIDEWINDOW).unwrap();
+        assert_eq!(shadow.uploads, 3);
+        assert_eq!(shadow.cache.rasterizations, 3);
         assert!(!unsafe { IsWindowVisible(window) }.as_bool());
         let hit = unsafe { SendMessageW(window, WM_NCHITTEST, None, None) };
         assert_eq!(hit.0, HTTRANSPARENT as isize);

@@ -6,6 +6,7 @@ const DETAIL_SIDE: f32 = 60.;
 /// All coordinates and deltas are logical pixels; DPI is the physical scale factor.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Lens {
+    pub(super) thumbnail: bool,
     full: Bounds<Pixels>,
     initial: Bounds<Pixels>,
     dpi: f32,
@@ -35,17 +36,19 @@ impl Lens {
         };
         let axis = |v: Pixels, limit: Pixels| snap(v - side / 2., dpi).clamp(px(0.), limit - side);
         let origin = point(axis(at.x, full.size.width), axis(at.y, full.size.height));
-        Self::from_region(full, Bounds::new(origin, size(side, side)), dpi)
+        Self::from_region(full, Bounds::new(origin, size(side, side)), dpi, true)
     }
 
     fn from_region(
         full: Bounds<Pixels>,
         region: Bounds<Pixels>,
         dpi: f32,
+        thumbnail: bool,
     ) -> (Self, Bounds<Pixels>) {
         let initial = Bounds::new(full.origin + region.origin, region.size);
         (
             Self {
+                thumbnail,
                 full,
                 initial,
                 dpi,
@@ -65,7 +68,7 @@ impl Lens {
     ) -> Option<(Self, Bounds<Pixels>)> {
         let dpi = density(dpi);
         let region = selection(full.size, at, to, dpi)?;
-        Some(Self::from_region(full, region, dpi))
+        Some(Self::from_region(full, region, dpi, false))
     }
 
     /// Crop the visible image again, retaining one full-image restore target.
@@ -84,6 +87,7 @@ impl Lens {
         let bounds = Bounds::new(current.origin + region.origin, region.size);
         Some((
             Self {
+                thumbnail: false,
                 full: self.restore(current, None),
                 initial: bounds,
                 dpi: self.dpi,
@@ -174,7 +178,7 @@ impl Lens {
     }
 
     pub(super) fn pan(&mut self, delta: Point<Pixels>, viewport: Size<Pixels>) {
-        if !delta.x.as_f32().is_finite() || !delta.y.as_f32().is_finite() {
+        if self.thumbnail || !delta.x.as_f32().is_finite() || !delta.y.as_f32().is_finite() {
             return;
         }
         let image = self.image(viewport);
@@ -387,7 +391,7 @@ mod tests {
         assert_eq!(next, bounds(680., 523., 400., 245.));
     }
     #[test]
-    fn square_can_pan_without_changing_scale_or_adding_margins() {
+    fn thumbnail_pan_is_locked_even_when_an_identical_crop_can_move() {
         for dpi in [1., 1.25, 1.5, 2.] {
             for (width, height, side) in [
                 (800., 400., 60.),
@@ -403,8 +407,16 @@ mod tests {
                 assert_eq!(b, bounds(-800., 20., side, side));
                 assert_eq!(lens.image(b.size), bounds(0., 0., width, height));
                 lens.pan(point(px(-20000.), px(-20000.)), b.size);
+                assert!(lens.thumbnail);
+                assert_eq!(lens.image(b.size), bounds(0., 0., width, height));
+                let (mut custom, region) = lens
+                    .recrop(b, point(px(0.), px(0.)), point(px(side), px(side)))
+                    .unwrap();
+                assert!(!custom.thumbnail);
+                assert_eq!(region, b);
+                custom.pan(point(px(-20000.), px(-20000.)), b.size);
                 assert_eq!(
-                    lens.image(b.size),
+                    custom.image(b.size),
                     bounds(side - width, side - height, width, height)
                 );
                 assert_eq!(lens.restore(b, None), full);
