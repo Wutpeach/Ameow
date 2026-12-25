@@ -85,18 +85,31 @@ pub(super) async fn check(
     ] {
         post(cx, msg, buttons, x, y);
         frame(cx).await;
-        let sample=cx.update(|w,cx|{
-            let v=view.read(cx);
-            let captured=unsafe{GetCapture()}==native::hwnd(w).unwrap();
-            let image=w.render_to_image().unwrap();
-            image.save(out.join(format!("{name}.png"))).unwrap();
-            let origin=v.viewer.image(w.viewport_size()).origin;
-            let source=[-origin.x.as_f32(),-origin.y.as_f32()];
-            let scale=w.scale_factor();
-            let exact=if scale==1. { image==image::imageops::crop_imm(full,expected_x,expected_y,60,60).to_image() } else { (source[0]-expected_x as f32).abs()<=1. && (source[1]-expected_y as f32).abs()<=1. };
-            let busy=v.viewer.busy();
-            serde_json::json!({"event":name,"x":x,"y":y,"captured":captured,"busy":busy,"source":source,"expected":[expected_x,expected_y],"dpi":scale,"passed":exact && busy==held && captured==held})
-        }).unwrap();
+        let sample = cx
+            .update(|w, cx| {
+                let v = view.read(cx);
+                let captured = unsafe { GetCapture() } == native::hwnd(w).unwrap();
+                let image = w.render_to_image().unwrap();
+                image.save(out.join(format!("{name}.png"))).unwrap();
+                let origin = v.viewer.image(w.viewport_size()).origin;
+                let source = [-origin.x.as_f32(), -origin.y.as_f32()];
+                let scale = w.scale_factor();
+                let exact = if scale == 1. {
+                    image
+                        == image::imageops::crop_imm(full, expected_x, expected_y, 60, 60)
+                            .to_image()
+                } else {
+                    (source[0] - expected_x as f32).abs() <= 1.
+                        && (source[1] - expected_y as f32).abs() <= 1.
+                };
+                let busy = v.viewer.busy();
+                serde_json::json!({
+                    "event":name, "x":x, "y":y, "captured":captured, "busy":busy,
+                    "source":source, "expected":[expected_x,expected_y], "dpi":scale,
+                    "passed":exact && busy==held && captured==held
+                })
+            })
+            .unwrap();
         samples.push(sample);
         std::fs::write(
             out.join("route.json"),
@@ -143,21 +156,24 @@ pub(super) async fn check(
                 .unwrap(),
         }
         frame(cx).await;
-        let clean=cx.update(|w,cx|{
-            let busy=view.read(cx).viewer.busy();
-            let captured=unsafe{GetCapture()}==native::hwnd(w).unwrap();
-            let restored=before==w.render_to_image().unwrap();
-            serde_json::json!({"case":kind,"busy":busy,"captured":captured,"restored":restored,"passed":restored && !busy && !captured})
-        }).unwrap();
+        let clean = cx
+            .update(|w, cx| {
+                let busy = view.read(cx).viewer.busy();
+                let captured = unsafe { GetCapture() } == native::hwnd(w).unwrap();
+                let restored = before == w.render_to_image().unwrap();
+                serde_json::json!({
+                    "case":kind, "busy":busy, "captured":captured, "restored":restored,
+                    "passed":restored && !busy && !captured
+                })
+            })
+            .unwrap();
         cleanup.push(clean);
         post(cx, WM_MOUSEMOVE, 1, 4, 5);
         post(cx, WM_LBUTTONUP, 0, 4, 5);
         frame(cx).await;
         cx.update(|w, cx| {
             assert!(!view.read(cx).viewer.busy());
-            if cleanup.last().unwrap()["passed"] == true {
-                assert_eq!(before, w.render_to_image().unwrap());
-            }
+            assert_eq!(before, w.render_to_image().unwrap());
         })
         .unwrap();
     }
@@ -166,6 +182,24 @@ pub(super) async fn check(
         serde_json::to_vec_pretty(&cleanup).unwrap(),
     )
     .unwrap();
+    post(cx, WM_RBUTTONDOWN, 2, 20, 20);
+    post(cx, WM_RBUTTONUP, 0, 20, 20);
+    frame(cx).await;
+    cx.update(|_, cx| {
+        view.read(cx)
+            .pin_menu
+            .unwrap()
+            .update(cx, |_, popup, cx| {
+                assert!(!popup.is_visible());
+                popup.refresh();
+                let _ = popup.draw(cx);
+                screenshot(popup, &out.join("custom-menu.png"));
+                press_key(popup, cx, "escape");
+            })
+            .unwrap();
+    })
+    .unwrap();
+    frame(cx).await;
     cx.update(|w, cx| {
         view.update(cx, |v, _| {
             v.viewer.fixture_shift = false;
@@ -185,4 +219,41 @@ pub(super) async fn check(
         cleanup.iter().all(|s| s["passed"] == true),
         "pan cleanup failed"
     );
+}
+
+// Last operation in the isolated square fixture. No system close messages.
+pub(super) async fn close_while_dragging(
+    view: &Entity<CaptureEditor>,
+    out: &Path,
+    cx: &mut AsyncWindowContext,
+) {
+    post(cx, WM_RBUTTONDOWN, 2, 80, 80);
+    post(cx, WM_MOUSEMOVE, 2, 140, 140);
+    post(cx, WM_RBUTTONUP, 0, 140, 140);
+    frame(cx).await;
+    cx.update(|_, cx| view.update(cx, |v, _| v.viewer.fixture_shift = true))
+        .unwrap();
+    post(cx, WM_LBUTTONDOWN, 5, 30, 30);
+    post(cx, WM_MOUSEMOVE, 5, -30, 15);
+    frame(cx).await;
+    for _ in 0..60 {
+        if cx.update(|_, cx| view.read(cx).pin_task.is_none()).unwrap() {
+            break;
+        }
+        frame(cx).await;
+    }
+    cx.update(|w, cx| {
+        view.update(cx, |v, cx| {
+            let hwnd = native::hwnd(w).unwrap();
+            assert!(v.viewer.busy() && unsafe { GetCapture() } == hwnd);
+            assert!(v.close(w, cx));
+            assert!(!v.viewer.busy() && unsafe { GetCapture() } != hwnd);
+            let receipt = serde_json::json!({
+                "duringPan":true, "closed":v.closed, "captured":false, "busy":false
+            });
+            std::fs::write(out.join("close.json"), receipt.to_string()).unwrap();
+            cx.quit();
+        })
+    })
+    .unwrap();
 }

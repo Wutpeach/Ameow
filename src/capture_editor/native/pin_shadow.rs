@@ -166,6 +166,16 @@ unsafe extern "system" fn shadow_input(
     unsafe { DefSubclassProc(window, message, wp, lp) }
 }
 
+// WM_WINDOWPOSCHANGED uploads immediately, before GPUI observes the new
+// size. Use the destination appearance on that first upload as well.
+pub(in crate::capture_editor) fn prepare_thumbnail(owner: HWND, thumbnail: bool) {
+    if let Some(shared) = state(owner)
+        && let Ok(mut shadow) = shared.try_borrow_mut()
+    {
+        shadow.thumbnail = thumbnail;
+    }
+}
+
 pub(super) fn set_selected(owner: HWND, selected: bool, thumbnail: bool) -> Result<(), String> {
     let shared = state(owner).ok_or("PIN shadow is not installed")?;
     let mut shadow = shared

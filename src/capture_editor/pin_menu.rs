@@ -134,12 +134,12 @@ fn menu_height(items: &[Item]) -> f32 {
 fn view_hint(language: Language, thumbnail: bool) -> &'static str {
     if thumbnail {
         language.text(
-            "右键拖动查看局部\nShift+左拖移动贴图",
-            "Right-drag to view a detail\nShift-drag to move the image",
+            "右键拖动查看局部\n左拖移动贴图",
+            "Right-drag to view a detail\nDrag to move the pin",
         )
     } else {
         language.text(
-            "右键拖动查看局部\n局部中 Shift+左拖平移内容",
+            "右键拖动查看局部\n自选局部内 Shift+左拖平移",
             "Right-drag to view a detail\nIn a detail, Shift-drag to pan",
         )
     }
@@ -763,15 +763,15 @@ mod tests {
     fn thumbnail_hint_moves_the_window_while_custom_details_can_pan() {
         assert_eq!(
             view_hint(Language::Chinese, true),
-            "右键拖动查看局部\nShift+左拖移动贴图"
+            "右键拖动查看局部\n左拖移动贴图"
         );
         assert_eq!(
             view_hint(Language::English, true),
-            "Right-drag to view a detail\nShift-drag to move the image"
+            "Right-drag to view a detail\nDrag to move the pin"
         );
         assert_eq!(
             view_hint(Language::Chinese, false),
-            "右键拖动查看局部\n局部中 Shift+左拖平移内容"
+            "右键拖动查看局部\n自选局部内 Shift+左拖平移"
         );
         assert_eq!(
             view_hint(Language::English, false),

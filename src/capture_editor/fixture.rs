@@ -397,6 +397,9 @@ pub(crate) fn run(output: PathBuf) {
             frame(cx).await;
             if square {
                 check_square_pin(&view,&output,cx).await;
+                #[cfg(windows)]
+                pan_probe::close_while_dragging(&view,&output,cx).await;
+                #[cfg(not(windows))]
                 cx.update(|_,cx|cx.quit()).unwrap();
                 return;
             }
@@ -750,6 +753,7 @@ async fn pin_proof(view: &Entity<CaptureEditor>, output: &Path, cx: &mut AsyncWi
     frame(cx).await;
     cx.update(|w, cx| {
         assert!(w.viewport_size().width > px(60.));
+        assert!(view.read(cx).pin_thumbnail());
         assert_eq!(view.read(cx).placement(w, cx), placement);
         press_key(w, cx, "r");
     })
@@ -972,6 +976,7 @@ async fn inspect_pin(
             check_pixels("square.png", 118);
         }
         event(w, cx, Left, [46., 26.], "down");
+        assert!(!view.read(cx).viewer.busy());
         event(w, cx, Left, [11., 26.], "move");
         event(w, cx, Left, [11., 26.], "up");
         draw(w, cx);

@@ -4,6 +4,8 @@ use gpui::{Bounds, Pixels, Window};
 mod pin_light_macos;
 #[cfg(windows)]
 mod pin_shadow;
+#[cfg(windows)]
+pub(super) use pin_shadow::prepare_thumbnail;
 #[cfg(all(windows, feature = "screen-tools-fixture", debug_assertions))]
 pub(super) fn pin_dark(
     window: &Window,

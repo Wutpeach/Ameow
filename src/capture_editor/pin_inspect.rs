@@ -5,6 +5,8 @@ pub(super) struct Viewer {
     pub(super) lens: Option<Lens>,
     pub(super) pending: Option<Bounds<Pixels>>,
     gesture: Option<Gesture>,
+    #[cfg(all(windows, not(test)))]
+    pub(super) capture: Option<pin_capture::Capture>,
     #[cfg(all(windows, feature = "screen-tools-fixture", debug_assertions))]
     pub(super) fixture_shift: bool,
     lit: bool,
@@ -43,8 +45,22 @@ impl Viewer {
     pub(super) fn busy(&self) -> bool {
         self.gesture.is_some()
     }
+    fn capture_lost(&self) -> bool {
+        #[cfg(all(windows, not(test)))]
+        return self
+            .capture
+            .as_ref()
+            .is_some_and(pin_capture::Capture::lost);
+        #[cfg(not(all(windows, not(test))))]
+        false
+    }
+    fn finish(&mut self) -> Option<Gesture> {
+        #[cfg(all(windows, not(test)))]
+        self.capture.take();
+        self.gesture.take()
+    }
     pub(super) fn cancel(&mut self) {
-        if let Some(Gesture::Pan { start, .. }) = self.gesture.take() {
+        if let Some(Gesture::Pan { start, .. }) = self.finish() {
             self.lens = Some(start);
         }
     }
@@ -196,6 +212,9 @@ impl CaptureEditor {
     }
     pub(super) fn pin_press(&mut self, e: &MouseDownEvent, w: &mut Window, cx: &mut Context<Self>) {
         w.focus(&self.focus, cx);
+        if self.viewer.capture_lost() {
+            self.viewer.cancel();
+        }
         if self.viewer.busy() {
             self.viewer.cancel();
             cx.notify();
@@ -207,6 +226,10 @@ impl CaptureEditor {
         if e.button == MouseButton::Right {
             self.viewer.gesture = Some(Gesture::Press(e.position));
         } else if shift && let Some(start) = self.viewer.lens.filter(|lens| !lens.thumbnail) {
+            #[cfg(all(windows, not(test)))]
+            {
+                self.viewer.capture = pin_capture::Capture::observe(w, cx);
+            }
             self.viewer.gesture = Some(Gesture::Pan {
                 start,
                 at: e.position,
@@ -218,13 +241,34 @@ impl CaptureEditor {
             cx.notify();
         }
     }
+    // The image's on_mouse_move is limited to hovered pixels. Subscribe
+    // before the first down so even a single fast move can leave the window.
+    pub(super) fn track_pin_pan(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let view = cx.weak_entity();
+        canvas(
+            |_, _, _| {},
+            move |_, _, w, _| {
+                w.on_mouse_event(move |e: &MouseMoveEvent, phase, w, cx| {
+                    if phase == DispatchPhase::Capture
+                        && let Some(view) = view.upgrade()
+                        && matches!(view.read(cx).viewer.gesture, Some(Gesture::Pan { .. }))
+                    {
+                        view.update(cx, |v, cx| v.pin_motion(e, w, cx));
+                        cx.stop_propagation();
+                    }
+                });
+            },
+        )
+        .absolute()
+        .size_full()
+    }
     pub(super) fn pin_motion(&mut self, e: &MouseMoveEvent, w: &Window, cx: &mut Context<Self>) {
         let expected = match self.viewer.gesture {
             None => return,
             Some(Gesture::Pan { .. }) => MouseButton::Left,
             _ => MouseButton::Right,
         };
-        if e.pressed_button != Some(expected) {
+        if self.viewer.capture_lost() || e.pressed_button != Some(expected) {
             self.viewer.cancel();
             cx.notify();
         } else if self.viewer.update(e.position, w.viewport_size()) {
@@ -240,8 +284,13 @@ impl CaptureEditor {
         {
             return;
         }
+        if self.viewer.capture_lost() {
+            self.viewer.cancel();
+            cx.notify();
+            return;
+        }
         self.viewer.update(e.position, w.viewport_size());
-        match self.viewer.gesture.take() {
+        match self.viewer.finish() {
             Some(Gesture::Press(at)) => self.open_pin_menu(at, w, cx),
             Some(Gesture::Select { anchor, end }) => {
                 let b = self.pin_image_bounds(w);

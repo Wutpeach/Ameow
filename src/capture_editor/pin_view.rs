@@ -179,7 +179,10 @@ impl CaptureEditor {
                     Ok(())
                 };
                 #[cfg(windows)]
-                let placement = native::hwnd(w).map(|hwnd| (hwnd, w.scale_factor()));
+                let placement = native::hwnd(w).map(|hwnd| {
+                    native::prepare_thumbnail(hwnd, editor.pin_thumbnail());
+                    (hwnd, w.scale_factor())
+                });
                 #[cfg(not(windows))]
                 let placement = native::place(w, bounds, cx);
                 Some((frame, placement))

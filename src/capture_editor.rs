@@ -35,6 +35,8 @@ mod monitor_overlay;
 mod monitor_probe;
 pub(crate) mod native;
 mod nudge;
+#[cfg(all(windows, not(test)))]
+mod pin_capture;
 mod pin_inspect;
 mod pin_lens;
 mod pin_menu;
@@ -1388,6 +1390,7 @@ impl CaptureEditor {
         }
     }
     fn close(&mut self, w: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.viewer.cancel();
         self.dismiss_pin_menu(cx);
         self.finish_wheel(cx);
         if self.pin_task.is_some() {
@@ -3808,6 +3811,9 @@ impl Render for CaptureEditor {
         }
         if self.plain_pin() {
             root = root.children(self.viewer.selection(w));
+            if self.pin_reduced() && !self.pin_thumbnail() {
+                root = root.child(self.track_pin_pan(cx));
+            }
         }
         let mut size_badge = None;
         #[cfg(windows)]
