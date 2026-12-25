@@ -330,7 +330,8 @@ pub(crate) fn run(output: PathBuf) {
     assert!(output.is_absolute());
     std::fs::create_dir_all(&output).unwrap();
     let extended = args.iter().any(|a| a == "--capture-annotation-proof");
-    let synthetic = args.iter().any(|arg| arg == "--capture-synthetic-source");
+    let square = args.iter().any(|a| a == "--capture-pin-square");
+    let synthetic = square || args.iter().any(|arg| arg == "--capture-synthetic-source");
     let mut desktop = screen_capture::displays()
         .unwrap()
         .into_iter()
@@ -394,6 +395,11 @@ pub(crate) fn run(output: PathBuf) {
         let view=view.unwrap();view.update(cx,|v,_|v.peers.borrow_mut().push(view.downgrade()));
         window.update(cx,|_,w,cx|{native::place(w,Bounds::new(point(px(-20000.),px(-20000.)),size(px(1000.),px(700.))),cx).unwrap();w.spawn(cx,async move|cx|{
             frame(cx).await;
+            if square {
+                check_square_pin(&view,&output,cx).await;
+                cx.update(|_,cx|cx.quit()).unwrap();
+                return;
+            }
             cx.update(|w,cx|view.update(cx,|v,cx|{
                 v.pointer_down(&MouseDownEvent{button:MouseButton::Left,position:mouse([80.,70.]),click_count:1,..Default::default()},w,cx);
                 v.pointer_move(&MouseMoveEvent{position:mouse([880.,560.]),pressed_button:Some(MouseButton::Left),..Default::default()},w,cx);
@@ -1036,4 +1042,152 @@ async fn inspect_pin(
     frame(cx).await;
     cx.update(|w, _| assert_eq!(native::pin_bounds(w), full))
         .unwrap();
+}
+
+// All inputs are dispatched to the fixture's own hidden GPUI windows.
+async fn check_square_pin(
+    view: &Entity<CaptureEditor>,
+    output: &Path,
+    cx: &mut AsyncWindowContext,
+) {
+    use selection_fixture::{click, press_key};
+    let mut cases = vec![];
+    for (name, width, height, at, expected) in [
+        ("wide", 720, 180, [219., 89.], [189, 59, 60]),
+        ("portrait", 180, 600, [96., 378.], [66, 348, 60]),
+        ("strip", 920, 72, [919., 71.], [860, 12, 60]),
+        ("outside", 400, 240, [-9., 15.], [170, 90, 60]),
+        ("thin", 320, 38, [1., 2.], [0, 0, 38]),
+        ("menu", 480, 300, [120., 135.], [90, 105, 60]),
+        ("scaled", 800, 490, [244., 210.], [214, 180, 60]),
+    ] {
+        let origin = mouse([-20000., -20000.]);
+        let pixels = (0..width * height)
+            .flat_map(|i| {
+                let (x, y) = (i % width, i / width);
+                if x % 36 < 2 || y % 36 < 2 {
+                    [47, 67, 102, 255]
+                } else if (x / 36 + y / 36) % 2 == 0 {
+                    [68 + (x % 36) as u8, 120 + (y % 36) as u8, 205, 255]
+                } else {
+                    [255, 190 + (x % 36) as u8, 90 + (y % 36) as u8, 255]
+                }
+            })
+            .collect();
+        cx.update(|w, cx| {
+            assert!(!w.is_visible());
+            let scale = w.scale_factor();
+            let bounds = Bounds::new(
+                origin,
+                size(px(width as f32 / scale), px(height as f32 / scale)),
+            );
+            native::place(w, bounds, cx).unwrap();
+            view.update(cx, |v, cx| {
+                v.doc = Document::new(ImageData {
+                    width,
+                    height,
+                    rgba: pixels,
+                })
+                .unwrap();
+                v.doc.selection = Rect {
+                    x: 0.,
+                    y: 0.,
+                    width: width as f32,
+                    height: height as f32,
+                };
+                v.view_rect = v.doc.selection;
+                v.selected_area = true;
+                if v.pin.is_none() {
+                    v.action(Action::Pin, w, cx);
+                } else {
+                    v.changed(w, cx);
+                }
+            });
+        })
+        .unwrap();
+        frame(cx).await;
+        if name == "scaled" {
+            cx.update(|w, cx| {
+                w.dispatch_event(
+                    ScrollEvent {
+                        position: mouse(at),
+                        delta: ScrollDelta::Lines(point(0., -3.)),
+                        ..Default::default()
+                    }
+                    .to_platform_input(),
+                    cx,
+                );
+            })
+            .unwrap();
+            frame(cx).await;
+        }
+        let (full, raster, placement) = cx
+            .update(|w, cx| {
+                let full = native::pin_bounds(w);
+                let raster = w.render_to_image().unwrap();
+                raster
+                    .save(output.join(format!("{name}-full.png")))
+                    .unwrap();
+                let placement = view.read(cx).placement(w, cx);
+                w.dispatch_event(
+                    MouseMoveEvent {
+                        position: mouse(at),
+                        ..Default::default()
+                    }
+                    .to_platform_input(),
+                    cx,
+                );
+                if name == "menu" {
+                    click(w, cx, MouseButton::Right, at);
+                } else {
+                    press_key(w, cx, "r");
+                }
+                (full, raster, placement)
+            })
+            .unwrap();
+        if name == "menu" {
+            frame(cx).await;
+            cx.update(|_, cx| {
+                view.read(cx)
+                    .pin_menu
+                    .unwrap()
+                    .update(cx, |_, popup, cx| {
+                        assert!(!popup.is_visible());
+                        popup.refresh();
+                        let _ = popup.draw(cx);
+                        screenshot(popup, &output.join("menu.png"));
+                        click(popup, cx, MouseButton::Left, [100., 164.]);
+                    })
+                    .unwrap()
+            })
+            .unwrap();
+        }
+        frame(cx).await;
+        let result=cx.update(|w,cx|{
+            let b=native::pin_bounds(w);let delta=b.origin-full.origin;
+            let image=w.render_to_image().unwrap();image.save(output.join(format!("{name}-local.png"))).unwrap();
+            let [x,y,side]=expected;
+            let exact=image==image::imageops::crop_imm(&raster,x,y,side,side).to_image();
+            let correct=exact && delta==mouse([x as f32,y as f32]) && b.size==size(px(side as f32),px(side as f32));
+            let receipt=serde_json::json!({"case":name,"at":at,"expected":expected,"actual":[delta.x.as_f32(),delta.y.as_f32(),image.width(),image.height()],"samePixels":exact,"passed":correct});
+            assert_eq!(view.read(cx).placement(w,cx),placement);
+            press_key(w,cx,"r");receipt
+        }).unwrap();
+        frame(cx).await;
+        cx.update(|w, _| {
+            assert_eq!(native::pin_bounds(w), full);
+            assert_eq!(w.render_to_image().unwrap(), raster);
+        })
+        .unwrap();
+        cases.push(result);
+    }
+    std::fs::write(
+        output.join("cases.json"),
+        serde_json::to_vec_pretty(&cases).unwrap(),
+    )
+    .unwrap();
+    assert!(
+        cases.iter().all(|r| r["passed"] == true),
+        "R did not preserve the pointed pixels: {cases:?}"
+    );
 }
