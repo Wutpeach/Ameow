@@ -180,7 +180,13 @@ impl CaptureEditor {
                 };
                 #[cfg(windows)]
                 let placement = native::hwnd(w).map(|hwnd| {
-                    native::prepare_thumbnail(hwnd, editor.pin_thumbnail());
+                    let switching = editor.viewer.switching.is_some();
+                    let target = switching.then(|| {
+                        bounds
+                            .size
+                            .map(|v| (v.as_f32() * w.scale_factor()).round().max(1.) as u32)
+                    });
+                    native::prepare_thumbnail(hwnd, editor.pin_thumbnail(), target);
                     (hwnd, w.scale_factor())
                 });
                 #[cfg(not(windows))]
@@ -198,13 +204,18 @@ impl CaptureEditor {
                 }
                 result
             });
+            #[cfg(windows)]
+            let mut repaint = None;
             let _ = handle.update(cx, |_, w, cx| {
-                #[cfg(all(windows, feature = "screen-tools-fixture", debug_assertions))]
-                fixture::pin_transition::placed(w);
                 w.bounds_changed(cx);
                 view.update(cx, |v, cx| {
                     if v.viewer.pending == Some(bounds) {
                         v.viewer.pending = None;
+                        #[cfg(windows)]
+                        if v.viewer.switching.is_some() && placement.is_ok() {
+                            repaint = native::hwnd(w).ok();
+                        }
+                        v.viewer.switching = None;
                         v.viewer.sync_light(w);
                     }
                     if let Err(e) = frame.and(placement) {
@@ -220,6 +231,17 @@ impl CaptureEditor {
                     cx.notify();
                 });
             });
+            // WM_SIZE replaced the swap chain. Submit the new scene in this
+            // same turn, once bounds and state agree and GPUI is unborrowed.
+            #[cfg(windows)]
+            if let Some(hwnd) = repaint {
+                use windows::Win32::UI::WindowsAndMessaging::{SendMessageW, WM_PAINT};
+                unsafe {
+                    SendMessageW(hwnd, WM_PAINT, None, None);
+                }
+            }
+            #[cfg(all(windows, feature = "screen-tools-fixture", debug_assertions))]
+            let _ = handle.update(cx, |_, w, _| fixture::pin_transition::placed(w));
         })
         .detach();
     }

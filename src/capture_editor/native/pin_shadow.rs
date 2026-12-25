@@ -48,6 +48,7 @@ struct Shadow {
     cloaked: bool,
     hidden: bool,
     cache: Cache,
+    prepared: Option<(Arc<Pixels>, Upload)>,
     uploaded: Option<(Shape, bool, bool)>,
     uploads: u64,
     last_error: Option<String>,
@@ -111,6 +112,7 @@ pub(super) fn install(owner: HWND) -> Result<(), String> {
         cloaked: false,
         hidden: !unsafe { IsWindowVisible(owner) }.as_bool(),
         cache: Cache::default(),
+        prepared: None,
         uploaded: None,
         uploads: 0,
         last_error: None,
@@ -166,13 +168,31 @@ unsafe extern "system" fn shadow_input(
     unsafe { DefSubclassProc(window, message, wp, lp) }
 }
 
-// WM_WINDOWPOSCHANGED uploads immediately, before GPUI observes the new
-// size. Use the destination appearance on that first upload as well.
-pub(in crate::capture_editor) fn prepare_thumbnail(owner: HWND, thumbnail: bool) {
+// A toggle resizes the swap chain. Prepare the border while the old frame
+// is still intact, leaving only the layered-window update inside WM_SIZE.
+pub(in crate::capture_editor) fn prepare_thumbnail(
+    owner: HWND,
+    thumbnail: bool,
+    target: Option<gpui::Size<u32>>,
+) {
     if let Some(shared) = state(owner)
         && let Ok(mut shadow) = shared.try_borrow_mut()
     {
         shadow.thumbnail = thumbnail;
+        shadow.prepared = None;
+        if let Some(size) = target {
+            let shape = Shape {
+                width: size.width,
+                height: size.height,
+                dpi: unsafe { GetDpiForWindow(owner) },
+            };
+            let selected = shadow.selected;
+            if let Ok(pixels) = shadow.cache.get(shape, selected, thumbnail)
+                && let Ok(upload) = prepare_surface(&pixels)
+            {
+                shadow.prepared = Some((pixels, upload));
+            }
+        }
     }
 }
 
@@ -181,6 +201,7 @@ pub(super) fn set_selected(owner: HWND, selected: bool, thumbnail: bool) -> Resu
     let mut shadow = shared
         .try_borrow_mut()
         .map_err(|_| "PIN shadow update is busy")?;
+    shadow.prepared = None;
     shadow.selected = selected;
     shadow.thumbnail = thumbnail;
     let result = shadow.sync();
@@ -341,7 +362,11 @@ impl Shadow {
         if self.uploaded != Some((shape, self.selected, self.thumbnail)) {
             #[cfg(all(feature = "screen-tools-fixture", debug_assertions))]
             crate::capture_editor::fixture::pin_transition::mark("upload-start");
-            upload(self.window, &pixels, point)?;
+            let target = match self.prepared.take() {
+                Some((prepared, surface)) if Arc::ptr_eq(&prepared, &pixels) => surface,
+                _ => prepare_surface(&pixels)?,
+            };
+            upload(self.window, &pixels, point, target)?;
             self.uploaded = Some((shape, self.selected, self.thumbnail));
             self.uploads += 1;
             #[cfg(all(feature = "screen-tools-fixture", debug_assertions))]
@@ -390,7 +415,7 @@ impl Drop for Upload {
     }
 }
 
-fn upload(window: HWND, pixels: &Pixels, point: POINT) -> Result<(), String> {
+fn prepare_surface(pixels: &Pixels) -> Result<Upload, String> {
     let mut target = Upload {
         dc: unsafe { CreateCompatibleDC(None) },
         bitmap: HBITMAP::default(),
@@ -425,6 +450,10 @@ fn upload(window: HWND, pixels: &Pixels, point: POINT) -> Result<(), String> {
     unsafe {
         std::ptr::copy_nonoverlapping(pixels.bgra.as_ptr(), bits.cast(), pixels.bgra.len());
     }
+    Ok(target)
+}
+
+fn upload(window: HWND, pixels: &Pixels, point: POINT, target: Upload) -> Result<(), String> {
     let size = SIZE {
         cx: pixels.width as i32,
         cy: pixels.height as i32,

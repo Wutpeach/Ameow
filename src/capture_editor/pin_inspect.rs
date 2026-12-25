@@ -4,6 +4,7 @@ use super::{pin_lens::Lens, *};
 pub(super) struct Viewer {
     pub(super) lens: Option<Lens>,
     pub(super) pending: Option<Bounds<Pixels>>,
+    pub(super) switching: Option<PreviousView>,
     gesture: Option<Gesture>,
     #[cfg(all(windows, not(test)))]
     pub(super) capture: Option<pin_capture::Capture>,
@@ -12,6 +13,11 @@ pub(super) struct Viewer {
     lit: bool,
     #[cfg(all(target_os = "macos", not(test)))]
     light: native::PinLight,
+}
+
+pub(super) struct PreviousView {
+    viewport: Size<Pixels>,
+    lens: Option<Lens>,
 }
 
 #[derive(Clone, Copy)]
@@ -30,7 +36,9 @@ enum Gesture {
 impl Viewer {
     pub(super) fn sync_light(&mut self, w: &Window) {
         #[cfg(not(test))]
-        let thumbnail = self.lens.is_some_and(|lens| lens.thumbnail);
+        let thumbnail = self
+            .visible_lens(w.viewport_size())
+            .is_some_and(|lens| lens.thumbnail);
         #[cfg(all(target_os = "macos", not(test)))]
         let result = self.light.sync(w, self.lit, thumbnail);
         #[cfg(all(windows, not(test)))]
@@ -64,8 +72,18 @@ impl Viewer {
             self.lens = Some(start);
         }
     }
+    // Input already targets the requested view. Paint the previous view until
+    // the platform delivers the matching resize, including intervening draws.
+    fn visible_lens(&self, viewport: Size<Pixels>) -> Option<Lens> {
+        if let Some(previous) = &self.switching
+            && previous.viewport == viewport
+        {
+            return previous.lens;
+        }
+        self.lens
+    }
     pub(super) fn image(&self, viewport: Size<Pixels>) -> Bounds<Pixels> {
-        self.lens.map_or_else(
+        self.visible_lens(viewport).map_or_else(
             || Bounds::new(Point::default(), viewport),
             |lens| lens.image(viewport),
         )
@@ -198,6 +216,7 @@ impl CaptureEditor {
             return;
         }
         let full = self.full_pin_bounds(w, cx);
+        let previous = self.viewer.lens;
         let next = if self.viewer.lens.take().is_some() {
             full
         } else {
@@ -208,6 +227,10 @@ impl CaptureEditor {
             self.viewer.lens = Some(lens);
             small
         };
+        self.viewer.switching.get_or_insert(PreviousView {
+            viewport: w.viewport_size(),
+            lens: previous,
+        });
         self.resize_pin(next, false, cx);
     }
     pub(super) fn pin_press(&mut self, e: &MouseDownEvent, w: &mut Window, cx: &mut Context<Self>) {
