@@ -199,6 +199,8 @@ impl CaptureEditor {
                 result
             });
             let _ = handle.update(cx, |_, w, cx| {
+                #[cfg(all(windows, feature = "screen-tools-fixture", debug_assertions))]
+                fixture::pin_transition::placed(w);
                 w.bounds_changed(cx);
                 view.update(cx, |v, cx| {
                     if v.viewer.pending == Some(bounds) {

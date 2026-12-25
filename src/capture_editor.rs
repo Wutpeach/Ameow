@@ -3761,6 +3761,8 @@ impl Render for CaptureEditor {
                     .h(px(image_size[1] * scale))
                     .when(self.plain_pin(), |el| {
                         let b = self.viewer.image(w.viewport_size());
+                        #[cfg(all(windows, feature = "screen-tools-fixture", debug_assertions))]
+                        fixture::pin_transition::scene(w.viewport_size(), b);
                         el.left(b.left())
                             .top(b.top())
                             .w(b.size.width)

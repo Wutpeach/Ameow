@@ -316,6 +316,12 @@ impl Shadow {
     }
 
     fn sync(&mut self) -> Result<(), String> {
+        #[cfg(all(feature = "screen-tools-fixture", debug_assertions))]
+        if crate::capture_editor::fixture::pin_transition::tracing(self.owner)
+            && !unsafe { IsWindowVisible(self.owner) }.as_bool()
+        {
+            return self.position(SWP_HIDEWINDOW);
+        }
         if !self.visible() {
             self.hide();
             return Ok(());
@@ -325,15 +331,25 @@ impl Shadow {
 
     fn position(&mut self, visibility: SET_WINDOW_POS_FLAGS) -> Result<(), String> {
         let (shape, rect) = self.geometry()?;
+        #[cfg(all(feature = "screen-tools-fixture", debug_assertions))]
+        crate::capture_editor::fixture::pin_transition::mark("raster-start");
         let pixels = self.cache.get(shape, self.selected, self.thumbnail)?;
         let point = POINT {
             x: rect.left - pixels.padding as i32,
             y: rect.top - pixels.padding as i32,
         };
         if self.uploaded != Some((shape, self.selected, self.thumbnail)) {
+            #[cfg(all(feature = "screen-tools-fixture", debug_assertions))]
+            crate::capture_editor::fixture::pin_transition::mark("upload-start");
             upload(self.window, &pixels, point)?;
             self.uploaded = Some((shape, self.selected, self.thumbnail));
             self.uploads += 1;
+            #[cfg(all(feature = "screen-tools-fixture", debug_assertions))]
+            crate::capture_editor::fixture::pin_transition::mark(if self.thumbnail {
+                "frame-small"
+            } else {
+                "frame-full"
+            });
         }
         unsafe {
             SetWindowPos(
