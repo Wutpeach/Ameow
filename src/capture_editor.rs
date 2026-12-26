@@ -27,6 +27,7 @@ mod copy_completion_tests;
 mod defaults;
 #[cfg(any(test, all(feature = "screen-tools-fixture", debug_assertions)))]
 mod entry_probe;
+mod floating;
 #[cfg(all(test, feature = "screen-tools-fixture"))]
 mod gesture_tests;
 #[cfg(windows)]
@@ -958,6 +959,8 @@ struct CaptureEditor {
     parameters: Option<Group>,
     parameter_from_menu: bool,
     parameter_anchor: [f32; 2],
+    sheet: floating::Sheet,
+    measure: properties::adjust::Measure,
     scrub: Option<properties::Scrub>,
     wheel: wheel::Wheel,
     slider_focus: [FocusHandle; 5],
@@ -1031,6 +1034,8 @@ impl CaptureEditor {
             cx.observe_window_activation(w, |v, w, cx| {
                 if !w.is_window_active() {
                     v.pin_focus_lost(w);
+                    v.measure_end(false, w, cx);
+                    v.sheet.reset_input();
                     v.finish_wheel(cx);
                     v.help_open = false;
                     v.compact = Default::default();
@@ -1117,6 +1122,8 @@ impl CaptureEditor {
             parameters: None,
             parameter_from_menu: false,
             parameter_anchor: [12., 12.],
+            sheet: Default::default(),
+            measure: Default::default(),
             scrub: None,
             wheel: Default::default(),
             slider_focus: std::array::from_fn(|_| cx.focus_handle()),
@@ -1493,6 +1500,8 @@ impl CaptureEditor {
         }
     }
     fn choose(&mut self, g: Group, w: &mut Window, cx: &mut Context<Self>) {
+        let follow = self.uses_compact() && self.parameters.is_some();
+        self.measure_end(true, w, cx);
         self.help_open = false;
         self.compact.fonts = false;
         self.compact.ink = Default::default();
@@ -1508,7 +1517,7 @@ impl CaptureEditor {
         }
         self.style = self.styles[self.tool.unwrap() as usize].clone();
         self.selected = None;
-        self.parameters = None;
+        self.parameters = follow.then_some(g);
         if let Some(menu) = &mut self.menu {
             menu.close_from = menu.progress(self.reduced);
             menu.closing = Some(Instant::now());
@@ -1558,6 +1567,7 @@ impl CaptureEditor {
         cx.notify();
     }
     fn dismiss_layer(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.measure_end(true, w, cx);
         self.finish_parameter_drag(w, cx);
         self.double_click_selection = None;
         self.compact.clear_hover();
@@ -1871,6 +1881,9 @@ impl CaptureEditor {
         }
         self.trace_input();
         self.pointer = [e.position.x.as_f32(), e.position.y.as_f32()];
+        if self.sheet_move(e, w, cx) || self.measure_move(e, w, cx) {
+            return;
+        }
         self.track_compact(e, w, cx);
         if let Some(mut scrub) = self.scrub {
             let g = scrub.group;
@@ -2017,6 +2030,11 @@ impl CaptureEditor {
             self.pin_release(e, w, cx);
             return;
         }
+        if self.sheet.drag.take().is_some() {
+            cx.notify();
+            return;
+        }
+        self.measure_up(e, w, cx);
         if self.finish_parameter_drag(w, cx) {
             return;
         }
@@ -2142,6 +2160,14 @@ impl CaptureEditor {
             }
             return;
         }
+        if self.uses_compact()
+            && self.parameters.is_some()
+            && (self.sheet_key(e, w, cx) || self.measure_key(e, w, cx))
+        {
+            cx.stop_propagation();
+            return;
+        }
+        self.settle_measure_key(w, cx);
         if self.scrub.is_some() && key != "escape" && !(self.radial && key.parse::<u8>().is_ok()) {
             cx.stop_propagation();
             return;
@@ -3357,15 +3383,11 @@ impl CaptureEditor {
             // Choose a side for the whole stack before any menu opens.
             let room_below = height - 8. - below - bar_height;
             let room_above = y - 16. - bar_height;
-            let reserve = if width < compact::WIDTH + 16. {
-                172.
-            } else {
-                112.
-            };
-            if room_below >= reserve || (room_below >= 48. && room_below >= room_above) {
+            let reserve = 317.;
+            if room_below >= reserve || (room_below >= 114. && room_below >= room_above) {
                 return (true, below, bar_height);
             }
-            if room_above >= 48. {
+            if room_above >= 114. {
                 return (false, y - 8., bar_height);
             }
             return (false, height - 8., bar_height);
@@ -3686,6 +3708,7 @@ impl Render for CaptureEditor {
                     v.pin_light(true, w);
                 }
                 v.finish_wheel(cx);
+                v.settle_measure_key(w, cx);
                 if v.compact.clear_hover() {
                     cx.notify();
                 }
@@ -3972,8 +3995,15 @@ impl Render for CaptureEditor {
         if self.menu.is_some() {
             root = root.child(self.radial_view(w, cx));
         }
-        if let Some(g) = self.parameters {
-            root = root.child(self.property_view(g, w, cx));
+        if let Some(g) = self.parameters.filter(|_| self.uses_compact()) {
+            root = root.children(self.floating_sheet(g, w, cx));
+        } else {
+            if self.sheet.group.is_some() {
+                self.sheet = Default::default();
+            }
+            if let Some(g) = self.parameters {
+                root = root.child(self.property_view(g, w, cx));
+            }
         }
         if let Some((_, at)) = self.text_target {
             let field_width = (width - 16.).min(330.).max(140.);

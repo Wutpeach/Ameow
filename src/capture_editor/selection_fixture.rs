@@ -958,7 +958,8 @@ pub(super) fn run(output: PathBuf, night: bool) {
                             let point=[left+28.,center];
                             click(w,cx,MouseButton::Left,point);
                             assert_eq!(edge.read(cx).tool,Some(Tool::Arrow));
-                            click(w,cx,MouseButton::Left,[point[0],center-37.]);
+                            hover_at(w,cx,[left+46.,center+10.]);
+                            click(w,cx,MouseButton::Left,[left+46.,center+10.]);
                             assert_eq!(edge.read(cx).parameters, Some(Group::Arrow));
                             frames.push(frame(w, cx, &output, started, "toolbar-dropdown", &edge, Crop::Source([0., 0., 900., 640.])));
                             dispatch_key("escape", Modifiers::default(), w, cx);
@@ -1065,13 +1066,13 @@ pub(super) fn run(output: PathBuf, night: bool) {
                             assert_selection(edge.read(cx), narrow);
                             w.refresh();
                             let _=w.draw(cx);
-                            click(w,cx,MouseButton::Left,[828.,522.]);
+                            click(w,cx,MouseButton::Left,[823.,522.]);
                             assert!(edge.read(cx).compact.popup.is_some());
                             dispatch_key("down",Modifiers::default(),w,cx);
                             dispatch_key("escape",Modifiers::default(),w,cx);
                             w.refresh();
                             let _=w.draw(cx);
-                            click(w,cx,MouseButton::Left,[801.,522.]);
+                            click(w,cx,MouseButton::Left,[797.,522.]);
                         })
                         .unwrap()
                 })
@@ -1189,11 +1190,12 @@ async fn compact_proof(
         .update(|w, cx| {
             let original = view.update(cx, |v, cx| {
                 let doc = v.doc.clone();
+                v.reduced = true;
                 v.doc.selection = Rect {
                     x: 110.,
                     y: 126.,
                     width: 650.,
-                    height: 296.,
+                    height: 112.,
                 };
                 assert!(!v.doc.can_undo() && !v.doc.can_redo());
                 assert!(v.uses_compact());
@@ -1208,10 +1210,18 @@ async fn compact_proof(
             press_key(w, cx, "q");
             assert_eq!(view.read(cx).parameters, Some(Group::Arrow));
             frames.push(frame(w, cx, output, started, "menu", view, Crop::Window));
+            let at = |cx: &App, x: f32, y: f32| {
+                let r = view.read(cx).sheet.rect;
+                [r[0] + x, r[1] + y]
+            };
+            let pick = |w: &mut Window, cx: &mut App, x: f32, y: f32| {
+                click(w, cx, MouseButton::Left, at(cx, x, y))
+            };
             let base = view.read(cx).style.width;
+            let [sx, sy] = at(cx, 250., 139.);
             w.dispatch_event(
                 MouseDownEvent {
-                    position: position([494., 499.]),
+                    position: position([sx, sy]),
                     button: MouseButton::Left,
                     click_count: 1,
                     ..Default::default()
@@ -1220,10 +1230,10 @@ async fn compact_proof(
                 cx,
             );
             assert!(view.read(cx).scrub.is_some());
-            for x in [500., 494., 503.] {
+            for x in [sx + 6., sx, sx + 9.] {
                 w.dispatch_event(
                     MouseMoveEvent {
-                        position: position([x, 499.]),
+                        position: position([x, sy]),
                         pressed_button: Some(MouseButton::Left),
                         ..Default::default()
                     }
@@ -1233,7 +1243,7 @@ async fn compact_proof(
             }
             w.dispatch_event(
                 MouseUpEvent {
-                    position: position([503., 499.]),
+                    position: position([sx + 9., sy]),
                     button: MouseButton::Left,
                     ..Default::default()
                 }
@@ -1245,26 +1255,26 @@ async fn compact_proof(
             press_key(w, cx, "left");
             assert_eq!(view.read(cx).style.width, base + 2.);
             for _ in 0..2 {
-                click(w, cx, MouseButton::Left, [464., 499.]);
+                press_key(w, cx, "left");
             }
             assert_eq!(view.read(cx).style.width, base);
             press_key(w, cx, "q");
             assert!(view.read(cx).parameters.is_none());
-            click(w, cx, MouseButton::Left, [272., 451.]);
+            let [left, top, _, _] = view.read(cx).compact_anchor(Group::Arrow, w).0;
+            click(w, cx, MouseButton::Left, [left + 29., top + 21.]);
             assert!(view.read(cx).tool.is_none());
-            for y in [451., 466., 470., 472., 476., 481., 488.] {
-                hover_at(w, cx, [if y < 481. { 300. } else { 320. }, y]);
-            }
+            let corner = [left + 98., top + 32.];
+            hover_at(w, cx, corner);
             frames.push(frame(
                 w,
                 cx,
                 output,
                 started,
-                "hover-bridge",
+                "hover-corner",
                 view,
                 Crop::Window,
             ));
-            click(w, cx, MouseButton::Left, [320., 488.]);
+            click(w, cx, MouseButton::Left, corner);
             assert_eq!(view.read(cx).parameters, Some(Group::Region));
             frames.push(frame(
                 w,
@@ -1275,34 +1285,23 @@ async fn compact_proof(
                 view,
                 Crop::Window,
             ));
-            click(
-                w,
-                cx,
-                MouseButton::Left,
-                [if view.read(cx).night { 338. } else { 305. }, 499.],
-            );
+            pick(w, cx, 145., 57.);
             assert_eq!(view.read(cx).style.shape, Shape::Ellipse);
-            click(w, cx, MouseButton::Left, [303., 532.]);
+            pick(w, cx, 173., 92.);
             assert!(view.read(cx).style.fill);
             frames.push(frame(w, cx, output, started, "ellipse", view, Crop::Window));
-            click(w, cx, MouseButton::Left, [269., 499.]);
+            pick(w, cx, 95., 57.);
             assert_eq!(view.read(cx).style.shape, Shape::Rectangle);
-            click(
-                w,
-                cx,
-                MouseButton::Left,
-                [if view.read(cx).night { 349. } else { 341. }, 532.],
-            );
+            pick(w, cx, 245., 92.);
             assert_eq!(view.read(cx).region, Tool::RegionFill);
             frames.push(frame(w, cx, output, started, "fill", view, Crop::Window));
-            click(w, cx, MouseButton::Left, [267., 532.]);
+            pick(w, cx, 103., 92.);
             assert_eq!(view.read(cx).region, Tool::RegionOutline);
             frames.push(frame(w, cx, output, started, "outline", view, Crop::Window));
             press_key(w, cx, "r");
-            press_key(w, cx, "r");
             assert_eq!(view.read(cx).parameters, Some(Group::Mosaic));
             frames.push(frame(w, cx, output, started, "mosaic", view, Crop::Window));
-            click(w, cx, MouseButton::Left, [309., 499.]);
+            pick(w, cx, 225., 57.);
             assert_eq!(view.read(cx).style.mask, Mask::Stroke);
             frames.push(frame(
                 w,
@@ -1313,7 +1312,7 @@ async fn compact_proof(
                 view,
                 Crop::Window,
             ));
-            click(w, cx, MouseButton::Left, [505., 499.]);
+            pick(w, cx, 225., 92.);
             assert_eq!(view.read(cx).style.filter, Filter::Blur);
             frames.push(frame(w, cx, output, started, "blur", view, Crop::Window));
             press_key(w, cx, "r");
@@ -1321,26 +1320,20 @@ async fn compact_proof(
             press_key(w, cx, "e");
             assert!(view.read(cx).parameters.is_none());
             assert_eq!(view.read(cx).tool, Some(Tool::Pen));
-            click(w, cx, MouseButton::Right, [368., 451.]);
+            click(w, cx, MouseButton::Right, [left + 132., top + 21.]);
             assert_eq!(view.read(cx).parameters, Some(Group::Pen));
             for (tool, name, x) in [
-                (Tool::Pen, "pen-style", 267.),
-                (Tool::Highlight, "highlight", 313.),
-                (Tool::Pen, "pen-reset", 267.),
+                (Tool::Pen, "pen-style", 103.),
+                (Tool::Highlight, "highlight", 173.),
+                (Tool::Pen, "pen-reset", 103.),
             ] {
-                click(w, cx, MouseButton::Left, [x, 499.]);
+                pick(w, cx, x, 57.);
                 assert_eq!(view.read(cx).pen, tool);
                 frames.push(frame(w, cx, output, started, name, view, Crop::Window));
             }
-            click(
-                w,
-                cx,
-                MouseButton::Left,
-                [if view.read(cx).night { 368. } else { 342. }, 499.],
-            );
+            pick(w, cx, 245., 57.);
             assert!(view.read(cx).style.soft);
             frames.push(frame(w, cx, output, started, "soft", view, Crop::Window));
-            press_key(w, cx, "a");
             press_key(w, cx, "a");
             assert_eq!(view.read(cx).parameters, Some(Group::Text));
             frames.push(frame(
@@ -1352,7 +1345,7 @@ async fn compact_proof(
                 view,
                 Crop::Window,
             ));
-            click(w, cx, MouseButton::Left, [338., 499.]);
+            pick(w, cx, 110., 57.);
             assert!(view.read(cx).compact.fonts);
             frames.push(frame(
                 w,
@@ -1363,29 +1356,15 @@ async fn compact_proof(
                 view,
                 Crop::Window,
             ));
-            click(w, cx, MouseButton::Left, [376., 531.]);
+            pick(w, cx, 145., 125.);
             assert_eq!(view.read(cx).style.font_family, properties::FONTS[1]);
-            let night = view.read(cx).night;
-            click(w, cx, MouseButton::Left, [269., 532.]);
-            click(
-                w,
-                cx,
-                MouseButton::Left,
-                [if night { 335. } else { 307. }, 532.],
-            );
-            click(
-                w,
-                cx,
-                MouseButton::Left,
-                [if night { 465. } else { 420. }, 532.],
-            );
-            click(
-                w,
-                cx,
-                MouseButton::Left,
-                [if night { 496. } else { 467. }, 532.],
-            );
-            click(w, cx, MouseButton::Left, [737., 499.]);
+            pick(w, cx, 123., 92.);
+            pick(w, cx, 160., 92.);
+            for x in [173., 245.] {
+                pick(w, cx, x, 174.);
+                pick(w, cx, 238., 209.);
+            }
+            pick(w, cx, 109., 244.);
             frames.push(frame(
                 w,
                 cx,
@@ -1404,7 +1383,6 @@ async fn compact_proof(
                 "{style:?}"
             );
             press_key(w, cx, "s");
-            press_key(w, cx, "s");
             frames.push(frame(
                 w,
                 cx,
@@ -1414,14 +1392,28 @@ async fn compact_proof(
                 view,
                 Crop::Window,
             ));
-            click(w, cx, MouseButton::Left, [305., 532.]);
-            click(
-                w,
+            pick(w, cx, 225., 57.);
+            pick(w, cx, 225., 92.);
+            let [x, y] = at(cx, 250., 162.);
+            w.dispatch_event(
+                MouseDownEvent {
+                    position: position([x, y]),
+                    button: MouseButton::Left,
+                    click_count: 1,
+                    ..Default::default()
+                }
+                .to_platform_input(),
                 cx,
-                MouseButton::Left,
-                [if night { 544. } else { 511. }, 532.],
             );
-            click(w, cx, MouseButton::Left, [454., 532.]);
+            w.dispatch_event(
+                MouseUpEvent {
+                    position: position([x + 3., y]),
+                    button: MouseButton::Left,
+                    ..Default::default()
+                }
+                .to_platform_input(),
+                cx,
+            );
             frames.push(frame(w, cx, output, started, "letters", view, Crop::Window));
             let style = &view.read(cx).style;
             assert!(
@@ -1429,19 +1421,24 @@ async fn compact_proof(
                 "{style:?}"
             );
             press_key(w, cx, "e");
-            press_key(w, cx, "e");
             press_key(w, cx, "escape");
             assert_eq!(view.read(cx).tool, Some(Tool::Pen));
             press_key(w, cx, "escape");
+            view.update(cx, |v, cx| {
+                v.doc.selection.height = 296.;
+                cx.notify();
+            });
+            w.refresh();
+            let _ = w.draw(cx);
             original
         })
         .unwrap();
     let mut timings = Vec::new();
     for (name, x) in [
-        ("arrow-tip", 272.),
-        ("mask-tip", 416.),
+        ("arrow-tip", 247.),
+        ("mask-tip", 401.),
         ("tip", 639.),
-        ("save-tip", 673.),
+        ("save-tip", 670.),
         ("record-tip", 562.),
     ] {
         let at = Instant::now();
@@ -1515,7 +1512,7 @@ async fn compact_proof(
             assert!(view.read(cx).wheel.patch.is_some());
             frames.push(frame(w, cx, output, started, "wheel", view, Crop::Window));
             press_key(w, cx, "q");
-            dispatch_wheel(w, cx, [440., 500.]);
+            dispatch_wheel(w, cx, [200., 500.]);
             assert_eq!(
                 view.read(cx).style.width,
                 initial + 3.,
@@ -1552,13 +1549,13 @@ async fn compact_proof(
             press_key(w, cx, "escape");
             click(w, cx, MouseButton::Left, [205., 330.]);
             assert!(view.read(cx).selected.is_some());
-            click(w, cx, MouseButton::Left, [700., 451.]);
+            click(w, cx, MouseButton::Left, [696., 451.]);
             assert!(view.read(cx).compact.popup.is_some());
             press_key(w, cx, "down");
             frames.push(frame(w, cx, output, started, "save", view, Crop::Window));
             press_key(w, cx, "escape");
             assert!(view.read(cx).compact.popup.is_none() && !view.read(cx).closed);
-            click(w, cx, MouseButton::Left, [700., 451.]);
+            click(w, cx, MouseButton::Left, [696., 451.]);
             click(w, cx, MouseButton::Left, [860., 590.]);
             assert!(
                 view.read(cx).drag.is_none()

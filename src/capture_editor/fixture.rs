@@ -330,10 +330,13 @@ pub(crate) fn run(output: PathBuf) {
     assert!(output.is_absolute());
     std::fs::create_dir_all(&output).unwrap();
     let extended = args.iter().any(|a| a == "--capture-annotation-proof");
+    let floating = args.iter().any(|a| a == "--capture-floating");
     let square = args.iter().any(|a| a == "--capture-pin-square");
     let transition = args.iter().any(|a| a == "--capture-pin-transition");
-    let synthetic =
-        transition || square || args.iter().any(|arg| arg == "--capture-synthetic-source");
+    let synthetic = floating
+        || transition
+        || square
+        || args.iter().any(|arg| arg == "--capture-synthetic-source");
     let mut desktop = screen_capture::displays()
         .unwrap()
         .into_iter()
@@ -388,7 +391,7 @@ pub(crate) fn run(output: PathBuf) {
         let window=cx.open_window(WindowOptions{
             window_bounds:Some(WindowBounds::Windowed(Bounds::new(point(px(-20000.),px(-20000.)),size(px(1000.),px(700.))))),
             show:false,focus:false,titlebar:None,app_owns_titlebar_drag:true,is_movable:true,is_resizable:true,
-            inactive_frame_interval: if transition {None} else {WindowOptions::default().inactive_frame_interval},
+            inactive_frame_interval: if transition || floating {None} else {WindowOptions::default().inactive_frame_interval},
             ..Default::default()
         },|w,cx|{
             let editor=cx.new(|cx|CaptureEditor::new(doc,desktop,output.clone(),store,Language::Chinese,night,true,true,None,None,
@@ -401,6 +404,11 @@ pub(crate) fn run(output: PathBuf) {
             #[cfg(windows)]
             if transition {
                 pin_transition::run(&view,&output,cx).await;
+                cx.update(|_,cx|cx.quit()).unwrap();
+                return;
+            }
+            if floating {
+                floating_probe::run(&view,&output,cx).await;
                 cx.update(|_,cx|cx.quit()).unwrap();
                 return;
             }
@@ -1278,3 +1286,5 @@ mod pan_probe;
 
 #[cfg(windows)]
 pub(super) mod pin_transition;
+
+mod floating_probe;

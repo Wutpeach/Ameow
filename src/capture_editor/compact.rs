@@ -1,7 +1,7 @@
 use super::*;
 
 const KEYS: [&str; 6] = ["Q", "W", "E", "R", "A", "S"];
-pub(super) const WIDTH: f32 = 516.;
+pub(super) const WIDTH: f32 = 542.;
 const DELAY: Duration = Duration::from_millis(500);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -91,41 +91,36 @@ impl Layout {
     fn size(viewport: f32) -> [f32; 2] {
         let available = (viewport - 16.).max(0.);
         if available >= WIDTH {
-            [WIDTH, 42.]
+            [WIDTH, 44.]
         } else {
-            [available.min(296.), 76.]
+            [available.min(316.), 80.]
         }
     }
     fn button(&self, item: Item) -> Area {
         let bar = self.bar;
-        let split = bar.h > 42.;
+        let split = bar.h > 44.;
         let tool = |g: Group| {
-            let stride = (bar.w.min(296.) - 8.) / 6.;
+            let stride = if split { (bar.w - 10.) / 6. } else { 51. };
             Area {
                 x: bar.x + 5. + g.slot() as f32 * stride,
                 y: if split && !self.outward_up {
-                    bar.bottom() - 37.
+                    bar.bottom() - 39.
                 } else {
                     bar.y + 5.
                 },
                 w: stride - 2.,
-                h: 32.,
+                h: 34.,
             }
         };
         match item {
             Tool(g) => tool(g),
             Style(g) => {
                 let t = tool(g);
-                let width = t.w.min(34.);
                 Area {
-                    x: t.center() - width / 2.,
-                    y: if self.outward_up {
-                        bar.y - 26.
-                    } else {
-                        bar.bottom()
-                    },
-                    w: width,
-                    h: 26.,
+                    x: t.x + t.w - 14.,
+                    y: t.bottom() - 14.,
+                    w: 14.,
+                    h: 14.,
                 }
             }
             Undo | Redo | Delete => {
@@ -145,29 +140,29 @@ impl Layout {
             _ => {
                 let (offset, width) = match item {
                     Record => (0., 32.),
-                    Copy => (43., 32.),
-                    Pin => (77., 32.),
-                    Save => (111., 32.),
-                    More => (143., 22.),
-                    Close => (177., 32.),
+                    Copy => (45., 32.),
+                    Pin => (79., 32.),
+                    Save => (113., 32.),
+                    More => (145., 19.),
+                    Close => (181., 32.),
                     _ => unreachable!(),
                 };
-                let scale = ((bar.w - 10.) / 209.).min(1.);
+                let scale = ((bar.w - 10.) / 213.).min(1.);
                 Area {
                     x: bar.x
                         + if split {
-                            (bar.w - 209. * scale) / 2.
+                            (bar.w - 213. * scale) / 2.
                         } else {
-                            302.
+                            323.
                         }
                         + offset * scale,
                     y: if split && !self.outward_up {
                         bar.y + 5.
                     } else {
-                        bar.bottom() - 37.
+                        bar.bottom() - 39.
                     },
                     w: width * scale,
-                    h: 32.,
+                    h: 34.,
                 }
             }
         }
@@ -220,7 +215,6 @@ impl CaptureEditor {
         };
         if self.drag.is_some()
             || self.text_target.is_some()
-            || self.parameters.is_some()
             || self.compact.popup.is_some()
             || self.help_open
         {
@@ -288,8 +282,7 @@ impl CaptureEditor {
         layout
     }
     fn active_lift(&self) -> Option<Group> {
-        if self.parameters.is_some()
-            || self.compact.popup.is_some()
+        if self.compact.popup.is_some()
             || self.drag.is_some()
             || self.text_target.is_some()
             || self.help_open
@@ -297,16 +290,16 @@ impl CaptureEditor {
             return None;
         }
         match self.compact.hover.map(|v| v.0) {
-            Some(Tool(g) | Style(g)) => Some(g),
+            Some(Tool(g) | Style(g)) if self.parameters != Some(g) => Some(g),
             Some(_) => None,
-            None => self.tool.map(|_| self.group()),
+            None if self.parameters.is_none() => self.current_tool().map(|_| self.group()),
+            None => None,
         }
     }
     pub(super) fn track_compact(&mut self, e: &MouseMoveEvent, w: &Window, cx: &mut Context<Self>) {
         if !self.uses_compact()
             || self.drag.is_some()
             || self.help_open
-            || self.parameters.is_some()
             || self.text_target.is_some()
             || self.compact.popup.is_some()
             || e.pressed_button.is_some()
@@ -316,23 +309,12 @@ impl CaptureEditor {
         }
         let layout = self.layout(w);
         let at = self.pointer;
-        let next = self
-            .active_lift()
+        let next = Group::BUTTONS
+            .into_iter()
+            .filter(|g| self.parameters != Some(*g))
             .map(Style)
-            .filter(|&i| layout.button(i).contains(at))
-            .or_else(|| layout.items().find(|&i| layout.button(i).contains(at)))
-            .or_else(|| {
-                self.active_lift()
-                    .filter(|&g| {
-                        let b = layout.button(Tool(g));
-                        let tab = layout.button(Style(g));
-                        at[0] >= b.x
-                            && at[0] < b.x + b.w
-                            && at[1] >= tab.y.min(b.y)
-                            && at[1] <= tab.bottom().max(b.bottom())
-                    })
-                    .map(Tool)
-            });
+            .find(|&i| layout.button(i).contains(at))
+            .or_else(|| layout.items().find(|&i| layout.button(i).contains(at)));
         if next == self.compact.hover.map(|v| v.0) {
             return;
         }
@@ -346,7 +328,16 @@ impl CaptureEditor {
         }
         cx.notify();
     }
-    pub(super) fn property_placement(&self, _g: Group, w: &Window) -> (f32, f32, f32, bool, f32) {
+    pub(super) fn compact_anchor(&self, g: Group, w: &Window) -> ([f32; 4], f32, bool) {
+        let layout = self.layout(w);
+        let bar = layout.bar;
+        (
+            [bar.x, bar.y, bar.w, bar.h],
+            layout.button(Tool(g)).center(),
+            layout.outward_up,
+        )
+    }
+    pub(super) fn property_placement(&self, g: Group, w: &Window) -> (f32, f32, f32, bool, f32) {
         let [width, height] = self.viewport(w);
         if !self.uses_compact() {
             let (x, pw) = property_span(self.parameter_anchor[0], width);
@@ -360,14 +351,14 @@ impl CaptureEditor {
                 height - 16.,
             );
         }
-        let layout = self.layout(w);
-        let bar = layout.bar;
-        let pw = WIDTH.min((width - 16.).max(0.));
-        let x = (bar.x + bar.w - pw).clamp(8., (width - pw - 8.).max(8.));
-        if layout.outward_up {
-            (x, pw, bar.y - 6., true, bar.y - 14.)
+        let (bar, center, above) = self.compact_anchor(g, w);
+        let pw = 296_f32.min((width - 16.).max(0.));
+        let x = (center - pw / 2.).clamp(8., (width - pw - 8.).max(8.));
+        if above {
+            (x, pw, bar[1] - 8., true, (bar[1] - 16.).max(0.))
         } else {
-            (x, pw, bar.bottom() + 6., false, height - bar.bottom() - 14.)
+            let bottom = bar[1] + bar[3];
+            (x, pw, bottom + 8., false, (height - bottom - 16.).max(0.))
         }
     }
     pub(super) fn compact_key(
@@ -553,9 +544,12 @@ impl CaptureEditor {
         if self.text_target.is_some() {
             self.commit_text(w, cx);
         }
+        self.measure_end(true, w, cx);
         let popup = self.compact.popup.take();
-        self.parameters = None;
-        self.compact.fonts = false;
+        if !matches!(item, Tool(_) | Style(_)) {
+            self.parameters = None;
+            self.compact.fonts = false;
+        }
         w.focus(&self.focus, cx);
         match item {
             Tool(g) => self.toggle_tool(g, w, cx),
@@ -583,10 +577,9 @@ impl CaptureEditor {
     }
     fn icon_button(&self, item: Item, b: Area, up: bool, cx: &mut Context<Self>) -> AnyElement {
         let p = Palette::new(self.night);
-        let m = NeutralMaterial::new(self.night);
         let active = match item {
             Tool(g) => (self.tool.is_some() || self.selected.is_some()) && self.group() == g,
-            Save | More => matches!(self.compact.popup, Some(Popup::Save { .. })),
+            More => matches!(self.compact.popup, Some(Popup::Save { .. })),
             Record => self.compact.popup == Some(Popup::Record),
             _ => false,
         };
@@ -616,8 +609,6 @@ impl CaptureEditor {
             .opacity(if enabled { 1. } else { 0.32 })
             .bg(if active {
                 p.blue.opacity(0.10)
-            } else if item == Copy {
-                m.well()
             } else {
                 transparent_black()
             })
@@ -631,21 +622,7 @@ impl CaptureEditor {
                 })
             })
             .on_scroll(|_, _, cx| cx.stop_propagation())
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |v, event: &MouseDownEvent, w, cx| {
-                    if lift
-                        && (if up {
-                            event.position.y.as_f32() < b.y + 20.
-                        } else {
-                            event.position.y.as_f32() >= b.y + 6.
-                        })
-                    {
-                        v.click_item(item, w, cx);
-                    }
-                    cx.stop_propagation();
-                }),
-            )
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |v, _, w, cx| {
@@ -658,14 +635,15 @@ impl CaptureEditor {
                 }),
             )
             .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
-            .when(!lift, |el| {
-                el.on_click(cx.listener(move |v, _, w, cx| v.click_item(item, w, cx)))
-            });
+            .on_click(cx.listener(move |v, _, w, cx| {
+                v.click_item(item, w, cx);
+                cx.stop_propagation();
+            }));
         let icon_size = match item {
             More => 13.,
-            Style(_) => 15.,
+            Style(_) => 9.,
             Undo | Redo | Delete => 16.,
-            Tool(Group::Arrow) | Close => 21.,
+            Close => 18.,
             _ => 18.,
         };
         let icon = if item == Tool(Group::Number) {
@@ -682,9 +660,16 @@ impl CaptureEditor {
                 .font_weight(FontWeight::SEMIBOLD)
                 .child("1")
                 .into_any_element()
+        } else if lift {
+            svg()
+                .data(br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 6 6"><path d="M6 0v6H0z" fill="black"/></svg>"#)
+                .size(px(6.))
+                .text_color(ink)
+                .opacity(0.68)
+                .into_any_element()
         } else {
             svg()
-                .path(if !up && matches!(item, Style(_) | More) {
+                .path(if matches!(item, More) && !up {
                     "icons/chevron-down.svg"
                 } else {
                     item.icon()
@@ -694,34 +679,36 @@ impl CaptureEditor {
                 .into_any_element()
         };
         let button = if lift {
-            button.cursor_pointer().child(
-                div()
-                    .id("capture-lift-face")
-                    .hover(move |s| s.bg(m.selected_segment()).text_color(p.blue))
-                    .absolute()
-                    .top(px(if up { 0. } else { 6. }))
-                    .w_full()
-                    .h(px(20.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(px(7.))
-                    .border_1()
-                    .border_color(m.control_edge())
-                    .bg(m.menu_fill())
-                    .shadow(m.menu_shadow())
-                    .child(icon),
-            )
+            button.cursor_pointer().child(icon)
         } else {
-            button.child(icon).when(matches!(item, Tool(_)), |el| {
-                el.child(
-                    div()
-                        .text_size(px(12.))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(if active { p.blue } else { p.neutral })
-                        .child(shortcut),
+            button
+                .child(icon)
+                .when(matches!(item, Tool(_)), |el| {
+                    el.child(
+                        div()
+                            .w(px(10.))
+                            .text_center()
+                            .text_size(px(11.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(if active { p.blue } else { p.neutral })
+                            .child(shortcut),
+                    )
+                })
+                .when(
+                    matches!(item, Tool(g) if self.parameters == Some(g)),
+                    |el| {
+                        el.child(
+                            div()
+                                .absolute()
+                                .bottom(px(1.))
+                                .left(px((b.w - 14.) / 2.))
+                                .w(px(14.))
+                                .h(px(2.))
+                                .rounded_full()
+                                .bg(p.blue),
+                        )
+                    },
                 )
-            })
         };
         b.place(button).into_any_element()
     }
@@ -755,7 +742,12 @@ impl CaptureEditor {
         let record = popup == Popup::Record;
         let anchor = layout.button(if record { Record } else { More });
         let width = if record { 268_f32 } else { 208_f32 }.min((vw - 16.).max(0.));
-        let x = (anchor.center() - width / 2.).clamp(8., (vw - width - 8.).max(8.));
+        let x = if record {
+            anchor.center() - width / 2.
+        } else {
+            layout.bar.x + layout.bar.w - width
+        }
+        .clamp(8., (vw - width - 8.).max(8.));
         let above = layout.outward_up;
         let y = if above {
             layout.bar.y - 6.
@@ -812,9 +804,13 @@ impl CaptureEditor {
                         ),
                 );
         } else {
-            for (index, (label, action)) in [
-                (lang.text("保存", "Save"), Action::Save),
-                (lang.text("另存为…", "Save as…"), Action::SaveAs),
+            for (index, (label, action, icon)) in [
+                (lang.text("保存", "Save"), Action::Save, "icons/save.svg"),
+                (
+                    lang.text("另存为…", "Save as…"),
+                    Action::SaveAs,
+                    "icons/files.svg",
+                ),
             ]
             .into_iter()
             .enumerate()
@@ -824,16 +820,29 @@ impl CaptureEditor {
                     .description(lang, false)
                     .1;
                 panel = panel.child(
-                    self.button(("capture-save-choice", index), label, action, cx)
+                    div()
+                        .id(("capture-save-choice", index))
                         .role(Role::Button)
-                        .aria_label(label)
+                        .aria_label(format!("{label} {shortcut}"))
                         .w_full()
-                        .h(px(32.))
-                        .justify_between()
+                        .h(px(33.))
+                        .px(px(11.))
+                        .flex()
+                        .items_center()
+                        .gap(px(10.))
+                        .rounded(px(7.))
+                        .text_size(px(13.))
+                        .text_color(p.primary_text())
+                        .cursor_pointer()
+                        .hover(move |el| el.bg(m.well()))
                         .when(selected, |el| el.bg(m.well()))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(cx.listener(move |v, _, w, cx| v.action(action, w, cx)))
+                        .child(svg().path(icon).size(px(16.)).text_color(p.neutral))
+                        .child(div().flex_1().min_w(px(0.)).child(label))
                         .child(
                             div()
-                                .text_size(px(12.))
+                                .text_size(px(11.))
                                 .text_color(p.neutral)
                                 .child(shortcut),
                         ),
@@ -861,7 +870,7 @@ impl CaptureEditor {
             elements.push(self.strip(history, "capture-history").into_any_element());
         }
         for item in [Record, Copy, Close, Delete] {
-            if item == Record && bar.h > 42.
+            if item == Record && bar.h > 44.
                 || item == Delete && layout.history.is_none_or(|r| r.w < 100.)
             {
                 continue;
@@ -929,7 +938,7 @@ impl CaptureEditor {
             let (label, key) = self.description(item);
             let b = layout.button(item);
             let (y, below) = match item {
-                Tool(_) | Style(_) => (bar.y - 34., bar.bottom() + 34.),
+                Tool(_) | Style(_) => (bar.y - 7., bar.bottom() + 7.),
                 Undo | Redo | Delete => (b.y - 9., b.bottom() + 9.),
                 _ => (bar.y - 7., bar.bottom() + 7.),
             };
@@ -978,10 +987,10 @@ mod tests {
     #[test]
     fn controls_fit_two_rows_or_one_without_overlapping_or_moving_for_history() {
         for (vw, expected) in [
-            (320., [296., 76.]),
-            (531., [296., 76.]),
-            (532., [WIDTH, 42.]),
-            (1920., [WIDTH, 42.]),
+            (320., [304., 80.]),
+            (557., [316., 80.]),
+            (558., [WIDTH, 44.]),
+            (1920., [WIDTH, 44.]),
         ] {
             let [w, h] = Layout::size(vw);
             assert_eq!([w, h], expected);
@@ -1001,7 +1010,7 @@ mod tests {
                 .collect::<Vec<_>>();
             for (i, b) in &controls {
                 assert!(
-                    b.w >= 22.
+                    b.w >= 19.
                         && b.h >= 28.
                         && b.x >= 8.
                         && b.x + b.w <= 8. + w
@@ -1027,9 +1036,55 @@ mod tests {
             for g in Group::BUTTONS {
                 let t = layout.button(Item::Tool(g));
                 let style = layout.button(Item::Style(g));
-                assert_eq!(t.center(), style.center());
-                assert!(style.bottom() <= t.y);
+                assert!(style.x >= t.x && style.bottom() <= t.bottom());
+                assert!(style.x + style.w <= t.x + t.w && style.y >= t.y);
             }
+        }
+    }
+
+    #[test]
+    fn full_bar_has_stable_group_centers_and_separate_save_hit_areas() {
+        let layout = Layout {
+            outward_up: false,
+            bar: Area {
+                x: 100.,
+                y: 200.,
+                w: WIDTH,
+                h: 44.,
+            },
+            history: None,
+        };
+        for (index, group) in Group::BUTTONS.into_iter().enumerate() {
+            let tool = layout.button(Item::Tool(group));
+            assert_eq!(tool.center(), 129.5 + index as f32 * 51.);
+            let marker = layout.button(Item::Style(group));
+            assert!(tool.contains([marker.center(), marker.y + marker.h / 2.]));
+        }
+        let save = layout.button(Item::Save);
+        let more = layout.button(Item::More);
+        let copy = layout.button(Item::Copy);
+        let close = layout.button(Item::Close);
+        assert_eq!([copy.x, save.x, more.x, close.x], [468., 536., 568., 604.]);
+        assert!(!save.overlaps(more));
+    }
+
+    #[test]
+    fn narrow_rows_keep_tools_near_the_outward_property_panel() {
+        for outward_up in [false, true] {
+            let layout = Layout {
+                outward_up,
+                bar: Area {
+                    x: 8.,
+                    y: 100.,
+                    w: 304.,
+                    h: 80.,
+                },
+                history: None,
+            };
+            let tool = layout.button(Item::Tool(Group::Arrow));
+            let output = layout.button(Item::Copy);
+            assert_eq!(tool.y < output.y, outward_up);
+            assert!(!tool.overlaps(output));
         }
     }
 }

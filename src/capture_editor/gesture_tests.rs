@@ -658,8 +658,12 @@ fn compact_tool_keys_cycle_without_timeouts_and_leave_other_modes_alone() {
                 assert_eq!(v.tool, tool);
                 v.key_down(&key_down("p"), w, cx);
                 assert_eq!(v.parameters, Some(group));
+                v.key_down(&key_down("escape"), w, cx);
             }
+            v.key_down(&key_down("p"), w, cx);
             v.key_down(&key_down("e"), w, cx);
+            assert_eq!(v.parameters, Some(Group::Pen));
+            v.key_down(&key_down("escape"), w, cx);
             assert!(v.parameters.is_none());
             for key in ["shift-q", "alt-w", "ctrl-a", "ctrl-alt-s"] {
                 v.key_down(&key_down(key), w, cx);

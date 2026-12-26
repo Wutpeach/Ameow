@@ -78,7 +78,7 @@ unsafe extern "system" fn observe(
     }
     result
 }
-fn pulse(hwnd: HWND) {
+pub(super) fn pulse(hwnd: HWND) {
     unsafe {
         assert!(!IsWindowVisible(hwnd).as_bool() && GetForegroundWindow() != hwnd);
         SendMessageW(hwnd, WM_PAINT, None, None);
