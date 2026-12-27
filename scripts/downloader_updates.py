@@ -130,7 +130,7 @@ def retry_delay(headers, attempt):
 
 
 def fetch(url, limit=128 * 1024 * 1024, size=None):
-    request = Request(checked_url(url), headers={'User-Agent': 'Ameow-downloader-updates/1'})
+    request = Request(checked_url(url), headers={'User-Agent': 'Mozilla/5.0 (compatible; Ameow/1.0; +https://github.com/Wutpeach/Ameow)'})
     hostname = urlparse(url).hostname
     for attempt in range(1, HTTP_ATTEMPTS + 1):
         try:

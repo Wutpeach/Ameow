@@ -66,6 +66,8 @@ class Trust(unittest.TestCase):
         attempts = []
 
         def open_request(request, timeout):
+            self.assertEqual(request.get_header('User-agent'),
+                             'Mozilla/5.0 (compatible; Ameow/1.0; +https://github.com/Wutpeach/Ameow)')
             attempts.append(request.full_url)
             redirect = updates.Redirects().redirect_request(request, None, 302, 'redirect', {}, resolved)
             self.assertEqual(redirect.full_url, resolved)
