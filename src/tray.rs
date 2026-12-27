@@ -319,6 +319,12 @@ impl Tray {
     pub fn set_preferences(&mut self, language: crate::ui_text::Language, preference: ameow_next::download::settings::TrayIconPreference, night: bool) -> Result<(), String> {
         self.set_cat_appearance(language, ameow_next::cat_appearance::CatAppearance::from_tray(preference), night)
     }
+    #[cfg(any(test, all(feature = "app-update-fixture", debug_assertions)))]
+    pub(crate) fn appearance_fixture_snapshot(&self) -> serde_json::Value {
+        serde_json::json!({"resource":self.state.resource.get(),"size":self.state.size.get(),
+            "retry":self.state.retry.get(),"icon_loaded":!self.state.hicon.get().0.is_null(),
+            "callback_hwnd":self.hwnd.0 as usize})
+    }
     pub fn set_cat_appearance(&mut self, language: crate::ui_text::Language, appearance: ameow_next::cat_appearance::CatAppearance, night: bool) -> Result<(), String> {
         let resource = crate::brand_icons::cat_resource(appearance, night);
         let changed = self.state.language.replace(language) != language

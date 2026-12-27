@@ -13,6 +13,7 @@ pub(super) fn run(root: PathBuf) {
     options.exit_after_ms = Some(180_000);
     let completion = root.clone();
     let appearance_fixture = std::env::var_os("AMEOW_CAT_APPEARANCE_FIXTURE").is_some();
+    options.tray_fixture = appearance_fixture && std::env::var_os("AMEOW_CAT_APPEARANCE_TRAY").is_some();
     let preferences_root=std::env::var_os("AMEOW_CORNER_PREFS_ROOT").map(PathBuf::from).unwrap_or_else(||root.join("desktop-data"));
     gpui_platform::application().with_assets(Assets).run(move |cx| {
         gpui_component::init(cx);
@@ -176,6 +177,7 @@ pub(super) fn run(root: PathBuf) {
                         "window_focused":view.native.as_ref().is_some_and(crate::global_shortcut::focused),
                         "hwnd":view.native.as_ref().map(|native|native.hwnd.0 as usize),
                         "dpi_scale":view.native.as_ref().map(native::Native::scale),
+                        "tray":view.tray.as_ref().map(crate::tray::Tray::appearance_fixture_snapshot),
                         "source_commit":option_env!("AMEOW_DEV_BUILD_COMMIT"),
                         "source_sha256":option_env!("AMEOW_DEV_BUILD_SOURCE_SHA256"),
                         "fullness":view.model.fullness,"anchor":view.anchor,"night":view.night,"reduced":view.model.reduced,

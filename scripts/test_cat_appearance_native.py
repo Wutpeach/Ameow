@@ -28,6 +28,7 @@ def main():
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=False)
     os.environ["AMEOW_CAT_APPEARANCE_FIXTURE"] = "1"
+    os.environ["AMEOW_CAT_APPEARANCE_TRAY"] = "1"
     report = {
         "exe": str(exe), "exe_sha256": hashlib.sha256(exe.read_bytes()).hexdigest(),
         "method": "off-screen GPUI native rendering and real isolated settings owner",
@@ -71,6 +72,7 @@ def main():
                 frames.append(frame.convert("RGB"))
             samples.append({"elapsed": time.monotonic() - started, "path": str(path), "state": fixture.state()})
         assert len({hashlib.sha256(frame.tobytes()).hexdigest() for frame in frames}) > 1, "native movie stayed frozen"
+        assert len({sample["state"]["mascot_pose"] for sample in samples}) > 1, "native pose did not advance"
         durations = [max(1, round((b["elapsed"] - a["elapsed"]) * 1000)) for a, b in zip(samples, samples[1:])]
         durations.append(durations[-1])
         output_path = fixture.root / (name + ".gif")
@@ -91,6 +93,10 @@ def main():
                 fixture.command("theme", night=night)
                 check(choice + ("-dark" if night else "-light"),
                       lambda s: s["night"] == night and not s["settings_pending"])
+                expected_resource = {"classic": 102 if night else 101, "ameow_blue": 103,
+                                     "apricot": 104, "milk": 105, "ginger": 106, "soot": 107}[choice]
+                check(choice + "-registered-shell-tray", lambda s: bool(s["tray"]) and
+                      s["tray"]["resource"] == expected_resource and not s["tray"]["retry"] and s["tray"]["icon_loaded"])
                 if choice == "classic":
                     fixture.command("appearance-settings")
                     settings_path = fixture.root / ("settings-appearance-dark.png" if night else "settings-appearance-light.png")
