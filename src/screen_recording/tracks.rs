@@ -55,7 +55,19 @@ impl PointerWriter {
         if !recording {
             return Ok(());
         }
-        if !self.capture_clicks {
+        if !sample.visible {
+            if !self.capture_cursor || !self.previous.as_ref().is_some_and(|p| p.visible) {
+                return Ok(());
+            }
+            // End the last visible interval without persisting input outside the target.
+            sample.x = 0;
+            sample.y = 0;
+            sample.buttons = 0;
+            sample.pressed = 0;
+        } else if self.capture_clicks {
+            let held = self.previous.as_ref().map_or(0, |p| p.buttons);
+            sample.buttons &= held | sample.pressed;
+        } else {
             sample.buttons = 0;
             sample.pressed = 0;
         }
