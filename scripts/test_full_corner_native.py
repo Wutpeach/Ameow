@@ -130,6 +130,21 @@ def main():
         fixture.command("pointer", x=134, y=167)
         check("ink-follows-notes", lambda s: [b["ink"] for b in corner(s)["buttons"]] == [0, 1])
         fixture.capture("soot-notes-hover")
+        fixture.command("window-drag", active=True)
+        fixture.command("pointer", x=178, y=178)
+        fixture.wait(lambda s: not corner(s)["available"] and not corner(s)["open"])
+        time.sleep(.2)  # Keep the pointer over the cat longer than its hover delay.
+        fixture.capture("soot-drag")
+        dragged = fixture.state()
+        assert "corner-cat" in dragged["full_ui"]["painted_bounds_local_xywh"], "cat vanished during window drag"
+        check("drag-keeps-cat-without-tools", lambda s: corner(s)["visible"] and not corner(s)["available"]
+              and not corner(s)["open"] and not any(s["focused"]) and s["next_corner_wake_ms"] is None
+              and not any(k.startswith("corner-tool-") for k in s["full_ui"]["painted_bounds_local_xywh"]))
+        fixture.command("window-drag", active=False)
+        check("release-restores-cat-only", lambda s: corner(s)["available"] and not corner(s)["open"])
+        fixture.command("pointer", x=90, y=90)
+        fixture.command("pointer", x=178, y=178)
+        check("hover-after-drag-opens", fan_settled)
         fixture.command("scene", name="full.downloading")
         check("download-interrupts-open-fan", lambda s: not corner(s)["visible"] and not corner(s)["open"])
         fixture.capture("download-no-corner")

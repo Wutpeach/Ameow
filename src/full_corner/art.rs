@@ -7,7 +7,7 @@ use std::sync::{Arc, OnceLock};
 pub struct CatArt;
 impl CatArt {
     pub fn element(&self, cat: Cat, pose: CatPose, night: bool) -> impl IntoElement + use<> {
-        cat_element(cat, pose, night)
+        draw_cat(cat, pose, night, CAT_SIZE)
     }
 }
 
@@ -124,8 +124,13 @@ fn soot_outline(head: &image::RgbaImage) -> image::RgbaImage {
     })
 }
 
-/// Cached source pixels stay in the atlas. Expressions move and crop image quads.
+/// Keep the larger artwork in the settings previews.
 pub fn cat_element(cat: Cat, pose: CatPose, night: bool) -> impl IntoElement {
+    draw_cat(cat, pose, night, 32.)
+}
+
+/// Cached source pixels stay in the atlas. Expressions move and crop image quads.
+fn draw_cat(cat: Cat, pose: CatPose, night: bool, side: f32) -> impl IntoElement {
     let index = match cat {
         Cat::Milk => 0,
         Cat::Ginger => 1,
@@ -234,7 +239,7 @@ pub fn cat_element(cat: Cat, pose: CatPose, night: bool) -> impl IntoElement {
             }
         },
     )
-    .size(px(CAT_SIZE))
+    .size(px(side))
 }
 
 struct Rig {

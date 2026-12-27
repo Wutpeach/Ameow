@@ -65,6 +65,10 @@ pub(super) fn run(root: PathBuf) {
                                 let scale=view.native.as_ref().unwrap().scale();
                                 native::fixture_pointer(Some([view.anchor[0]+x*scale,view.anchor[1]+y*scale]));
                             }
+                            Some("window-drag") => {
+                                view.model.locks.drag=command["active"].as_bool().unwrap();
+                                view.model.locks_changed(now);
+                            }
                             Some("toggle") => view.corner.toggle(now, view.model.reduced),
                             Some("blur") => {view.corner.blur(now);window.focus(&view.focus,cx);}
                             Some("focus") => {

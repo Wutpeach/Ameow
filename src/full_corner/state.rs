@@ -1,6 +1,6 @@
 pub const ORIGIN: [f32; 2] = [178., 178.];
 pub const BUTTON: f32 = 34.;
-pub const CAT_SIZE: f32 = 32.;
+pub const CAT_SIZE: f32 = 28.;
 const DWELL_MS: u64 = 115;
 const GRACE_MS: u64 = 145;
 

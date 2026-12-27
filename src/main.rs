@@ -1000,7 +1000,8 @@ impl Render for Prototype {
         #[cfg(target_os = "macos")]
         let alpha = ((((g.gutter - 10.) / 4.) - 0.72) / 0.28).clamp(0., 1.);
         self.visual_offset = visual_offset;
-        let corner_available = self.corner_available(g) && native.visible();
+        let show_corner = self.corner_visible(g) && native.visible();
+        let corner_available = show_corner && !self.window_dragging();
         self.corner.set_available(corner_available, now, self.model.reduced);
         let corner_focus = corner_available.then(|| self.corner_focus.iter().position(|f| f.is_focused(window))).flatten()
             .map(|index| if index == 0 { full_corner::Target::Trigger } else { full_corner::Target::Action(index - 1) });
@@ -1395,7 +1396,7 @@ impl Render for Prototype {
             }))
             .child(visual_group)
             .child(overlays)
-            .when(self.corner.visible(), |root| root.child(self.full_corner(g, window, cx)))
+            .when(show_corner, |root| root.child(self.full_corner(g, window, cx)))
             .when(self.downloads.is_none() && self.model.locks.menu, |s| {
                 s.child(self.menu(cx))
             }).tooltip_root(&self.tooltips);

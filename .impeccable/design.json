@@ -712,7 +712,7 @@
       "cornerTools": {
         "origin": [178, 178],
         "catHitSize": 34,
-        "catSize": 32,
+        "catSize": 28,
         "iconSize": 18,
         "iconStyle": "crayon",
         "iconFeedback": {"restOpacity": 0.81, "hoverOpacity": 1, "scale": 1.16, "liftPx": 0.6, "pressedScale": 0.95, "durationMs": 150, "reducedMotion": "opacity only"},
@@ -728,7 +728,7 @@
         "fanOpenMs": 420,
         "fanCloseMs": 280,
         "placement": "inside the 200px Full surface; no native right extension",
-        "interaction": "hover dwell opens; leave grace closes; suppress while busy or conflicting; reduced motion reaches the correct state without spatial motion",
+        "interaction": "hover dwell opens; leave grace closes; moving Full keeps the cat visible without tools or input; suppress while busy or conflicting; reduced motion reaches the correct state without spatial motion",
         "geometrySource": "components.full-corner-cat / components.full-corner-action"
       },
       "info": {
@@ -789,7 +789,7 @@
       "full-corner-cat": {
         "origin": [178, 178],
         "hitSize": "34px",
-        "catSize": "32px",
+        "catSize": "28px",
         "iconSize": "18px",
         "twoActionReach": "45px",
         "twoActionAngles": [14, 76],
@@ -1161,7 +1161,7 @@
       "name": "Full角落工具入口",
       "kind": "custom",
       "refersTo": "full-corner-cat",
-      "description": "200px Full 右下角的猫与向内扇形工具入口；猫头 32px、命中 34px、透明底蜡笔动作图标 18px。"
+      "description": "200px Full 右下角的猫与向内扇形工具入口；猫头 28px、命中 34px、透明底蜡笔动作图标 18px。"
     }
   ],
   "narrative": {
