@@ -105,7 +105,7 @@ pub(super) fn run(root: PathBuf) {
                                 #[cfg(any(feature="notes-fixture",feature="screen-tools-fixture"))]
                                 window.render_to_image().unwrap().save(root.join(format!("frame-{step}.png"))).unwrap();
                             }
-                            #[cfg(any(feature="notes-fixture",feature="screen-tools-fixture"))]
+                            #[cfg(all(feature="app-update-fixture", any(feature="notes-fixture", feature="screen-tools-fixture"), debug_assertions))]
                             Some("settings") => {
                                 let main=cx.entity();let night=view.night;let output=root.join("settings-corner.png");
                                 cx.defer(move |cx| crate::settings_window::fixture_corner_raster(main,night,output,cx));
