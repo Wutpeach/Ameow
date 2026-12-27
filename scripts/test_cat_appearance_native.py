@@ -59,6 +59,26 @@ def main():
         save()
         return path
 
+    def movie(name, seconds):
+        frames, samples = [], []
+        started = time.monotonic()
+        for index in range(round(seconds * 8)):
+            time.sleep(max(0, started + index / 8 - time.monotonic()))
+            frame_name = name + "-" + str(index).zfill(3)
+            fixture.capture(frame_name)
+            path = fixture.root / (frame_name + ".png")
+            with Image.open(path) as frame:
+                frames.append(frame.convert("RGB"))
+            samples.append({"elapsed": time.monotonic() - started, "path": str(path), "state": fixture.state()})
+        assert len({hashlib.sha256(frame.tobytes()).hexdigest() for frame in frames}) > 1, "native movie stayed frozen"
+        durations = [max(1, round((b["elapsed"] - a["elapsed"]) * 1000)) for a, b in zip(samples, samples[1:])]
+        durations.append(durations[-1])
+        output_path = fixture.root / (name + ".gif")
+        frames[0].save(output_path, save_all=True, append_images=frames[1:], duration=durations, loop=0)
+        report.setdefault("movies", []).append({"path": str(output_path), "samples": samples,
+                                                 "scope": "Actual GPUI window readback at configured 8fps sampling; not monitor cadence or physical input."})
+        save()
+
     try:
         for choice in CHOICES:
             fixture = Fixture(exe, output / (choice + "-save"), preferences)
@@ -138,8 +158,13 @@ def main():
         time.sleep(1.2)
         check("hidden-pose-clock-stays-paused", lambda s: not s["visible"] and s["mascot_pose"] == frozen)
         fixture.command("visible", value=True)
-        check("owned-window-restores-without-activation", lambda s: s["visible"])
+        check("owned-window-restores-without-activation", lambda s: s["visible"] and not s["window_focused"])
         capture("classic-restored")
+        fixture.command("pose", state=None)
+        movie("classic-natural-idle", 8)
+        fixture.command("performance", name="knead")
+        movie("classic-knead-replay", 3.5)
+        fixture.command("pose", state=None)
         report["status"] = "passed"
         save()
     except BaseException as error:

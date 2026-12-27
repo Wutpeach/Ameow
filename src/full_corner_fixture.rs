@@ -173,6 +173,7 @@ pub(super) fn run(root: PathBuf) {
                         "mascot_pose":format!("{:?}",view.mascot.pose),
                         "mascot_next_wake_ms":view.fixture_mascot_wake,
                         "visible":view.native.as_ref().is_some_and(native::Native::visible),
+                        "window_focused":view.native.as_ref().is_some_and(crate::global_shortcut::focused),
                         "hwnd":view.native.as_ref().map(|native|native.hwnd.0 as usize),
                         "dpi_scale":view.native.as_ref().map(native::Native::scale),
                         "source_commit":option_env!("AMEOW_DEV_BUILD_COMMIT"),
