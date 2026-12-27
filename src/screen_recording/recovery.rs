@@ -354,6 +354,42 @@ mod tests {
     }
 
     #[test]
+    fn locked_lifecycle_cannot_turn_a_finished_source_into_a_failed_capture() {
+        let root = tempfile::tempdir().unwrap();
+        let directory = root.path().join(".ameow-recording-locked");
+        fs::create_dir(&directory).unwrap();
+        let options = RecordingOptions {
+            target: RecordingTarget::Display(1),
+            destination: root.path().into(),
+            system_audio: false,
+            fps: 30,
+        };
+        let sink = sink::NativeSink::new(&options, directory.clone()).unwrap();
+        finalizing(&directory).unwrap();
+        let lock = sink::SessionLease::acquire_named(&directory, "lifecycle.lock").unwrap();
+        let path = directory.join("video.mkv");
+        fs::write(&path, b"retained source").unwrap();
+        sink.finish(Some(RecordedSource {
+            path: path.clone(),
+            recovery_directory: directory.clone(),
+            duration: Duration::from_secs(1),
+            width: 32,
+            height: 32,
+            has_system_audio: false,
+        }));
+        let snapshot = sink.snapshot();
+        assert_eq!(snapshot.phase, RecordingPhase::Ready);
+        assert_eq!(snapshot.source.unwrap().path, path);
+        assert!(snapshot.error.is_none());
+        assert_eq!(read(&directory).unwrap().phase, Phase::Finalizing);
+        drop(lock);
+        finish(&directory, false).unwrap();
+        close_review(&directory).unwrap();
+        assert_eq!(read(&directory).unwrap().phase, Phase::Ready);
+        assert_eq!(fs::read(path).unwrap(), b"retained source");
+    }
+
+    #[test]
     fn unfinished_sink_is_active_until_lease_release_and_failure_is_not_interruption() {
         let root = tempfile::tempdir().unwrap();
         let directory = root.path().join(".ameow-recording-failed");
