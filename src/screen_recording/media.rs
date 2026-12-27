@@ -12,14 +12,34 @@ use std::{
     process::{Child, Command, Stdio},
     sync::atomic::{AtomicBool, AtomicU8, Ordering},
 };
+#[cfg(test)]
+#[path = "tests_edited_media.rs"]
+mod edited_media_tests;
 
 #[derive(Clone)]
 pub struct MediaRuntime {
-    lease: Arc<RuntimeLease>,
-    requirements: TrustedRuntimeRequirements,
+    pub(super) lease: Arc<RuntimeLease>,
+    pub(super) requirements: TrustedRuntimeRequirements,
     recovery_catalog: PathBuf,
 }
 impl MediaRuntime {
+    pub(super) fn cached(cache_root: PathBuf) -> Result<Option<Self>, String> {
+        let requirements = TrustedRuntimeRequirements::compiled(
+            &[
+                ("ffmpeg.exe", &["-version"]),
+                ("ffprobe.exe", &["-version"]),
+            ],
+            &[],
+        );
+        let lease = RuntimeManager::new(cache_root.clone())
+            .prepare_cached_observed(&requirements, &Control::default(), Arc::new(|_| {}), |_| {})
+            .map_err(|e| e.to_string())?;
+        Ok(lease.map(|lease| Self {
+            lease,
+            requirements,
+            recovery_catalog: cache_root.join("screen-recording-recovery"),
+        }))
+    }
     pub fn prepare(cache_root: PathBuf) -> Result<Self, String> {
         Self::prepare_with_control(cache_root, &Control::default())
     }
@@ -71,7 +91,10 @@ impl MediaRuntime {
     ) -> Result<ProcessOutcome, String> {
         let output = process_supervisor::run(
             ProcessSpec {
-                executable: self.lease.file(tool)?,
+                executable: self
+                    .lease
+                    .file(tool)
+                    .map_err(|error| format!("Media runtime unavailable: {error}"))?,
                 args,
                 cwd: cwd.into(),
                 env: self.requirements.environment(cwd)?,
@@ -101,15 +124,18 @@ impl MediaRuntime {
         &self,
         source: &RecordedSource,
         range: TimeRange,
+        speed: f64,
     ) -> Result<StreamingProcess, String> {
         let mut command = Command::new(self.lease.file("ffmpeg.exe")?);
         command
             .args(["-v", "error", "-nostdin", "-ss"])
             .arg(decimal_time(range.start))
-            .arg("-i")
-            .arg(&source.path)
             .arg("-t")
             .arg(decimal_time(range.end - range.start))
+            .arg("-i")
+            .arg(&source.path)
+            .arg("-af")
+            .arg(audio_speed_filter(speed))
             .args([
                 "-vn",
                 "-ac",
@@ -146,6 +172,28 @@ impl MediaRuntime {
                 .map_err(|e| format!("Start audio preview decoder: {e}"))?,
         )
     }
+}
+fn audio_speed_filter(mut speed: f64) -> String {
+    if speed == 1.0 {
+        return "anull".into();
+    }
+    let mut filters = Vec::new();
+    while speed > 2.0 {
+        filters.push("atempo=2".to_owned());
+        speed /= 2.0;
+    }
+    while speed < 0.5 {
+        filters.push("atempo=0.5".to_owned());
+        speed /= 0.5;
+    }
+    filters.push(format!("atempo={speed:.8}"));
+    filters.join(",")
+}
+pub(super) fn crop_filter(crop: CaptureRect) -> String {
+    format!(
+        "crop={}:{}:{}:{}:exact=1",
+        crop.width, crop.height, crop.x, crop.y
+    )
 }
 
 pub(super) fn encode_capture(runtime: &MediaRuntime, sink: &Arc<NativeSink>) -> Result<(), String> {
@@ -250,6 +298,7 @@ fn encode_capture_inner(runtime: &MediaRuntime, sink: &Arc<NativeSink>) -> Resul
         let mut input = stdin;
         let mut frames = 0u64;
         let mut canvas = Vec::new();
+        let mut painted = Vec::new();
         let mut schedule = FrameSchedule {
             current: first.clone(),
             pending: None,
@@ -271,12 +320,27 @@ fn encode_capture_inner(runtime: &MediaRuntime, sink: &Arc<NativeSink>) -> Resul
             let frame_time = Duration::from_secs_f64(frames as f64 / f64::from(sink.fps));
             let frame = schedule.at(frame_time, lock(&sink.latest).clone());
             let write_started = trace.then(Instant::now);
+            let pixels = if sink.has_frame_painter() {
+                painted.clear();
+                painted.extend_from_slice(&frame.bgra);
+                sink.paint_frame(frame_time, frame.width, frame.height, &mut painted)?;
+                painted.as_slice()
+            } else {
+                frame.bgra.as_slice()
+            };
             if frame.width == width && frame.height == height {
                 input
-                    .write_all(&frame.bgra)
+                    .write_all(pixels)
                     .map_err(|e| format!("Write recording video: {e}"))?;
             } else {
-                fit_frame(&frame, width, height, &mut canvas);
+                fit_frame(
+                    pixels,
+                    frame.width,
+                    frame.height,
+                    width,
+                    height,
+                    &mut canvas,
+                );
                 input.write_all(&canvas).map_err(|e| e.to_string())?;
             }
             if let Some(write_started) = write_started {
@@ -372,23 +436,30 @@ impl Drop for CaptureWatchdog {
         }
     }
 }
-fn fit_frame(frame: &VideoFrame, width: u32, height: u32, canvas: &mut Vec<u8>) {
+fn fit_frame(
+    pixels: &[u8],
+    source_width: u32,
+    source_height: u32,
+    width: u32,
+    height: u32,
+    canvas: &mut Vec<u8>,
+) {
     canvas.resize(width as usize * height as usize * 4, 0);
     canvas.fill(0);
-    let scale = (f64::from(width) / f64::from(frame.width))
-        .min(f64::from(height) / f64::from(frame.height));
-    let w = (f64::from(frame.width) * scale).floor().max(1.) as u32;
-    let h = (f64::from(frame.height) * scale).floor().max(1.) as u32;
+    let scale = (f64::from(width) / f64::from(source_width))
+        .min(f64::from(height) / f64::from(source_height));
+    let w = (f64::from(source_width) * scale).floor().max(1.) as u32;
+    let h = (f64::from(source_height) * scale).floor().max(1.) as u32;
     let (left, top) = ((width - w) / 2, (height - h) / 2);
     for y in 0..h {
         for x in 0..w {
-            let from = ((u64::from(y) * u64::from(frame.height) / u64::from(h))
-                * u64::from(frame.width)
-                + u64::from(x) * u64::from(frame.width) / u64::from(w))
+            let from = ((u64::from(y) * u64::from(source_height) / u64::from(h))
+                * u64::from(source_width)
+                + u64::from(x) * u64::from(source_width) / u64::from(w))
                 as usize
                 * 4;
             let to = ((y + top) as usize * width as usize + (x + left) as usize) * 4;
-            canvas[to..to + 4].copy_from_slice(&frame.bgra[from..from + 4]);
+            canvas[to..to + 4].copy_from_slice(&pixels[from..from + 4]);
         }
     }
 }
@@ -629,6 +700,20 @@ pub(super) fn probe(
     runtime: &MediaRuntime,
     path: &Path,
 ) -> Result<(u32, u32, Duration, bool), String> {
+    let (width, height, duration, audio) = inspect_video(runtime, path)?;
+    let duration = match duration {
+        Some(duration) => duration,
+        None => Duration::try_from_secs_f64(interrupted_duration(runtime, path)?)
+            .map_err(|_| "Invalid recording duration")?,
+    };
+    Ok((width, height, duration, audio))
+}
+
+/// Listing drafts must not count every frame of an unfinished recording.
+pub(super) fn inspect_video(
+    runtime: &MediaRuntime,
+    path: &Path,
+) -> Result<(u32, u32, Option<Duration>, bool), String> {
     let cwd = path.parent().ok_or("Recording source parent unavailable")?;
     let output = runtime.run(
         "ffprobe.exe",
@@ -657,22 +742,67 @@ pub(super) fn probe(
         video.width.ok_or("Recording width unavailable")?,
         video.height.ok_or("Recording height unavailable")?,
     );
-    let seconds = facts
+    let duration = facts
         .format
         .and_then(|f| f.duration)
         .or_else(|| video.duration.clone())
         .and_then(|s| s.parse::<f64>().ok())
-        .filter(|s| s.is_finite() && *s > 0.)
-        .ok_or("Recording duration unavailable")?;
+        .filter(|s| s.is_finite() && *s > 0.);
+    let duration = duration.and_then(|seconds| Duration::try_from_secs_f64(seconds).ok());
     Ok((
         width,
         height,
-        Duration::from_secs_f64(seconds),
+        duration,
         facts
             .streams
             .iter()
             .any(|s| s.codec_type.as_deref() == Some("audio")),
     ))
+}
+fn interrupted_duration(runtime: &MediaRuntime, path: &Path) -> Result<f64, String> {
+    let output = runtime.run(
+        "ffprobe.exe",
+        vec![
+            "-v".into(),
+            "error".into(),
+            "-select_streams".into(),
+            "v:0".into(),
+            "-count_frames".into(),
+            "-show_entries".into(),
+            "stream=nb_read_frames,avg_frame_rate,r_frame_rate".into(),
+            "-of".into(),
+            "json".into(),
+            path.display().to_string(),
+        ],
+        path.parent().ok_or("Recording source parent unavailable")?,
+        &Control::default(),
+        64 * 1024,
+        Some(Duration::from_secs(120)),
+    )?;
+    let value: serde_json::Value =
+        serde_json::from_slice(&output.stdout).map_err(|e| e.to_string())?;
+    let video = value
+        .get("streams")
+        .and_then(|v| v.as_array())
+        .and_then(|v| v.first())
+        .ok_or("Recording has no video stream")?;
+    let frames: u64 = video
+        .get("nb_read_frames")
+        .and_then(|v| v.as_str())
+        .and_then(|s| s.parse().ok())
+        .filter(|v| *v > 0)
+        .ok_or("Recording has no readable video frames")?;
+    let rate = ["avg_frame_rate", "r_frame_rate"]
+        .into_iter()
+        .find_map(|key| {
+            let (n, d) = video.get(key)?.as_str()?.split_once('/')?;
+            let n: f64 = n.parse().ok()?;
+            let d: f64 = d.parse().ok()?;
+            let fps = n / d;
+            (fps.is_finite() && fps > 0.0 && fps <= 240.0).then_some(fps)
+        })
+        .ok_or("Recording frame rate unavailable")?;
+    Ok(frames as f64 / rate)
 }
 pub(super) fn settle_capture(
     runtime: &MediaRuntime,
@@ -847,27 +977,24 @@ pub(super) fn preview_frame_prepared(
     at: Duration,
     max_width: u32,
     overlay: Option<&tempfile::NamedTempFile>,
+    edits: VideoEdits,
 ) -> Result<PreviewFrame, String> {
-    if at > source.duration || !(32..=1920).contains(&max_width) {
+    if at > source.duration {
         return Err("Invalid preview time or width".into());
     }
-    let width = source.width.min(max_width).max(1);
-    let height =
-        ((u64::from(source.height) * u64::from(width)) / u64::from(source.width)).max(1) as u32;
-    let size = (width as usize)
-        .checked_mul(height as usize)
-        .and_then(|n| n.checked_mul(4))
-        .filter(|n| *n <= 16 * 1024 * 1024)
-        .ok_or("Preview frame exceeds bounded size")?;
+    let (width, height, size) = preview_dimensions(source, edits, max_width)?;
     let at = at.min(source.duration.saturating_sub(Duration::from_millis(100)));
-    let filter = match overlay {
-        Some(file) => format!(
-            "setpts=PTS+{}/TB,{},scale={width}:{height}",
-            decimal_time(at),
-            super::tracks::filter(file)
-        ),
-        None => format!("scale={width}:{height}"),
-    };
+    let mut filters = Vec::new();
+    if let Some(file) = overlay {
+        filters.push(format!("setpts=PTS+{}/TB", decimal_time(at)));
+        filters.push(super::tracks::filter(file));
+    }
+    if let Some(crop) = edits.crop {
+        filters.push("format=rgba".into());
+        filters.push(crop_filter(crop));
+    }
+    filters.push(format!("scale={width}:{height}"));
+    let filter = filters.join(",");
     let output = runtime.run(
         "ffmpeg.exe",
         vec![
@@ -904,6 +1031,27 @@ pub(super) fn preview_frame_prepared(
         rgba: output.stdout,
         at,
     })
+}
+pub(super) fn preview_dimensions(
+    source: &RecordedSource,
+    edits: VideoEdits,
+    max_width: u32,
+) -> Result<(u32, u32, usize), String> {
+    if !(32..=1920).contains(&max_width) || source.width == 0 || source.height == 0 {
+        return Err("Invalid preview width or source dimensions".into());
+    }
+    let (source_width, source_height) = edits
+        .crop
+        .map_or((source.width, source.height), |r| (r.width, r.height));
+    let width = source_width.min(max_width).max(1);
+    let height =
+        ((u64::from(source_height) * u64::from(width)) / u64::from(source_width)).max(1) as u32;
+    let size = (width as usize)
+        .checked_mul(height as usize)
+        .and_then(|n| n.checked_mul(4))
+        .filter(|n| *n <= 16 * 1024 * 1024)
+        .ok_or("Preview frame exceeds bounded size")?;
+    Ok((width, height, size))
 }
 
 #[derive(Clone, Debug)]
@@ -1003,11 +1151,39 @@ impl ExportJob {
     }
     pub fn start_with_tracks(
         source: RecordedSource,
-        mut options: ExportOptions,
+        options: ExportOptions,
         tracks: ExportTracks,
         runtime: MediaRuntime,
     ) -> Result<Self, String> {
+        Self::start_inner(
+            source,
+            options,
+            tracks,
+            VideoEdits::default(),
+            runtime,
+            true,
+        )
+    }
+    /// The editor owns persistence of its range and edits, including retries.
+    pub fn start_edited(
+        source: RecordedSource,
+        options: ExportOptions,
+        tracks: ExportTracks,
+        edits: VideoEdits,
+        runtime: MediaRuntime,
+    ) -> Result<Self, String> {
+        Self::start_inner(source, options, tracks, edits, runtime, false)
+    }
+    fn start_inner(
+        source: RecordedSource,
+        mut options: ExportOptions,
+        tracks: ExportTracks,
+        edits: VideoEdits,
+        runtime: MediaRuntime,
+        save_range: bool,
+    ) -> Result<Self, String> {
         super::tracks::validate(&source, tracks)?;
+        edits.validate(&source)?;
         validate_range(&source, options.range)?;
         if let ExportFormat::Gif { max_width, fps } = options.format {
             if !(64..=1920).contains(&max_width) || !(1..=30).contains(&fps) {
@@ -1028,7 +1204,9 @@ impl ExportJob {
         if options.destination.exists() {
             return Err("The export file already exists; choose another name".into());
         }
-        source.save_selection(options.range)?;
+        if save_range {
+            source.save_selection(options.range)?;
+        }
         let control = Control::default();
         let authority = Arc::new(ExportAuthority::new());
         let shared_authority = authority.clone();
@@ -1049,6 +1227,7 @@ impl ExportJob {
                         &source,
                         &options,
                         tracks,
+                        edits,
                         &runtime,
                         &shared_control,
                         &shared_authority,
@@ -1109,6 +1288,7 @@ fn export_with_tracks(
     source: &RecordedSource,
     options: &ExportOptions,
     tracks: ExportTracks,
+    edits: VideoEdits,
     runtime: &MediaRuntime,
     control: &Control,
     authority: &ExportAuthority,
@@ -1121,6 +1301,16 @@ fn export_with_tracks(
         .unwrap_or_default();
     let overlay = super::tracks::overlay(source, tracks, options.range)?;
     let overlay_filter = overlay.as_ref().map(super::tracks::filter);
+    let mut video_filters = Vec::new();
+    if let Some(filter) = overlay_filter {
+        video_filters.push(filter);
+    }
+    if let Some(crop) = edits.crop {
+        video_filters.push("format=rgba".into());
+        video_filters.push(crop_filter(crop));
+    }
+    video_filters.push(format!("setpts=(PTS-STARTPTS)/{:.8}", edits.speed));
+    let video_filter = video_filters.join(",");
     let parent = options
         .destination
         .parent()
@@ -1147,6 +1337,8 @@ fn export_with_tracks(
     .collect();
     args.extend([
         decimal_time(options.range.start),
+        "-t".into(),
+        decimal_time(options.range.end - options.range.start),
         "-i".into(),
         source.path.display().to_string(),
     ]);
@@ -1157,12 +1349,8 @@ fn export_with_tracks(
             .suffix(".png")
             .tempfile_in(parent)
             .map_err(|e| e.to_string())?;
-        let prefix = overlay_filter
-            .as_ref()
-            .map(|f| format!("{f},"))
-            .unwrap_or_default();
         let filter = format!(
-            "{prefix}fps={fps},scale=w='min(iw,{max_width})':h=-1:flags=lanczos,palettegen=max_colors=192:stats_mode=diff"
+            "{video_filter},fps={fps},scale=w='min(iw,{max_width})':h=-1:flags=lanczos,palettegen=max_colors=192:stats_mode=diff"
         );
         let palette_args = vec![
             "-v".into(),
@@ -1171,10 +1359,10 @@ fn export_with_tracks(
             "-y".into(),
             "-ss".into(),
             decimal_time(options.range.start),
-            "-i".into(),
-            source.path.display().to_string(),
             "-t".into(),
             decimal_time(options.range.end - options.range.start),
+            "-i".into(),
+            source.path.display().to_string(),
             "-vf".into(),
             filter,
             "-frames:v".into(),
@@ -1202,16 +1390,21 @@ fn export_with_tracks(
     };
     args.extend([
         "-t".into(),
-        decimal_time(options.range.end - options.range.start),
+        format!(
+            "{:.6}",
+            (options.range.end - options.range.start).as_secs_f64() / edits.speed
+        ),
     ]);
     match options.format {
         ExportFormat::Mp4 => {
-            if let Some(filter) = &overlay_filter {
-                args.extend(["-vf".into(), filter.clone()]);
-            }
+            args.extend([
+                "-vf".into(),
+                format!("{video_filter},fps=source_fps:start_time=0,pad=ceil(iw/2)*2:ceil(ih/2)*2"),
+            ]);
             args.extend(["-map".into(), "0:v:0".into()]);
             if tracks.system_audio {
                 args.extend(["-map".into(), "0:a:0".into()]);
+                args.extend(["-af".into(), audio_speed_filter(edits.speed)]);
             } else {
                 args.push("-an".into());
             }
@@ -1237,11 +1430,7 @@ fn export_with_tracks(
             );
         }
         ExportFormat::Gif { max_width, fps } => {
-            let prefix = overlay_filter
-                .as_ref()
-                .map(|f| format!("{f},"))
-                .unwrap_or_default();
-            args.extend(["-filter_complex".into(), format!("[0:v]{prefix}fps={fps},scale=w='min(iw,{max_width})':h=-1:flags=lanczos[v];[v][1:v]paletteuse=dither=sierra2_4a"), "-an".into(), "-loop".into(), "0".into()]);
+            args.extend(["-filter_complex".into(), format!("[0:v]{video_filter},fps={fps},scale=w='min(iw,{max_width})':h=-1:flags=lanczos[v];[v][1:v]paletteuse=dither=sierra2_4a"), "-an".into(), "-loop".into(), "0".into()]);
         }
     }
     args.extend([
@@ -1271,7 +1460,11 @@ fn export_with_tracks(
     if matches!(options.format, ExportFormat::Mp4) && tracks.system_audio && !audio {
         return Err("MP4 export lost its system-audio stream".into());
     }
-    publish_stage(stage, &options.destination, authority, |_| {})
+    let output = publish_stage(stage, &options.destination, authority, |_| {})?;
+    if let Err(error) = super::recovery::mark_published(&source.recovery_directory) {
+        eprintln!("Recording was saved but recovery state could not be updated: {error}");
+    }
+    Ok(output)
 }
 
 #[cfg(test)]

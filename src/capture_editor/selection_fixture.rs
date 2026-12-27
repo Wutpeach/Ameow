@@ -1,6 +1,575 @@
 use super::*;
 use ameow_next::screen_capture::CaptureCandidate;
 
+pub(super) fn run_recording(output: PathBuf, night: bool) {
+    assert!(output.is_absolute());
+    std::fs::create_dir_all(&output).unwrap();
+    gpui_platform::application()
+        .with_assets(crate::Assets)
+        .run(move |cx: &mut App| {
+            gpui_component::init(cx);
+            tokens::sync_kit_theme(night, cx);
+            let mut owner = EditorOwner::new(output.clone()).unwrap();
+            let source = Arc::new(ImageData {
+                width: 900,
+                height: 640,
+                rgba: [224, 232, 238, 255].repeat(900 * 640),
+            });
+            let view = open_group_fixture(&mut owner, source, &output, night, None, cx);
+            if let Some(cache)=std::env::var_os("AMEOW_TEST_FINDER_RUNTIME") {
+                verify_recording_finder(view,output,PathBuf::from(cache),cx);
+                return;
+            }
+            let target = ameow_next::screen_recording::CaptureTarget {
+                id: 17,
+                label: "Fixture display".into(),
+                bounds: ameow_next::screen_recording::CaptureRect {
+                    x: -900,
+                    y: 0,
+                    width: 900,
+                    height: 640,
+                },
+            };
+            let mut setup = recording::Setup::new(
+                Default::default(),
+                ameow_next::screen_recording::RecordingTargets {
+                    displays: vec![target],
+                    windows: vec![
+                        ameow_next::screen_recording::CaptureTarget {
+                            id: 34,
+                            label: "画板 · 草图".into(),
+                            bounds: ameow_next::screen_recording::CaptureRect {
+                                x: -560,
+                                y: 70,
+                                width: 435,
+                                height: 220,
+                            },
+                        },
+                        ameow_next::screen_recording::CaptureTarget {
+                            id: 68,
+                            label: "画板 · 草图".into(),
+                            bounds: ameow_next::screen_recording::CaptureRect {
+                                x: -540,
+                                y: 130,
+                                width: 460,
+                                height: 330,
+                            },
+                        },
+                        ameow_next::screen_recording::CaptureTarget {
+                            id: 97,
+                            label: "画板 · 跨屏演示 · 一段很长的窗口标题用来验证文字省略和尺寸对齐"
+                                .into(),
+                            bounds: ameow_next::screen_recording::CaptureRect {
+                                x: -540,
+                                y: 130,
+                                width: 460,
+                                height: 330,
+                            },
+                        },
+                    ],
+                },
+            );
+            setup.quick = true;
+            let started = Rc::new(RefCell::new(None));
+            let started_record = started.clone();
+            let session = recording::Session::new(
+                setup,
+                output.clone(),
+                output.join("Videos"),
+                |_, _| Ok(()),
+                move |target, bounds, preferences, quick, _| {
+                    assert!(quick);
+                    *started_record.borrow_mut() = Some((target, bounds, preferences));
+                    Ok(())
+                },
+                |_, _| panic!("unexpected recovery"),
+            );
+            view.update(cx, |v, cx| {
+                v.doc.selection = Rect {
+                    x: 100.,
+                    y: 100.,
+                    width: 400.,
+                    height: 260.,
+                };
+                v.selected_area = true;
+                v.enter_recording(session, cx);
+            });
+            #[cfg(windows)]
+            if std::env::args().any(|arg| arg == "--capture-directory-native-proof") {
+                verify_native_directory(view, output, cx);
+                return;
+            }
+            let handle = view.read(cx).handle;
+            handle
+                .update(cx, |_, w, cx| {
+                    assert!(!w.is_visible());
+                    w.refresh();
+                    let _ = w.draw(cx);
+                    w.render_to_image()
+                        .expect("recording setup raster")
+                        .save(output.join("recording-setup.png"))
+                        .unwrap();
+                    let defaults = ameow_next::screen_recording::RecordingPreferences {
+                        fps: 60,
+                        system_audio: false,
+                        countdown: 5,
+                        ..Default::default()
+                    };
+                    owner.sync_recording_preferences(defaults, cx);
+                    w.refresh();
+                    let _ = w.draw(cx);
+                    w.render_to_image()
+                        .unwrap()
+                        .save(output.join("recording-updated.png"))
+                        .unwrap();
+                    w.focus(&view.read(cx).focus.clone(), cx);
+                    let [x, y, width, height] =
+                        view.read(cx).screen_rect(view.read(cx).doc.selection, w);
+                    let more = [(x + width - 51.).max(457.), y + height + 30.];
+                    let snap = |w: &mut Window, name: &str| {
+                        w.render_to_image()
+                            .unwrap()
+                            .save(output.join(name))
+                            .unwrap()
+                    };
+                    let menu = |cx: &App| view.read(cx).recording.as_ref().unwrap().menu;
+                    let row_center = |cx: &App, index: usize| {
+                        let b = view.read(cx).recording.as_ref().unwrap().finder.row_bounds.borrow()[index];
+                        [b.origin.x.as_f32() + b.size.width.as_f32()/2., b.origin.y.as_f32() + b.size.height.as_f32()/2.]
+                    };
+                    let geometry = |cx: &App| {
+                        let finder = &view.read(cx).recording.as_ref().unwrap().finder;
+                        let rect = |b: Bounds<Pixels>| [b.origin.x.as_f32(),b.origin.y.as_f32(),b.size.width.as_f32(),b.size.height.as_f32()];
+                        serde_json::json!({"menu":finder.menu_bounds.get().map(rect),"rows":finder.row_bounds.borrow().iter().copied().map(rect).collect::<Vec<_>>()})
+                    };
+                    let mut storage_geometry = Vec::new();
+                    let region = view.read(cx).doc.selection;
+                    hover_at(w, cx, more);
+                    snap(w, "hint.png");
+                    click(w, cx, MouseButton::Left, more);
+                    eprintln!(
+                        "preflight more {more:?} closed={} started={}",
+                        view.read(cx).closed,
+                        started.borrow().is_some()
+                    );
+                    assert!(!view.read(cx).closed, "More closed the selection");
+                    assert_eq!(menu(cx), Some(recording::Menu::More));
+                    snap(w, "more.png");
+                    {
+                        let finder = &view.read(cx).recording.as_ref().unwrap().finder;
+                        assert_eq!(finder.row_bounds.borrow().len(), 1);
+                        assert_eq!(finder.row_bounds.borrow()[0].size.height, px(32.));
+                        assert_eq!(finder.menu_bounds.get().unwrap().size.width, px(174.));
+                    }
+                    storage_geometry.push(serde_json::json!({"scene":"more", "geometry":geometry(cx)}));
+                    assert!(view.read(cx).recording.as_ref().unwrap().finder.entries.is_empty());
+                    view.update(cx,|v,cx|{v.language=Language::English;cx.notify();});
+                    w.refresh();let _=w.draw(cx);snap(w,"more-empty-english.png");
+                    storage_geometry.push(serde_json::json!({"scene":"more-empty-english", "geometry":geometry(cx)}));
+                    view.update(cx,|v,cx|{v.language=Language::Chinese;cx.notify();});
+                    w.refresh();let _=w.draw(cx);
+                    click(w, cx, MouseButton::Left, more);
+                    assert_eq!(menu(cx), None);
+                    snap(w, "closed.png");
+                    click(w, cx, MouseButton::Left, more);
+                    press_key(w, cx, "escape");
+                    assert_eq!(menu(cx), None);
+                    click(w, cx, MouseButton::Left, more);
+                    click(w, cx, MouseButton::Left, [30., 32.]);
+                    assert_eq!(menu(cx), None);
+                    click(w, cx, MouseButton::Left, more);
+                    let output_before = view.read(cx).recording.as_ref().unwrap().fixture_output().to_path_buf();
+                    let setup_before = view.read(cx).recording.as_ref().unwrap().setup.clone();
+                    for picked in [Ok(None), Err(())] {
+                        let failed = picked.is_err();
+                        view.update(cx, |v, _| {
+                            v.recording.as_mut().unwrap().fixture_directory = Some(picked)
+                        });
+                        click(w, cx, MouseButton::Left, row_center(cx, 0));
+                        assert_eq!(menu(cx), None);
+                        assert_eq!(view.read(cx).message.is_some(), failed);
+                        assert_selection(view.read(cx), region);
+                        assert!(!view.read(cx).closed);
+                        let session = view.read(cx).recording.as_ref().unwrap();
+                        assert_eq!(session.fixture_output(), output_before);
+                        assert_eq!(session.fixture_directory_start.as_ref(), Some(&output_before));
+                        assert_eq!(session.setup.source, setup_before.source);
+                        assert_eq!(session.setup.preferences, setup_before.preferences);
+                        assert_eq!(session.setup.quick, setup_before.quick);
+                        if failed {
+                            snap(w, "directory-error.png");
+                        }
+                        click(w, cx, MouseButton::Left, more);
+                    }
+                    press_key(w,cx,"escape");
+                    let folder=output.join("Videos");
+                    let mut entries=Vec::new();
+                    for i in 0..2{
+                        let directory=folder.join(format!(".ameow-recording-fixture-{i}"));
+                        std::fs::create_dir_all(&directory).unwrap();
+                        std::fs::write(directory.join("session.json"),b"{}").unwrap();
+                        let stamp=UNIX_EPOCH+Duration::from_secs(1_798_270_000-i*3720);
+                        let state=serde_json::json!({"schema":1,"phase":if i==0{"capturing"}else{"ready"},"recorded_at":stamp});
+                        std::fs::write(directory.join("lifecycle.json"),state.to_string()).unwrap();
+                        entries.push(ameow_next::screen_recording::RecoverableRecording{
+                            recovery_directory:directory.clone(),destination:folder.clone(),recorded_at:Some(stamp),interrupted:i==0,prompt_pending:i==0,
+                            source:Some(ameow_next::screen_recording::RecordedSource{path:directory.join("video.mkv"),recovery_directory:directory,duration:Duration::from_secs(85+i*68),width:1920,height:1080,has_system_audio:false}),selection:None,
+                        });
+                    }
+                    view.update(cx,|v,cx|{v.recording.as_mut().unwrap().finder.entries=entries;cx.notify();});
+                    w.refresh();let _=w.draw(cx);
+                    snap(w,"interrupted.png");
+                    click(w,cx,MouseButton::Left,[more[0]-12.,more[1]-50.]);
+                    assert_eq!(menu(cx),None);
+                    snap(w,"later.png");
+                    click(w,cx,MouseButton::Left,more);
+                    assert_eq!(menu(cx),Some(recording::Menu::More));
+                    snap(w,"more-drafts.png");
+                    {
+                        let rows = view.read(cx).recording.as_ref().unwrap().finder.row_bounds.borrow();
+                        assert_eq!(rows.len(), 2);
+                        assert_eq!(rows[0].size.height, px(32.));
+                        assert_eq!(rows[0].size, rows[1].size);
+                        assert_eq!(rows[0].left(), rows[1].left());
+                    }
+                    storage_geometry.push(serde_json::json!({"scene":"more-drafts", "geometry":geometry(cx)}));
+                    press_key(w,cx,"down");press_key(w,cx,"down");
+                    snap(w,"more-keyboard.png");press_key(w,cx,"right");
+                    assert_eq!(menu(cx),Some(recording::Menu::Recoveries));
+                    press_key(w,cx,"left");assert_eq!(menu(cx),Some(recording::Menu::More));
+                    click(w,cx,MouseButton::Left,row_center(cx, 1));
+                    assert_eq!(menu(cx),Some(recording::Menu::Recoveries));
+                    snap(w,"recordings.png");
+                    click(w,cx,MouseButton::Left,row_center(cx, 0));
+                    assert_eq!(menu(cx),Some(recording::Menu::More));
+                    view.update(cx,|v,cx|{v.language=Language::English;cx.notify();});
+                    w.refresh();let _=w.draw(cx);snap(w,"more-english.png");
+                    assert_eq!(view.read(cx).recording.as_ref().unwrap().finder.menu_bounds.get().unwrap().size.width,px(210.));
+                    storage_geometry.push(serde_json::json!({"scene":"more-english", "geometry":geometry(cx)}));
+                    std::fs::write(output.join("storage-geometry.json"),serde_json::to_vec_pretty(&storage_geometry).unwrap()).unwrap();
+                    view.update(cx,|v,cx|{v.language=Language::Chinese;cx.notify();});
+                    press_key(w,cx,"escape");
+                    assert_eq!(menu(cx),None);
+                    assert_selection(view.read(cx), region);
+                    assert!(!view.read(cx).closed && started.borrow().is_none());
+                    click(w, cx, MouseButton::Left, more);
+                    click(w, cx, MouseButton::Left, [more[0] + 26., more[1]]);
+                    assert_eq!(menu(cx), None);
+                    assert!(!view.read(cx).closed);
+                    let source = [more[0] - 403., more[1]];
+                    click(w, cx, MouseButton::Left, source);
+                    assert_eq!(menu(cx), Some(recording::Menu::Source));
+                    let row = [source[0] + 60., more[1] - 119.];
+                    hover_at(w, cx, [row[0], row[1] - 34.]);
+                    assert_eq!(view.read(cx).window_preview.map(|v| v.0), Some(34));
+                    snap(w, "first.png");
+                    hover_at(w, cx, row);
+                    snap(w, "hover.png");
+                    assert_eq!(view.read(cx).window_preview.map(|v| v.0), Some(68));
+                    assert_selection(view.read(cx), region);
+                    hover_at(w, cx, [30., 32.]);
+                    snap(w, "leave.png");
+                    assert!(view.read(cx).window_preview.is_none());
+                    assert_selection(view.read(cx), region);
+                    hover_at(w, cx, [row[0], row[1] + 34.]);
+                    assert_eq!(view.read(cx).window_preview.map(|v| v.0), Some(97));
+                    snap(w, "overlap.png");
+                    press_key(w, cx, "escape");
+                    assert!(view.read(cx).window_preview.is_none());
+                    assert_selection(view.read(cx), region);
+                    click(w, cx, MouseButton::Left, source);
+                    hover_at(w, cx, row);
+                    click(w, cx, MouseButton::Left, row);
+                    assert_eq!(menu(cx), None);
+                    snap(w, "selected.png");
+                    assert!(view.read(cx).window_preview.is_none());
+                    assert_selection(
+                        view.read(cx),
+                        Rect {
+                            x: 360.,
+                            y: 130.,
+                            width: 460.,
+                            height: 330.,
+                        },
+                    );
+                    let [x, y, width, height] =
+                        view.read(cx).screen_rect(view.read(cx).doc.selection, w);
+                    let new_source = [x + width - 470., y + height + 30.];
+                    click(w, cx, MouseButton::Left, new_source);
+                    hover_at(w, cx, [new_source[0] + 48., new_source[1] - 153.]);
+                    snap(w, "compare.png");
+                    assert_eq!(
+                        view.read(cx).recording.as_ref().unwrap().setup.source,
+                        recording::Source::Window(68)
+                    );
+                    press_key(w, cx, "escape");
+                    assert!(view.read(cx).window_preview.is_none());
+                    view.update(cx,|v,cx|{
+                        let windows=&mut v.recording.as_mut().unwrap().setup.targets.windows;
+                        for n in 0..16 {
+                            windows.push(ameow_next::screen_recording::CaptureTarget{id:100+n,label:format!("画板 · 画布 {}",n+1),bounds:ameow_next::screen_recording::CaptureRect{x:-950,y:-50,width:350,height:310}});
+                        }
+                        cx.notify();
+                    });
+                    click(w,cx,MouseButton::Left,new_source);
+                    let in_list=[new_source[0]+50.,new_source[1]-285.];
+                    hover_at(w,cx,in_list);
+                    assert_eq!(view.read(cx).window_preview.map(|v|v.0),Some(68));
+                    w.dispatch_event(ScrollEvent{position:position(in_list),delta:ScrollDelta::Pixels(point(px(0.),px(-204.))),..Default::default()}.to_platform_input(),cx);
+                    w.refresh();let _=w.draw(cx);
+                    assert_ne!(view.read(cx).window_preview.map(|v|v.0),Some(68),"stale preview after scrolling");
+                    hover_at(w,cx,[in_list[0]+1.,in_list[1]]);
+                    snap(w,"scroll.png");
+                    assert_eq!(view.read(cx).window_preview.map(|v|v.0),Some(104));
+                    press_key(w,cx,"escape");
+                    assert!(view.read(cx).window_preview.is_none());
+                    click(w,cx,MouseButton::Left,[new_source[0]+410.,new_source[1]]);
+                    assert_eq!(menu(cx),Some(recording::Menu::More));
+                    press_key(w,cx,"escape");
+                    assert_eq!(menu(cx),None);
+                    click(w,cx,MouseButton::Left,[new_source[0]+340.,new_source[1]]);
+                    let take = started.borrow();
+                    let (target, bounds, preferences) = take.as_ref().expect("begin callback");
+                    assert_eq!(*preferences, defaults);
+                    assert!(matches!(
+                        target,
+                        ameow_next::screen_recording::RecordingTarget::Window(68)
+                    ));
+                    assert_eq!(
+                        (bounds.x, bounds.y, bounds.width, bounds.height),
+                        (-540, 130, 460, 330)
+                    );
+                    eprintln!("preflight pass: more toggle/escape/outside/adjacent, directory cancel/failure, recovery back, hover/leave/overlap/scroll, begin Window(68) -540,130 460x330 quick 60fps silent 5s");
+                })
+                .unwrap();
+            cx.quit();
+        });
+}
+
+fn verify_recording_finder(view: Entity<CaptureEditor>, out: PathBuf, root: PathBuf, cx: &mut App) {
+    let folder = out.join("Videos");
+    let callback = out.join("opened.txt");
+    let setup = recording::Setup::new(
+        ameow_next::screen_recording::RecordingPreferences {
+            countdown: 5,
+            system_audio: false,
+            ..Default::default()
+        },
+        ameow_next::screen_recording::RecordingTargets {
+            displays: vec![],
+            windows: vec![],
+        },
+    );
+    let session = recording::Session::new(
+        setup,
+        root.clone(),
+        folder.clone(),
+        |_, _| Ok(()),
+        |_, _, _, _, _| panic!("unexpected begin"),
+        move |_, cx| {
+            std::fs::write(&callback, "opened").unwrap();
+            cx.defer(|cx| cx.quit());
+            Ok(())
+        },
+    );
+    let region = Rect {
+        x: 100.,
+        y: 100.,
+        width: 400.,
+        height: 260.,
+    };
+    view.update(cx, |v, cx| {
+        v.doc.selection = region;
+        v.selected_area = true;
+        v.enter_recording(session, cx);
+    });
+    let handle = view.read(cx).handle;
+    handle
+        .update(cx, |_, w, cx| {
+            assert!(!w.is_visible());
+            w.focus(&view.read(cx).focus.clone(), cx);
+            w.refresh();
+            let _ = w.draw(cx);
+            let [x, y, width, height] = view.read(cx).screen_rect(region, w);
+            let more = [x + width - 51., y + height + 30.];
+            click(w, cx, MouseButton::Left, more);
+            assert_eq!(
+                view.read(cx).recording.as_ref().unwrap().menu,
+                Some(recording::Menu::More)
+            );
+            w.render_to_image()
+                .unwrap()
+                .save(out.join("while-scanning.png"))
+                .unwrap();
+            w.spawn(cx, async move |cx| {
+                for _ in 0..500 {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(40))
+                        .await;
+                    if cx
+                        .update(|_, cx| {
+                            view.read(cx)
+                                .recording
+                                .as_ref()
+                                .unwrap()
+                                .finder
+                                .has_pending_scan()
+                        })
+                        .unwrap()
+                    {
+                        break;
+                    }
+                }
+                cx.update(|w, cx| {
+                    let original = view.read(cx).recording.as_ref().unwrap();
+                    assert!(original.finder.has_pending_scan());
+                    assert!(original.finder.entries.is_empty());
+                    w.refresh();
+                    let _ = w.draw(cx);
+                    w.render_to_image()
+                        .unwrap()
+                        .save(out.join("scan-ready.png"))
+                        .unwrap();
+                    press_key(w, cx, "escape");
+                    let session = view.read(cx).recording.as_ref().unwrap();
+                    assert!(session.finder.entries.iter().any(|e| e.prompt_pending));
+                    assert_selection(view.read(cx), region);
+                    w.render_to_image()
+                        .unwrap()
+                        .save(out.join("interrupted.png"))
+                        .unwrap();
+                    click(w, cx, MouseButton::Left, [more[0] - 55., more[1] - 50.]);
+                    assert_eq!(
+                        view.read(cx).recording.as_ref().unwrap().menu,
+                        Some(recording::Menu::Recoveries)
+                    );
+                    w.render_to_image()
+                        .unwrap()
+                        .save(out.join("list.png"))
+                        .unwrap();
+                    press_key(w, cx, "escape");
+                    assert_selection(view.read(cx), region);
+                })
+                .unwrap();
+                let entries = cx
+                    .background_executor()
+                    .spawn(async move {
+                        ameow_next::screen_recording::find_recordings(&root, &folder).unwrap()
+                    })
+                    .await;
+                assert!(entries.iter().any(|e| e.interrupted && !e.prompt_pending));
+                assert!(entries.iter().all(|e| !e.prompt_pending));
+                assert!(entries.iter().all(|e| !e.destination.ends_with("fast")));
+                eprintln!(
+                    "Finder scan: {} draft(s), no second prompt, no published quick output",
+                    entries.len()
+                );
+                cx.update(|w, cx| {
+                    click(w, cx, MouseButton::Left, more);
+                    let recovery_row = view
+                        .read(cx)
+                        .recording
+                        .as_ref()
+                        .unwrap()
+                        .finder
+                        .row_bounds
+                        .borrow()[1];
+                    click(
+                        w,
+                        cx,
+                        MouseButton::Left,
+                        [
+                            recovery_row.center().x.as_f32(),
+                            recovery_row.center().y.as_f32(),
+                        ],
+                    );
+                    assert_eq!(
+                        view.read(cx).recording.as_ref().unwrap().menu,
+                        Some(recording::Menu::Recoveries)
+                    );
+                    let index = entries.iter().position(|e| e.interrupted).unwrap();
+                    let entry_row = view
+                        .read(cx)
+                        .recording
+                        .as_ref()
+                        .unwrap()
+                        .finder
+                        .row_bounds
+                        .borrow()[index + 1];
+                    click(
+                        w,
+                        cx,
+                        MouseButton::Left,
+                        [entry_row.center().x.as_f32(), entry_row.center().y.as_f32()],
+                    );
+                    assert_selection(view.read(cx), region);
+                })
+                .unwrap();
+                cx.background_executor()
+                    .timer(Duration::from_secs(25))
+                    .await;
+                panic!("recovery did not reach the preview callback");
+            })
+            .detach();
+        })
+        .unwrap();
+}
+
+#[cfg(windows)]
+fn verify_native_directory(view: Entity<CaptureEditor>, output: PathBuf, cx: &mut App) {
+    let handle = view.read(cx).handle;
+    handle.update(cx,|_,w,cx| {
+        assert!(!w.is_visible());
+        unsafe {
+            use windows::Win32::UI::WindowsAndMessaging::*;
+            let hwnd=native::hwnd(w).unwrap();
+            let style=GetWindowLongPtrW(hwnd,GWL_EXSTYLE);
+            SetWindowLongPtrW(hwnd,GWL_EXSTYLE,style|WS_EX_NOACTIVATE.0 as isize|WS_EX_TOOLWINDOW.0 as isize);
+        }
+        let region=view.read(cx).doc.selection;
+        let session=view.read(cx).recording.as_ref().unwrap();
+        let setup=session.setup.clone();
+        let directory=session.fixture_output().to_path_buf();
+        std::fs::create_dir_all(&directory).unwrap();
+        let receipt=output.join("native-directory-picker.json");
+        view.update(cx,|v,_|v.recording.as_mut().unwrap().fixture_native_directory=Some(receipt.clone()));
+        w.refresh();let _=w.draw(cx);
+        let [x,y,width,height]=view.read(cx).screen_rect(region,w);
+        click(w,cx,MouseButton::Left,[(x+width-51.).max(457.),y+height+30.]);
+        assert_eq!(view.read(cx).recording.as_ref().unwrap().menu,Some(recording::Menu::More));
+        let row=view.read(cx).recording.as_ref().unwrap().finder.row_bounds.borrow()[0];
+        click(w,cx,MouseButton::Left,[row.center().x.as_f32(),row.center().y.as_f32()]);
+        assert!(view.read(cx).recording.as_ref().unwrap().fixture_picker_pending());
+        w.spawn(cx,async move |cx| {
+            for _ in 0..300 {
+                cx.background_executor().timer(Duration::from_millis(40)).await;
+                if !cx.update(|_,cx|view.read(cx).recording.as_ref().unwrap().fixture_picker_pending()).unwrap() { break; }
+            }
+            cx.update(|w,cx| {
+                assert!(!w.is_visible());
+                let v=view.read(cx);let session=v.recording.as_ref().unwrap();
+                assert!(!session.fixture_picker_pending(),"native dialog did not finish within bounded run");
+                assert!(v.message.is_none(),"{:?}",v.message);
+                assert_eq!(session.fixture_output(),directory);
+                assert_eq!(session.setup.source,setup.source);
+                assert_eq!(session.setup.preferences,setup.preferences);
+                assert_eq!(session.setup.quick,setup.quick);
+                assert_selection(v,region);
+                let mut native:serde_json::Value=serde_json::from_slice(&std::fs::read(&receipt).expect("native picker receipt")).unwrap();
+                let foreground=unsafe{windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow().0 as usize};
+                native["foregroundAfter"]=serde_json::json!(foreground);
+                native["ok"]=serde_json::json!(native["nativeProofOk"]==true && native["foregroundBefore"]==foreground);
+                std::fs::write(&receipt,serde_json::to_vec_pretty(&native).unwrap()).unwrap();
+                assert_eq!(native["ok"],true,"{native}");
+                assert_eq!(native["nativeDialogCreated"],true);
+                assert_eq!(native["cancelled"],true);
+                eprintln!("Native directory menu click, COM creation/current-folder and cancel PASS: {native}");
+                cx.quit();
+            }).unwrap();
+        }).detach();
+    }).unwrap();
+}
+
 fn foreground(phase: &str) -> serde_json::Value {
     #[cfg(windows)]
     {

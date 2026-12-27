@@ -31,7 +31,7 @@ mod context_menu;
 mod ui_motion;
 mod ui_tooltip;
 mod surface_actions;
-mod full_toolbar;
+mod full_corner;
 mod full_surface;
 mod settings_window;
 mod global_shortcut;
@@ -62,7 +62,7 @@ use ui_tooltip::TooltipExt as _;
 
 const DIAGNOSTIC: &str = "Ameow · Phase 1 mock diagnostic\nE_MOCK_DOWNLOAD: simulated download failure\nNo backend request was made.";
 gpui_kit_assets::icon_assets!(WrenchAsset, [Wrench, ClipboardPaste, List, Pencil, Link, Image, Terminal, Files, Type, Camera, Video]);
-gpui_kit_assets::icon_assets!(CaptureAssets, [ArrowUpRight, Square, Save, Undo2, Redo2, ChevronUp]);
+gpui_kit_assets::icon_assets!(CaptureAssets, [ArrowUpRight, Square, Save, Undo2, Redo2, ChevronUp, Crop, Layers, Trash, Volume2, VolumeX, GripVertical, CircleDot, MousePointer2]);
 gpui_kit_assets::icon_assets!(NotesActionAssets, [
     ArchiveRestore, Bold, ClipboardType, FileCode, FileText, Heading1, Heading2,
     Heading3, ImageOff, ImagePlus, Italic, ListTodo, Pilcrow, PinOff,
@@ -340,22 +340,22 @@ struct Prototype {
     spring_hover: magnetic_spring::Hover,
     ui_motion: ui_motion::Motion,
     full_material: full_surface::Material,
-    toolbar_art: full_surface::ToolbarArt,
+    corner_art: full_corner::CatArt,
     presented_geometry: Geometry,
     full_bounds: full_surface::BoundsRegistry,
-    toolbar: full_toolbar::ToolbarPresentation,
-    toolbar_actions: Vec<full_toolbar::ToolAction>,
+    corner: full_corner::CornerPresentation,
+    corner_actions: Vec<ameow_next::desktop_preferences::Tool>,
     desktop_preferences: ameow_next::desktop_preferences::Preferences,
     desktop_preferences_error: Option<String>,
     desktop_preferences_root: Option<std::path::PathBuf>,
     forced_reduced_motion: bool,
-    toolbar_focus: [FocusHandle; full_toolbar::ToolAction::ALL.len()],
-    toolbar_last_action: Option<full_toolbar::ToolAction>,
-    toolbar_action_count: u64,
+    corner_focus: [FocusHandle; 4],
+    corner_last_action: Option<ameow_next::desktop_preferences::Tool>,
+    corner_action_count: u64,
     info_focus: FocusHandle,
     full_info_pinned: bool,
     menu_focus: [FocusHandle; 7],
-    toolbar_keyboard: bool,
+    corner_keyboard: bool,
     tooltips: ui_tooltip::Host,
     queue_motion_rows: Vec<ameow_next::download::queue::JobSnapshot>,
 }
@@ -366,10 +366,11 @@ impl Prototype {
         let menu_activation = cx.observe_window_activation(window, |this, window, cx| {
             if !window.is_window_active() {
                 this.model.keyboard(false, this.now());
-                this.toolbar.cancel(this.now(), this.model.reduced);
-                this.toolbar.hover(None, this.now(), this.model.reduced);
+                this.corner.blur(this.now());
+                if this.corner_focus.iter().any(|f| f.is_focused(window)) { window.focus(&this.focus, cx); }
                 this.full_info_pinned = false;
                 if let Some(ui) = &mut this.downloads { ui.preparation_hovered = false; }
+                cx.notify();
             }
             if this.preview.is_none() && !window.is_window_active() && this.surface_menu.is_open() {
                 this.close_menu(cx);
@@ -382,7 +383,7 @@ impl Prototype {
             Ok(value) => (value.unwrap_or_default(), desktop_preferences_root, desktop_preferences_error),
             Err(error) => (Default::default(), None, Some(error)),
         };
-        let toolbar_actions: Vec<_> = desktop_preferences.visible_tools().into_iter().map(full_toolbar::ToolAction::from_tool).collect();
+        let corner_actions = desktop_preferences.visible_tools();
         let mut model = Model::new(0, options.reduced || desktop_preferences.reduced_motion);
         model.state(
             if options.demo {
@@ -451,22 +452,22 @@ impl Prototype {
         let mut this = Self {
             surface_menu: context_menu::Menu::default(),
             full_material: full_surface::Material::default(),
-            toolbar_art: full_surface::ToolbarArt::default(),
+            corner_art: full_corner::CatArt::default(),
             presented_geometry: Geometry::at(0.),
             full_bounds: full_surface::BoundsRegistry::default(),
-            toolbar: full_toolbar::ToolbarPresentation::new(toolbar_actions.len()),
-            toolbar_actions,
+            corner: full_corner::CornerPresentation::new(corner_actions.len()),
+            corner_actions,
             desktop_preferences,
             desktop_preferences_error,
             desktop_preferences_root,
             forced_reduced_motion: std::env::args().any(|arg| arg == "--reduced"),
-            toolbar_focus: std::array::from_fn(|_| cx.focus_handle()),
-            toolbar_last_action: None,
-            toolbar_action_count: 0,
+            corner_focus: std::array::from_fn(|_| cx.focus_handle()),
+            corner_last_action: None,
+            corner_action_count: 0,
             info_focus: cx.focus_handle(),
             full_info_pinned: false,
             menu_focus: std::array::from_fn(|_| cx.focus_handle()),
-            toolbar_keyboard: false,
+            corner_keyboard: false,
             instance: options.instance,
             production_preferences: !options.fixture,
             preview: options.preview_session,
@@ -703,12 +704,11 @@ impl Prototype {
     fn clamp_anchor(&mut self, target: Geometry) {
         if let Some(native) = &self.native {
             let scale = native.scale();
-            let mut work = if self.drag.is_some() {
+            let work = if self.drag.is_some() {
                 native.work_area_at(Native::cursor())
             } else {
                 native.work_area()
             };
-            if target.surface > 100. && !self.toolbar_actions.is_empty() { work[2] -= full_toolbar::RIGHT_EXTENSION * scale; }
             self.anchor = model::reachable_anchor(
                 self.anchor,
                 Geometry {
@@ -817,7 +817,6 @@ impl Prototype {
                 },
             );
         }
-        self.toolbar.tick(now, self.model.reduced);
         if now >= self.last_telemetry + 8 {
             self.last_telemetry = now;
             if let Some(log) = &mut self.telemetry {
@@ -918,13 +917,6 @@ impl Render for Prototype {
         ];
         let g = native::presented_geometry(g, drawable);
         self.presented_geometry = g;
-        self.toolbar.set_viewport((g.surface - 16.).clamp(1., full_toolbar::VIEWPORT), self.model.reduced);
-        let full_ready = g.surface >= Geometry::at(full_toolbar::ENTRY_FULLNESS).surface;
-        let tools_open = !self.toolbar_actions.is_empty() && self.model.target_full
-            && ((full_ready
-                && drawable[0] >= g.native + full_toolbar::RIGHT_EXTENSION - 1. / dpi)
-                || self.toolbar.visible(now));
-        self.toolbar.show(tools_open, now, self.model.reduced);
         let p = Palette::new(self.night);
         let native = self.native.as_ref().unwrap();
         let cursor = Native::cursor();
@@ -1008,6 +1000,14 @@ impl Render for Prototype {
         #[cfg(target_os = "macos")]
         let alpha = ((((g.gutter - 10.) / 4.) - 0.72) / 0.28).clamp(0., 1.);
         self.visual_offset = visual_offset;
+        let corner_available = self.corner_available(g) && native.visible();
+        self.corner.set_available(corner_available, now, self.model.reduced);
+        let corner_focus = corner_available.then(|| self.corner_focus.iter().position(|f| f.is_focused(window))).flatten()
+            .map(|index| if index == 0 { full_corner::Target::Trigger } else { full_corner::Target::Action(index - 1) });
+        if self.corner.focused() != corner_focus { self.corner.focus(corner_focus, now, self.model.reduced); }
+        if !corner_available && self.corner_focus.iter().any(|f| f.is_focused(window)) { window.focus(&self.focus, cx); }
+        self.corner.pointer(Some([rest_pointer[0] - visual_offset[0], rest_pointer[1] - visual_offset[1]]), now, self.model.reduced);
+        self.corner.tick(now, self.model.reduced);
         let indeterminate = self.unknown_downloading || self
             .downloads
             .as_ref()
@@ -1028,10 +1028,11 @@ impl Render for Prototype {
             .copied_at
             .map(|at| (at + ui_motion::COPY_FEEDBACK_MS).saturating_sub(now).max(1));
         let exit_delay = self.exit_after_ms.map(|at| at.saturating_sub(now).max(1));
-        let hover_delay = (hover_moving || self.surface_menu.animating(now, self.model.reduced) || self.toolbar.animating(now)).then_some(16);
+        let hover_delay = (hover_moving || self.surface_menu.animating(now, self.model.reduced)).then_some(16);
+        let corner_delay = self.corner.next_wake_ms(now);
         let preparation_delay = self.preparation_animation_delay();
         let queue_delay = self.downloads.as_mut().and_then(|ui| ui.queue_animation_delay(now, self.model.reduced));
-        let delay = [motion_delay, copy_delay, exit_delay, hover_delay, preparation_delay, queue_delay, mascot_delay, reveal_delay]
+        let delay = [motion_delay, copy_delay, exit_delay, hover_delay, preparation_delay, queue_delay, mascot_delay, reveal_delay, corner_delay]
             .into_iter()
             .flatten()
             .min();
@@ -1274,7 +1275,6 @@ impl Render for Prototype {
             .when(exit_presence.visible(), |s| s.child(div().absolute().inset_0().opacity(exit_presence.alpha)
                 .when(!exit_presence.open, |s| s.capture_any_mouse_down(|_, _, cx| cx.stop_propagation()).capture_key_down(|_, _, cx| cx.stop_propagation()))
                 .child(self.exit_panel(cx))));
-        self.ui_motion.finish(window);
         let result = div()
             .id("ameow-root")
             .track_focus(&self.focus)
@@ -1296,19 +1296,23 @@ impl Render for Prototype {
                 cx.notify();
             }))
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
-                this.toolbar_keyboard = false;
+                this.corner_keyboard = false;
                 if let Some(ui) = &this.downloads { ui.updates.user_interaction(); }
                 this.background_clicks.motion([event.position.x.into(),event.position.y.into()]);
-                this.toolbar.drag(event.position.y.into(), this.now(), this.model.reduced);
                 cx.notify();
             }))
             .on_scroll(cx.listener(|this, _, _, cx| {
-                this.toolbar_keyboard = false;
+                this.corner_keyboard = false;
                 if let Some(ui) = &this.downloads { ui.updates.user_interaction(); }
                 cx.notify();
             }))
             .capture_any_mouse_down(cx.listener(|this, event: &MouseDownEvent, window, cx| {
-                this.toolbar_keyboard = false;
+                this.corner_keyboard = false;
+                if this.corner.is_open() && !this.full_bounds.contains("corner-cat", event.position)
+                    && !(0..this.corner_actions.len()).any(|i| this.full_bounds.contains(&format!("corner-tool-{i}"), event.position)) {
+                    this.corner.close(this.now(), this.model.reduced);
+                    window.focus(&this.focus, cx);
+                }
                 cx.notify();
                 if let Some(ui) = &this.downloads { ui.updates.user_interaction(); }
                 if this.surface_menu.is_open() && !this.full_bounds.contains("menu", event.position) {
@@ -1320,14 +1324,8 @@ impl Render for Prototype {
                     cx.notify();
                 }
             }))
-            .on_mouse_up(MouseButton::Left, cx.listener(|this, event: &MouseUpEvent, _, cx| {
-                this.toolbar.release(event.position.y.into(), this.now(), this.model.reduced); cx.notify();
-            }))
-            .on_mouse_up_out(MouseButton::Left, cx.listener(|this, event: &MouseUpEvent, _, cx| {
-                this.toolbar.release(event.position.y.into(), this.now(), this.model.reduced); cx.notify();
-            }))
             .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                this.toolbar_keyboard = true;
+                this.corner_keyboard = true;
                 cx.notify();
                 if let Some(ui) = &this.downloads { ui.updates.user_interaction(); }
                 if (event.keystroke.key == "f10" && event.keystroke.modifiers.shift) || event.keystroke.key == "contextmenu" {
@@ -1358,8 +1356,10 @@ impl Render for Prototype {
                     if this.surface_menu.is_open() { window.focus(&this.menu_focus[this.surface_menu.selected], cx); }
                     else { window.focus(&this.focus, cx); }
                     cx.stop_propagation();
+                } else if this.corner_key(event.keystroke.key.as_str(), window, cx) {
+                    cx.stop_propagation();
                 } else if event.keystroke.key == "tab"
-                    && (this.toolbar.is_open() || this.downloads.as_ref().is_some_and(|ui| ui.queue_open))
+                    && (this.corner.visible() || this.downloads.as_ref().is_some_and(|ui| ui.queue_open))
                 {
                     if event.keystroke.modifiers.shift { window.focus_prev(cx); }
                     else { window.focus_next(cx); }
@@ -1395,18 +1395,18 @@ impl Render for Prototype {
             }))
             .child(visual_group)
             .child(overlays)
-            .when(self.toolbar.visible(now), |root| root.child(self.full_toolbar(g, window, cx)))
+            .when(self.corner.visible(), |root| root.child(self.full_corner(g, window, cx)))
             .when(self.downloads.is_none() && self.model.locks.menu, |s| {
                 s.child(self.menu(cx))
             }).tooltip_root(&self.tooltips);
+        self.ui_motion.finish(window);
         if !self.shortcut_positioning {
             let requested = self.model.geometry();
             #[cfg(target_os = "macos")]
             self.native.as_mut().unwrap().set_compact(!self.model.target_full && self.model.fullness < 0.02, cx);
-            self.native.as_mut().unwrap().apply_extended(
+            self.native.as_mut().unwrap().apply_geometry(
                 self.anchor, requested.native - 2. * requested.gutter, requested.gutter,
-                if !self.toolbar_actions.is_empty() && ((self.model.target_full && full_ready) || self.toolbar.visible(now)) { full_toolbar::RIGHT_EXTENSION } else { 0. },
-                &full_surface::native_input_rects(requested, &self.toolbar, now, visual_offset), cx,
+                &full_surface::native_input_rects(requested), cx,
             ).expect("atomic native geometry");
         }
         if let Some(writer) = &mut self.measure {

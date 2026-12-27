@@ -8,6 +8,7 @@ mod platform;
 #[path = "macos.rs"]
 mod platform;
 mod preferences;
+mod recovery;
 mod sink;
 #[cfg(test)]
 mod tests;
@@ -16,10 +17,12 @@ mod tests_macos;
 #[cfg(all(test, windows))]
 mod tests_windows;
 mod tracks;
+mod video_playback;
 
 pub use audio_preview::{AudioPreview, AudioPreviewPhase, AudioPreviewSnapshot};
 pub use media::{ExportJob, ExportSnapshot, MediaRuntime};
 pub use preferences::{ExportTracks, RecordingControls, RecordingPreferences, RecordingQuality};
+pub use recovery::{find_recordings, mark_discarded};
 use serde::{Deserialize, Serialize};
 use std::{
     fs,
@@ -29,6 +32,7 @@ use std::{
     time::{Duration, Instant},
 };
 pub use tracks::PreparedPreview;
+pub use video_playback::VideoPlayback;
 
 /// Desktop pixel bounds, using screen_capture's display atlas on macOS.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -37,6 +41,39 @@ pub struct CaptureRect {
     pub y: i32,
     pub width: u32,
     pub height: u32,
+}
+/// Crop coordinates are pixels relative to the recorded source, not the desktop.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
+pub struct VideoEdits {
+    pub crop: Option<CaptureRect>,
+    pub speed: f64,
+}
+impl Default for VideoEdits {
+    fn default() -> Self {
+        Self {
+            crop: None,
+            speed: 1.0,
+        }
+    }
+}
+impl VideoEdits {
+    pub fn validate(self, source: &RecordedSource) -> Result<(), String> {
+        if !self.speed.is_finite() || !(0.25..=4.0).contains(&self.speed) {
+            return Err("Playback speed must be between 0.25 and 4.0".into());
+        }
+        if let Some(r) = self.crop {
+            if r.x < 0
+                || r.y < 0
+                || r.width < 2
+                || r.height < 2
+                || u64::from(r.x as u32) + u64::from(r.width) > u64::from(source.width)
+                || u64::from(r.y as u32) + u64::from(r.height) > u64::from(source.height)
+            {
+                return Err("Crop must be at least 2 × 2 pixels inside the recording".into());
+            }
+        }
+        Ok(())
+    }
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum RecordingTarget {
@@ -72,6 +109,28 @@ pub fn request_pointer_permission() -> bool {
 }
 pub fn available_targets() -> Result<RecordingTargets, String> {
     platform::available_targets()
+}
+/// Friendly window labels for the chooser. Preserve raw titles for capture and identity checks.
+pub fn preflight_targets() -> Result<RecordingTargets, String> {
+    platform::preflight_targets()
+}
+pub fn target_bounds(target: &RecordingTarget) -> Result<CaptureRect, String> {
+    match target {
+        RecordingTarget::Region(rect) => Ok(*rect),
+        RecordingTarget::Display(id) => {
+            let display = crate::screen_capture::displays()?
+                .into_iter()
+                .find(|d| d.id == *id)
+                .ok_or("The selected display is unavailable")?;
+            Ok(CaptureRect {
+                x: display.physical.x,
+                y: display.physical.y,
+                width: display.physical.width,
+                height: display.physical.height,
+            })
+        }
+        RecordingTarget::Window(id) => platform::target_window_bounds(*id),
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -148,6 +207,20 @@ fn lock<T>(value: &Mutex<T>) -> MutexGuard<'_, T> {
     value.lock().unwrap_or_else(|e| e.into_inner())
 }
 impl RecordingSession {
+    pub fn with_latest_frame<R>(&self, f: impl FnOnce(u32, u32, &[u8]) -> R) -> Option<R> {
+        let frame = lock(&self.sink.latest).clone()?;
+        Some(f(frame.width, frame.height, &frame.bgra))
+    }
+    /// Called on the encoder thread for each output frame with source-clock time and BGRA pixels.
+    pub fn set_frame_painter(
+        &self,
+        painter: Box<dyn FnMut(Duration, u32, u32, &mut [u8]) -> Result<(), String> + Send>,
+    ) {
+        self.sink.set_frame_painter(Some(painter));
+    }
+    pub fn clear_frame_painter(&self) {
+        self.sink.set_frame_painter(None);
+    }
     pub fn start(options: RecordingOptions, runtime: MediaRuntime) -> Result<Self, String> {
         Self::start_with_controls(options, RecordingControls::default(), runtime)
     }
@@ -224,6 +297,9 @@ impl RecordingSession {
 impl Drop for RecordingSession {
     fn drop(&mut self) {
         self.wait();
+        if let Err(error) = recovery::close_review(&self.sink.directory) {
+            eprintln!("Recording review state could not be updated: {error}");
+        }
     }
 }
 fn record(options: &RecordingOptions, runtime: &MediaRuntime, sink: &Arc<sink::NativeSink>) {
@@ -251,6 +327,9 @@ fn record(options: &RecordingOptions, runtime: &MediaRuntime, sink: &Arc<sink::N
         .is_some()
         .then(Instant::now);
     sink.request_stop();
+    if let Err(error) = recovery::finalizing(&sink.directory) {
+        sink.fail(format!("Recovery state: {error}"));
+    }
     let result = encoder
         .join()
         .unwrap_or_else(|_| Err("Recording encoder panicked".into()));
@@ -334,6 +413,9 @@ pub struct RecoverableRecording {
     pub destination: PathBuf,
     pub source: Option<RecordedSource>,
     pub selection: Option<TimeRange>,
+    pub recorded_at: Option<std::time::SystemTime>,
+    pub interrupted: bool,
+    pub prompt_pending: bool,
 }
 /// Scan the frozen destination. Unfinalized sessions are returned too, with a retry entry.
 pub fn recoverable_sources(
@@ -376,20 +458,29 @@ pub fn recoverable_sources(
                     .map(PathBuf::from)
             })
             .unwrap_or_else(|| destination.clone());
+        let recorded_at = recovery::recorded_at(&directory);
         sources.push(RecoverableRecording {
             recovery_directory: directory,
             destination: frozen_destination,
             source,
             selection,
+            recorded_at,
+            interrupted: false,
+            prompt_pending: false,
         });
     }
     Ok(sources)
 }
 impl RecoverableRecording {
+    pub fn acknowledge_interruption(&self) -> Result<(), String> {
+        recovery::acknowledge(&self.recovery_directory)
+    }
     /// Retry interrupted muxing from retained encoded video and PCM. Run in the background.
     pub fn retry_finalize(&self, runtime: &MediaRuntime) -> Result<RecordedSource, String> {
         let _lease = sink::SessionLease::acquire(&self.recovery_directory)?;
-        media::recover_capture(runtime, &self.recovery_directory)
+        let source = media::recover_capture(runtime, &self.recovery_directory)?;
+        recovery::mark_recovered(&self.recovery_directory)?;
+        Ok(source)
     }
 }
 

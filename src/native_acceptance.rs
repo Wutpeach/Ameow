@@ -3,8 +3,8 @@ use super::{Assets, Options, Prototype, Native, download_ui, tokens};
 use gpui::{AppContext, Bounds, TitlebarOptions, WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions, point, px, size};
 use std::{borrow::Cow, io::Write, time::{Duration, Instant}};
 #[cfg(windows)]
-#[path = "full_toolbar_fixture.rs"]
-mod full_toolbar_fixture;
+#[path = "full_corner_fixture.rs"]
+mod full_corner_fixture;
 
 #[test]
 #[ignore = "uses the desktop; requires explicit user agreement and a fresh task-owned directory"]
@@ -14,8 +14,8 @@ fn settings_and_tray() {
 
 pub(super) fn run() {
     #[cfg(windows)]
-    if let Some(root) = std::env::var_os("AMEOW_FULL_TOOLBAR_FIXTURE") {
-        full_toolbar_fixture::run(std::path::PathBuf::from(root));
+    if let Some(root) = std::env::var_os("AMEOW_FULL_CORNER_FIXTURE") {
+        full_corner_fixture::run(std::path::PathBuf::from(root));
         return;
     }
     let root = std::path::PathBuf::from(std::env::var_os("AMEOW_NATIVE_ACCEPTANCE_DIR").expect("task-owned directory"));
@@ -91,8 +91,8 @@ pub(super) fn run() {
                     Ok(preferences)=>{view.desktop_preferences=preferences;view.desktop_preferences_root=Some(fixture_root.clone());view.desktop_preferences_error=None;},
                     Err(error)=>{view.desktop_preferences_error=Some(error);view.desktop_preferences_root=None;}
                 }
-                view.toolbar_actions=view.desktop_preferences.visible_tools().into_iter().map(crate::full_toolbar::ToolAction::from_tool).collect();
-                view.toolbar=crate::full_toolbar::ToolbarPresentation::new(view.toolbar_actions.len());
+                view.corner_actions=view.desktop_preferences.visible_tools();
+                view.corner=crate::full_corner::CornerPresentation::new(view.corner_actions.len());
                 view.model.set_reduced(view.forced_reduced_motion || view.desktop_preferences.reduced_motion,view.now());
                 let notes_store=ameow_next::notes::store::Store::new(&fixture_root);
                 match notes_store.workspace() {Ok(workspace)=>view.notes_enabled=workspace.enabled,Err(error)=>{view.notes_enabled=false;view.notes_notice=Some(error);}}

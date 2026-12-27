@@ -1,6 +1,8 @@
 use super::*;
 
 const BAR_H: f32 = 38.;
+const HELP_ROW: f32 = 24.;
+const HELP_TOGGLE: f32 = 30.;
 const GAP: f32 = 8.;
 
 fn candidate_notice(snapshot: &CandidateSnapshot, lang: Language) -> Option<&'static str> {
@@ -209,7 +211,7 @@ impl CaptureEditor {
                         .id(id)
                         .role(Role::Button)
                         .aria_label(format!("{label} {state}"))
-                        .h(px(30.))
+                        .h(px(HELP_TOGGLE))
                         .px(px(8.))
                         .rounded(px(6.))
                         .flex()
@@ -233,7 +235,7 @@ impl CaptureEditor {
         }
         let hint = |label: &'static str, key: &'static str| {
             div()
-                .min_h(px(24.))
+                .min_h(px(HELP_ROW))
                 .px(px(8.))
                 .flex()
                 .items_center()
@@ -353,7 +355,7 @@ impl CaptureEditor {
                 80.,
             ))
         } else {
-            (self.recording_handler.is_some() && !self.uses_compact()).then_some((
+            (self.can_record() && !self.uses_compact()).then_some((
                 "capture-record",
                 lang.text("录屏", "Record"),
                 Action::Record,
@@ -548,20 +550,75 @@ impl CaptureEditor {
                     limit = bottom;
                 }
             }
+            let mut available = (limit - GAP).max(0.);
+            if self.help_open && notice.is_none() {
+                // Leave whole shortcut rows at the initial scroll position. The panel
+                // has 7 px per edge and a 1 px divider with 4 px margins after toggles.
+                let toggles = if self.selection_handler.is_none() {
+                    0.
+                } else if self.selection_complete.is_some() {
+                    HELP_TOGGLE + 9.
+                } else {
+                    2. * HELP_TOGGLE + 9.
+                };
+                let rows = available - 14. - toggles;
+                if rows >= HELP_ROW {
+                    available -= rows % HELP_ROW;
+                }
+            }
+            let panel = panel
+                .max_w(px(panel_width))
+                .when(self.help_open, |el| {
+                    el.w(px(panel_width)).track_scroll(&self.help_scroll)
+                })
+                .max_h(px(available))
+                .overflow_y_scroll();
             elements.push(
-                panel
+                div()
                     .absolute()
                     .left(px(x))
                     .bottom(px(height - bottom))
-                    .max_w(px(panel_width))
-                    .when(self.help_open, |el| el.w(px(panel_width)))
-                    .max_h(px((limit - GAP).max(0.)))
-                    .overflow_y_scroll()
+                    .child(panel)
+                    .when(self.help_open, |el| {
+                        el.child(scroll_indicator(&self.help_scroll, p.neutral))
+                    })
                     .into_any_element(),
             );
         }
         elements
     }
+}
+
+pub(super) fn scroll_indicator(scroll: &ScrollHandle, ink: Hsla) -> Div {
+    let scroll = scroll.clone();
+    div()
+        .absolute()
+        .right(px(3.))
+        .top(px(8.))
+        .bottom(px(8.))
+        .w(px(3.))
+        .child(
+            canvas(
+                |_, _, _| (),
+                move |b, _, window, _| {
+                    let max = scroll.max_offset().y;
+                    if max <= px(0.) {
+                        return;
+                    }
+                    let visible = scroll.bounds().size.height;
+                    let h = (b.size.height * (visible / (visible + max)))
+                        .max(px(16.))
+                        .min(b.size.height);
+                    let offset = (-scroll.offset().y / max).clamp(0., 1.);
+                    let origin = b.origin + point(px(0.), (b.size.height - h) * offset);
+                    window.paint_quad(fill(
+                        Bounds::new(origin, size(b.size.width, h)),
+                        ink.opacity(0.5),
+                    ));
+                },
+            )
+            .size_full(),
+        )
 }
 
 #[cfg(test)]

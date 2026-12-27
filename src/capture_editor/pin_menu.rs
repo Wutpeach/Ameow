@@ -131,6 +131,13 @@ fn menu_height(items: &[Item]) -> f32 {
         }
 }
 
+fn menu_child_index(items: &[Item], selected: usize) -> usize {
+    selected
+        + (0..=selected)
+            .filter(|&index| items[index].starts_group(index.checked_sub(1).map(|i| items[i])))
+            .count()
+}
+
 fn view_hint(language: Language, thumbnail: bool) -> &'static str {
     if thumbnail {
         language.text(
@@ -150,6 +157,7 @@ struct PinMenu {
     parent: AnyWindowHandle,
     handle: AnyWindowHandle,
     focus: FocusHandle,
+    scroll: ScrollHandle,
     language: Language,
     night: bool,
     items: Vec<Item>,
@@ -212,6 +220,7 @@ impl PinMenu {
             parent,
             handle: w.window_handle(),
             focus,
+            scroll: ScrollHandle::new(),
             language,
             night,
             items,
@@ -289,6 +298,8 @@ impl PinMenu {
                 "tab" if mods.shift => self.selected.map_or(rows - 1, |i| (i + rows - 1) % rows),
                 _ => self.selected.map_or(0, |i| (i + 1) % rows),
             });
+            self.scroll
+                .scroll_to_item(menu_child_index(&self.items, self.selected.unwrap()));
             self.keyboard = true;
             cx.notify();
         } else if !e.is_held && !mods.alt {
@@ -382,6 +393,7 @@ impl Render for PinMenu {
             .border_color(m.control_edge())
             .shadow(m.menu_shadow())
             .overflow_y_scroll()
+            .track_scroll(&self.scroll)
             .role(Role::Menu)
             .aria_label(self.language.text("贴图操作", "Pinned image actions"))
             .on_mouse_down_out(cx.listener(|menu, _, w, cx| menu.finish(None, w, cx)));

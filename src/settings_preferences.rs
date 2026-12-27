@@ -20,9 +20,12 @@ pub(super) enum PreferenceKind {
     NoteLine,
     NoteRetention,
     CaptureMode,
+    RecordingFps,
+    RecordingQuality,
+    RecordingCountdown,
 }
 impl PreferenceKind {
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 16] = [
         Self::Theme,
         Self::Language,
         Self::TrayIcon,
@@ -36,6 +39,9 @@ impl PreferenceKind {
         Self::NoteLine,
         Self::NoteRetention,
         Self::CaptureMode,
+        Self::RecordingFps,
+        Self::RecordingQuality,
+        Self::RecordingCountdown,
     ];
     pub fn id(self) -> &'static str {
         match self {
@@ -52,10 +58,30 @@ impl PreferenceKind {
             Self::NoteLine => "notes-line-menu",
             Self::NoteRetention => "notes-retention-menu",
             Self::CaptureMode => "capture-mode-menu",
+            Self::RecordingFps => "recording-fps-menu",
+            Self::RecordingQuality => "recording-quality-menu",
+            Self::RecordingCountdown => "recording-countdown-menu",
         }
     }
     pub fn labels(self, l: Language) -> Vec<&'static str> {
         match self {
+            Self::RecordingFps => vec![
+                "24 fps",
+                "30 fps",
+                "60 fps",
+                l.text("当前其他值", "Current other value"),
+            ],
+            Self::RecordingQuality => vec![
+                l.text("较小文件", "Smaller file"),
+                l.text("标准", "Standard"),
+                l.text("高画质", "High quality"),
+            ],
+            Self::RecordingCountdown => vec![
+                l.text("无延迟", "No delay"),
+                l.text("3 秒", "3 seconds"),
+                l.text("5 秒", "5 seconds"),
+                l.text("当前其他值", "Current other value"),
+            ],
             Self::CaptureMode => vec![
                 l.text("圆盘", "Radial"),
                 l.text("完整工具条", "Full toolbar"),
@@ -112,13 +138,39 @@ impl PreferenceKind {
     }
     pub(super) fn blocked_by_save(self, pending: bool) -> bool {
         match self {
-            Self::NoteSize | Self::NoteFont | Self::NoteLine | Self::NoteRetention | Self::CaptureMode => false,
-            Self::Theme | Self::Language | Self::TrayIcon | Self::Encoding | Self::Quality
-            | Self::Concurrent | Self::Connections | Self::RateLimit => pending,
+            Self::NoteSize
+            | Self::NoteFont
+            | Self::NoteLine
+            | Self::NoteRetention
+            | Self::CaptureMode
+            | Self::RecordingFps
+            | Self::RecordingQuality
+            | Self::RecordingCountdown => false,
+            Self::Theme
+            | Self::Language
+            | Self::TrayIcon
+            | Self::Encoding
+            | Self::Quality
+            | Self::Concurrent
+            | Self::Connections
+            | Self::RateLimit => pending,
         }
     }
     pub fn selected(self, p: &Projection) -> Option<usize> {
         Some(match self {
+            Self::RecordingFps => {
+                let value = p.screen.as_ref()?.recording.fps;
+                [24, 30, 60].iter().position(|v| *v == value).unwrap_or(3)
+            }
+            Self::RecordingCountdown => {
+                let value = p.screen.as_ref()?.recording.countdown;
+                [0, 3, 5].iter().position(|v| *v == value).unwrap_or(3)
+            }
+            Self::RecordingQuality => match p.screen.as_ref()?.recording.quality {
+                ameow_next::screen_recording::RecordingQuality::Compact => 0,
+                ameow_next::screen_recording::RecordingQuality::Standard => 1,
+                ameow_next::screen_recording::RecordingQuality::High => 2,
+            },
             Self::CaptureMode => usize::from(!p.screen.as_ref()?.radial_menu),
             Self::Encoding => match p.encoding? {
                 EncodingPreference::Auto => 0,
@@ -150,7 +202,9 @@ impl PreferenceKind {
             }
             Self::NoteSize => {
                 let value = p.notes.as_ref()?.font_size;
-                NotesPreferences::FONT_SIZES.iter().position(|v| *v == value)?
+                NotesPreferences::FONT_SIZES
+                    .iter()
+                    .position(|v| *v == value)?
             }
             Self::NoteFont => match p.notes.as_ref()?.reading_font {
                 ReadingFont::System => 0,
@@ -186,6 +240,15 @@ impl PreferenceKind {
         })
     }
     pub fn value_label(self, p: &Projection) -> String {
+        if let Some(screen) = &p.screen {
+            match self {
+                Self::RecordingFps => return format!("{} fps", screen.recording.fps),
+                Self::RecordingCountdown if self.selected(p) == Some(3) => {
+                    return recording_countdown_label(screen.recording.countdown, p.language);
+                }
+                _ => {}
+            }
+        }
         if matches!(self, Self::RateLimit) && self.selected(p) == Some(5) {
             if let Some(rate) = p.download.and_then(|d| d.bandwidth_limit_bytes_per_second) {
                 return format_rate(rate);
@@ -196,6 +259,13 @@ impl PreferenceKind {
             .unwrap_or(p.language.text("不可用", "Unavailable"))
             .to_owned()
     }
+}
+fn recording_countdown_label(seconds: u32, language: Language) -> String {
+    format!(
+        "{} {}",
+        seconds,
+        language.text("秒", if seconds == 1 { "second" } else { "seconds" })
+    )
 }
 fn format_rate(bytes: u64) -> String {
     if bytes % 1_000_000 == 0 {
@@ -328,6 +398,13 @@ impl SettingsWindow {
         cx: &mut Context<Self>,
     ) -> bool {
         match kind {
+            PreferenceKind::RecordingFps
+            | PreferenceKind::RecordingQuality
+            | PreferenceKind::RecordingCountdown => {
+                if let Some(change) = super::capture_page_ui::recording_choice(kind, index) {
+                    self.save_recording_change(change, cx);
+                }
+            }
             PreferenceKind::CaptureMode => {
                 if let Some(mut next) = self.projection.screen.clone() {
                     next.radial_menu = index == 0;
@@ -540,14 +617,29 @@ impl SettingsWindow {
 
 #[cfg(test)]
 mod tests {
-    use core::prelude::v1::test;
     use super::*;
+    use core::prelude::v1::test;
+    #[test]
+    fn nonpreset_countdown_is_readable_in_both_languages() {
+        assert_eq!(recording_countdown_label(1, Language::English), "1 second");
+        assert_eq!(recording_countdown_label(7, Language::English), "7 seconds");
+        assert_eq!(recording_countdown_label(1, Language::Chinese), "1 秒");
+    }
     #[test]
     fn pending_download_save_does_not_block_independent_preferences() {
         for kind in PreferenceKind::ALL {
             assert!(!kind.blocked_by_save(false));
-            let independent = matches!(kind, PreferenceKind::NoteSize | PreferenceKind::NoteFont
-                | PreferenceKind::NoteLine | PreferenceKind::NoteRetention | PreferenceKind::CaptureMode);
+            let independent = matches!(
+                kind,
+                PreferenceKind::NoteSize
+                    | PreferenceKind::NoteFont
+                    | PreferenceKind::NoteLine
+                    | PreferenceKind::NoteRetention
+                    | PreferenceKind::CaptureMode
+                    | PreferenceKind::RecordingFps
+                    | PreferenceKind::RecordingQuality
+                    | PreferenceKind::RecordingCountdown
+            );
             assert_eq!(kind.blocked_by_save(true), !independent, "{}", kind.id());
         }
     }

@@ -319,6 +319,10 @@ pub(crate) fn run(output: PathBuf) {
         super::selection_fixture::run(output, night);
         return;
     }
+    if args.iter().any(|arg| arg == "--capture-recording-setup") {
+        super::selection_fixture::run_recording(output, night);
+        return;
+    }
     if let Some(index) = args.iter().position(|a| a == "--capture-restore-from") {
         run_restore(
             output,
@@ -687,6 +691,12 @@ async fn pin_proof(view: &Entity<CaptureEditor>, output: &Path, cx: &mut AsyncWi
                     if attempt == 0 {
                         press_key(menu, cx, "down");
                         screenshot(menu, &output.join("pin-menu.png"));
+                        menu.resize(size(px(280.), px(150.)));
+                        menu.bounds_changed(cx);
+                        menu.refresh();
+                        let _ = menu.draw(cx);
+                        press_key(menu, cx, "end");
+                        screenshot(menu, &output.join("pin-menu-keyboard-short.png"));
                         press_key(menu, cx, "escape");
                     }
                     if attempt == 2 {

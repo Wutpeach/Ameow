@@ -1,4 +1,176 @@
 use super::*;
+use ameow_next::screen_recording::{RecordingPreferences, RecordingQuality};
+
+pub(super) fn capture_toolbar_example(p: Palette) -> Div {
+    let material = tokens::NeutralMaterial::new(p.night);
+    let icons = [
+        "icons/arrow-up-right.svg",
+        "icons/square.svg",
+        "icons/pencil.svg",
+        "icons/layout-grid.svg",
+        "icons/type.svg",
+        "",
+        "icons/video.svg",
+        "icons/copy.svg",
+        "icons/pin.svg",
+        "icons/save.svg",
+        "icons/chevron-down.svg",
+        "icons/x.svg",
+    ];
+    div()
+        .h(px(190.))
+        .mt(px(8.))
+        .rounded(px(12.))
+        .bg(material.well())
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(
+            div()
+                .max_w_full()
+                .px(px(7.))
+                .py(px(7.))
+                .rounded(px(12.))
+                .border_1()
+                .border_color(material.control_edge())
+                .bg(material.control_fill())
+                .flex()
+                .flex_wrap()
+                .justify_center()
+                .gap(px(4.))
+                .children(icons.into_iter().enumerate().map(|(index, icon)| {
+                    div()
+                        .when(matches!(index, 6 | 7 | 11), |s| {
+                            s.border_l_1().border_color(p.border).ml(px(2.)).pl(px(5.))
+                        })
+                        .w(px(27.))
+                        .h(px(27.))
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(if index == 5 {
+                            div()
+                                .size(px(16.))
+                                .rounded_full()
+                                .border_2()
+                                .border_color(p.neutral)
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .text_size(px(11.))
+                                .line_height(px(12.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(p.neutral)
+                                .child("1")
+                                .into_any_element()
+                        } else {
+                            svg()
+                                .path(icon)
+                                .size(px(if index == 10 { 12. } else { 16. }))
+                                .text_color(p.neutral)
+                                .into_any_element()
+                        })
+                })),
+        )
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum RecordingChange {
+    SystemAudio,
+    Cursor,
+    Clicks,
+    Fps(u32),
+    Quality(RecordingQuality),
+    Countdown(u32),
+}
+
+impl RecordingChange {
+    fn apply(self, preferences: &mut RecordingPreferences) {
+        match self {
+            Self::SystemAudio => preferences.system_audio = !preferences.system_audio,
+            Self::Cursor => preferences.cursor = !preferences.cursor,
+            Self::Clicks => preferences.clicks = !preferences.clicks,
+            Self::Fps(value) => preferences.fps = value,
+            Self::Quality(value) => preferences.quality = value,
+            Self::Countdown(value) => preferences.countdown = value,
+        }
+    }
+}
+
+pub(super) fn recording_choice(kind: PreferenceKind, index: usize) -> Option<RecordingChange> {
+    match kind {
+        PreferenceKind::RecordingFps => [24, 30, 60].get(index).copied().map(RecordingChange::Fps),
+        PreferenceKind::RecordingQuality => [
+            RecordingQuality::Compact,
+            RecordingQuality::Standard,
+            RecordingQuality::High,
+        ]
+        .get(index)
+        .copied()
+        .map(RecordingChange::Quality),
+        PreferenceKind::RecordingCountdown => [0, 3, 5]
+            .get(index)
+            .copied()
+            .map(RecordingChange::Countdown),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod recording_tests {
+    use super::*;
+    use core::prelude::v1::test;
+
+    #[test]
+    fn recording_defaults_save_and_reload_without_changing_capture_settings() {
+        let root = tempfile::tempdir().unwrap();
+        let mut preferences = ameow_next::screen_tools::Preferences::default();
+        preferences.radial_menu = true;
+        preferences.selection_help = true;
+        let shortcut = preferences.screenshot_shortcut.clone();
+        for change in [
+            RecordingChange::SystemAudio,
+            RecordingChange::Cursor,
+            RecordingChange::Clicks,
+            recording_choice(PreferenceKind::RecordingFps, 2).unwrap(),
+            recording_choice(PreferenceKind::RecordingQuality, 2).unwrap(),
+            recording_choice(PreferenceKind::RecordingCountdown, 2).unwrap(),
+        ] {
+            change.apply(&mut preferences.recording);
+        }
+        preferences.persist(root.path()).unwrap();
+        let saved = ameow_next::screen_tools::Preferences::load(root.path()).unwrap();
+        assert_eq!(
+            saved.recording,
+            RecordingPreferences {
+                system_audio: false,
+                cursor: false,
+                clicks: true,
+                fps: 60,
+                quality: RecordingQuality::High,
+                countdown: 5,
+            }
+        );
+        assert!(saved.radial_menu && saved.selection_help);
+        assert_eq!(saved.screenshot_shortcut, shortcut);
+    }
+
+    #[test]
+    fn existing_nonpreset_values_survive_unrelated_changes() {
+        let root = tempfile::tempdir().unwrap();
+        let mut preferences = ameow_next::screen_tools::Preferences::default();
+        preferences.recording.fps = 48;
+        preferences.recording.countdown = 7;
+        RecordingChange::Clicks.apply(&mut preferences.recording);
+        preferences.persist(root.path()).unwrap();
+        let saved = ameow_next::screen_tools::Preferences::load(root.path()).unwrap();
+        assert_eq!((saved.recording.fps, saved.recording.countdown), (48, 7));
+        assert!(saved.recording.clicks);
+        assert!(recording_choice(PreferenceKind::RecordingFps, 3).is_none());
+        assert!(recording_choice(PreferenceKind::RecordingCountdown, 3).is_none());
+    }
+}
 
 pub(super) fn radial_editor(
     main: WeakEntity<Prototype>,
@@ -34,6 +206,50 @@ pub(super) fn radial_editor(
 }
 
 impl SettingsWindow {
+    pub(super) fn save_recording_change(
+        &mut self,
+        change: RecordingChange,
+        cx: &mut Context<Self>,
+    ) {
+        if self.projection.preview {
+            return;
+        }
+        let result = self
+            .main
+            .update(cx, |main, cx| {
+                let mut next = main
+                    .screens
+                    .as_ref()
+                    .and_then(|screens| screens.preferences.clone())
+                    .ok_or("Screen settings unavailable")?;
+                change.apply(&mut next.recording);
+                main.save_screen_preferences(next, cx)
+            })
+            .unwrap_or_else(|error| Err(error.to_string()));
+        self.notice = result.err().map(|error| {
+            let language = self.projection.language;
+            let message = if error.starts_with("E_SCREEN_SETTINGS_CHANGED") {
+                language
+                    .text(
+                        "采集设置已更改，请重新读取后重试。",
+                        "Capture settings changed. Reload settings and try again.",
+                    )
+                    .to_owned()
+            } else if error == "busy" {
+                language
+                    .text(
+                        "采集设置正忙，请稍后重试。",
+                        "Capture settings are busy. Try again shortly.",
+                    )
+                    .to_owned()
+            } else {
+                error
+            };
+            (message, true)
+        });
+        cx.notify();
+    }
+
     pub(super) fn sync_radial_editor(&mut self, cx: &mut Context<Self>) {
         if self.projection.screen.is_none() {
             self.radial_editor = None;
@@ -139,10 +355,9 @@ impl SettingsWindow {
     pub(super) fn capture_page(&self, cx: &mut Context<Self>) -> AnyElement {
         let l = self.projection.language;
         let p = Palette::new(self.projection.night);
-        let material = tokens::NeutralMaterial::new(p.night);
         let Some(preferences) = &self.projection.screen else {
             let page = div()
-                .child(self.group_heading(l.text("截图与贴图", "Screenshots & PIN")))
+                .child(self.group_heading(l.text("截图与录屏", "Screen tools")))
                 .child(
                     self.capture_recovery(
                         self.notice
@@ -151,7 +366,7 @@ impl SettingsWindow {
                             .or_else(|| self.projection.screen_notice.clone())
                             .unwrap_or_else(|| {
                                 l.text(
-                                    "截图设置暂不可用，请重新读取。",
+                                    "采集设置暂不可用，请重新读取。",
                                     "Screen settings are unavailable. Reload settings.",
                                 )
                                 .into()
@@ -161,7 +376,9 @@ impl SettingsWindow {
                 );
             #[cfg(target_os = "macos")]
             {
-                return page.child(self.capture_permission_controls(cx)).into_any_element();
+                return page
+                    .child(self.capture_permission_controls(cx))
+                    .into_any_element();
             }
             #[cfg(not(target_os = "macos"))]
             return page.into_any_element();
@@ -180,51 +397,58 @@ impl SettingsWindow {
                 page = page.child(div().mt(px(12.)).child(editor.clone()));
             }
         } else {
-            let icons = [
-                "icons/move-up-right.svg",
-                "icons/square-dashed.svg",
-                "icons/pen-tool.svg",
-                "icons/type.svg",
-                "icons/list-ordered.svg",
-                "icons/copy.svg",
-                "icons/pin.svg",
-                "icons/download.svg",
-                "icons/x.svg",
-            ];
-            page = page.child(
-                div()
-                    .h(px(190.))
-                    .mt(px(8.))
-                    .rounded(px(12.))
-                    .bg(material.well())
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(
-                        div()
-                            .px(px(7.))
-                            .py(px(7.))
-                            .rounded(px(12.))
-                            .border_1()
-                            .border_color(material.control_edge())
-                            .bg(material.control_fill())
-                            .flex()
-                            .gap(px(4.))
-                            .children(icons.into_iter().enumerate().map(|(index, icon)| {
-                                div()
-                                    .when(index == 5, |s| {
-                                        s.border_l_1().border_color(p.border).ml(px(2.)).pl(px(5.))
-                                    })
-                                    .w(px(27.))
-                                    .h(px(27.))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .child(svg().path(icon).size(px(16.)).text_color(p.neutral))
-                            })),
-                    ),
-            );
+            page = page.child(capture_toolbar_example(p));
         }
+        let recording = preferences.recording;
+        let enabled = !self.projection.preview;
+        page = page
+            .child(self.group_separator())
+            .child(self.group_heading(l.text("录屏默认设置", "Recording defaults")))
+            .child(self.settings_row(
+                l.text("帧率", "Frame rate"),
+                self.preference_select(13, l.text("帧率", "Frame rate"), enabled, cx),
+            ))
+            .child(self.settings_row(
+                l.text("画质", "Quality"),
+                self.preference_select(14, l.text("画质", "Quality"), enabled, cx),
+            ))
+            .child(self.settings_row(
+                l.text("倒计时", "Countdown"),
+                self.preference_select(15, l.text("倒计时", "Countdown"), enabled, cx),
+            ))
+            .child(self.settings_row(
+                l.text("系统声音", "System audio"),
+                self.settings_switch(
+                    "recording-system-audio",
+                    l.text("系统声音", "System audio"),
+                    recording.system_audio,
+                    enabled,
+                    cx,
+                    |this, cx| this.save_recording_change(RecordingChange::SystemAudio, cx),
+                ),
+            ))
+            .child(self.settings_row(
+                l.text("显示鼠标指针", "Show pointer"),
+                self.settings_switch(
+                    "recording-cursor",
+                    l.text("显示鼠标指针", "Show pointer"),
+                    recording.cursor,
+                    enabled,
+                    cx,
+                    |this, cx| this.save_recording_change(RecordingChange::Cursor, cx),
+                ),
+            ))
+            .child(self.settings_row(
+                l.text("显示点击效果", "Show clicks"),
+                self.settings_switch(
+                    "recording-clicks",
+                    l.text("显示点击效果", "Show clicks"),
+                    recording.clicks,
+                    enabled,
+                    cx,
+                    |this, cx| this.save_recording_change(RecordingChange::Clicks, cx),
+                ),
+            ));
         if let Some(error) = self
             .notice
             .as_ref()

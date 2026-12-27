@@ -69,7 +69,40 @@ pub(super) async fn run(view: &Entity<CaptureEditor>, out: &Path, cx: &mut Async
     let mut report = vec![];
     let capture = |w: &mut Window, name: &str| screenshot(w, &out.join(format!("{name}.png")));
     cx.update(|w, cx| {
+        setup(view, w, cx, standard);
+        press_key(w, cx, "q");
+        press_key(w, cx, "q");
+        let [x, y, _, _] = view.read(cx).sheet.rect;
+        w.dispatch_event(
+            MouseMoveEvent {
+                position: mouse([x + 105., y + 57.]),
+                ..Default::default()
+            }
+            .to_platform_input(),
+            cx,
+        );
+        draw(w, cx);
+    })
+    .unwrap();
+    cx.background_executor()
+        .timer(Duration::from_millis(800))
+        .await;
+    cx.update(|w, cx| {
+        draw(w, cx);
+    })
+    .unwrap();
+    frame(cx).await;
+    cx.update(|w, cx| {
+        draw(w, cx);
+        capture(w, "arrow-direction-tip");
+    })
+    .unwrap();
+    cx.update(|w, cx| {
         full_size(view, out, standard, w, cx, &mut report);
+    })
+    .unwrap();
+    hex_correction(view, out, standard, cx, &mut report).await;
+    cx.update(|w, cx| {
         native::place(
             w,
             Bounds::new(mouse([-20000., -20000.]), size(px(320.), px(405.))),
@@ -126,6 +159,27 @@ pub(super) async fn run(view: &Entity<CaptureEditor>, out: &Path, cx: &mut Async
         );
         assert!(view.read(cx).compact.popup.is_some());
         capture(w, "narrow-save");
+        setup(view, w, cx, Rect { x:12., y:20., width:290., height:118. });
+        press_key(w, cx, "q");
+        press_key(w, cx, "q");
+        let [x, y, pw, ph] = view.read(cx).sheet.rect;
+        w.dispatch_event(ScrollEvent { position: mouse([x + pw/2., y + ph/2.]), delta: ScrollDelta::Lines(point(0., -20.)), ..Default::default() }.to_platform_input(), cx);
+        draw(w, cx);
+        let color_y = y + 40. + view.read(cx).sheet_height(Group::Arrow) - 17.5 + view.read(cx).sheet.scroll.offset().y.as_f32();
+        click(w, cx, Left, [x + pw - 28., color_y]);
+        let input = view.read(cx).sheet.color.clone().expect("narrow custom color");
+        draw(w, cx);
+        let normal = view.read(cx).sheet.submenu_bounds.get().unwrap();
+        assert_eq!(normal.size, size(px(240.), px(40.)));
+        assert!(normal.left() >= px(8.) && normal.right() <= px(312.));
+        capture(w, "narrow-hex-normal");
+        input.update(cx, |i, cx| i.set_value("#bad", w, cx));
+        press_key(w, cx, "enter");
+        draw(w, cx);
+        assert_eq!(view.read(cx).sheet.submenu_bounds.get(), Some(normal));
+        assert!(input.read(cx).focus_handle(cx).is_focused(w));
+        capture(w, "narrow-hex-invalid");
+        report.push(serde_json::json!({"narrowHexPopup":[normal.origin.x.as_f32(),normal.origin.y.as_f32(),normal.size.width.as_f32(),normal.size.height.as_f32()],"fixedBounds":true}));
     })
     .unwrap();
     std::fs::write(
@@ -134,6 +188,55 @@ pub(super) async fn run(view: &Entity<CaptureEditor>, out: &Path, cx: &mut Async
     )
     .unwrap();
 }
+async fn hex_correction(
+    view: &Entity<CaptureEditor>,
+    out: &Path,
+    standard: Rect,
+    cx: &mut AsyncWindowContext,
+    report: &mut Vec<serde_json::Value>,
+) {
+    let (input, normal) = cx
+        .update(|w, cx| {
+            setup(view, w, cx, standard);
+            press_key(w, cx, "q");
+            press_key(w, cx, "q");
+            let [x, y, pw, _] = view.read(cx).sheet.rect;
+            let color_y = y + 40. + view.read(cx).sheet_height(Group::Arrow) - 17.5;
+            click(w, cx, Left, [x + pw - 28., color_y]);
+            let input = view.read(cx).sheet.color.clone().unwrap();
+            draw(w, cx);
+            let normal = view.read(cx).sheet.submenu_bounds.get().unwrap();
+            screenshot(w, &out.join("hex-normal.png"));
+            input.update(cx, |i, cx| i.set_value("#bad", w, cx));
+            press_key(w, cx, "enter");
+            assert!(view.read(cx).sheet.color_error);
+            assert_eq!(view.read(cx).sheet.submenu_bounds.get(), Some(normal));
+            screenshot(w, &out.join("hex-invalid.png"));
+            (input, normal)
+        })
+        .unwrap();
+    cx.update(|w, cx| input.update(cx, |i, cx| i.replace_all("#236bad", w, cx)))
+        .unwrap();
+    frame(cx).await;
+    cx.update(|w, cx| {
+        draw(w, cx);
+        assert!(
+            !view.read(cx).sheet.color_error,
+            "editing must clear the previous validation error"
+        );
+        assert_eq!(input.read(cx).value().as_str(), "#236bad");
+        assert!(input.read(cx).focus_handle(cx).is_focused(w));
+        assert_eq!(view.read(cx).sheet.submenu_bounds.get(), Some(normal));
+        screenshot(w, &out.join("hex-correcting.png"));
+        screenshot(w, &out.join("hex.png"));
+        press_key(w, cx, "enter");
+        assert_eq!(view.read(cx).style.color, [35, 107, 173, 255]);
+        assert!(view.read(cx).sheet.color.is_none());
+    })
+    .unwrap();
+    report.push(serde_json::json!({"hexChangeClearsError":true,"focusRetained":true,"popup":[normal.origin.x.as_f32(),normal.origin.y.as_f32(),normal.size.width.as_f32(),normal.size.height.as_f32()]}));
+}
+
 fn motion(view: &Entity<CaptureEditor>, out: &Path, standard: Rect, w: &mut Window, cx: &mut App) {
     let mut frames = vec![];
     let dir = out.join("motion");
@@ -382,11 +485,31 @@ fn full_size(
     click(w, cx, Left, [x + 272., y + 221.]);
     assert!(view.read(cx).scrub.is_none());
     let input = view.read(cx).sheet.color.clone().unwrap();
+    let before = view.read(cx).style.color;
+    draw(w, cx);
+    capture(w, "hex-normal");
+    let normal = view.read(cx).sheet.submenu_bounds.get().unwrap();
+    assert_eq!(normal.size, size(px(240.), px(40.)));
+    input.update(cx, |i, cx| i.set_value("#bad", w, cx));
+    press_key(w, cx, "enter");
+    assert!(view.read(cx).sheet.color_error);
+    assert!(view.read(cx).sheet.color.is_some());
+    assert_eq!(view.read(cx).style.color, before);
+    draw(w, cx);
+    assert_eq!(input.read(cx).value().as_str(), "#bad");
+    assert!(input.read(cx).focus_handle(cx).is_focused(w));
+    assert_eq!(view.read(cx).sheet.submenu_bounds.get(), Some(normal));
+    capture(w, "hex-invalid");
     input.update(cx, |i, cx| i.set_value("#236bad", w, cx));
     draw(w, cx);
+    assert!(input.read(cx).focus_handle(cx).is_focused(w));
+    assert_eq!(view.read(cx).sheet.submenu_bounds.get(), Some(normal));
     capture(w, "hex");
     press_key(w, cx, "enter");
     assert_eq!(view.read(cx).style.color, [35, 107, 173, 255]);
+    assert!(view.read(cx).sheet.color.is_none());
+    assert!(!view.read(cx).sheet.color_error);
+    report.push(serde_json::json!({"hexPopup":[normal.origin.x.as_f32(),normal.origin.y.as_f32(),normal.size.width.as_f32(),normal.size.height.as_f32()],"invalidRetained":"#bad","focused":true,"corrected":"#236bad","fixedBounds":true}));
     let bar = view.read(cx).compact_anchor(Group::Text, w).0;
     click(w, cx, Left, [bar[0] + 234., bar[1] + 21.]);
     assert_eq!(view.read(cx).parameters, Some(Group::Text));

@@ -47,6 +47,7 @@ mod pin_view;
 mod pointer;
 mod properties;
 pub(crate) mod radial;
+pub(crate) mod recording;
 mod selection;
 #[cfg(test)]
 mod toolbar_layout_tests;
@@ -114,7 +115,9 @@ fn property_span(anchor: f32, viewport: f32) -> (f32, f32) {
     (left, width)
 }
 
+#[cfg(all(feature = "screen-tools-fixture", debug_assertions))]
 type RecordingHandler = Rc<dyn Fn(Option<PixelRect>, &mut App) -> Result<(), String>>;
+type RecordingSetupHandler = Rc<dyn Fn(&mut App) -> Result<recording::Session, String>>;
 type SelectionHandler = Rc<dyn Fn(SelectionOptions, &mut App) -> Result<(), String>>;
 #[cfg(all(feature = "screen-tools-fixture", debug_assertions))]
 mod fixture;
@@ -142,7 +145,7 @@ pub(crate) struct EditorOwner {
     restored: bool,
     radial_layout: RadialLayout,
     defaults: Rc<RefCell<defaults::DefaultsStore>>,
-    recording_handler: Option<RecordingHandler>,
+    recording_setup_handler: Option<RecordingSetupHandler>,
     selection_controls: SelectionOptions,
     selection_handler: Option<SelectionHandler>,
     close_handler: Option<OverlayCloseHandler>,
@@ -162,7 +165,7 @@ impl EditorOwner {
             store: PinStore::open(root.join("pins"))?,
             radial_layout: RadialLayout::default(),
             defaults: Rc::new(RefCell::new(defaults::DefaultsStore::open(&root)?)),
-            recording_handler: None,
+            recording_setup_handler: None,
             selection_controls: SelectionOptions::default(),
             selection_handler: None,
             close_handler: None,
@@ -402,7 +405,7 @@ impl EditorOwner {
                 let candidates = candidates.clone();
                 let defaults = self.defaults.clone();
                 let radial_layout = self.radial_layout;
-                let recording_handler = self.recording_handler.clone();
+                let recording_setup_handler = self.recording_setup_handler.clone();
                 let selection_controls = self.selection_controls;
                 let selection_handler = self.selection_handler.clone();
                 let pointer_stamp = pointer_stamp.clone();
@@ -516,7 +519,7 @@ impl EditorOwner {
                                 editor.region = defaults.borrow().value.region;
                                 editor.pen = defaults.borrow().value.pen;
                                 editor.defaults = Some(defaults);
-                                editor.recording_handler = recording_handler;
+                                editor.recording_setup_handler = recording_setup_handler;
                                 editor.selection_controls = selection_controls;
                                 editor.selection_handler = selection_handler;
                                 editor.overlay_closed = overlay_closed;
@@ -719,18 +722,54 @@ impl EditorOwner {
             });
         }
     }
-    pub fn set_recording_handler(
+    pub fn set_recording_setup_handler(
         &mut self,
-        handler: impl Fn(Option<PixelRect>, &mut App) -> Result<(), String> + 'static,
+        handler: impl Fn(&mut App) -> Result<recording::Session, String> + 'static,
         cx: &mut App,
     ) {
-        let handler: RecordingHandler = Rc::new(handler);
-        self.recording_handler = Some(handler.clone());
+        let handler: RecordingSetupHandler = Rc::new(handler);
+        self.recording_setup_handler = Some(handler.clone());
         for view in self.windows.iter().filter_map(|v| v.upgrade()) {
             view.update(cx, |v, cx| {
-                v.recording_handler = Some(handler.clone());
+                v.recording_setup_handler = Some(handler.clone());
                 cx.notify();
             });
+        }
+    }
+    pub fn enter_recording(
+        &mut self,
+        session: recording::Session,
+        cx: &mut App,
+    ) -> Result<(), String> {
+        let view = self
+            .active_peers
+            .borrow()
+            .iter()
+            .filter_map(|v| v.upgrade())
+            .find(|v| {
+                let v = v.read(cx);
+                !v.closed && v.pin.is_none() && v.has_controls()
+            })
+            .ok_or("E_SCREEN_RECORDING: selection unavailable")?;
+        view.update(cx, |v, cx| v.enter_recording(session, cx));
+        Ok(())
+    }
+    pub fn sync_recording_preferences(
+        &self,
+        preferences: ameow_next::screen_recording::RecordingPreferences,
+        cx: &mut App,
+    ) {
+        for view in self.windows.iter().filter_map(|v| v.upgrade()) {
+            if view.read(cx).recording.is_some() {
+                view.update(cx, |v, cx| {
+                    if let Some(recording) = &mut v.recording
+                        && recording.setup.preferences != preferences
+                    {
+                        recording.setup.preferences = preferences;
+                        cx.notify();
+                    }
+                });
+            }
         }
     }
     pub fn set_selection_options(
@@ -932,10 +971,15 @@ struct CaptureEditor {
     radial: bool,
     radial_layout: RadialLayout,
     defaults: Option<Rc<RefCell<defaults::DefaultsStore>>>,
+    #[cfg(all(feature = "screen-tools-fixture", debug_assertions))]
     recording_handler: Option<RecordingHandler>,
+    recording_setup_handler: Option<RecordingSetupHandler>,
+    recording: Option<recording::Session>,
+    window_preview: Option<(u64, Rect)>,
     selection_controls: SelectionOptions,
     selection_handler: Option<SelectionHandler>,
     selection_saving: bool,
+    help_scroll: ScrollHandle,
     help_open: bool,
     compact: compact::Interaction,
     cursor: nudge::Cursor,
@@ -1088,10 +1132,15 @@ impl CaptureEditor {
             radial,
             radial_layout: RadialLayout::default(),
             defaults: None,
+            #[cfg(all(feature = "screen-tools-fixture", debug_assertions))]
             recording_handler: None,
+            recording_setup_handler: None,
+            recording: None,
+            window_preview: None,
             selection_controls: SelectionOptions::default(),
             selection_handler: None,
             selection_saving: false,
+            help_scroll: ScrollHandle::new(),
             help_open: false,
             compact: Default::default(),
             cursor: Default::default(),
@@ -1171,6 +1220,13 @@ impl CaptureEditor {
         return self.overlay_follower.is_none();
         #[cfg(not(windows))]
         true
+    }
+    fn can_record(&self) -> bool {
+        #[cfg(all(feature = "screen-tools-fixture", debug_assertions))]
+        if self.recording_handler.is_some() {
+            return true;
+        }
+        self.recording_setup_handler.is_some()
     }
     fn transform(&self, w: &Window) -> (f32, [f32; 2], Rect) {
         let r = if self.pin.is_some() {
@@ -1567,6 +1623,13 @@ impl CaptureEditor {
         cx.notify();
     }
     fn dismiss_layer(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.recording.is_some() {
+            if self.dismiss_recording_menu(cx) {
+                return;
+            }
+            self.close(w, cx);
+            return;
+        }
         self.measure_end(true, w, cx);
         self.finish_parameter_drag(w, cx);
         self.double_click_selection = None;
@@ -1637,6 +1700,15 @@ impl CaptureEditor {
     }
     fn pointer_down(&mut self, e: &MouseDownEvent, w: &mut Window, cx: &mut Context<Self>) {
         self.trace_input();
+        if self.dismiss_recording_menu(cx) {
+            cx.stop_propagation();
+            return;
+        }
+        if let Some(recording) = &self.recording {
+            if recording.setup.source != recording::Source::Region {
+                return;
+            }
+        }
         if self.dismiss_pin_menu(cx) {
             cx.stop_propagation();
             return;
@@ -1713,8 +1785,13 @@ impl CaptureEditor {
             .filter(|(_, d)| *d < 8. / scale)
             .min_by(|a, b| a.1.total_cmp(&b.1))
             .map(|(i, _)| i);
-        let hit = self.doc.hit_test(p, 6. / scale);
+        let hit = if self.recording.is_some() {
+            None
+        } else {
+            self.doc.hit_test(p, 6. / scale)
+        };
         if self.selection_complete.is_none()
+            && self.recording.is_none()
             && self.pin.is_none()
             && self.drag.is_none()
             && !matches!(self.tool, Some(Tool::Text | Tool::Number))
@@ -1882,6 +1959,9 @@ impl CaptureEditor {
         self.trace_input();
         self.pointer = [e.position.x.as_f32(), e.position.y.as_f32()];
         if self.sheet_move(e, w, cx) || self.measure_move(e, w, cx) {
+            return;
+        }
+        if self.recording.as_ref().is_some_and(|s| s.menu.is_some()) {
             return;
         }
         self.track_compact(e, w, cx);
@@ -2097,11 +2177,20 @@ impl CaptureEditor {
                 }
                 self.selected_area =
                     self.doc.selection.width >= 1. && self.doc.selection.height >= 1.;
-                if self.selected_area {
+                #[cfg(windows)]
+                let keep_displays =
+                    self.monitor_selection && (self.recording.is_some() || self.can_record());
+                #[cfg(not(windows))]
+                let keep_displays = false;
+                if self.selected_area && !keep_displays {
                     self.close_peers(cx);
                 } else {
                     #[cfg(windows)]
-                    self.update_followers(None, cx);
+                    self.update_followers(
+                        (self.selected_area && self.recording.is_some())
+                            .then_some(self.doc.selection),
+                        cx,
+                    );
                 }
             }
         }
@@ -2158,6 +2247,23 @@ impl CaptureEditor {
                 self.commit_text(w, cx);
                 cx.stop_propagation();
             }
+            return;
+        }
+        if self.finder_key(e, w, cx) {
+            cx.stop_propagation();
+            return;
+        }
+        if let Some(recording) = &self.recording {
+            if key == "escape" {
+                self.dismiss_layer(w, cx);
+            } else if key == "enter" && !e.is_held && recording.menu.is_none() {
+                self.recording_begin(w, cx);
+            } else if recording.menu.is_none()
+                && recording.setup.source == recording::Source::Region
+            {
+                self.nudge_key(e, w, cx);
+            }
+            cx.stop_propagation();
             return;
         }
         if self.uses_compact()
@@ -2514,6 +2620,15 @@ impl CaptureEditor {
                 if self.text_target.is_some() {
                     self.commit_text(w, cx);
                 }
+                if let Some(handler) = self.recording_setup_handler.clone() {
+                    match handler(cx) {
+                        Ok(session) => self.enter_recording(session, cx),
+                        Err(error) => self.message = Some(error),
+                    }
+                    cx.notify();
+                    return;
+                }
+                #[cfg(all(feature = "screen-tools-fixture", debug_assertions))]
                 if let Some(handler) = self.recording_handler.clone() {
                     match handler(self.selected_area.then(|| self.physical_selection()), cx) {
                         Ok(()) => {
@@ -3646,7 +3761,12 @@ impl Render for CaptureEditor {
         self.refresh_wheel_patch(w);
         if self.image_dirty {
             let image_started = Instant::now();
-            let result = self.render_pixels(self.pin.is_none()).or_else(|error| {
+            let result = if self.recording.is_some() {
+                Ok(self.doc.source.as_ref().clone())
+            } else {
+                self.render_pixels(self.pin.is_none())
+            }
+            .or_else(|error| {
                 self.message = Some(error);
                 if self.pin.is_some() {
                     self.doc.render()
@@ -3714,6 +3834,9 @@ impl Render for CaptureEditor {
                 }
             }))
             .on_mouse_exit(cx.listener(|v, _, _, cx| {
+                if v.recording.is_some() {
+                    v.clear_recording_hover(cx);
+                }
                 if v.compact.clear_hover() {
                     cx.notify();
                 }
@@ -3757,7 +3880,10 @@ impl Render for CaptureEditor {
                 cx.listener(|v, _, w, cx| {
                     if v.help_open || v.compact.popup.is_some() || v.parameters.is_some() {
                         v.dismiss_layer(w, cx);
-                    } else if v.selected_area && v.selection_complete.is_none() {
+                    } else if v.recording.is_none()
+                        && v.selected_area
+                        && v.selection_complete.is_none()
+                    {
                         v.action(Action::Pin, w, cx);
                     }
                     cx.stop_propagation();
@@ -3981,6 +4107,7 @@ impl Render for CaptureEditor {
         if !self.plain_pin()
             && self.selected_area
             && self.selection_complete.is_none()
+            && self.recording.is_none()
             && !self.help_replaces_toolbar(w)
         {
             if self.uses_compact() {
@@ -3989,8 +4116,14 @@ impl Render for CaptureEditor {
                 root = root.child(self.toolbar(w, cx));
             }
         }
-        if self.has_controls() {
+        if self.has_controls() && self.recording.is_none() {
             root = root.children(self.capture_controls(w, cx));
+        }
+        if let Some((_, rect)) = self.window_preview {
+            root = root.child(self.recording_outline(rect, w));
+        }
+        if self.has_controls() && self.recording.is_some() {
+            root = root.children(self.recording_controls(w, cx));
         }
         if self.menu.is_some() {
             root = root.child(self.radial_view(w, cx));

@@ -13,6 +13,9 @@ pub(super) struct SessionLease {
 }
 impl SessionLease {
     pub fn acquire(directory: &std::path::Path) -> Result<Self, String> {
+        Self::acquire_named(directory, "session.lock")
+    }
+    pub(super) fn acquire_named(directory: &std::path::Path, name: &str) -> Result<Self, String> {
         let mut options = OpenOptions::new();
         options.create(true).truncate(false).read(true).write(true);
         #[cfg(windows)]
@@ -21,7 +24,7 @@ impl SessionLease {
             options.share_mode(0);
         }
         let file = options
-            .open(directory.join("session.lock"))
+            .open(directory.join(name))
             .map_err(|e| format!("Recording is active or locked: {e}"))?;
         #[cfg(target_os = "macos")]
         {
@@ -257,10 +260,35 @@ pub(super) struct NativeSink {
     pointer: Mutex<super::tracks::PointerWriter>,
     stop: Arc<AtomicBool>,
     pub latest: Mutex<Option<Arc<VideoFrame>>>,
+    painter: Mutex<Option<FramePainter>>,
+    has_painter: AtomicBool,
     state: Arc<Mutex<RecordingSnapshot>>,
     audio: Mutex<Option<AudioState>>,
 }
+type FramePainter = Box<dyn FnMut(Duration, u32, u32, &mut [u8]) -> Result<(), String> + Send>;
 impl NativeSink {
+    pub fn set_frame_painter(&self, painter: Option<FramePainter>) {
+        let mut slot = lock(&self.painter);
+        *slot = painter;
+        self.has_painter.store(slot.is_some(), Ordering::Release);
+    }
+    pub fn paint_frame(
+        &self,
+        at: Duration,
+        width: u32,
+        height: u32,
+        pixels: &mut [u8],
+    ) -> Result<(), String> {
+        if self.has_painter.load(Ordering::Acquire) {
+            if let Some(painter) = lock(&self.painter).as_mut() {
+                painter(at, width, height, pixels)?;
+            }
+        }
+        Ok(())
+    }
+    pub fn has_frame_painter(&self) -> bool {
+        self.has_painter.load(Ordering::Acquire)
+    }
     #[cfg(test)]
     pub fn new(options: &RecordingOptions, directory: PathBuf) -> Result<Self, String> {
         Self::with_controls(options, directory, RecordingControls::default())
@@ -279,6 +307,7 @@ impl NativeSink {
                 "destination":options.destination, "source_retained_until_explicit_discard":true
             }),
         )?;
+        super::recovery::begin(&directory)?;
         Ok(Self {
             _lease: lease,
             directory: directory.clone(),
@@ -289,6 +318,8 @@ impl NativeSink {
             pointer: Mutex::new(pointer),
             stop: Arc::new(AtomicBool::new(false)),
             latest: Mutex::new(None),
+            painter: Mutex::new(None),
+            has_painter: AtomicBool::new(false),
             audio: Mutex::new(None),
             state: Arc::new(Mutex::new(RecordingSnapshot {
                 phase: RecordingPhase::Starting,
@@ -576,6 +607,13 @@ impl NativeSink {
         } else {
             RecordingPhase::Ready
         };
+        let failed = state.phase == RecordingPhase::Failed;
+        if let Err(error) = super::recovery::finish(&self.directory, failed) {
+            state
+                .error
+                .get_or_insert(format!("Recovery state: {error}"));
+            state.phase = RecordingPhase::Failed;
+        }
         *lock(&self.latest) = None;
     }
 }

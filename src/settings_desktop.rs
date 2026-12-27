@@ -1,27 +1,5 @@
 use super::*;
-use ameow_next::desktop_preferences::{Preferences, Tool};
-
-fn tool_info(tool: Tool, l: Language) -> (&'static str, &'static str) {
-    match tool {
-        Tool::Folder => ("icons/folder.svg", l.text("目录", "Folder")),
-        Tool::Screenshot => ("icons/tool-screenshot.svg", l.text("截图", "Screenshot")),
-        Tool::Recording => ("icons/video.svg", l.text("录屏", "Recording")),
-        Tool::Notes => ("icons/tool-notes.svg", l.text("便签", "Notes")),
-        Tool::Settings => ("icons/settings.svg", l.text("设置", "Settings")),
-    }
-}
-
-pub(super) fn move_tool(prefs: &mut Preferences, tool: Tool, target: usize) -> bool {
-    let Some(from) = prefs.toolbar.iter().position(|entry| entry.tool == tool) else {
-        return false;
-    };
-    if target >= prefs.toolbar.len() || target == from {
-        return false;
-    }
-    let entry = prefs.toolbar.remove(from);
-    prefs.toolbar.insert(target, entry);
-    true
-}
+use ameow_next::desktop_preferences::{Cat, Preferences, Tool};
 
 impl SettingsWindow {
     pub(super) fn group_heading(&self, title: &'static str) -> Div {
@@ -181,16 +159,109 @@ impl SettingsWindow {
             )
             .child(control)
     }
-    fn reorder_tool(&mut self, tool: Tool, target: usize, cx: &mut Context<Self>) {
-        let mut next = self.projection.desktop.clone();
-        if move_tool(&mut next, tool, target) {
-            self.save_desktop(next, cx);
+    fn choose_cat(&mut self, cat: Cat, cx: &mut Context<Self>) {
+        if cat == self.projection.desktop.cat {
+            return;
         }
+        let mut next = self.projection.desktop.clone();
+        next.cat = cat;
+        self.save_desktop(next, cx);
+    }
+    fn cat_choices(&self, enabled: bool, cx: &mut Context<Self>) -> AnyElement {
+        let l = self.projection.language;
+        let p = Palette::new(self.projection.night);
+        let material = tokens::NeutralMaterial::new(p.night);
+        let ids = ["corner-cat-milk", "corner-cat-ginger", "corner-cat-soot"];
+        let labels = [
+            l.text("奶团", "Milk"),
+            l.text("小橘", "Ginger"),
+            l.text("煤球", "Soot"),
+        ];
+        let mut choices = div()
+            .id("corner-cat-choices")
+            .role(Role::RadioGroup)
+            .aria_label(l.text("猫咪", "Cat"))
+            .w_full()
+            .flex()
+            .gap(px(2.))
+            .p(px(3.))
+            .rounded(px(tokens::THEME_CARD_RADIUS))
+            .border_1()
+            .border_color(material.control_edge())
+            .bg(material.well());
+        for (index, cat) in Cat::ALL.into_iter().enumerate() {
+            let selected = self.projection.desktop.cat == cat;
+            let (container, focus) = self.control_container(ids[index], enabled, cx);
+            let control = gpui_base::Button::new(ids[index])
+                .role(Role::RadioButton)
+                .accessibility_label(labels[index])
+                .disabled(!enabled)
+                .track_focus(&focus)
+                .aria_toggled(if selected {
+                    Toggled::True
+                } else {
+                    Toggled::False
+                })
+                .w_full()
+                .min_w(px(0.))
+                .h(px(56.))
+                .rounded(px(tokens::THEME_CARD_RADIUS))
+                .border_1()
+                .border_color(transparent_black())
+                .bg(if selected {
+                    material.selected_segment()
+                } else {
+                    transparent_black()
+                })
+                .flex()
+                .flex_col()
+                .gap(px(2.))
+                .items_center()
+                .justify_center()
+                .text_size(px(11.))
+                .text_color(if enabled && selected {
+                    p.primary_text()
+                } else {
+                    p.neutral
+                })
+                .opacity(if enabled { 1. } else { 0.5 })
+                .child(crate::full_corner::cat_element(
+                    cat,
+                    crate::full_corner::CatPose::default(),
+                    p.night,
+                ))
+                .child(labels[index])
+                .when(enabled, |s| {
+                    s.cursor_pointer()
+                        .hover(move |s| s.bg(material.control_hover()))
+                        .active(move |s| s.bg(material.well()))
+                        .when(self.keyboard_focus, |s| {
+                            s.focus(move |s| s.border_color(p.blue))
+                        })
+                        .on_click(cx.listener(move |this, _, _, cx| this.choose_cat(cat, cx)))
+                        .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
+                            let next = match event.keystroke.key.as_str() {
+                                "left" | "up" => (index + 2) % 3,
+                                "right" | "down" => (index + 1) % 3,
+                                "home" => 0,
+                                "end" => 2,
+                                _ => return,
+                            };
+                            this.choose_cat(Cat::ALL[next], cx);
+                            if let Some(focus) = this.control_focus.borrow().get(ids[next]) {
+                                window.focus(focus, cx);
+                            }
+                            this.reveal_focus.set(true);
+                            cx.stop_propagation();
+                        }))
+                });
+            choices = choices.child(container.flex_1().min_w(px(0.)).child(control));
+        }
+        choices.into_any_element()
     }
     pub(super) fn features_page(&self, cx: &mut Context<Self>) -> AnyElement {
         let l = self.projection.language;
         let p = Palette::new(self.projection.night);
-        let material = tokens::NeutralMaterial::new(p.night);
         let screen_on = self
             .projection
             .screen
@@ -243,253 +314,55 @@ impl SettingsWindow {
                 .child(control)
         };
         let enabled = self.projection.desktop_writable && !self.passive.get();
-        let mut rows = div().flex_1().min_w(px(0.)).flex().flex_col();
         let ids = [
-            [
-                "toolbar-folder-up",
-                "toolbar-folder-down",
-                "toolbar-folder-visible",
-            ],
-            [
-                "toolbar-screenshot-up",
-                "toolbar-screenshot-down",
-                "toolbar-screenshot-visible",
-            ],
-            [
-                "toolbar-recording-up",
-                "toolbar-recording-down",
-                "toolbar-recording-visible",
-            ],
-            [
-                "toolbar-notes-up",
-                "toolbar-notes-down",
-                "toolbar-notes-visible",
-            ],
-            [
-                "toolbar-settings-up",
-                "toolbar-settings-down",
-                "toolbar-settings-visible",
-            ],
+            "corner-screenshot-visible",
+            "corner-notes-visible",
+            "corner-recording-visible",
         ];
-        for (index, entry) in self.projection.desktop.toolbar.iter().enumerate() {
-            let tool = entry.tool;
-            let (icon, label) = tool_info(tool, l);
-            let tool_index = Tool::ALL
-                .iter()
-                .position(|candidate| *candidate == tool)
-                .unwrap();
-            let [up_id, down_id, visible_id] = ids[tool_index];
-            let visible = entry.visible;
-            let row = div()
-                .id(("toolbar-entry", index))
-                .min_h(px(36.))
-                .rounded(px(8.))
-                .border_1()
-                .border_color(transparent_black())
-                .flex()
-                .items_center()
-                .gap(px(2.))
-                .child(
-                    div()
-                        .id(("toolbar-grip", index))
-                        .w(px(18.))
-                        .h(px(30.))
-                        .flex_none()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .text_color(p.neutral)
-                        .child(svg().path("icons/grip-vertical.svg").size(px(12.)))
-                        .when(enabled, |s| {
-                            s.cursor_grab().on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |this, event: &MouseDownEvent, _, cx| {
-                                    this.toolbar_drag = Some((tool, event.position));
-                                    cx.notify();
-                                    cx.stop_propagation();
-                                }),
-                            )
-                        }),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w(px(0.))
-                        .flex()
-                        .items_center()
-                        .gap(px(6.))
-                        .text_size(px(12.))
-                        .child(svg().path(icon).size(px(14.)).text_color(p.neutral))
-                        .child(label),
-                )
-                .child(self.icon_button(
-                    up_id,
-                    "icons/chevron-up.svg",
-                    format!("{} {label}", l.text("上移", "Move up")),
-                    enabled && index > 0,
-                    cx,
-                    move |this, _, cx| this.reorder_tool(tool, index - 1, cx),
-                ))
-                .child(self.icon_button(
-                    down_id,
-                    "icons/chevron-down.svg",
-                    format!("{} {label}", l.text("下移", "Move down")),
-                    enabled && index + 1 < Tool::ALL.len(),
-                    cx,
-                    move |this, _, cx| this.reorder_tool(tool, index + 1, cx),
-                ))
-                .child(self.settings_switch(
-                    visible_id,
-                    label,
-                    visible,
-                    enabled,
-                    cx,
-                    move |this, cx| {
-                        let mut next = this.projection.desktop.clone();
-                        if let Some(entry) =
-                            next.toolbar.iter_mut().find(|entry| entry.tool == tool)
-                        {
-                            entry.visible = !visible;
-                        }
-                        this.save_desktop(next, cx);
-                    },
-                ))
-                .when(enabled, |s| {
-                    s.on_mouse_up(
-                        MouseButton::Left,
-                        cx.listener(move |this, event: &MouseUpEvent, _, cx| {
-                            if let Some((source, origin)) = this.toolbar_drag.take() {
-                                let delta = event.position - origin;
-                                if f32::from(delta.x).hypot(f32::from(delta.y)) >= 6. {
-                                    this.reorder_tool(source, index, cx);
-                                }
-                                cx.notify();
-                            }
-                        }),
-                    )
-                })
-                .when(
-                    self.toolbar_drag.is_some_and(|(source, _)| source == tool),
-                    |s| s.opacity(0.45),
-                )
-                .when(enabled, |s| {
-                    s.hover(move |s| s.bg(material.control_hover()))
-                });
-            rows = rows.child(row);
-        }
-        let preview = div()
-            .p(px(6.))
-            .flex_none()
-            .flex()
-            .flex_col()
-            .gap(px(5.))
-            .rounded(px(12.))
-            .border_1()
-            .border_color(material.control_edge())
-            .bg(material.well())
-            .children(
-                self.projection
-                    .desktop
-                    .toolbar
-                    .iter()
-                    .filter(|entry| entry.visible)
-                    .map(|entry| {
-                        let (icon, _) = tool_info(entry.tool, l);
-                        div()
-                            .size(px(28.))
-                            .rounded_full()
-                            .border_1()
-                            .border_color(material.control_edge())
-                            .bg(material.control_fill())
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(svg().path(icon).size(px(14.)).text_color(p.neutral))
-                    }),
-            );
-        div()
-            .flex()
-            .flex_col()
-            .child(self.group_heading(l.text("功能", "Features")))
-            .child(
-                div()
-                    .flex()
-                    .gap(px(18.))
-                    .child(feature(
-                        "icons/tool-screenshot.svg",
-                        l.text("截图与录屏", "Screen capture"),
-                        screen_switch,
-                    ))
-                    .child(feature(
-                        "icons/tool-notes.svg",
-                        l.text("便签", "Notes"),
-                        notes_switch,
-                    )),
-            )
-            .child(self.notice_bar(
-                "screen-enable-error",
-                self.projection.screen_notice.clone().map(|e| (e, true)),
-            ))
-            .child(self.notice_bar(
-                "notes-enable-error",
-                self.projection.notes_notice.clone().map(|e| (e, true)),
-            ))
-            .child(self.group_separator())
-            .child(self.group_heading(l.text("工具栏", "Toolbar")))
-            .child(
-                div()
-                    .flex()
-                    .items_start()
-                    .gap(px(14.))
-                    .child(rows)
-                    .child(preview),
-            )
-            .child(div().mt(px(8.)).flex().justify_end().child(self.button(
-                "toolbar-defaults",
-                l.text("恢复默认", "Restore defaults"),
-                enabled,
-                ButtonStyle::Quiet,
-                cx,
-                |this, _, cx| {
+        let mut corner = div().flex().flex_col();
+        for (index, tool) in Tool::ALL.into_iter().enumerate() {
+            let visible = self.projection.desktop.corner_tools.contains(&tool);
+            let label = crate::full_surface::tool_name(tool, l == Language::English);
+            let control =
+                self.settings_switch(ids[index], label, visible, enabled, cx, move |this, cx| {
                     let mut next = this.projection.desktop.clone();
-                    next.reset_toolbar();
+                    next.set_tool_visible(tool, !visible);
                     this.save_desktop(next, cx);
-                },
+                });
+            corner = corner.child(
+                div()
+                    .min_h(px(38.))
+                    .flex()
+                    .items_center()
+                    .gap(px(7.))
+                    .child(
+                        svg()
+                            .path(crate::full_surface::tool_icon(tool))
+                            .size(px(15.))
+                            .text_color(p.neutral),
+                    )
+                    .child(div().flex_1().min_w(px(0.)).child(label))
+                    .child(control),
+            );
+        }
+        div().flex().flex_col()
+            .child(self.group_heading(l.text("功能", "Features")))
+            .child(div().flex().gap(px(18.))
+                .child(feature("icons/tool-screenshot.svg", l.text("截图与录屏", "Screen capture"), screen_switch))
+                .child(feature("icons/tool-notes.svg", l.text("便签", "Notes"), notes_switch)))
+            .child(self.notice_bar("screen-enable-error", self.projection.screen_notice.clone().map(|e| (e, true))))
+            .child(self.notice_bar("notes-enable-error", self.projection.notes_notice.clone().map(|e| (e, true))))
+            .child(self.group_separator())
+            .child(self.group_heading(l.text("Full 角落", "Full corner")))
+            .child(self.settings_row(l.text("猫咪", "Cat"), self.cat_choices(enabled, cx)))
+            .child(corner)
+            .child(div().mt(px(6.)).text_size(px(12.)).line_height(px(18.)).text_color(p.neutral).child(l.text(
+                "选择角落扇面中的工具。隐藏录屏入口后，仍可从截图内开始录屏。",
+                "Choose the tools in the corner fan. Recording is also available inside screenshot capture.",
             )))
-            .child(
-                self.notice_bar(
-                    "desktop-error",
-                    self.projection
-                        .desktop_error
-                        .clone()
-                        .or_else(|| {
-                            self.notice
-                                .as_ref()
-                                .filter(|(_, danger)| *danger)
-                                .map(|(message, _)| message.clone())
-                        })
-                        .map(|error| (error, true)),
-                ),
-            )
+            .child(self.notice_bar("desktop-error", self.projection.desktop_error.clone()
+                .or_else(|| self.notice.as_ref().filter(|(_, danger)| *danger).map(|(message, _)| message.clone()))
+                .map(|error| (error, true))))
             .into_any_element()
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use core::prelude::v1::test;
-    use super::*;
-    #[test]
-    fn toolbar_moves_preserve_visibility_and_reject_invalid_targets() {
-        let mut p = Preferences::default();
-        p.toolbar[1].visible = false;
-        assert!(move_tool(&mut p, Tool::Screenshot, 4));
-        assert_eq!(p.toolbar[4].tool, Tool::Screenshot);
-        assert!(!p.toolbar[4].visible);
-        assert!(!move_tool(&mut p, Tool::Screenshot, 5));
-        assert_eq!(p.toolbar.len(), 5);
-        assert!(p.validate().is_ok());
-        p.reset_toolbar();
-        assert_eq!(p.toolbar, Preferences::default().toolbar);
     }
 }

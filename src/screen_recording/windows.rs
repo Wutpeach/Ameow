@@ -140,6 +140,9 @@ fn window_bounds(id: u64) -> Result<CaptureRect, String> {
     }
     rectangle(bounds).ok_or_else(|| "The selected window has no recording geometry".into())
 }
+pub(super) fn target_window_bounds(id: u64) -> Result<CaptureRect, String> {
+    window_bounds(id)
+}
 
 fn intersection(a: CaptureRect, b: CaptureRect) -> Option<CaptureRect> {
     let x = i64::from(a.x).max(i64::from(b.x));
@@ -258,6 +261,48 @@ pub(super) fn available_targets() -> Result<RecordingTargets, String> {
     }
     .map_err(|e| format!("Enumerate recording windows: {e}"))?;
     Ok(RecordingTargets { displays, windows })
+}
+
+fn application_name(pid: u32) -> Option<String> {
+    use windows_sys::Win32::{
+        Foundation::CloseHandle,
+        System::Threading::{
+            OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
+        },
+    };
+    let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    if process.is_null() {
+        return None;
+    }
+    let mut path = vec![0u16; 32768];
+    let mut len = path.len() as u32;
+    let ok = unsafe { QueryFullProcessImageNameW(process, 0, path.as_mut_ptr(), &mut len) };
+    unsafe { CloseHandle(process) };
+    if ok == 0 {
+        return None;
+    }
+    let path = String::from_utf16_lossy(&path[..len as usize]);
+    Some(
+        std::path::Path::new(&path)
+            .file_stem()?
+            .to_string_lossy()
+            .into_owned(),
+    )
+}
+
+pub(super) fn preflight_targets() -> Result<RecordingTargets, String> {
+    let mut targets = available_targets()?;
+    let mut names = std::collections::HashMap::new();
+    for window in &mut targets.windows {
+        let mut pid = 0;
+        unsafe { GetWindowThreadProcessId(HWND(window.id as usize as *mut _), Some(&mut pid)) };
+        if let Some(app) = names.entry(pid).or_insert_with(|| application_name(pid))
+            && !window.label.eq_ignore_ascii_case(app)
+        {
+            window.label = format!("{app} · {}", window.label);
+        }
+    }
+    Ok(targets)
 }
 
 struct CaptureSource {

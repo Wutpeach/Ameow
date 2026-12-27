@@ -67,15 +67,21 @@ impl CaptureEditor {
                 continue;
             }
             let rect = rect.filter(|rect| intersects(*rect, peer.view_rect));
+            let preview = self
+                .window_preview
+                .filter(|(_, r)| intersects(*r, peer.view_rect));
             let _ = peer.handle.update(cx, |_, w, cx| {
-                view.update(cx, |v, cx| v.preview_selection(rect, w, cx));
+                view.update(cx, |v, cx| {
+                    v.window_preview = preview;
+                    v.preview_selection(rect, w, cx);
+                });
             });
         }
     }
 
     fn preview_selection(&mut self, rect: Option<Rect>, w: &mut Window, cx: &mut Context<Self>) {
         let follower = self.overlay_follower.as_mut().unwrap();
-        let requested = rect.is_some();
+        let requested = rect.is_some() || self.window_preview.is_some();
         if !requested && !follower.requested {
             return;
         }

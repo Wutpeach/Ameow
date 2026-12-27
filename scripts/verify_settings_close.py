@@ -34,7 +34,7 @@ class Fixture:
         self.commands = []
         env = os.environ.copy()
         for name in ["AMEOW_NATIVE_SHORTCUT", "AMEOW_NATIVE_ACCEPTANCE_REOPEN",
-                     "AMEOW_NATIVE_POINTER_SUMMON", "AMEOW_FULL_TOOLBAR_FIXTURE",
+                     "AMEOW_NATIVE_POINTER_SUMMON", "AMEOW_FULL_CORNER_FIXTURE",
                      "AMEOW_NATIVE_REGISTRATION_ONLY", "AMEOW_SETTINGS_ANCHOR_FIXTURE"]:
             env.pop(name, None)
         env.update(AMEOW_NATIVE_ACCEPTANCE_DIR=str(self.root),

@@ -1,6 +1,27 @@
 use super::*;
 use serde_json::{Value, json};
 
+#[cfg(any(feature="screen-tools-fixture",feature="notes-fixture"))]
+pub(crate) fn corner_raster(main:Entity<Prototype>,night:bool,output:PathBuf,cx:&mut App) {
+    let mut projection=Projection::from_main(main.read(cx));
+    projection.preview=true;
+    projection.night=night;
+    projection.desktop_writable=true;
+    let handle=cx.open_window(WindowOptions {
+        window_bounds:Some(WindowBounds::Windowed(Bounds::new(point(px(-3200.),px(100.)),size(px(580.),px(440.))))),
+        titlebar:None,show:false,focus:false,is_resizable:false,
+        window_background:WindowBackgroundAppearance::Transparent,..Default::default()
+    },move |window,cx| {
+        window.resize(size(px(580.),px(440.)));
+        let view=cx.new(|cx| {let mut view=SettingsWindow::new(main,projection,window,cx);view.page=Page::Features;view});
+        cx.new(|cx|Root::new(view,window,cx).bg(transparent_black()))
+    }).unwrap();
+    cx.spawn(async move |cx| {
+        cx.background_executor().timer(std::time::Duration::from_millis(180)).await;
+        cx.update_window(handle.into(),|_,window,cx| {window.bounds_changed(cx);let _=window.draw(cx);window.render_to_image().unwrap().save(output).unwrap();window.remove_window();}).unwrap();
+    }).detach();
+}
+
 pub(super) fn close_trace(event: &str, window: &Window) {
     use std::io::Write;
     let Some(root) = std::env::var_os("AMEOW_SETTINGS_CLOSE_TRACE") else { return; };
@@ -65,27 +86,17 @@ impl SettingsWindow {
                 next.reduced_motion = command["value"].as_bool().ok_or("Missing value")?;
                 self.save_desktop(next, cx);
             }
-            "toolbar" => {
-                let tool = serde_json::from_value::<ameow_next::desktop_preferences::Tool>(
-                    command["tool"].clone(),
-                )
-                .map_err(|e| e.to_string())?;
+            "corner_tools" => {
                 let mut next = self.projection.desktop.clone();
-                if let Some(visible) = command["visible"].as_bool() {
-                    next.toolbar
-                        .iter_mut()
-                        .find(|entry| entry.tool == tool)
-                        .ok_or("Unknown toolbar tool")?
-                        .visible = visible;
-                }
-                if let Some(index) = command["index"].as_u64() {
-                    desktop::move_tool(&mut next, tool, index as usize);
-                }
+                next.corner_tools = serde_json::from_value(command["value"].clone())
+                    .map_err(|error| error.to_string())?;
+                next.validate()?;
                 self.save_desktop(next, cx);
             }
-            "toolbar-defaults" => {
+            "cat" => {
                 let mut next = self.projection.desktop.clone();
-                next.reset_toolbar();
+                next.cat = serde_json::from_value(command["value"].clone())
+                    .map_err(|error| error.to_string())?;
                 self.save_desktop(next, cx);
             }
             "download" => {

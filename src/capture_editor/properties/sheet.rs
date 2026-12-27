@@ -1,4 +1,5 @@
 use super::*;
+use crate::ui_tooltip::TooltipExt as _;
 
 const ROW_HEIGHT: f32 = 35.;
 const DIVIDER_HEIGHT: f32 = 12.;
@@ -630,14 +631,24 @@ impl CaptureEditor {
         } else {
             p.primary_text()
         }));
-        button.on_click(cx.listener(move |v, _, w, cx| {
-            match i {
-                0 => v.style.bold = !v.style.bold,
-                1 => v.style.italic = !v.style.italic,
-                _ => v.style.underline = !v.style.underline,
-            }
-            v.update_selected_style(w, cx);
-        }))
+        button
+            .when_some(self.sheet.tooltips.clone(), |button, tip| {
+                button.tooltip_above(&tip, move |_, cx| {
+                    cx.new(|_| crate::settings_window::HelpTooltip {
+                        text: name.into(),
+                        night: p.night,
+                    })
+                    .into()
+                })
+            })
+            .on_click(cx.listener(move |v, _, w, cx| {
+                match i {
+                    0 => v.style.bold = !v.style.bold,
+                    1 => v.style.italic = !v.style.italic,
+                    _ => v.style.underline = !v.style.underline,
+                }
+                v.update_selected_style(w, cx);
+            }))
     }
     fn sheet_segment(&self) -> Div {
         div()
@@ -697,6 +708,17 @@ impl CaptureEditor {
                 )
             })
             .when(icon.is_none(), |v| v.child(name))
+            .when(icon.is_some(), |v| {
+                v.when_some(self.sheet.tooltips.clone(), |v, tip| {
+                    v.tooltip_above(&tip, move |_, cx| {
+                        cx.new(|_| crate::settings_window::HelpTooltip {
+                            text: name.into(),
+                            night: p.night,
+                        })
+                        .into()
+                    })
+                })
+            })
     }
 
     fn sheet_style_option(

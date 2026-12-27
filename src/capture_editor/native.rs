@@ -538,7 +538,7 @@ pub(crate) fn pointer_inside(window: &Window) -> bool {
 }
 
 #[cfg(windows)]
-pub(super) fn place_client(
+pub(crate) fn place_client(
     hwnd: windows::Win32::Foundation::HWND,
     bounds: Bounds<Pixels>,
     scale: f32,

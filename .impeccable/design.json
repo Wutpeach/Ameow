@@ -26,7 +26,7 @@
         "magnifier": {"width": 168, "height": 144, "columns": 15, "rows": 9, "cellSize": 10, "fontSize": 12, "lineHeight": 16, "padding": 8, "radius": 8, "pointerGap": 22},
         "gridContrast": "网格按冻结源中心像素亮度选择黑色25%或白色25%，独立于面板明暗主题；保留黑白中心框",
         "windowsOverlay": "隐藏创建并按显示器物理边界摆位；原生popup/tool-window、DWM cloak下先合成首场景再呈现，仅覆盖窗禁用系统过渡，不重放GPUI隐藏placement或模拟Alt；PIN转为无标题置顶工具窗，恢复过渡。普通截图仅起始屏交互，按住跨屏才显示同一冻结选区预览，跨回后隐藏",
-        "windowsSnapshot": "普通截图先冻结画面，再收起宿主；主窗口与外置工具栏可入镜。保留便签隐藏偏好及旧覆盖窗显隐结算",
+        "windowsSnapshot": "普通截图先冻结画面，再收起宿主；主窗口及其角落入口可入镜。保留便签隐藏偏好及旧覆盖窗显隐结算",
         "pointerIncludedByDefault": false,
         "information": "选区角标只显示真实目标宽×高；像素镜分两行显示坐标与色值，F1说明Shift、C和P；相对原点为当前显示器或已定选区左上角",
         "input": "寻找、框选和调整时启用像素镜键位，文字/IME、工具、属性、圆盘优先；Ctrl/Cmd+C保留截图复制；辅助沿F及已保存偏好",
@@ -36,6 +36,50 @@
         "verification": "源码配置；隐藏合成GPUI fixture执行、物理输入、Mac及本人UX按实际证据分别记录"
       },
       "recording": "共同采集模式；录前范围、系统声、鼠标/点击、倒计时、帧率/画质；真实暂停继续与快捷停止；控制条默认排除；停止后手动入出点与实际可用轨道选择，MP4/GIF共用来源与选段",
+      "compactCaptureControls": {
+        "customColor": {
+          "size": [
+            240,
+            40
+          ],
+          "fieldHeight": 26,
+          "formatHint": "#RRGGBB",
+          "formatHintSize": 12,
+          "actionSize": 28,
+          "invalid": "retain text/focus; alert replaces check; change clears old error; no extra row"
+        },
+        "liveInk": {
+          "rowHeight": 40,
+          "swatchHitSize": 26,
+          "swatchVisibleSize": 20,
+          "sliderSize": [
+            64,
+            26
+          ],
+          "valueSize": [
+            32,
+            26
+          ],
+          "range": [
+            1,
+            12
+          ],
+          "narrowVerifiedWidth": 320,
+          "input": "arrow/Home/End/a11y; cancel drag on interruption; return owner focus when hidden"
+        },
+        "liveNotice": {
+          "barHeight": 40,
+          "presentation": "alert icon, short visible text and elapsed time inside bar; pause/stop retained; compact notice gives up More"
+        },
+        "storageMenu": {
+          "rowHeight": 32,
+          "widthChinese": 174,
+          "widthEnglish": 210,
+          "singleItemHeight": 44,
+          "directorySubtitle": false,
+          "nativeFolder": "Windows current folder; cancellation/failure retains selection and setup"
+        }
+      },
       "material": "tokens::Palette、NeutralMaterial和desktop_ui_font",
       "verification": "源码配置和已确认方向，真实采集、权限、系统声、原生输入及本人UX按平台证据记录"
     },
@@ -646,7 +690,7 @@
       "roundingSource": "DESIGN.md rounded.field/menu/menu-item/settings/theme-card/theme-preview/settings-icon"
     },
     "fullDesktop": {
-      "source": "Artifact 33 material/motion retained; settings v34 tool pool approved 2026-12-07; src/full_surface.rs and src/full_toolbar.rs",
+      "source": "Full surface and inward corner tools; src/full_surface.rs and src/desktop_preferences.rs",
       "surface": {
         "mode": "synth",
         "sourceGlow": 0.25,
@@ -662,45 +706,30 @@
         ],
         "texture": "stable 200px film per theme/stage/DPI; current bounds and GPU corner radii; no geometry-keyed SVG raster",
         "nativeCarrier": 228,
-        "nativeRightExtension": 122,
         "ring": "original semantic indicator",
         "geometrySource": "components.full-surface"
       },
-      "toolbar": {
-        "pitch": 34,
-        "visibleGap": 15,
-        "hitOriginGap": 12,
-        "hitOriginTop": 8,
-        "firstDiscAnchor": "resting 28px visible top is 14px below Full; hover remains 10px below",
-        "actions": [
-          "Open folder",
-          "Screenshot",
-          "Recording",
-          "Notes",
-          "Settings"
-        ],
-        "overflow": "five configurable entries, default all visible; one persisted order for rendering/hits/names/focus/native regions; empty pool has no external region; original content formula and 2px bottom inset retained",
-        "drawWidth": 46,
-        "drawTopInset": 16,
-        "renderer": "stable icons/shadow per theme and DPI; tiny-skia transforms/compositing/alpha per changing frame; reuse last image at rest",
-        "hoverDiameter": 36,
-        "iconSize": [14, 16],
-        "magneticOffset": "same visual_offset and existing 6px spring as Full; scroll and hover stay local",
-        "namePlate": "22px high, 6px horizontal inset/radius, 97% neutral surface with paired foreground; outside mask",
-        "disabledAlpha": {"disc": 0.96, "icon": 0.58},
-        "mask": {
-          "topFade": [0, 8],
-          "production": "real alpha on discs, icons and keyboard focus; continuous distance-based edge strength",
-          "fadeDistance": 34,
-          "fadeCurve": "smoothstep",
-          "reducedFadeMs": 65,
-          "solidUntil": 140,
-          "alphaAt150": 0.35,
-          "zeroAt": 176,
-          "atBottom": "unmasked"
-        },
-        "hitRegions": "body, bridge, toolbar and scrolled active name share visual_offset and ownership; invisible items are not clickable",
-        "geometrySource": "components.full-toolbar / components.full-toolbar-button"
+      "cornerTools": {
+        "origin": [178, 178],
+        "catHitSize": 34,
+        "catSize": 32,
+        "iconSize": 18,
+        "iconStyle": "crayon",
+        "iconFeedback": {"restOpacity": 0.81, "hoverOpacity": 1, "scale": 1.16, "liftPx": 0.6, "pressedScale": 0.95, "durationMs": 150, "reducedMotion": "opacity only"},
+        "skins": {"Milk": 0, "Ginger": 1, "Soot": 2},
+        "defaultSkin": 2,
+        "actions": ["Screenshot", "Notes", "Recording"],
+        "defaultActions": ["Screenshot", "Notes"],
+        "ordering": "Recording remains last",
+        "twoActions": {"reach": 45, "angles": [14, 76]},
+        "threeActions": {"reach": 48, "angles": [0, 45, 90]},
+        "hoverDwellMs": 115,
+        "leaveGraceMs": 145,
+        "fanOpenMs": 420,
+        "fanCloseMs": 280,
+        "placement": "inside the 200px Full surface; no native right extension",
+        "interaction": "hover dwell opens; leave grace closes; suppress while busy or conflicting; reduced motion reaches the correct state without spatial motion",
+        "geometrySource": "components.full-corner-cat / components.full-corner-action"
       },
       "info": {
         "hit": [
@@ -716,31 +745,10 @@
         "menuEnter": 160,
         "infoEnter": 170,
         "exit": 100,
-        "entryEach": 360,
-        "stagger": 40,
-        "entryCurve": "cubic ease-out 1-(1-t)^3; toolbar-only",
-        "entryAlpha": "solid after each stagger start; hidden before start; interrupted exit resumes current alpha continuously",
-        "freshEntryPresentedSurface": 188.8,
-        "freshEntryRequiresDrawableToolbarWidth": true,
-        "visibleFirstFiveMs": 520,
-        "entryTravel": -195,
-        "entryTravelRule": "visible last center + 16px top allowance + 23px carrier radius; negative Y",
-        "staggerDirection": "lower destinations first; no crossing",
-        "entryClip": "fixed carrier top at -16px; 12px spatial alpha fade ends at -4px; pixels and names share fade; hit spans keep clip",
-        "entryTravelStatus": "derived from visible count; PR157 motion approved; top fade user UX pending",
-        "exitTravel": 4,
-        "nameEach": 180,
-        "nameStagger": 25,
-        "wholeWord": 130,
-        "nameTravel": 2,
-        "nameBlurRadius": 1.4,
-        "reducedToolbar": 70,
-        "reducedToolbarExit": 0,
-        "reducedName": 65,
+        "corner": "hover dwell and leave grace; interrupted transitions continue from the current presentation; reduced motion reaches the target state directly",
         "reducedInfo": 65
       },
-      "text": "Unicode graphemes for short Chinese labels; complete accessible button name; paint-only finite blur approximation",
-      "limits": "Native cached film and finite text compositing approximate the comp; no claim of OS refraction or measured FPS"
+      "limits": "Native cached film approximates the material; no claim of OS refraction or measured FPS"
     },
     "componentDetails": {
       "page-video-toolbar": {
@@ -778,24 +786,16 @@
         "actionColor": "{colors.popup-action-light}",
         "actionTextColor": "{colors.popup-action-text-light}"
       },
-      "full-toolbar": {
-        "buttonSize": "28px",
-        "hoverButtonSize": "36px",
-        "iconSize": "14px",
-        "hoverIconSize": "16px",
-        "drawWidth": "46px",
-        "drawTopInset": "16px",
-        "pitch": "34px",
-        "viewportHeight": "184px",
-        "visibleGap": "15px",
-        "hitOriginGap": "12px",
-        "hitOriginTop": "8px",
-        "nativeRightExtension": "122px",
-        "pressInMs": 80,
-        "pressOutMs": 110,
-        "pressCompression": 0.08,
-        "reducedFeedbackMs": 65,
-        "focusIndicator": "keyboard-input-only"
+      "full-corner-cat": {
+        "origin": [178, 178],
+        "hitSize": "34px",
+        "catSize": "32px",
+        "iconSize": "18px",
+        "twoActionReach": "45px",
+        "twoActionAngles": [14, 76],
+        "threeActionReach": "48px",
+        "threeActionAngles": [0, 45, 90],
+        "defaultSkin": "Soot (2)"
       }
     },
     "nativeNotes": {
@@ -1014,7 +1014,7 @@
       "name": "录制控制与轻量预览",
       "kind": "custom",
       "refersTo": "button-standard",
-      "description": "沿用中性控件与系统字体，录制期间短控制条可拖、快捷停止；预览手动选段并可见选择MP4或无声GIF，失败保全来源。原生源见recording_window.rs。"
+      "description": "选区边44px录前条，红色开始。更多菜单仅显示图标与单行目录动作，同找回入口为32px行。无目录名或副标题；中文174px、英文210px宽，单项44px高。Windows原生目录框优先当前目录。有可用素材才显示「找回录屏」，可信中断就近提示一次，关闭不删素材。窗口列表橙色悬停框独立于蓝色已选范围。录中短条可拖动收起，Q/W/E/R/A/S标注按媒体时间写入。普通模式就地回放，双端时间轴与八手柄画面裁切独立，倍速应用到MP4及无声GIF。快速模式直接保存MP4。失败保留素材。见capture_editor/recording.rs、recording_window.rs与recording_window/{live,playback}.rs。"
     },
     {
       "name": "页面视频胶囊与 Peek",
@@ -1117,12 +1117,10 @@
       "css": ".ds-desktop-field { display:flex; align-items:center; justify-content:space-between; width:192px; height:32px; padding:0 10px; border:1px solid rgba(87,101,123,.13); border-radius:10px; background:rgba(255,255,255,.36); color:#27282a; font:400 12px/20px \"Segoe UI\",\"Microsoft YaHei UI\",sans-serif; cursor:pointer; } .ds-desktop-field svg { width:12px; height:12px; color:#62656b; } .ds-desktop-field:hover { background:rgba(255,255,255,.66); } .ds-desktop-field:focus-visible { outline:1px solid #0285ff; outline-offset:1px; } .ds-desktop-field:active { background:rgba(109,123,144,.065); } @media(prefers-color-scheme:dark) { .ds-desktop-field { color:#e4e5e7; background:rgba(231,235,241,.035); border-color:rgba(231,235,241,.10); } .ds-desktop-field:hover { background:rgba(231,235,241,.065); } .ds-desktop-field:active { background:rgba(0,0,0,.10); } .ds-desktop-field svg { color:#a5a8ad; } }"
     },
     {
-      "name": "Full工具入口",
+      "name": "Full角落工具入口",
       "kind": "custom",
-      "refersTo": "full-toolbar-button",
-      "description": "已有设置动作的28→36px中性圆钮、14→16px图标及局部名称底片文档示意，固定34px命中；不代表原生动效验收。",
-      "html": "<div class=\"ds-tool-hit\"><button type=\"button\" class=\"ds-tool\" aria-label=\"设置\"><svg\n  xmlns=\"http://www.w3.org/2000/svg\"\n  width=\"24\"\n  height=\"24\"\n  viewBox=\"0 0 24 24\"\n  fill=\"none\"\n  stroke=\"currentColor\"\n  stroke-width=\"1.8\"\n  stroke-linecap=\"round\"\n  stroke-linejoin=\"round\"\n>\n  <path d=\"M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z\" />\n  <circle cx=\"12\" cy=\"12\" r=\"3\" />\n</svg></button><span class=\"ds-tool-name\" aria-hidden=\"true\">设置</span></div>",
-      "css": ".ds-tool-hit { position:relative; width:120px; height:34px; display:flex; align-items:center; } .ds-tool { display:flex; align-items:center; justify-content:center; position:absolute; left:3px; top:2px; width:28px; height:28px; border-radius:50%; border:1px solid rgba(87,101,123,.13); background:#fff; color:#62656b; cursor:pointer; } .ds-tool svg { width:14px; height:14px; } .ds-tool:hover { left:-1px; top:-2px; width:36px; height:36px; border-color:rgba(98,101,107,.26); background:#fafbfd; } .ds-tool:hover svg { width:16px; height:16px; } .ds-tool:focus-visible { outline:1px solid #62656b; outline-offset:2px; } .ds-tool:active { background:#ecedef; } .ds-tool-name { position:absolute; left:37px; padding:3px 6px; border-radius:6px; background:rgba(255,255,255,.97); color:#27282a; font:400 11px/16px \"Segoe UI\",\"Microsoft YaHei UI\",sans-serif; opacity:0; } .ds-tool-hit:hover .ds-tool-name,.ds-tool-hit:focus-within .ds-tool-name { opacity:1; } @media(prefers-color-scheme:dark) { .ds-tool { background:#232427; border-color:rgba(231,235,241,.1); color:#a5a8ad; } .ds-tool:hover { background:#2b2d31; } .ds-tool:active { background:#2e3033; } .ds-tool-name { background:rgba(35,36,39,.97); color:#e4e5e7; } }"
+      "refersTo": "full-corner-cat",
+      "description": "200px Full 右下角的猫与向内扇形工具入口；猫头 32px、命中 34px、透明底蜡笔动作图标 18px。"
     }
   ],
   "narrative": {

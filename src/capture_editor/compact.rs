@@ -529,7 +529,7 @@ impl CaptureEditor {
         match item {
             Undo => self.doc.can_undo(),
             Redo => self.doc.can_redo(),
-            Record => self.recording_handler.is_some() && !self.busy,
+            Record => self.can_record() && !self.busy,
             Save | More => !self.busy,
             _ => true,
         }
@@ -559,7 +559,7 @@ impl CaptureEditor {
                     self.compact.popup = Some(Popup::Save { save_as: false });
                 }
             }
-            Record if !self.doc.objects.is_empty() => {
+            Record if !self.doc.objects.is_empty() && self.recording_setup_handler.is_none() => {
                 if popup != Some(Popup::Record) {
                     self.compact.popup = Some(Popup::Record);
                 }

@@ -2,6 +2,9 @@ use super::{
     properties::{COLORS, FONTS, Ink},
     *,
 };
+use crate::ui_tooltip::TooltipExt as _;
+#[cfg(all(feature = "screen-tools-fixture", debug_assertions))]
+use gpui_base::ElementExt as _;
 
 const HEADER: f32 = 40.;
 const PAD: f32 = 14.;
@@ -15,7 +18,13 @@ pub(super) struct Sheet {
     free: Option<[f32; 2]>,
     pub(super) drag: Option<[f32; 2]>,
     pub(super) scroll: ScrollHandle,
+    font_scroll: ScrollHandle,
+    pub(super) tooltips: Option<crate::ui_tooltip::Host>,
     pub(super) color: Option<Entity<InputState>>,
+    pub(super) color_error: bool,
+    color_change: Option<Subscription>,
+    #[cfg(all(feature = "screen-tools-fixture", debug_assertions))]
+    pub(super) submenu_bounds: std::cell::Cell<Option<Bounds<Pixels>>>,
     font_index: Option<usize>,
     #[cfg(all(feature = "screen-tools-fixture", debug_assertions))]
     pub(super) clock: Option<Instant>,
@@ -37,7 +46,10 @@ impl Sheet {
     pub(super) fn reset_input(&mut self) {
         self.drag = None;
         self.color = None;
+        self.color_error = false;
+        self.color_change = None;
         self.font_index = None;
+        self.font_scroll = ScrollHandle::new();
     }
     fn place(
         &mut self,
@@ -140,8 +152,15 @@ impl CaptureEditor {
         if self.compact.fonts {
             let i = self.sheet.font_index.unwrap_or_else(|| self.font_index());
             match k {
-                "up" => self.sheet.font_index = Some((i + FONTS.len() - 1) % FONTS.len()),
-                "down" => self.sheet.font_index = Some((i + 1) % FONTS.len()),
+                "up" | "down" => {
+                    let next = if k == "up" {
+                        (i + FONTS.len() - 1) % FONTS.len()
+                    } else {
+                        (i + 1) % FONTS.len()
+                    };
+                    self.sheet.font_index = Some(next);
+                    self.sheet.font_scroll.scroll_to_item(next);
+                }
                 "enter" => self.select_font(i, w, cx),
                 "escape" => self.close_sheet_menu(w, cx),
                 _ => {
@@ -177,6 +196,11 @@ impl CaptureEditor {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
+        let tooltips = self
+            .sheet
+            .tooltips
+            .get_or_insert_with(|| crate::ui_tooltip::Host::new(cx))
+            .clone();
         let [vw, vh] = self.viewport(w);
         let (x, pw, edge, above, room) = self.property_placement(g, w);
         let wanted = self.sheet_height(g) + HEADER + 12.;
@@ -303,7 +327,17 @@ impl CaptureEditor {
             .on_scroll(|_, _, cx| cx.stop_propagation())
             .child(head)
             .child(close)
-            .child(body);
+            .child(body)
+            .child(
+                div()
+                    .absolute()
+                    .top(px(HEADER - 6.))
+                    .bottom(px(1.))
+                    .right(px(0.))
+                    .w(px(8.))
+                    .child(controls::scroll_indicator(&self.sheet.scroll, p.neutral)),
+            )
+            .tooltip_root(&tooltips);
         // Keep drag routing independent of the occluding body and toolbar.
         let view = cx.weak_entity();
         let track = canvas(
@@ -372,6 +406,10 @@ impl CaptureEditor {
             let [_, r, g, b] = n.to_be_bytes();
             self.pick_color([r, g, b, 255], w, cx);
             self.close_sheet_menu(w, cx);
+        } else {
+            self.sheet.color_error = true;
+            w.focus(&input.read(cx).focus_handle(cx), cx);
+            cx.notify();
         }
     }
     pub(super) fn sheet_colors(&self, width: f32, cx: &mut Context<Self>) -> Div {
@@ -460,6 +498,13 @@ impl CaptureEditor {
                         i.select_all(w, cx);
                     });
                     w.focus(&input.read(cx).focus_handle(cx), cx);
+                    v.sheet.color_error = false;
+                    v.sheet.color_change = Some(cx.subscribe(&input, |v, _, event, cx| {
+                        if matches!(event, gpui_component::input::InputEvent::Change) {
+                            v.sheet.color_error = false;
+                            cx.notify();
+                        }
+                    }));
                     v.sheet.color = Some(input);
                     cx.notify();
                 }
@@ -473,8 +518,8 @@ impl CaptureEditor {
         let m = NeutralMaterial::new(self.night);
         let p = Palette::new(self.night);
         let fonts = self.compact.fonts;
-        let width = (pw - 86.).max(180.).min((vw - 16.).max(1.));
-        let height = (if fonts { 100_f32 } else { 48. }).min((vh - 16.).max(1.));
+        let width = (if fonts { (pw - 86.).max(180.) } else { 240. }).min((vw - 16.).max(1.));
+        let height = (if fonts { 100_f32 } else { 40. }).min((vh - 16.).max(1.));
         let anchor = if fonts {
             if g == Group::Text { 0. } else { 70. }
         } else {
@@ -497,6 +542,7 @@ impl CaptureEditor {
             .w(px(width))
             .h(px(height))
             .overflow_y_scroll()
+            .track_scroll(&self.sheet.font_scroll)
             .rounded(px(10.))
             .p(px(4.))
             .border_1()
@@ -508,28 +554,81 @@ impl CaptureEditor {
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
             .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation());
+        #[cfg(all(feature = "screen-tools-fixture", debug_assertions))]
+        {
+            let view = cx.entity();
+            popup = popup.on_prepaint(move |bounds, _, cx| {
+                view.read(cx)
+                    .sheet
+                    .submenu_bounds
+                    .set(Some(bounds.dilate(px(1.))));
+            });
+        }
         if let Some(input) = &self.sheet.color {
+            let explanation = self.language.text(
+                "请输入 6 位十六进制颜色，例如 #236BAD",
+                "Enter a 6-digit hex color, for example #236BAD",
+            );
             popup = popup.child(
                 div()
                     .flex()
                     .items_center()
                     .gap(px(6.))
-                    .h(px(38.))
+                    .h(px(30.))
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
-                            .child(Input::new(input).aria_label("#RRGGBB")),
+                            .h(px(26.))
+                            .rounded(px(6.))
+                            .border_1()
+                            .border_color(m.control_edge())
+                            .bg(m.selected_segment())
+                            .child(
+                                Input::new(input)
+                                    .appearance(false)
+                                    .h(px(24.))
+                                    .aria_label(explanation),
+                            ),
                     )
                     .child(
                         div()
-                            .id("custom-confirm")
+                            .id("custom-format")
+                            .aria_label(explanation)
+                            .flex_none()
+                            .text_size(px(12.))
+                            .text_color(p.neutral)
+                            .child("#RRGGBB"),
+                    )
+                    .child(
+                        gpui_base::Button::new("custom-confirm")
+                            .accessibility_label(if self.sheet.color_error {
+                                explanation
+                            } else {
+                                self.language.text("应用颜色", "Apply color")
+                            })
                             .cursor_pointer()
+                            .flex_none()
+                            .size(px(28.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
                             .rounded(px(6.))
-                            .p(px(6.))
                             .hover(move |s| s.bg(m.well()))
-                            .text_color(p.blue)
-                            .child(self.language.text("确定", "Apply"))
+                            .child(
+                                svg()
+                                    .path(if self.sheet.color_error {
+                                        "icons/circle-alert.svg"
+                                    } else {
+                                        "icons/check.svg"
+                                    })
+                                    .size(px(16.))
+                                    .text_color(if self.sheet.color_error {
+                                        p.red
+                                    } else {
+                                        p.blue
+                                    }),
+                            )
                             .on_click(cx.listener(|v, _, w, cx| v.commit_sheet_color(w, cx))),
                     ),
             );

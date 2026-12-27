@@ -228,13 +228,13 @@ impl Native {
     pub fn ready_for_update(&self) -> bool {
         self.shown.get() && self.window.isVisible()
     }
-    pub fn apply_extended(&mut self, anchor: [f32; 2], surface: f32, gutter: f32, right: f32, input_rects: &[[f32; 4]], cx: &App) -> anyhow::Result<()> {
+    pub fn apply_geometry(&mut self, anchor: [f32; 2], surface: f32, gutter: f32, input_rects: &[[f32; 4]], cx: &App) -> anyhow::Result<()> {
         if self.input_rects != input_rects { self.input_rects = input_rects.to_vec(); }
         let size = (surface + gutter * 2.).round() as i32;
         let mut rect = [
             (anchor[0] - gutter).round() as i32,
             (anchor[1] - gutter).round() as i32,
-            size + right.round() as i32,
+            size,
             size,
         ];
         if self.probe == "origin-only" {
