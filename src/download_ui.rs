@@ -3390,6 +3390,27 @@ mod tests {
         assert_eq!(ui.settings(), Some(requested));
     }
     #[test]
+    fn six_cat_appearances_wait_for_ack_and_keep_previous_choice_on_failure() {
+        use super::*;
+        use ameow_next::cat_appearance::CatAppearance;
+        let (mut ui, receiver) = row_ui(JobPhase::Failure, false);
+        for appearance in CatAppearance::ALL {
+            let previous = ui.settings().unwrap();
+            assert!(ui.request_cat_appearance(appearance, 1));
+            assert!(!ui.request_cat_appearance(CatAppearance::Classic, 2));
+            let QueueCommand::SaveSettings(requested) = receiver.try_recv().unwrap() else { panic!("settings command") };
+            assert_eq!(requested.appearance(), appearance);
+            assert_eq!(requested.tray_icon, appearance.tray_icon());
+            assert_eq!(ui.settings(), Some(previous.clone()));
+            ui.complete_settings(CommandReply::Error("E_SETTINGS_SAVE".into()), 3);
+            assert_eq!(ui.settings(), Some(previous));
+            assert!(ui.request_cat_appearance(appearance, 4));
+            let QueueCommand::SaveSettings(requested) = receiver.try_recv().unwrap() else { panic!("settings command") };
+            ui.complete_settings(CommandReply::SettingsSaved(requested.clone()), 5);
+            assert_eq!(ui.settings(), Some(requested));
+        }
+    }
+    #[test]
     fn localized_queue_copy_keeps_unknown_text_and_formats_speed() {
         use super::local_text;
         use crate::ui_text::Language;

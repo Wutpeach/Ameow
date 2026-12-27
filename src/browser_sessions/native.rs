@@ -25,11 +25,70 @@ enum PageOperation {
     Submit { url: String, clip: Option<crate::download::request::ClipRange>, quality: Option<crate::download::request::Quality> },
     Appearance {},
     SubmitCover { url: String },
+    TaskStatus { task_id: String },
 }
 #[cfg(test)]
 mod page_protocol_tests {
     use super::*;
     use crate::download::request::Quality;
+    fn exchange(root: &Path, id: &str, operation: serde_json::Value) -> serde_json::Value {
+        let payload = serde_json::to_vec(&serde_json::json!({"version":1,"request_id":id,"operation":operation})).unwrap();
+        let mut frame = (payload.len() as u32).to_le_bytes().to_vec();
+        frame.extend(payload);
+        let mut output = Vec::new();
+        serve_with_instance(&mut frame.as_slice(), &mut output, root, Some(root.into())).unwrap();
+        serde_json::from_slice(&output[4..]).unwrap()
+    }
+    #[test]
+    fn framed_browser_operations_share_the_real_control_owner_and_saved_defaults() {
+        use crate::{cat_appearance::CatAppearance, control::Server, download::{queue::DownloadCoordinator, settings::ThemePreference}};
+        use std::time::{Duration, Instant};
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().canonicalize().unwrap();
+        let queue = DownloadCoordinator::update_test_queue(&path);
+        let mut settings = queue.snapshot().settings;
+        settings.select_appearance(CatAppearance::Soot);
+        settings.theme = ThemePreference::Dark;
+        settings.quality = Quality::Highest;
+        queue.save_settings(settings).unwrap();
+        let mut server = Server::start(&path).unwrap();
+        let client_root = path.clone();
+        let client = std::thread::spawn(move || {
+            let appearance = exchange(&client_root, "appearance-wire-01", serde_json::json!({"operation":"appearance"}));
+            assert_eq!(appearance["ok"], true);
+            assert_eq!(appearance["appearance"], serde_json::json!({"cat_appearance":"soot","theme":"dark"}));
+            assert_eq!(appearance["available_quality"], serde_json::json!(["Highest","Balanced","Saver"]));
+            let legacy = exchange(&client_root, "submit-legacy-01", serde_json::json!({"operation":"submit","url":"https://youtu.be/00000000001"}));
+            assert_eq!(legacy["ok"], true, "{legacy}");
+            let explicit = exchange(&client_root, "submit-quality-01", serde_json::json!({"operation":"submit","url":"https://youtu.be/00000000002","quality":"Saver"}));
+            assert_eq!(explicit["ok"], true, "{explicit}");
+            for (accepted, expected) in [(&legacy, "Highest"), (&explicit, "Saver")] {
+                let task = exchange(&client_root, &format!("task-quality-{expected}"), serde_json::json!({"operation":"task_status","task_id":accepted["accepted"]["task_id"]}));
+                assert_eq!(task["ok"], true, "{task}");
+                assert_eq!(task["task"]["quality"], expected);
+                assert!(task["task"]["phase"].is_string());
+                assert!(task["task"]["files"].is_array());
+            }
+            let cover = exchange(&client_root, "submit-cover-01", serde_json::json!({"operation":"submit_cover","url":"https://youtu.be/00000000003"}));
+            assert_eq!(cover["ok"], true, "{cover}");
+            assert_eq!(cover["accepted"]["artifact"], "cover");
+            let task = exchange(&client_root, "task-cover-01", serde_json::json!({"operation":"task_status","task_id":cover["accepted"]["task_id"]}));
+            assert_eq!(task["ok"], true, "{task}");
+            assert_eq!(task["task"]["accepted"]["artifact"], "cover");
+            cover["accepted"]["task_id"].as_str().unwrap().to_owned()
+        });
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !client.is_finished() && Instant::now() < deadline { server.poll(&queue, true, false); std::thread::sleep(Duration::from_millis(5)); }
+        assert!(client.is_finished(), "browser control exchange timed out");
+        let task_id = client.join().unwrap();
+        assert_eq!(queue.snapshot().settings.quality, Quality::Highest);
+        drop(server);
+        for operation in [serde_json::json!({"operation":"appearance"}), serde_json::json!({"operation":"task_status","task_id":task_id})] {
+            let result = exchange(&path, "query-disconnected-01", operation);
+            assert_eq!(result["ok"], false);
+            assert_eq!(result["error"], "E_NOT_RUNNING");
+        }
+    }
     #[test]
     fn legacy_submit_and_real_optional_quality_share_the_existing_schema() {
         for quality in [None, Some("Highest"), Some("Balanced"), Some("Saver")] {
@@ -51,9 +110,11 @@ mod page_protocol_tests {
     fn appearance_and_cover_operations_cannot_accept_arbitrary_paths_or_arguments() {
         assert!(matches!(serde_json::from_value::<PageOperation>(serde_json::json!({"operation":"appearance"})).unwrap(), PageOperation::Appearance {}));
         assert!(matches!(serde_json::from_value::<PageOperation>(serde_json::json!({"operation":"submit_cover","url":"https://example.com/video"})).unwrap(), PageOperation::SubmitCover { .. }));
+        assert!(matches!(serde_json::from_value::<PageOperation>(serde_json::json!({"operation":"task_status","task_id":"instance:1"})).unwrap(), PageOperation::TaskStatus { .. }));
         for operation in [serde_json::json!({"operation":"appearance","url":"https://example.com"}),
             serde_json::json!({"operation":"submit_cover","url":"https://example.com/video","args":["--write-all-thumbnails"]}),
-            serde_json::json!({"operation":"submit_cover","url":"https://example.com/video","output_dir":"private"})] {
+            serde_json::json!({"operation":"submit_cover","url":"https://example.com/video","output_dir":"private"}),
+            serde_json::json!({"operation":"task_status","task_id":"instance:1","output_dir":"private"})] {
             assert!(serde_json::from_value::<PageOperation>(operation).is_err());
         }
     }
@@ -126,11 +187,16 @@ fn serve_with_identity_directory(input: &mut impl Read, output: &mut impl Write,
                         Ok(appearance) => serde_json::json!({"version":1,"request_id":message.request_id,"ok":true,"appearance":appearance,"available_quality":["Highest","Balanced","Saver"]}),
                         Err(code) => serde_json::json!({"version":1,"request_id":message.request_id,"ok":false,"error":code}),
                     },
+                    PageOperation::TaskStatus { task_id } => match crate::control::cli::browser_task_status(instance.clone(), task_id) {
+                        Ok(task) => serde_json::json!({"version":1,"request_id":message.request_id,"ok":true,"task":task}),
+                        Err(code) => serde_json::json!({"version":1,"request_id":message.request_id,"ok":false,"error":code}),
+                    },
                     operation => {
                         let result = match operation {
                             PageOperation::Submit { url, clip, quality } => crate::control::cli::browser_submit(instance.clone(), url, clip, quality, message.request_id.clone()),
                             PageOperation::SubmitCover { url } => crate::control::cli::browser_cover(instance.clone(), url, message.request_id.clone()),
                             PageOperation::Appearance {} => unreachable!(),
+                            PageOperation::TaskStatus { .. } => unreachable!(),
                         };
                         match result {
                             Ok(accepted) => serde_json::json!({"version":1,"request_id":message.request_id,"ok":true,"accepted":accepted}),
@@ -158,7 +224,7 @@ fn serve_with_identity_directory(input: &mut impl Read, output: &mut impl Write,
                                 .ok()
                                 .and_then(|p| fs::File::open(p).ok())
                                 .and_then(|f| crate::download::runtime::hash(f).ok());
-                            response["bridge"] = serde_json::json!({"version":env!("CARGO_PKG_VERSION"),"sha256":sha256,"capabilities":["ping","report_failure","page_submit_v1","clip_v1","precise_clip_v1","cat_appearance_v1","quality_submit_v1","cover_submit_v1"]});
+                            response["bridge"] = serde_json::json!({"version":env!("CARGO_PKG_VERSION"),"sha256":sha256,"capabilities":["ping","report_failure","page_submit_v1","clip_v1","precise_clip_v1","cat_appearance_v1","quality_submit_v1","cover_submit_v1","task_status_v1"]});
                         }
                         response
                     }

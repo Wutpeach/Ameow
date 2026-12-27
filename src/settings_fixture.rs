@@ -21,7 +21,12 @@ fn settings_raster(main:Entity<Prototype>,night:bool,output:PathBuf,page:Page,cx
         window_background:WindowBackgroundAppearance::Transparent,..Default::default()
     },move |window,cx| {
         window.resize(size(px(580.),px(440.)));
-        let view=cx.new(|cx| {let mut view=SettingsWindow::new(main,projection,window,cx);view.page=page;view});
+        let view=cx.new(|cx| {
+            let mut view=SettingsWindow::new(main,projection,window,cx);
+            view.page=page;
+            if page == Page::General { view.scroll.set_offset(point(px(0.),px(-110.))); }
+            view
+        });
         cx.new(|cx|Root::new(view,window,cx).bg(transparent_black()))
     }).unwrap();
     cx.spawn(async move |cx| {

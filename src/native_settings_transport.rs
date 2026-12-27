@@ -97,3 +97,32 @@ fn isolated_transport_saves_through_real_owner_and_refuses_download_actions() {
     assert!(ui.send(QueueCommand::Stop, 3));
     while !ui.snapshot.as_ref().is_some_and(|s| s.stopped) { spin(&mut ui); }
 }
+
+#[test]
+fn native_settings_owner_saves_and_reopens_all_six_cat_appearances() {
+    use ameow_next::cat_appearance::CatAppearance;
+    let root = tempfile::tempdir().unwrap();
+    let spin = |ui: &mut DownloadUi, deadline: Instant| {
+        for reply in ui.poll() { if let UiReply::Settings(reply) = reply { ui.complete_settings(reply, 0); } }
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    let mut ui = DownloadUi::native_acceptance(root.path().into());
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while ui.settings().is_none() { spin(&mut ui, deadline); }
+    for appearance in CatAppearance::ALL {
+        assert!(ui.request_cat_appearance(appearance, 1));
+        while ui.settings_pending { spin(&mut ui, deadline); }
+        assert!(matches!(ui.settings_status, SettingsStatus::Saved));
+        let confirmed = ui.settings().unwrap();
+        assert_eq!(confirmed.appearance(), appearance);
+        assert_eq!(Settings::load(&root.path().join("settings.json"), confirmed.clone()).unwrap(), confirmed);
+        assert!(ui.send(QueueCommand::Stop, 2));
+        while !ui.snapshot.as_ref().is_some_and(|s| s.stopped) { spin(&mut ui, deadline); }
+        ui = DownloadUi::native_acceptance(root.path().into());
+        while ui.settings().is_none() { spin(&mut ui, deadline); }
+        assert_eq!(ui.settings().unwrap(), confirmed);
+    }
+    assert!(ui.send(QueueCommand::Stop, 3));
+    while !ui.snapshot.as_ref().is_some_and(|s| s.stopped) { spin(&mut ui, deadline); }
+}

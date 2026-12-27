@@ -1135,6 +1135,12 @@ pub(crate) fn browser_appearance(instance_root: Option<PathBuf>) -> Result<serde
         .map_err(|_| "E_PROTOCOL")?;
     Ok(browser_appearance_projection(&settings, crate::cat_appearance::system_theme_is_dark()))
 }
+pub(crate) fn browser_task_status(instance_root: Option<PathBuf>, task_id: String) -> Result<serde_json::Value, String> {
+    let options = Options { json: true, no_start: true, app: None, instance_root, request_id: None, instance_id: None, operation_id: None,
+        action: Action::Request(Command::Show { task_id }) };
+    let (reply, _) = execute(&options).map_err(|e| e.error.code)?;
+    reply.result.filter(|task| task["task_id"].is_string()).ok_or_else(|| "E_PROTOCOL".into())
+}
 fn browser_appearance_projection(settings: &crate::download::settings::Settings, system_dark: bool) -> serde_json::Value {
     use crate::download::settings::ThemePreference;
     let dark = match settings.theme { ThemePreference::System => system_dark, ThemePreference::Light => false, ThemePreference::Dark => true };
