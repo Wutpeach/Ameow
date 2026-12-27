@@ -1,6 +1,6 @@
 use crate::{
     Prototype,
-    capture_editor::EditorOwner,
+    capture_editor::{EditorOwner, recording},
     global_shortcut::Controller,
     recording_window::{self, RecordingEvent, RecordingWindow},
 };
@@ -131,6 +131,9 @@ pub struct ScreenTools {
     exit: Exit,
     shortcut_capture: ShortcutCapture,
     recording_active: bool,
+    recording_pending: bool,
+    recording_waiting: bool,
+    recording_restore_main: bool,
     registrations_valid: bool,
     #[cfg(all(
         feature = "screen-tools-fixture",
@@ -190,6 +193,9 @@ impl ScreenTools {
             exit: Exit::Open,
             shortcut_capture: ShortcutCapture::None,
             recording_active: false,
+            recording_pending: false,
+            recording_waiting: false,
+            recording_restore_main: false,
         }
     }
     pub fn conflicts_with(&self, preference: &ShortcutPreference) -> bool {
@@ -254,9 +260,9 @@ impl ScreenTools {
         let main_for_options = main.clone();
         if self.editor.is_none() {
             let mut editor = EditorOwner::new(self.root.join("screenshots"))?;
-            editor.set_recording_handler(
-                move |region, cx| {
-                    main.update(cx, |m, cx| m.open_recording_mode(region, true, cx))
+            editor.set_recording_setup_handler(
+                move |cx| {
+                    main.update(cx, |m, cx| m.recording_setup(cx))
                         .map_err(|error| error.to_string())?
                 },
                 cx,
@@ -277,6 +283,7 @@ impl ScreenTools {
 
     fn sync_editor_options(&mut self, main: WeakEntity<Prototype>, cx: &mut App) {
         if let (Some(editor), Some(preferences)) = (&mut self.editor, &self.preferences) {
+            editor.sync_recording_preferences(preferences.recording, cx);
             editor.set_radial(preferences.radial_menu, cx);
             editor.set_radial_layout(preferences.radial_layout, cx);
             editor.set_selection_options(
@@ -306,6 +313,9 @@ impl ScreenTools {
 
     fn hide_recorder(&self, cx: &mut App) -> Result<(), String> {
         if let Some(recorder) = &self.recorder {
+            if recorder.window.entity(cx).is_err() && !recorder.view.read(cx).busy() {
+                return Ok(());
+            }
             recorder
                 .window
                 .update(cx, |view, window, cx| {
@@ -388,6 +398,11 @@ impl Prototype {
             return;
         }
         let state = s.capture_visibility.take().unwrap();
+        if s.recording_pending {
+            s.recording_restore_main |= state.restore_main;
+            cx.notify();
+            return;
+        }
         if state.restore_main {
             if let Some(native) = &self.native {
                 crate::tray::Tray::restore_quiet(native.hwnd);
@@ -431,7 +446,9 @@ impl Prototype {
                             });
                             if accepted {
                                 match kind {
-                                    ToolShortcut::Screenshot => m.start_screenshot(cx),
+                                    ToolShortcut::Screenshot => {
+                                        m.capture_screen(false, "shortcut", cx)
+                                    }
                                     ToolShortcut::Stop => m.stop_screen_recording(cx),
                                 }
                             }
@@ -531,7 +548,7 @@ impl Prototype {
     }
 
     pub(super) fn start_screenshot(&mut self, cx: &mut Context<Self>) {
-        self.capture_screen(false, cx);
+        self.capture_screen(false, "full-corner", cx);
     }
 
     fn hide_capture_host(&mut self, cx: &mut Context<Self>) -> bool {
@@ -554,18 +571,24 @@ impl Prototype {
         restore
     }
 
-    fn capture_screen(&mut self, region_only: bool, cx: &mut Context<Self>) {
+    fn capture_screen(&mut self, region_only: bool, source: &'static str, cx: &mut Context<Self>) {
         let trace = CaptureTrace::start();
+        if trace.enabled {
+            eprintln!("capture_trace phase=trigger source={source}");
+        }
         let Some(s) = &self.screens else {
             return;
         };
-        if s.exit != Exit::Open || s.capture.is_some() || s.region_selection.is_some() {
+        if s.exit != Exit::Open
+            || s.capture.is_some()
+            || s.region_selection.is_some()
+            || s.recording_pending
+        {
             return;
         }
-        if !region_only
-            && s.recorder
-                .as_ref()
-                .is_some_and(|r| r.view.read(cx).capturing())
+        if s.recorder
+            .as_ref()
+            .is_some_and(|r| r.view.read(cx).capturing())
         {
             if let Some(recorder) = &s.recorder {
                 let _ = recorder
@@ -584,6 +607,24 @@ impl Prototype {
             self.open_screen_preferences(cx);
             return;
         }
+        if source == "recording" {
+            if let Some(r) = &s.recorder
+                && r.view.read(cx).busy()
+            {
+                let _ = r.window.update(cx, |_, window, _| window.activate_window());
+                self.screen_notice(
+                    self.language
+                        .text("请先完成录屏回放或导出", "Finish playback or export first")
+                        .into(),
+                    cx,
+                );
+                return;
+            }
+            if let Err(error) = s.hide_recorder(cx) {
+                self.screen_notice(error, cx);
+                return;
+            }
+        }
         if !region_only {
             let reactivated = self
                 .screens
@@ -593,6 +634,20 @@ impl Prototype {
                 .unwrap_or(Ok(false));
             match reactivated {
                 Ok(true) => {
+                    if source == "recording" {
+                        let result = self.recording_setup(cx).and_then(|session| {
+                            self.screens
+                                .as_mut()
+                                .and_then(|s| s.editor.as_mut())
+                                .ok_or_else(|| {
+                                    "E_SCREEN_RECORDING: selection unavailable".to_owned()
+                                })?
+                                .enter_recording(session, cx)
+                        });
+                        if let Err(error) = result {
+                            self.screen_notice(error, cx);
+                        }
+                    }
                     if let Some(s) = &self.screens {
                         if let Err(error) = s.hide_recorder(cx) {
                             self.screen_notice(error, cx);
@@ -803,6 +858,11 @@ impl Prototype {
                     m.finish_screen_capture(serial, cx);
                     return;
                 }
+                let recording_session = if source == "recording" {
+                    Some(m.recording_setup(cx))
+                } else {
+                    None
+                };
                 let s = m.screens.as_mut().unwrap();
                 if s.exit != Exit::Open {
                     if s.region_selection
@@ -818,6 +878,7 @@ impl Prototype {
                 }
                 let mut pending = None;
                 let result = snapshot.and_then(|(snapshot, candidates)| {
+                    let recording_session = recording_session.transpose()?;
                     let candidates = match candidates {
                         Some(Ok(preparation)) => {
                             let initial = preparation.initial.clone();
@@ -898,7 +959,11 @@ impl Prototype {
                             m.model.reduced,
                             radial,
                             cx,
-                        )
+                        )?;
+                        if let Some(session) = recording_session {
+                            editor.enter_recording(session, cx)?;
+                        }
+                        Ok(())
                     }
                 });
                 trace.stage(serial, "overlay_opened");
@@ -1035,47 +1100,103 @@ impl Prototype {
             self.open_screen_preferences(cx);
             return;
         }
-        if let Err(error) = self.open_recording_mode(None, false, cx) {
-            self.screen_notice(error, cx);
-        }
+        self.capture_screen(false, "recording", cx);
     }
 
-    fn open_recording_mode(
-        &mut self,
-        region: Option<screen_capture::PixelRect>,
-        configure: bool,
-        cx: &mut Context<Self>,
-    ) -> Result<(), String> {
-        let s = self.screens.as_mut().ok_or("E_SCREEN_HOST: unavailable")?;
-        if s.exit != Exit::Open {
-            return Err("E_SCREEN_HOST: capture is settling for exit".into());
+    fn recording_setup(&mut self, cx: &mut Context<Self>) -> Result<recording::Session, String> {
+        let s = self.screens.as_ref().ok_or("E_SCREEN_HOST: unavailable")?;
+        if s.exit != Exit::Open
+            || s.recording_pending
+            || s.recorder.as_ref().is_some_and(|r| r.view.read(cx).busy())
+        {
+            return Err("E_SCREEN_RECORDING_BUSY: finish the current recording first".into());
         }
-        if !s.registrations_valid
+        let preferences = s
+            .preferences
+            .as_ref()
+            .ok_or("E_SCREEN_SETTINGS_READ: preferences unavailable")?
+            .recording;
+        let targets = ameow_next::screen_recording::preflight_targets()?;
+        let setup = recording::Setup::new(preferences, targets);
+        let save_main = cx.weak_entity();
+        let begin_main = cx.weak_entity();
+        let recovery_main = cx.weak_entity();
+        let output = s
+            .preferences
+            .as_ref()
+            .and_then(|p| p.recording_output.clone())
+            .map_or_else(|| self.screen_output(), Ok)?;
+        Ok(recording::Session::new(
+            setup,
+            s.root.clone(),
+            output,
+            move |change, cx| {
+                save_main
+                    .update(cx, |m, cx| {
+                        let mut next = m
+                            .screens
+                            .as_ref()
+                            .and_then(|s| s.preferences.clone())
+                            .ok_or("E_SCREEN_SETTINGS_READ: preferences unavailable")?;
+                        match change {
+                            recording::Change::Preferences(preferences) => {
+                                next.recording = preferences
+                            }
+                            recording::Change::Directory(path) => {
+                                next.recording_output = Some(path)
+                            }
+                        }
+                        m.save_screen_preferences(next, cx)
+                    })
+                    .map_err(|error| error.to_string())?
+            },
+            move |target, bounds, preferences, quick, cx| {
+                begin_main
+                    .update(cx, |m, cx| {
+                        m.schedule_recording_take(target, bounds, preferences, quick, cx)
+                    })
+                    .map_err(|error| error.to_string())?
+            },
+            move |recovered, cx| {
+                recovery_main
+                    .update(cx, |m, cx| {
+                        let window = m.ensure_recording_window(cx)?;
+                        window
+                            .update(cx, |view, window, cx| {
+                                view.show_recovered(recovered, window, cx)
+                            })
+                            .map_err(|error| error.to_string())?
+                    })
+                    .map_err(|error| error.to_string())?
+            },
+        ))
+    }
+
+    fn ensure_recording_window(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> Result<WindowHandle<RecordingWindow>, String> {
+        let s = self.screens.as_mut().ok_or("E_SCREEN_HOST: unavailable")?;
+        if s.exit != Exit::Open
+            || !s.registrations_valid
             || !s
                 .preferences
                 .as_ref()
                 .is_some_and(Preferences::capture_enabled)
         {
-            return Err(
-                "E_SCREEN_HOST: capture is disabled or shortcut registration needs recovery".into(),
-            );
+            return Err("E_SCREEN_RECORDING: capture is unavailable".into());
         }
-        if let Some(r) = &s.recorder {
-            if let Ok(result) = r.window.update(cx, |view, window, cx| {
-                if configure {
-                    view.configure_region(region, cx)?;
-                    window.resize(size(px(540.), px(560.)));
-                }
-                view.set_region_selection_visible(true, window, cx)?;
-                window.activate_window();
-                Ok::<(), String>(())
-            }) {
-                return result;
+        if let Some(recorder) = &s.recorder {
+            if recorder.view.read(cx).busy() {
+                return Err("E_SCREEN_RECORDING_BUSY: finish the current recording first".into());
             }
-            if !r.view.update(cx, |v, cx| v.prepare_exit(cx)) {
+            if recorder.window.update(cx, |_, _, _| ()).is_ok() {
+                return Ok(recorder.window);
+            }
+            if !recorder.view.update(cx, |v, cx| v.prepare_exit(cx)) {
                 s.recorder.as_mut().unwrap().window_missing = true;
                 self.start_screen_settlement(cx);
-                return Err("E_SCREEN_RECORDING_WINDOW: waiting for recording settlement; source is retained".into());
+                return Err("E_SCREEN_RECORDING_WINDOW: waiting for recording settlement".into());
             }
         }
         s.recorder = None;
@@ -1095,11 +1216,96 @@ impl Prototype {
             stop_label,
             cx,
         )?;
-        if configure {
-            view.update(cx, |v, cx| v.configure_region(region, cx))?;
-        }
         self.attach_screen_recorder(window, view, cx);
+        Ok(window)
+    }
+
+    fn schedule_recording_take(
+        &mut self,
+        target: ameow_next::screen_recording::RecordingTarget,
+        bounds: ameow_next::screen_recording::CaptureRect,
+        preferences: ameow_next::screen_recording::RecordingPreferences,
+        quick: bool,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        preferences.validate()?;
+        let s = self.screens.as_mut().ok_or("E_SCREEN_HOST: unavailable")?;
+        if s.exit != Exit::Open
+            || s.recording_pending
+            || s.recorder.as_ref().is_some_and(|r| r.view.read(cx).busy())
+        {
+            return Err("E_SCREEN_RECORDING_BUSY: finish the current recording first".into());
+        }
+        s.recording_pending = true;
+        if let Some(visibility) = &mut s.capture_visibility {
+            s.recording_restore_main |= std::mem::take(&mut visibility.restore_main);
+        }
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(CAPTURE_HIDE_SETTLE).await;
+            #[cfg(windows)]
+            let settled = cx
+                .background_executor()
+                .spawn(async move {
+                    unsafe { windows::Win32::Graphics::Dwm::DwmFlush() }
+                        .map_err(|error| format!("E_SCREEN_CAPTURE_COMPOSITOR: {error}"))
+                })
+                .await;
+            #[cfg(not(windows))]
+            let settled: Result<(), String> = Ok(());
+            let target = match settled {
+                Ok(()) => {
+                    cx.background_executor()
+                        .spawn(async move { recording::resolve_current_target(target, bounds) })
+                        .await
+                }
+                Err(error) => Err(error),
+            };
+            let _ = this.update(cx, |m, cx| {
+                let open = m
+                    .screens
+                    .as_ref()
+                    .is_some_and(|s| s.exit == Exit::Open && s.recording_pending);
+                let result = if open {
+                    target.and_then(|(target, bounds)| {
+                        m.ensure_recording_window(cx).and_then(|window| {
+                            window
+                                .update(cx, |view, window, cx| {
+                                    view.begin_take(target, bounds, preferences, quick, window, cx)
+                                })
+                                .map_err(|error| error.to_string())?
+                        })
+                    })
+                } else {
+                    Ok(())
+                };
+                if let Some(s) = &mut m.screens {
+                    s.recording_pending = false;
+                    s.recording_waiting = result.is_ok() && open;
+                }
+                if let Err(error) = result {
+                    m.restore_recording_host(cx);
+                    m.screen_notice(error, cx);
+                }
+            });
+        })
+        .detach();
         Ok(())
+    }
+
+    fn restore_recording_host(&mut self, cx: &mut Context<Self>) {
+        let restore = self
+            .screens
+            .as_mut()
+            .is_some_and(|s| s.exit == Exit::Open && std::mem::take(&mut s.recording_restore_main));
+        if restore {
+            if let Some(native) = &self.native {
+                crate::tray::Tray::restore_quiet(native.hwnd);
+            }
+            if let Some(ui) = &mut self.downloads {
+                ui.hidden = false;
+            }
+        }
+        cx.notify();
     }
 
     pub(super) fn attach_screen_recorder(
@@ -1113,6 +1319,7 @@ impl Prototype {
                 RecordingEvent::Active(active) => {
                     if let Some(s) = &mut m.screens {
                         s.recording_active = *active;
+                        s.recording_waiting = false;
                         if *active
                             && s.shortcut_capture == ShortcutCapture::None
                             && s.exit == Exit::Open
@@ -1123,14 +1330,29 @@ impl Prototype {
                         }
                     }
                     m.refresh_notes_capture_visibility(cx);
+                    if !active {
+                        m.restore_recording_host(cx);
+                    }
                 }
-                RecordingEvent::SelectRegion => m.capture_screen(true, cx),
-                RecordingEvent::CaptureStateChanged => m.refresh_notes_capture_visibility(cx),
-                RecordingEvent::Screenshot => m.start_screenshot(cx),
-                RecordingEvent::Preferences(preferences) => {
+                RecordingEvent::SelectRegion => m.capture_screen(false, "recording", cx),
+                RecordingEvent::CaptureStateChanged => {
+                    let failed = m.screens.as_ref().is_some_and(|s| {
+                        s.recording_waiting
+                            && s.recorder
+                                .as_ref()
+                                .is_some_and(|r| !r.view.read(cx).capturing())
+                    });
+                    if failed {
+                        if let Some(s) = &mut m.screens {
+                            s.recording_waiting = false;
+                        }
+                        m.restore_recording_host(cx);
+                    }
+                    m.refresh_notes_capture_visibility(cx);
+                }
+                RecordingEvent::Output(path) => {
                     if let Some(p) = m.screens.as_mut().and_then(|s| s.preferences.as_mut()) {
-                        p.recording = *preferences;
-                        p.set_capture_enabled(p.capture_enabled());
+                        p.recording_output = Some(path.clone());
                     }
                 }
             }
@@ -1308,12 +1530,15 @@ impl Prototype {
             s.notice = None;
         }
         s.sync_editor_options(cx.weak_entity(), cx);
+        let mut pin_settlement_pending = false;
         if !enabled && let Some(editor) = &mut s.editor {
-            if let Err(error) = editor.settle(cx) {
-                s.notice = Some(s.cleanup_notice(error));
-            } else {
-                s.editor = None;
-                s.pins_restored = false;
+            match editor.settle(cx) {
+                Err(error) => s.notice = Some(s.cleanup_notice(error)),
+                Ok(false) => pin_settlement_pending = true,
+                Ok(true) => {
+                    s.editor = None;
+                    s.pins_restored = false;
+                }
             }
         }
         if let Some(recorder) = &s.recorder {
@@ -1335,6 +1560,9 @@ impl Prototype {
             if settle {
                 self.start_screen_settlement(cx);
             }
+        }
+        if pin_settlement_pending {
+            self.start_screen_settlement(cx);
         }
         cx.notify();
     }
@@ -1477,6 +1705,7 @@ impl Prototype {
             return Ok(true);
         }
         s.exit = Exit::Waiting(owner);
+        s.recording_pending = false;
         s.cancel_snapshot();
         s.restore_region_window(cx)?;
         s.pause_shortcuts();
@@ -1493,7 +1722,9 @@ impl Prototype {
             return Ok(false);
         }
         if let Some(editor) = &mut s.editor {
-            editor.settle(cx)?;
+            if !editor.settle(cx)? {
+                return Ok(false);
+            }
         }
         s.editor = None;
         s.pins_restored = false;
@@ -1597,6 +1828,29 @@ impl Prototype {
                     }
                     if !ready {
                         return false;
+                    }
+                    if (disabled || quitting)
+                        && let Some(editor) = &mut s.editor
+                    {
+                        match editor.settle(cx) {
+                            Ok(false) => return false,
+                            Ok(true) => {
+                                s.editor = None;
+                                s.pins_restored = false;
+                            }
+                            Err(error) => {
+                                let error = s.cleanup_notice(error);
+                                s.settlement = None;
+                                if quitting {
+                                    m.cancel_notes_quit(cx);
+                                    if let Some(ui) = &mut m.downloads {
+                                        ui.cancel_local_exit();
+                                    }
+                                }
+                                m.screen_notice(error, cx);
+                                return true;
+                            }
+                        }
                     }
                     if let Err(error) = Self::close_screen_recorder(s, cx) {
                         let error = s.cleanup_notice(error);

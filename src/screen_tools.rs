@@ -32,6 +32,7 @@ pub struct Preferences {
     pub radial_menu: bool,
     pub radial_layout: radial_layout::RadialLayout,
     pub recording: crate::screen_recording::RecordingPreferences,
+    pub recording_output: Option<PathBuf>,
     pub selection_pointer: bool,
     pub selection_assist: bool,
     pub selection_help: bool,
@@ -64,9 +65,10 @@ impl Default for Preferences {
         Self {
             screenshot_enabled: true,
             recording_enabled: true,
-            radial_menu: true,
+            radial_menu: false,
             radial_layout: Default::default(),
             recording: crate::screen_recording::RecordingPreferences::default(),
+            recording_output: None,
             selection_pointer: selection.pointer,
             selection_assist: selection.assist,
             selection_help: selection.help,
@@ -217,6 +219,25 @@ pub fn saved_output_directory(root: &Path, args: &[String]) -> Result<Option<Pat
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn full_toolbar_is_the_default_and_explicit_modes_survive_reload() {
+        let root = tempfile::tempdir().unwrap();
+        assert!(!Preferences::load(root.path()).unwrap().radial_menu);
+        let legacy: Preferences = serde_json::from_str(r#"{"screenshot_enabled":true}"#).unwrap();
+        assert!(!legacy.radial_menu);
+        for radial_menu in [true, false] {
+            let saved = Preferences {
+                radial_menu,
+                ..Default::default()
+            };
+            saved.persist(root.path()).unwrap();
+            assert_eq!(
+                Preferences::load(root.path()).unwrap().radial_menu,
+                radial_menu
+            );
+        }
+    }
+
     #[test]
     fn legacy_enablement_and_unknown_fields_survive_recording_preferences() {
         let root = tempfile::tempdir().unwrap();

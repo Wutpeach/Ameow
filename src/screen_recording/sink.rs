@@ -13,6 +13,9 @@ pub(super) struct SessionLease {
 }
 impl SessionLease {
     pub fn acquire(directory: &std::path::Path) -> Result<Self, String> {
+        Self::acquire_named(directory, "session.lock")
+    }
+    pub(super) fn acquire_named(directory: &std::path::Path, name: &str) -> Result<Self, String> {
         let mut options = OpenOptions::new();
         options.create(true).truncate(false).read(true).write(true);
         #[cfg(windows)]
@@ -21,7 +24,7 @@ impl SessionLease {
             options.share_mode(0);
         }
         let file = options
-            .open(directory.join("session.lock"))
+            .open(directory.join(name))
             .map_err(|e| format!("Recording is active or locked: {e}"))?;
         #[cfg(target_os = "macos")]
         {
@@ -257,10 +260,35 @@ pub(super) struct NativeSink {
     pointer: Mutex<super::tracks::PointerWriter>,
     stop: Arc<AtomicBool>,
     pub latest: Mutex<Option<Arc<VideoFrame>>>,
+    painter: Mutex<Option<FramePainter>>,
+    has_painter: AtomicBool,
     state: Arc<Mutex<RecordingSnapshot>>,
     audio: Mutex<Option<AudioState>>,
 }
+type FramePainter = Box<dyn FnMut(Duration, u32, u32, &mut [u8]) -> Result<(), String> + Send>;
 impl NativeSink {
+    pub fn set_frame_painter(&self, painter: Option<FramePainter>) {
+        let mut slot = lock(&self.painter);
+        *slot = painter;
+        self.has_painter.store(slot.is_some(), Ordering::Release);
+    }
+    pub fn paint_frame(
+        &self,
+        at: Duration,
+        width: u32,
+        height: u32,
+        pixels: &mut [u8],
+    ) -> Result<(), String> {
+        if self.has_painter.load(Ordering::Acquire) {
+            if let Some(painter) = lock(&self.painter).as_mut() {
+                painter(at, width, height, pixels)?;
+            }
+        }
+        Ok(())
+    }
+    pub fn has_frame_painter(&self) -> bool {
+        self.has_painter.load(Ordering::Acquire)
+    }
     #[cfg(test)]
     pub fn new(options: &RecordingOptions, directory: PathBuf) -> Result<Self, String> {
         Self::with_controls(options, directory, RecordingControls::default())
@@ -279,6 +307,7 @@ impl NativeSink {
                 "destination":options.destination, "source_retained_until_explicit_discard":true
             }),
         )?;
+        super::recovery::begin(&directory)?;
         Ok(Self {
             _lease: lease,
             directory: directory.clone(),
@@ -289,6 +318,8 @@ impl NativeSink {
             pointer: Mutex::new(pointer),
             stop: Arc::new(AtomicBool::new(false)),
             latest: Mutex::new(None),
+            painter: Mutex::new(None),
+            has_painter: AtomicBool::new(false),
             audio: Mutex::new(None),
             state: Arc::new(Mutex::new(RecordingSnapshot {
                 phase: RecordingPhase::Starting,
@@ -301,6 +332,7 @@ impl NativeSink {
                 source: None,
                 recovery_directory: directory,
                 error: None,
+                recovery_warning: None,
             })),
         })
     }
@@ -356,6 +388,7 @@ impl NativeSink {
     pub fn flush_pointer(&self) -> Result<(), String> {
         lock(&self.pointer).finish()
     }
+    #[cfg(target_os = "macos")]
     pub fn timestamp_from_host(&self, sample_host: Duration, now_host: Duration) -> Duration {
         let elapsed = self.elapsed();
         if sample_host <= now_host {
@@ -482,10 +515,44 @@ impl NativeSink {
         lock(&self.state).system_audio = SystemAudioStatus::Capturing;
         Ok(())
     }
+    #[cfg(windows)]
+    pub fn submit_audio_from_host(
+        &self,
+        host_time: Option<(Duration, Duration)>,
+        received_at: Instant,
+        bytes: &[u8],
+    ) -> Result<(), String> {
+        if self.is_stopping() {
+            return Ok(());
+        }
+        let format = lock(&self.audio)
+            .as_ref()
+            .ok_or("Audio format not configured")?
+            .format;
+        let alignment = usize::from(format.channels) * format.sample_format.bytes();
+        if bytes.len() % alignment != 0 || bytes.len() > 16 * 1024 * 1024 {
+            return Err("Misaligned system-audio samples".into());
+        }
+        let frames = bytes.len() / alignment;
+        let segments = lock(&self.clock).audio_segments(
+            host_time,
+            received_at.saturating_duration_since(self.started),
+            frames,
+            format.sample_rate,
+        );
+        for (at, range) in segments {
+            self.enqueue_audio(at, &bytes[range.start * alignment..range.end * alignment])?;
+        }
+        Ok(())
+    }
+    #[cfg(any(target_os = "macos", test))]
     pub fn submit_audio(&self, first_sample_at: Duration, bytes: &[u8]) -> Result<(), String> {
         if self.paused() || self.is_stopping() {
             return Ok(());
         }
+        self.enqueue_audio(first_sample_at, bytes)
+    }
+    fn enqueue_audio(&self, first_sample_at: Duration, bytes: &[u8]) -> Result<(), String> {
         let audio = lock(&self.audio);
         let audio = audio.as_ref().ok_or("Audio format not configured")?;
         let alignment = usize::from(audio.format.channels) * audio.format.sample_format.bytes();
@@ -576,6 +643,10 @@ impl NativeSink {
         } else {
             RecordingPhase::Ready
         };
+        let failed = state.phase == RecordingPhase::Failed;
+        if let Err(error) = super::recovery::finish(&self.directory, failed) {
+            state.recovery_warning = Some(error);
+        }
         *lock(&self.latest) = None;
     }
 }

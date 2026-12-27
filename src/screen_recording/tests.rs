@@ -63,6 +63,76 @@ fn recording_pause_freezes_time_and_discards_input_until_resume() {
 }
 
 #[test]
+fn pointer_file_omits_outside_input_and_does_not_replay_held_clicks() {
+    for (cursor, clicks) in [(true, false), (false, true), (true, true), (false, false)] {
+        let root = tempfile::tempdir().unwrap();
+        let mut writer = tracks::PointerWriter::new(
+            root.path(),
+            RecordingControls {
+                cursor,
+                clicks,
+                quality: RecordingQuality::Standard,
+            },
+        )
+        .unwrap();
+        for (ms, x, visible, buttons) in [
+            (0, -42, false, 0),
+            (1, 8, true, 0),
+            (2, 900, false, 1),
+            (3, 901, false, 1),
+            (4, 8, true, 1),
+            (5, 8, true, 0),
+            (6, 9, true, 1),
+            (7, -75, false, 0),
+        ] {
+            writer
+                .submit(
+                    tracks::PointerSample {
+                        at: Duration::from_millis(ms),
+                        x,
+                        y: 4,
+                        visible,
+                        buttons,
+                        pressed: 0,
+                    },
+                    true,
+                )
+                .unwrap();
+        }
+        writer.finish().unwrap();
+        let contents = fs::read_to_string(root.path().join("pointer.jsonl")).unwrap();
+        let samples: Vec<tracks::PointerSample> = contents
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        let mut hidden = Vec::new();
+        let mut presses = Vec::new();
+        for sample in samples {
+            if !sample.visible {
+                assert_eq!(
+                    (sample.x, sample.y, sample.buttons, sample.pressed),
+                    (0, 0, 0, 0)
+                );
+                hidden.push(sample.at.as_millis());
+            } else {
+                assert!(matches!(sample.x, 8 | 9));
+                if sample.x == 8 {
+                    assert_eq!(sample.buttons, 0, "a button held on entry is private");
+                }
+                if sample.pressed != 0 {
+                    presses.push(sample.at.as_millis());
+                }
+                if !cursor {
+                    assert_ne!(sample.pressed, 0);
+                }
+            }
+        }
+        assert_eq!(hidden, if cursor { vec![2, 7] } else { vec![] });
+        assert_eq!(presses, if clicks { vec![6] } else { vec![] });
+    }
+}
+
+#[test]
 fn independent_pointer_and_click_tracks_trim_and_refuse_missing_tracks() {
     let root = tempfile::tempdir().unwrap();
     let mut writer = tracks::PointerWriter::new(

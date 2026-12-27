@@ -3,6 +3,9 @@ use gpui::*;
 #[cfg(windows)]
 #[path = "notes_native_pointer.rs"]
 pub(super) mod pointer;
+#[cfg(windows)]
+#[path = "notes_native_shadow.rs"]
+mod shadow;
 
 #[cfg(target_os = "macos")]
 pub(super) fn confirm_permanent_delete(
@@ -153,7 +156,6 @@ unsafe extern "system" fn popup_input(
             return LRESULT(HTTRANSPARENT as isize);
         }
         if input_mode == 2 {
-            use super::chrome::{QUERY_SHADOW_BOTTOM, QUERY_SHADOW_TOP, QUERY_SHADOW_X};
             use windows::Win32::{Foundation::{POINT, RECT}, Graphics::Gdi::ScreenToClient, UI::HiDpi::GetDpiForWindow};
             let mut at = POINT { x: lp.0 as i16 as i32, y: (lp.0 >> 16) as i16 as i32 };
             let mut client = RECT::default();
@@ -161,10 +163,9 @@ unsafe extern "system" fn popup_input(
                 && unsafe { GetClientRect(hwnd, &mut client) }.is_ok()
             {
                 let scale = unsafe { GetDpiForWindow(hwnd) } as f32 / 96.;
-                let pixel = |inset: f32| (inset * scale).round() as i32;
-                if !(pixel(QUERY_SHADOW_X)..client.right - pixel(QUERY_SHADOW_X)).contains(&at.x)
-                    || !(pixel(QUERY_SHADOW_TOP)..client.bottom - pixel(QUERY_SHADOW_BOTTOM)).contains(&at.y)
-                {
+                if !super::chrome::query_card_contains(
+                    size(px(client.right as f32 / scale), px(client.bottom as f32 / scale)),
+                    point(px((at.x as f32 + 0.5) / scale), px((at.y as f32 + 0.5) / scale))) {
                     return LRESULT(HTTRANSPARENT as isize);
                 }
             }
@@ -329,14 +330,25 @@ pub(super) fn configure(window: &Window, night: bool) {
     unsafe {
         use windows::Win32::Graphics::Dwm::{
             DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE, DWMWA_USE_IMMERSIVE_DARK_MODE,
-            DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmExtendFrameIntoClientArea,
+            DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DwmExtendFrameIntoClientArea,
+            DWMWA_NCRENDERING_POLICY, DWMNCRP_DISABLED, DWMWA_TRANSITIONS_FORCEDISABLED,
             DwmSetWindowAttribute,
         };
         use windows::Win32::UI::Controls::MARGINS;
-        // Extend the composed top edge so DWM's caption seam follows the client curve.
-        let margins = MARGINS { cyTopHeight: 1, ..Default::default() };
-        let _ = DwmExtendFrameIntoClientArea(handle(window), &margins);
-        let corner = DWMWCP_ROUND;
+        let disable_transitions = windows::core::BOOL(1);
+        let transitions_disabled = DwmSetWindowAttribute(
+            handle(window), DWMWA_TRANSITIONS_FORCEDISABLED,
+            &disable_transitions as *const _ as *const _,
+            std::mem::size_of_val(&disable_transitions) as u32,
+        ).is_ok();
+        let margins = MARGINS::default();
+        let frame_disabled = DwmExtendFrameIntoClientArea(handle(window), &margins).is_ok();
+        let corner = DWMWCP_DONOTROUND;
+        let policy = DWMNCRP_DISABLED;
+        let rendering_disabled = DwmSetWindowAttribute(
+            handle(window), DWMWA_NCRENDERING_POLICY,
+            &policy as *const _ as *const _, std::mem::size_of_val(&policy) as u32,
+        ).is_ok();
         let dark: i32 = if night { 1 } else { 0 };
         let no_border = DWMWA_COLOR_NONE;
         let _ = DwmSetWindowAttribute(
@@ -345,18 +357,23 @@ pub(super) fn configure(window: &Window, night: bool) {
             (&no_border as *const u32).cast(),
             std::mem::size_of_val(&no_border) as u32,
         );
-        let _ = DwmSetWindowAttribute(
+        let corners_disabled = DwmSetWindowAttribute(
             handle(window),
             DWMWA_WINDOW_CORNER_PREFERENCE,
             &corner as *const _ as *const _,
             std::mem::size_of_val(&corner) as u32,
-        );
+        ).is_ok();
         let _ = DwmSetWindowAttribute(
             handle(window),
             DWMWA_USE_IMMERSIVE_DARK_MODE,
             &dark as *const _ as *const _,
             std::mem::size_of_val(&dark) as u32,
         );
+        if transitions_disabled && frame_disabled && rendering_disabled && corners_disabled {
+            shadow::install(handle(window));
+        } else {
+            shadow::disable(handle(window));
+        }
     }
     #[cfg(target_os = "macos")]
     if let Some(w) = crate::native::handle(window).window() {
@@ -392,16 +409,18 @@ pub(super) fn show(window: &mut Window, cx: &mut App) {
     unsafe {
         use windows::Win32::UI::WindowsAndMessaging::*;
         let hwnd = handle(window);
-        let _ = SetWindowPos(
-            hwnd,
-            Some(HWND_TOPMOST),
-            0,
-            0,
-            0,
-            0,
-            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
-        );
-        let _ = ShowWindow(hwnd, SW_RESTORE);
+        if !shadow::paired_visibility(hwnd, true) {
+            let _ = SetWindowPos(
+                hwnd,
+                Some(HWND_TOPMOST),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+            );
+            let _ = ShowWindow(hwnd, SW_RESTORE);
+        }
         let _ = SetForegroundWindow(hwnd);
     }
     #[cfg(target_os = "macos")]
@@ -424,10 +443,12 @@ pub(super) fn show(window: &mut Window, cx: &mut App) {
 pub(super) fn hide(window: &Window) {
     #[cfg(windows)]
     unsafe {
-        let _ = windows::Win32::UI::WindowsAndMessaging::ShowWindow(
-            handle(window),
-            windows::Win32::UI::WindowsAndMessaging::SW_HIDE,
-        );
+        if !shadow::paired_visibility(handle(window), false) {
+            let _ = windows::Win32::UI::WindowsAndMessaging::ShowWindow(
+                handle(window),
+                windows::Win32::UI::WindowsAndMessaging::SW_HIDE,
+            );
+        }
     }
     #[cfg(target_os = "macos")]
     if let Some(w) = crate::native::handle(window).window() {
@@ -438,15 +459,17 @@ pub(super) fn restore_quiet(window: &Window) {
     #[cfg(windows)]
     unsafe {
         use windows::Win32::UI::WindowsAndMessaging::*;
-        let _ = SetWindowPos(
-            handle(window),
-            Some(HWND_TOPMOST),
-            0,
-            0,
-            0,
-            0,
-            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
-        );
+        if !shadow::paired_visibility(handle(window), true) {
+            let _ = SetWindowPos(
+                handle(window),
+                Some(HWND_TOPMOST),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+            );
+        }
     }
     #[cfg(target_os = "macos")]
     if let Some(w) = crate::native::handle(window).window() {

@@ -14,6 +14,13 @@ use std::{
 };
 #[cfg(all(feature = "screen-tools-fixture", debug_assertions))]
 pub(crate) mod fixture;
+#[cfg(all(windows, feature = "screen-tools-fixture", debug_assertions))]
+mod owned_fixture;
+
+mod file_copy;
+mod live;
+mod placement;
+mod playback;
 
 fn stop_requested(exiting: bool, preparation: Option<&Preparation>) -> bool {
     exiting || preparation.is_some_and(Preparation::is_cancelled)
@@ -36,12 +43,111 @@ mod tests {
     }
 }
 
+pub(crate) use ameow_next::screen_recording::find_recordings as recovery_entries;
+
+fn recording_date(stamp: SystemTime) -> Option<String> {
+    let seconds = i64::try_from(stamp.duration_since(UNIX_EPOCH).ok()?.as_secs()).ok()?;
+    #[cfg(windows)]
+    let local = {
+        use windows_sys::Win32::{
+            Foundation::FILETIME, Storage::FileSystem::FileTimeToLocalFileTime,
+        };
+        const OFFSET: i64 = 11_644_473_600;
+        let ticks = seconds.checked_add(OFFSET)?.checked_mul(10_000_000)?;
+        let utc = FILETIME {
+            dwLowDateTime: ticks as u32,
+            dwHighDateTime: (ticks >> 32) as u32,
+        };
+        let mut value = FILETIME::default();
+        if unsafe { FileTimeToLocalFileTime(&utc, &mut value) } == 0 {
+            return None;
+        }
+        ((i64::from(value.dwHighDateTime) << 32) | i64::from(value.dwLowDateTime)) / 10_000_000
+            - OFFSET
+    };
+    #[cfg(target_os = "macos")]
+    let local = {
+        let mut time = std::mem::MaybeUninit::uninit();
+        if unsafe { libc::localtime_r(&seconds, time.as_mut_ptr()) }.is_null() {
+            return None;
+        }
+        seconds.checked_add(unsafe { time.assume_init() }.tm_gmtoff)?
+    };
+    Some(
+        chrono::DateTime::from_timestamp(local, 0)?
+            .format("%Y-%m-%d  %H:%M:%S")
+            .to_string(),
+    )
+}
+
+pub(crate) fn recording_details(
+    entry: &RecoverableRecording,
+    language: Language,
+) -> (String, String) {
+    let title = entry
+        .recorded_at
+        .and_then(recording_date)
+        .unwrap_or_else(|| language.text("未保存的录屏", "Unsaved recording").into());
+    let info = if let Some(source) = &entry.source {
+        let secs = source.duration.as_secs();
+        let duration = if secs >= 3600 {
+            format!("{}:{:02}:{:02}", secs / 3600, secs / 60 % 60, secs % 60)
+        } else if secs == 0 {
+            format!("{:.1} s", source.duration.as_secs_f64())
+        } else {
+            format!("{:02}:{:02}", secs / 60, secs % 60)
+        };
+        format!("{duration}  ·  {} × {}", source.width, source.height)
+    } else {
+        language
+            .text("尚未合成，点此重试", "Not finalized · Retry")
+            .to_owned()
+    };
+    (title, info)
+}
+
+pub(crate) struct Recovered {
+    runtime: MediaRuntime,
+    source: RecordedSource,
+    destination: PathBuf,
+}
+
+pub(crate) fn prepare_recovery(
+    root: PathBuf,
+    entry: RecoverableRecording,
+    control: &Preparation,
+) -> Result<Recovered, String> {
+    let runtime = MediaRuntime::prepare_with_control(root, control)?;
+    if control.is_cancelled() {
+        return Err("Recording recovery cancelled".into());
+    }
+    let source = match entry.source.clone() {
+        Some(source) => source,
+        None => entry.retry_finalize(&runtime)?,
+    };
+    if control.is_cancelled() {
+        return Err("Recording recovery cancelled".into());
+    }
+    if !source.path.is_file() {
+        return Err("Recording source no longer available".into());
+    }
+    if entry.prompt_pending
+        && let Err(err) = entry.acknowledge_interruption()
+    {
+        eprintln!("Recording reminder state: {err}");
+    }
+    Ok(Recovered {
+        runtime,
+        source,
+        destination: entry.destination,
+    })
+}
+
 pub enum RecordingEvent {
     Active(bool),
     SelectRegion,
-    Screenshot,
+    Output(PathBuf),
     CaptureStateChanged,
-    Preferences(RecordingPreferences),
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Page {
@@ -50,6 +156,7 @@ enum Page {
     Recording,
     Settling,
     Preview,
+    QuickSave,
 }
 #[derive(Clone, Copy)]
 enum DragPoint {
@@ -71,6 +178,13 @@ struct SelectionUpdate {
     width: u32,
     fps: u32,
     tracks: ExportTracks,
+    edits: VideoEdits,
+}
+
+struct ExportIntent {
+    destination: PathBuf,
+    copy: bool,
+    gif: bool,
 }
 
 pub struct RecordingWindow {
@@ -82,7 +196,19 @@ pub struct RecordingWindow {
     stop_label: String,
     page: Page,
     focus: FocusHandle,
-    targets: Option<RecordingTargets>,
+    trim_focus: [FocusHandle; 2],
+    crop_focus: [FocusHandle; 9],
+    anchor: Option<CaptureRect>,
+    placement: Option<(Page, Size<Pixels>)>,
+    #[cfg(windows)]
+    placement_generation: u64,
+    quick: bool,
+    export_intent: Option<ExportIntent>,
+    skip_countdown: Rc<Cell<bool>>,
+    live: live::LiveState,
+    playback: playback::PlaybackState,
+    edits: VideoEdits,
+    editing_crop: bool,
     recoveries: Vec<RecoverableRecording>,
     target: Option<RecordingTarget>,
     audio: bool,
@@ -101,6 +227,7 @@ pub struct RecordingWindow {
     selection_failed: bool,
     position: Duration,
     playing: bool,
+    video_playback: Option<VideoPlayback>,
     audio_preview: Option<Arc<AudioPreview>>,
     audio_wait: Option<Task<()>>,
     play_pending: bool,
@@ -117,11 +244,11 @@ pub struct RecordingWindow {
     export: Option<Arc<ExportJob>>,
     export_start: ExportStart,
     export_notice: Option<String>,
+    saved_file: Option<PathBuf>,
     notice: Option<String>,
     picker_pending: bool,
     preserve_picker_export: bool,
     picker_export_error: Option<String>,
-    compact: bool,
     exiting: bool,
     _poll: Task<()>,
     _work: Option<Task<()>>,
@@ -146,21 +273,21 @@ pub fn open(
                     size(px(540.), px(560.)),
                     cx,
                 ))),
-                titlebar: Some(TitlebarOptions {
-                    title: Some(language.text("Ameow · 录屏", "Ameow · Recording").into()),
-                    appears_transparent: true,
-                    ..Default::default()
-                }),
+                titlebar: None,
+                show: false,
+                focus: false,
+                kind: WindowKind::PopUp,
+                window_background: WindowBackgroundAppearance::Transparent,
                 app_owns_titlebar_drag: true,
-                is_resizable: true,
-                is_minimizable: true,
-                window_min_size: Some(size(px(360.), px(180.))),
+                is_resizable: false,
+                is_minimizable: false,
+                window_min_size: Some(size(px(1.), px(1.))),
                 ..Default::default()
             },
             |window, cx| {
                 cx.new(|cx| {
                     RecordingWindow::new(
-                        root, output, language, night, stop_label, true, window, cx,
+                        root, output, language, night, stop_label, false, window, cx,
                     )
                 })
             },
@@ -186,7 +313,7 @@ impl RecordingWindow {
         language: Language,
         night: bool,
         stop_label: String,
-        load_targets: bool,
+        load_recoveries: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -196,6 +323,9 @@ impl RecordingWindow {
         window.on_window_should_close(cx, move |_, cx| {
             owner
                 .update(cx, |v, cx| {
+                    if v.page == Page::Preview && v.dismiss_playback_menu(cx) {
+                        return false;
+                    }
                     v.pause_playback(cx);
                     if v.active() || v.page == Page::Preparing {
                         v.stop(cx);
@@ -218,7 +348,16 @@ impl RecordingWindow {
         let poll = cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor()
-                    .timer(Duration::from_millis(80))
+                    .timer(Duration::from_millis(
+                        if this
+                            .read_with(cx, |v, _| v.playing || v.live.drawing)
+                            .unwrap_or(false)
+                        {
+                            30
+                        } else {
+                            80
+                        },
+                    ))
                     .await;
                 match cx.update_window(handle, |_, window, cx| {
                     this.update(cx, |v, cx| v.poll(Some(window), cx))
@@ -235,6 +374,11 @@ impl RecordingWindow {
         });
         let saved = ameow_next::screen_tools::Preferences::load(&root);
         let preferences = saved.as_ref().map(|p| p.recording).unwrap_or_default();
+        let output = saved
+            .as_ref()
+            .ok()
+            .and_then(|p| p.recording_output.clone())
+            .unwrap_or(output);
         let mut this = Self {
             window_handle: handle,
             root,
@@ -244,7 +388,19 @@ impl RecordingWindow {
             stop_label,
             page: Page::Configure,
             focus,
-            targets: None,
+            trim_focus: std::array::from_fn(|_| cx.focus_handle().tab_index(0).tab_stop(true)),
+            crop_focus: std::array::from_fn(|_| cx.focus_handle().tab_index(0).tab_stop(true)),
+            anchor: None,
+            placement: None,
+            #[cfg(windows)]
+            placement_generation: 0,
+            quick: false,
+            export_intent: None,
+            skip_countdown: Rc::new(Cell::new(false)),
+            live: live::LiveState::new(window, cx),
+            playback: playback::PlaybackState::default(),
+            edits: VideoEdits::default(),
+            editing_crop: false,
             recoveries: Vec::new(),
             target: None,
             audio: preferences.system_audio,
@@ -263,6 +419,7 @@ impl RecordingWindow {
             selection_failed: false,
             position: Duration::ZERO,
             playing: false,
+            video_playback: None,
             audio_preview: None,
             audio_wait: None,
             play_pending: false,
@@ -279,19 +436,19 @@ impl RecordingWindow {
             export: None,
             export_start: ExportStart::Idle,
             export_notice: None,
+            saved_file: None,
             notice: saved.err(),
             picker_pending: false,
             preserve_picker_export: false,
             picker_export_error: None,
-            compact: false,
             exiting: false,
             _poll: poll,
             _work: None,
             #[cfg(all(feature = "screen-tools-fixture", debug_assertions))]
             fixture_quiet: false,
         };
-        if load_targets {
-            this.load_targets(cx);
+        if load_recoveries {
+            this.load_recoveries(cx);
         }
         this
     }
@@ -339,10 +496,12 @@ impl RecordingWindow {
         Ok(())
     }
     pub fn stop(&mut self, cx: &mut Context<Self>) {
+        self.live.cancel_width_drag();
         self.pause_playback(cx);
         if self.page == Page::Recording
             && let Some(session) = self.session.clone()
         {
+            live::overlay::finish_text(self, cx);
             session.stop();
             self.page = Page::Settling;
             let handle = self.window_handle;
@@ -422,7 +581,8 @@ impl RecordingWindow {
         self.pause_playback(cx);
         self.prepared_preview = None;
         self.page = Page::Configure;
-        self.compact = false;
+        self.export_intent = None;
+        self.placement = None;
         self.frame_generation += 1;
         self.frame_requested = None;
         if let Some(region) = region {
@@ -444,64 +604,17 @@ impl RecordingWindow {
             cx.notify();
         }
     }
-    fn load_targets(&mut self, cx: &mut Context<Self>) {
+    fn load_recoveries(&mut self, cx: &mut Context<Self>) {
         let root = self.root.clone();
         let output = self.output.clone();
         self._work = Some(cx.spawn(async move |this, cx| {
-            let (targets, recoveries) = cx
+            let recoveries = cx
                 .background_executor()
-                .spawn(async move {
-                    let targets = recording::available_targets();
-                    let recoveries = (|| -> Result<Vec<RecoverableRecording>, String> {
-                        let mut items = recording::recoverable_sources_from_catalog(&root)?;
-                        items.extend(recording::recoverable_sources(&output)?);
-                        items.sort_by(|a, b| a.recovery_directory.cmp(&b.recovery_directory));
-                        items.dedup_by(|a, b| a.recovery_directory == b.recovery_directory);
-                        items.sort_by_key(|r| {
-                            std::cmp::Reverse(
-                                std::fs::metadata(&r.recovery_directory)
-                                    .and_then(|m| m.modified())
-                                    .ok(),
-                            )
-                        });
-                        Ok(items)
-                    })();
-                    (targets, recoveries)
-                })
+                .spawn(async move { recovery_entries(&root, &output) })
                 .await;
             let _ = this.update(cx, |v, cx| {
-                match targets {
-                    Ok(targets) => {
-                        if let Some(selected) = &v.target {
-                            let present = match selected {
-                                RecordingTarget::Display(id) => {
-                                    targets.displays.iter().any(|d| d.id == *id)
-                                }
-                                RecordingTarget::Window(id) => {
-                                    targets.windows.iter().any(|w| w.id == *id)
-                                }
-                                RecordingTarget::Region(_) => true,
-                            };
-                            if !present {
-                                v.target = None;
-                                v.notice = Some(
-                                    v.language
-                                        .text(
-                                            "原录制目标已关闭，请重新选择",
-                                            "The selected target closed. Choose another target",
-                                        )
-                                        .into(),
-                                );
-                            }
-                        } else {
-                            v.target = targets
-                                .displays
-                                .first()
-                                .map(|d| RecordingTarget::Display(d.id));
-                        }
-                        v.targets = Some(targets);
-                    }
-                    Err(error) => v.notice = Some(error),
+                if v.page != Page::Configure {
+                    return;
                 }
                 match recoveries {
                     Ok(items) => v.recoveries = items,
@@ -523,25 +636,16 @@ impl RecordingWindow {
         self._work = Some(cx.spawn(async move |this, cx| {
             let result = cx
                 .background_executor()
-                .spawn(async move {
-                    let runtime = MediaRuntime::prepare_with_control(root, &control)?;
-                    if control.is_cancelled() {
-                        return Err("Recording recovery cancelled".into());
-                    }
-                    let source = match entry.source.clone() {
-                        Some(source) => source,
-                        None => entry.retry_finalize(&runtime)?,
-                    };
-                    if control.is_cancelled() {
-                        return Err("Recording recovery cancelled".into());
-                    }
-                    Ok::<_, String>((runtime, source, entry.destination))
-                })
+                .spawn(async move { prepare_recovery(root, entry, &control) })
                 .await;
             let _ = this.update(cx, |v, cx| {
                 v.preparation = None;
                 match result {
-                    Ok((runtime, source, destination)) => {
+                    Ok(Recovered {
+                        runtime,
+                        source,
+                        destination,
+                    }) => {
                         v.runtime = Some(runtime);
                         v.output = destination;
                         v.show_source(source, None, cx);
@@ -556,7 +660,7 @@ impl RecordingWindow {
         }));
         cx.notify();
     }
-    fn start(&mut self, cx: &mut Context<Self>) {
+    fn start(&mut self, placement: Option<Task<Result<(), String>>>, cx: &mut Context<Self>) {
         if self.page != Page::Configure || self.picker_pending || self.exiting {
             return;
         }
@@ -571,37 +675,83 @@ impl RecordingWindow {
         };
         let controls = self.preferences.controls();
         let countdown = self.preferences.countdown;
+        self.skip_countdown.set(false);
+        let skip = self.skip_countdown.clone();
         cx.emit(RecordingEvent::CaptureStateChanged);
         let root = self.root.clone();
         let control = Preparation::default();
         self.preparation = Some(control.clone());
         self.page = Page::Preparing;
         self.notice = None;
+        let handle = self.window_handle;
         self._work = Some(cx.spawn(async move |this, cx| {
-            let prepared = cx
-                .background_executor()
-                .spawn({
-                    let control = control.clone();
-                    async move { MediaRuntime::prepare_with_control(root, &control) }
-                })
-                .await;
+            let placed = if let Some(placement) = placement {
+                match placement.await {
+                    Ok(()) => cx
+                        .update_window(handle, |_, window, cx| {
+                            this.update(cx, |v, _| {
+                                if stop_requested(v.exiting, Some(&control)) {
+                                    return Err("Recording preparation cancelled".to_owned());
+                                }
+                                #[cfg(all(feature = "screen-tools-fixture", debug_assertions))]
+                                if v.fixture_quiet {
+                                    return Ok(());
+                                }
+                                selection_visibility(window, true)
+                            })
+                            .map_err(|error| error.to_string())?
+                        })
+                        .map_err(|error| error.to_string())
+                        .and_then(|result| result),
+                    Err(error) => Err(error),
+                }
+            } else {
+                Ok(())
+            };
+            let prepared = match placed {
+                Err(error) => Err(error),
+                Ok(()) => {
+                    cx.background_executor()
+                        .spawn({
+                            let control = control.clone();
+                            async move { MediaRuntime::prepare_with_control(root, &control) }
+                        })
+                        .await
+                }
+            };
             let result = match prepared {
                 Err(error) => Err(error),
                 Ok(runtime) => {
                     for remaining in (1..=countdown).rev() {
-                        if control.is_cancelled() {
+                        if control.is_cancelled() || skip.get() {
                             break;
                         }
                         let _ = this.update(cx, |v, cx| {
                             v.countdown_remaining = remaining;
                             cx.notify();
                         });
-                        cx.background_executor().timer(Duration::from_secs(1)).await;
+                        for _ in 0..20 {
+                            if control.is_cancelled() || skip.get() {
+                                break;
+                            }
+                            cx.background_executor()
+                                .timer(Duration::from_millis(50))
+                                .await;
+                        }
                     }
                     let _ = this.update(cx, |v, cx| {
                         v.countdown_remaining = 0;
                         cx.notify();
                     });
+                    if !cx
+                        .update_window(handle, |_, _, cx| {
+                            this.read_with(cx, |v, _| !stop_requested(v.exiting, Some(&control)))
+                                .unwrap_or(false)
+                        })
+                        .unwrap_or(false)
+                    {
+                        control.cancel();
+                    }
                     cx.background_executor()
                         .spawn(async move {
                             if control.is_cancelled() {
@@ -612,31 +762,53 @@ impl RecordingWindow {
                                 controls,
                                 runtime.clone(),
                             )?;
+                            if control.is_cancelled() {
+                                session.wait();
+                                return Err("Recording preparation cancelled".into());
+                            }
                             Ok::<_, String>((runtime, Arc::new(session)))
                         })
                         .await
                 }
             };
-            let _ = this.update(cx, |v, cx| {
-                let preparation = v.preparation.take();
-                match result {
-                    Ok((runtime, session)) => {
-                        v.runtime = Some(runtime);
-                        v.session = Some(session);
-                        v.page = Page::Recording;
-                        cx.emit(RecordingEvent::Active(true));
-                        if stop_requested(v.exiting, preparation.as_ref()) {
-                            v.stop(cx);
+            let mut result = Some(result);
+            let updated = cx.update_window(handle, |_, _, cx| {
+                this.update(cx, |v, cx| {
+                    let preparation = v.preparation.take();
+                    match result.take().unwrap() {
+                        Ok((runtime, session)) => {
+                            v.runtime = Some(runtime);
+                            v.session = Some(session);
+                            v.page = Page::Recording;
+                            cx.emit(RecordingEvent::Active(true));
+                            if stop_requested(v.exiting, preparation.as_ref()) {
+                                v.stop(cx);
+                            }
+                        }
+                        Err(error) => {
+                            v.notice = Some(error);
+                            v.page = Page::Configure;
+                            cx.emit(RecordingEvent::CaptureStateChanged);
                         }
                     }
-                    Err(error) => {
-                        v.notice = Some(error);
-                        v.page = Page::Configure;
-                        cx.emit(RecordingEvent::CaptureStateChanged);
-                    }
-                }
-                cx.notify();
+                    cx.notify();
+                })
             });
+            if !matches!(updated, Ok(Ok(()))) {
+                if let Some(Ok((_, session))) = result {
+                    cx.background_executor()
+                        .spawn(async move {
+                            session.wait();
+                        })
+                        .await;
+                }
+                let _ = this.update(cx, |v, cx| {
+                    v.preparation = None;
+                    v.page = Page::Configure;
+                    cx.emit(RecordingEvent::CaptureStateChanged);
+                    cx.notify();
+                });
+            }
         }));
         cx.notify();
     }
@@ -657,6 +829,16 @@ impl RecordingWindow {
                         cx.emit(RecordingEvent::Active(false));
                         if let Some(source) = snapshot.source.clone() {
                             self.show_source(source, window.as_deref_mut(), cx);
+                            if snapshot.recovery_warning.is_some() {
+                                self.notice = Some(self.language.text(
+                                    "原片可用，找回状态暂未更新。请先保存。",
+                                    "Recording ready. Recovery status could not be updated. Save a copy now.",
+                                ).into());
+                            }
+                            if self.quick && !self.exiting {
+                                self.page = Page::QuickSave;
+                                self.save_default(false, cx);
+                            }
                         } else {
                             self.page = Page::Configure;
                             self.notice = Some(
@@ -676,19 +858,10 @@ impl RecordingWindow {
                             self.show_source(source, window.as_deref_mut(), cx);
                         } else {
                             self.page = Page::Configure;
-                            if let Some(w) = window.as_deref_mut() {
-                                w.resize(size(px(540.), px(560.)));
-                            }
+                            self.load_recoveries(cx);
                         }
                     }
-                    _ => {
-                        if !self.compact
-                            && let Some(w) = window.as_deref_mut()
-                        {
-                            w.resize(size(px(440.), px(132.)));
-                            self.compact = true;
-                        }
-                    }
+                    _ => {}
                 }
                 self.snapshot = Some(snapshot);
             }
@@ -699,12 +872,45 @@ impl RecordingWindow {
             match snapshot.phase {
                 ExportPhase::Encoding => {}
                 ExportPhase::Complete => {
-                    self.export_notice = snapshot.output.map(|p| {
-                        format!("{} {}", self.language.text("已保存", "Saved"), p.display())
-                    });
+                    if let Some(path) = snapshot.output {
+                        #[cfg(windows)]
+                        let path = path
+                            .to_str()
+                            .map(crate::settings_window::display_path)
+                            .map(PathBuf::from)
+                            .unwrap_or(path);
+                        let mut verb = self.language.text("已保存", "Saved");
+                        if self
+                            .export_intent
+                            .as_ref()
+                            .is_some_and(|intent| intent.copy)
+                            && !self.exiting
+                        {
+                            match window
+                                .as_deref()
+                                .ok_or_else(|| "Recording window closed".to_string())
+                                .and_then(|w| file_copy::copy(&path, w))
+                            {
+                                Ok(()) => verb = self.language.text("已复制文件", "File copied"),
+                                Err(error) => {
+                                    self.notice = Some(format!(
+                                        "{} · {error}",
+                                        self.language.text(
+                                            "复制失败，文件已保存",
+                                            "Copy failed. File saved"
+                                        )
+                                    ))
+                                }
+                            }
+                        }
+                        self.export_notice = Some(format!("{verb}  {}", path.display()));
+                        self.saved_file = Some(path);
+                    }
+                    self.export_intent = None;
                     self.export = None;
                 }
                 ExportPhase::Cancelled => {
+                    self.export_intent = None;
                     self.export_notice = Some(
                         self.language
                             .text(
@@ -741,21 +947,35 @@ impl RecordingWindow {
             && !self.play_pending
             && let Some(range) = self.range
         {
-            self.position = (self.position + delta).min(range.end);
+            self.position = (self.position + delta.mul_f64(self.edits.speed)).min(range.end);
             if self.position >= range.end {
-                self.playing = false;
+                self.pause_playback(cx);
             }
             cx.notify();
         }
-        if self.page == Page::Preview
-            && self.compact
-            && !self.exiting
-            && let Some(w) = window.as_deref_mut()
-        {
-            w.resize(size(px(780.), px(580.)));
-            self.compact = false;
-            if !self.exiting {
-                w.activate_window();
+        if let Some(w) = window.as_deref_mut() {
+            if self.page == Page::Recording
+                && let Some(target) = &self.target
+                && !matches!(target, RecordingTarget::Region(_))
+            {
+                if let Ok(bounds) = recording::target_bounds(target) {
+                    self.anchor = Some(bounds);
+                } else if self.live.drawing {
+                    self.anchor = None;
+                    self.live.drawing = false;
+                    self.notice = Some(
+                        self.language
+                            .text("录制目标已不可见", "Recording target is no longer visible")
+                            .into(),
+                    );
+                }
+            }
+            self.live_tick(w, cx);
+            if self.placement.is_some()
+                && !self.exiting
+                && let Err(e) = self.position_window(w, cx)
+            {
+                self.notice = Some(e);
             }
         }
         if self.page == Page::Preview
@@ -765,6 +985,10 @@ impl RecordingWindow {
             self.request_frame(w, cx);
         }
         if window_lost {
+            live::overlay::close(&mut self.live.overlay, cx);
+            if self.capturing() {
+                self.stop(cx);
+            }
             self.pause_playback(cx);
             if !self.busy() && !self.frame_busy {
                 self.session = None;
@@ -782,6 +1006,7 @@ impl RecordingWindow {
         window: Option<&mut Window>,
         cx: &mut Context<Self>,
     ) {
+        self.export_intent = None;
         let range = source.saved_selection();
         #[derive(serde::Deserialize)]
         struct Options {
@@ -790,8 +1015,15 @@ impl RecordingWindow {
             gif_fps: u32,
             #[serde(default)]
             tracks: Option<ExportTracks>,
+            #[serde(default)]
+            edits: VideoEdits,
         }
         let mut saved_tracks = None;
+        self.edits = VideoEdits::default();
+        self.editing_crop = false;
+        self.playback = playback::PlaybackState::default();
+        self.gif = false;
+        self.export_notice = None;
         if let Ok(file) =
             std::fs::File::open(source.recovery_directory.join("preview-options.json"))
         {
@@ -806,6 +1038,9 @@ impl RecordingWindow {
                 self.gif = options.gif;
                 self.gif_width = options.gif_width;
                 self.gif_fps = options.gif_fps;
+                if options.edits.validate(&source).is_ok() {
+                    self.edits = options.edits;
+                }
                 saved_tracks = options.tracks;
             }
         }
@@ -825,13 +1060,16 @@ impl RecordingWindow {
         self.frame_generation += 1;
         self.frame_requested = None;
         self.pause_playback(cx);
-        self.compact = true;
-        if !self.exiting
-            && let Some(w) = window
-        {
-            w.resize(size(px(780.), px(580.)));
-            w.activate_window();
-            self.compact = false;
+        if let Some(w) = window {
+            if let Some(previous) = self.frame.take() {
+                let _ = w.drop_image(previous);
+            }
+            if !self.exiting && !self.quick && self.placement.is_some() {
+                if let Err(error) = self.position_window(w, cx) {
+                    self.notice = Some(error);
+                }
+                w.activate_window();
+            }
         }
         cx.notify();
     }
@@ -844,13 +1082,23 @@ impl RecordingWindow {
         if self.position < range.start || self.position >= range.end {
             self.position = range.start;
         }
-        if self.audio_wait.is_some() {
+        if self.audio_wait.is_some() || self.prepared_preview.is_none() {
+            if self.prepared_preview.is_none() {
+                self.frame_requested = None;
+            }
+
             self.play_pending = true;
             return;
         }
         self.play_pending = false;
         if self.tracks.system_audio && !self.gif {
-            match AudioPreview::start(source, runtime, self.position, range.end) {
+            match AudioPreview::start_at_speed(
+                source,
+                runtime,
+                self.position,
+                range.end,
+                self.edits.speed,
+            ) {
                 Ok(audio) => self.audio_preview = Some(Arc::new(audio)),
                 Err(error) => {
                     self.notice = Some(error);
@@ -865,6 +1113,7 @@ impl RecordingWindow {
     }
     fn pause_playback(&mut self, cx: &mut Context<Self>) {
         self.playing = false;
+        self.video_playback = None;
         self.play_pending = false;
         if let Some(audio) = self.audio_preview.take() {
             audio.stop();
@@ -893,7 +1142,55 @@ impl RecordingWindow {
             self.start_playback(cx);
         }
     }
+    fn video_frame(
+        &mut self,
+        prepared: &Arc<PreparedPreview>,
+    ) -> Result<Option<PreviewFrame>, String> {
+        if self.video_playback.is_none() {
+            let (Some(runtime), Some(range)) = (self.runtime.as_ref(), self.range) else {
+                return Ok(None);
+            };
+            if self.position >= range.end {
+                return Ok(None);
+            }
+            self.video_playback = Some(prepared.play(
+                runtime,
+                TimeRange {
+                    start: self.position,
+                    end: range.end,
+                },
+                1280,
+            )?);
+        }
+        self.video_playback.as_ref().unwrap().frame(self.position)
+    }
     fn request_frame(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.playing
+            && let Some(prepared) = self.prepared_preview.clone()
+        {
+            match self.video_frame(&prepared) {
+                Ok(Some(mut frame)) => {
+                    crate::capture_editor::swap_red_blue(&mut frame.rgba);
+                    if let Some(buffer) =
+                        image::RgbaImage::from_raw(frame.width, frame.height, frame.rgba)
+                    {
+                        let image = Arc::new(RenderImage::new(vec![image::Frame::new(buffer)]));
+                        if let Some(previous) = self.frame.replace(image) {
+                            let _ = window.drop_image(previous);
+                        }
+                        self.frame_requested = Some(frame.at);
+                        cx.notify();
+                    }
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    self.pause_playback(cx);
+                    self.notice = Some(error);
+                    cx.notify();
+                }
+            }
+            return;
+        }
         if self.frame_busy || self.frame_requested == Some(self.position) {
             return;
         }
@@ -907,6 +1204,10 @@ impl RecordingWindow {
         self.frame_requested = Some(self.position);
         self.frame_busy = true;
         let tracks = self.tracks;
+        let mut edits = self.edits;
+        if self.editing_crop {
+            edits.crop = None;
+        }
         let prepared = self.prepared_preview.clone();
         cx.spawn_in(window, async move |this, cx| {
             let frame = cx
@@ -914,7 +1215,7 @@ impl RecordingWindow {
                 .spawn(async move {
                     let prepared = match prepared {
                         Some(prepared) => prepared,
-                        None => Arc::new(source.prepare_preview(tracks)?),
+                        None => Arc::new(source.prepare_preview_edited(tracks, edits)?),
                     };
                     let mut frame = prepared.frame(&runtime, position, 1280)?;
                     crate::capture_editor::swap_red_blue(&mut frame.rgba);
@@ -932,6 +1233,9 @@ impl RecordingWindow {
                 match frame {
                     Ok((image, prepared)) => {
                         v.prepared_preview = Some(prepared);
+                        if v.play_pending && !v.exiting && v.audio_wait.is_none() {
+                            v.start_playback(cx);
+                        }
                         if let Some(previous) = v.frame.replace(image) {
                             let _ = window.drop_image(previous);
                         }
@@ -960,6 +1264,7 @@ impl RecordingWindow {
             width: self.gif_width,
             fps: self.gif_fps,
             tracks: self.tracks,
+            edits: self.edits,
         });
         self.selection_failed = false;
         self.persist_next_selection(cx);
@@ -975,7 +1280,7 @@ impl RecordingWindow {
             let retry = update.clone();
             let result = cx.background_executor().spawn(async move {
                 update.source.save_selection(update.range)?;
-                let value = serde_json::json!({"gif":update.gif, "gif_width":update.width, "gif_fps":update.fps, "tracks":update.tracks});
+                let value = serde_json::json!({"gif":update.gif, "gif_width":update.width, "gif_fps":update.fps, "tracks":update.tracks,"edits":update.edits});
                 let result = (|| -> std::io::Result<()> {
                     use std::io::Write;
                     let mut file = tempfile::NamedTempFile::new_in(&update.source.recovery_directory)?;
@@ -1003,14 +1308,18 @@ impl RecordingWindow {
             return;
         }
         self.pause_playback(cx);
-        let (Some(bounds), Some(source), Some(mut range)) =
-            (self.timeline.get(), self.source.as_ref(), self.range)
-        else {
+        let (Some(bounds), Some(source)) = (self.timeline.get(), self.source.as_ref()) else {
             return;
         };
         let width = f32::from(bounds.size.width).max(1.);
         let ratio = (f32::from(x - bounds.origin.x) / width).clamp(0., 1.);
         let at = Duration::from_secs_f64(source.duration.as_secs_f64() * ratio as f64);
+        self.set_seek_position(at, cx);
+    }
+    fn set_seek_position(&mut self, at: Duration, cx: &mut Context<Self>) {
+        let (Some(source), Some(mut range)) = (&self.source, self.range) else {
+            return;
+        };
         let minimum = Duration::from_millis(1).min(source.duration);
         match self.dragging {
             Some(DragPoint::Start) => {
@@ -1049,8 +1358,7 @@ impl RecordingWindow {
                 match result {
                     Ok(Ok(Some(paths))) => {
                         if let Some(path) = paths.into_iter().next() {
-                            v.output = path;
-                            v.notice = None;
+                            v.save_output(path, cx);
                         }
                     }
                     Ok(Ok(None)) => {}
@@ -1128,6 +1436,25 @@ impl RecordingWindow {
         cx.notify();
     }
     fn export_to(&mut self, destination: PathBuf, cx: &mut Context<Self>) {
+        self.begin_export(destination, false, cx);
+    }
+    fn can_retry_export(&self) -> bool {
+        self.export_intent
+            .as_ref()
+            .is_some_and(|i| i.gif == self.gif)
+            && !self.exporting()
+            && !self.exiting
+            && !self.picker_pending
+            && !self.editing_crop
+    }
+    fn retry_export(&mut self, cx: &mut Context<Self>) {
+        if self.can_retry_export()
+            && let Some(intent) = self.export_intent.take()
+        {
+            self.begin_export(intent.destination, intent.copy, cx);
+        }
+    }
+    fn begin_export(&mut self, destination: PathBuf, copy: bool, cx: &mut Context<Self>) {
         if self.exporting() || self.picker_pending || (self.exiting && !self.preserve_picker_export)
         {
             return;
@@ -1153,12 +1480,26 @@ impl RecordingWindow {
         if self.gif {
             tracks.system_audio = false;
         }
+        self.saved_file = None;
+        self.export_intent = Some(ExportIntent {
+            destination: destination.clone(),
+            copy,
+            gif: self.gif,
+        });
         self.export_start = ExportStart::Starting;
+        let edits = self.edits;
+        let language = self.language;
         self._work = Some(cx.spawn(async move |this, cx| {
             let mut result = Some(
                 cx.background_executor()
                     .spawn(async move {
-                        ExportJob::start_with_tracks(
+                        if destination.parent().is_some_and(|p|p.is_file()){
+                            return Err(language.text("保存位置被文件占用，请更换文件夹或移开该文件后重试。","A file occupies the destination folder. Choose another folder or move that file and retry.").to_owned());
+                        }
+                        if destination.exists(){
+                            return Err(language.text("同名文件已存在，请另存为其他名称。","File already exists. Use Save As to choose another name.").to_owned());
+                        }
+                        ExportJob::start_edited(
                             source,
                             ExportOptions {
                                 range,
@@ -1166,6 +1507,7 @@ impl RecordingWindow {
                                 format,
                             },
                             tracks,
+                            edits,
                             runtime,
                         )
                         .map(Arc::new)
@@ -1245,21 +1587,22 @@ impl RecordingWindow {
             })
             .into_any_element()
     }
-    fn save_preferences(&mut self, candidate: RecordingPreferences, cx: &mut Context<Self>) {
-        let result = (|| {
-            let mut all = ameow_next::screen_tools::Preferences::load(&self.root)?;
-            all.recording = candidate;
+    fn save_output(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        let result = ameow_next::screen_tools::Preferences::load(&self.root).and_then(|mut all| {
+            all.recording_output = Some(path.clone());
             all.persist(&self.root)
-        })();
+        });
         match result {
             Ok(()) => {
-                self.preferences = candidate;
-                self.audio = candidate.system_audio;
+                self.output = path.clone();
+                self.recoveries.clear();
+                self.load_recoveries(cx);
+                cx.emit(RecordingEvent::Output(path));
                 self.notice = None;
-                cx.emit(RecordingEvent::Preferences(candidate));
             }
-            Err(error) => self.notice = Some(error),
+            Err(e) => self.notice = Some(e),
         }
+        cx.notify();
     }
     fn toggle_recording_pause(&mut self, cx: &mut Context<Self>) {
         if let Some(session) = &self.session {
@@ -1272,294 +1615,220 @@ impl RecordingWindow {
             cx.notify();
         }
     }
-    fn preflight_controls(&self, enabled: bool, cx: &mut Context<Self>) -> AnyElement {
+    pub fn begin_take(
+        &mut self,
+        target: RecordingTarget,
+        bounds: CaptureRect,
+        preferences: RecordingPreferences,
+        quick: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        preferences.validate()?;
+        self.configure_region(None, cx)?;
+        self.anchor = Some(bounds);
+        self.target = Some(target);
+        self.quick = quick;
+        self.audio = preferences.system_audio;
+        self.preferences = preferences;
+        self.snapshot = None;
+        self.live = Default::default();
+        self.session = None;
+        self.source = None;
+        self.range = None;
+        self.export_intent = None;
+        self.export_notice = None;
+        if let Some(old) = self.frame.take() {
+            let _ = window.drop_image(old);
+        }
+        if let Ok(saved) = ameow_next::screen_tools::Preferences::load(&self.root)
+            && let Some(path) = saved.recording_output
+        {
+            self.output = path;
+        }
+        let placement = self.place_for(Page::Preparing, window, cx)?;
+        #[cfg(all(feature = "screen-tools-fixture", debug_assertions))]
+        let show = !self.fixture_quiet;
+        #[cfg(not(all(feature = "screen-tools-fixture", debug_assertions)))]
+        let show = true;
+        if show && placement.is_none() {
+            selection_visibility(window, true)?;
+        }
+        self.start(placement, cx);
+        Ok(())
+    }
+    pub fn show_recovered(
+        &mut self,
+        recovered: Recovered,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        self.configure_region(None, cx)?;
+        self.anchor = None;
+        self.target = None;
+        self.quick = false;
+        self.runtime = Some(recovered.runtime);
+        self.output = recovered.destination;
+        self.show_source(recovered.source, Some(window), cx);
+        self.position_window(window, cx)?;
+        self.set_region_selection_visible(true, window, cx)
+    }
+    fn invalidate_preview(&mut self, cx: &mut Context<Self>) {
+        self.pause_playback(cx);
+        self.frame_generation += 1;
+        self.frame_requested = None;
+        self.prepared_preview = None;
+        cx.notify();
+    }
+    fn save_default(&mut self, copy: bool, cx: &mut Context<Self>) {
+        if self.exporting() || self.picker_pending || self.exiting {
+            return;
+        }
+        self.begin_export(self.output.join(self.suggested_name()), copy, cx);
+    }
+    fn retake(&mut self, cx: &mut Context<Self>) {
+        if self.page == Page::Preview {
+            if self.busy() || self.exiting || self.selection_failed {
+                self.notice = Some(
+                    self.language
+                        .text("请先完成当前保存或重试", "Finish or retry saving first")
+                        .into(),
+                );
+                cx.notify();
+                return;
+            }
+            if let Some(source) = &self.source
+                && let Err(error) = recording::mark_discarded(&source.recovery_directory)
+            {
+                self.notice = Some(format!(
+                    "{} · {error}",
+                    self.language.text(
+                        "无法放弃录屏，请重试",
+                        "Could not discard recording. Try again"
+                    )
+                ));
+                cx.notify();
+                return;
+            }
+        }
+        if let Err(error) = self.configure_region(None, cx) {
+            self.notice = Some(error);
+            cx.notify();
+            return;
+        }
+        self.session = None;
+        self.source = None;
+        cx.emit(RecordingEvent::SelectRegion);
+    }
+    fn close_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.pause_playback(cx);
+        if self.selection_failed {
+            self.save_selection(cx);
+            return;
+        }
+        if self.busy() || self.exiting {
+            return;
+        }
+        self.invalidate_preview(cx);
+        if let Some(image) = self.frame.take() {
+            let _ = window.drop_image(image);
+        }
+        self.session = None;
+        self.placement = None;
+        self.source = None;
+        self.runtime = None;
+        self.page = Page::Configure;
+        window.remove_window();
+    }
+    fn preparation(&self, cx: &mut Context<Self>) -> AnyElement {
         let l = self.language;
+        let countdown = self.countdown_remaining;
         div()
+            .size_full()
             .flex()
-            .flex_wrap()
-            .gap(px(6.))
+            .items_center()
+            .justify_center()
+            .gap(px(8.))
+            .child(if countdown > 0 {
+                format!("{}  {countdown}", l.text("准备录制", "Starting in"))
+            } else {
+                l.text("准备中…", "Preparing…").to_owned()
+            })
+            .when(countdown > 0, |s| {
+                s.child(self.button(
+                    "record-now",
+                    l.text("立即开始", "Start now"),
+                    true,
+                    cx,
+                    |v, _, _| v.skip_countdown.set(true),
+                ))
+            })
             .child(self.button(
-                "record-cursor",
-                format!(
-                    "{} · {}",
-                    l.text("鼠标", "Cursor"),
-                    if self.preferences.cursor {
-                        l.text("开", "On")
-                    } else {
-                        l.text("关", "Off")
-                    }
-                ),
-                enabled,
+                "record-cancel",
+                l.text("取消", "Cancel"),
+                !self.exiting,
                 cx,
-                |v, _, cx| {
-                    let mut candidate = v.preferences;
-                    candidate.cursor = !v.preferences.cursor;
-                    v.save_preferences(candidate, cx);
-                    cx.notify();
-                },
-            ))
-            .child(self.button(
-                "record-clicks",
-                format!(
-                    "{} · {}",
-                    l.text("点击", "Clicks"),
-                    if self.preferences.clicks {
-                        l.text("开", "On")
-                    } else {
-                        l.text("关", "Off")
-                    }
-                ),
-                enabled,
-                cx,
-                |v, _, cx| {
-                    let mut candidate = v.preferences;
-                    candidate.clicks = !v.preferences.clicks;
-                    v.save_preferences(candidate, cx);
-                    cx.notify();
-                },
-            ))
-            .child(self.button(
-                "record-countdown",
-                format!(
-                    "{} · {} s",
-                    l.text("倒计时", "Countdown"),
-                    self.preferences.countdown
-                ),
-                enabled,
-                cx,
-                |v, _, cx| {
-                    let mut candidate = v.preferences;
-                    candidate.countdown = match v.preferences.countdown {
-                        0 => 3,
-                        3 => 5,
-                        _ => 0,
-                    };
-                    v.save_preferences(candidate, cx);
-                    cx.notify();
-                },
-            ))
-            .child(self.button(
-                "record-fps",
-                format!("{} fps", self.preferences.fps),
-                enabled,
-                cx,
-                |v, _, cx| {
-                    let mut candidate = v.preferences;
-                    candidate.fps = match v.preferences.fps {
-                        15 => 30,
-                        30 => 60,
-                        _ => 15,
-                    };
-                    v.save_preferences(candidate, cx);
-                    cx.notify();
-                },
-            ))
-            .child(self.button(
-                "record-quality",
-                match self.preferences.quality {
-                    RecordingQuality::Compact => l.text("精简", "Compact"),
-                    RecordingQuality::Standard => l.text("标准", "Standard"),
-                    RecordingQuality::High => l.text("高画质", "High quality"),
-                },
-                enabled,
-                cx,
-                |v, _, cx| {
-                    let mut candidate = v.preferences;
-                    candidate.quality = match v.preferences.quality {
-                        RecordingQuality::Compact => RecordingQuality::Standard,
-                        RecordingQuality::Standard => RecordingQuality::High,
-                        RecordingQuality::High => RecordingQuality::Compact,
-                    };
-                    v.save_preferences(candidate, cx);
-                    cx.notify();
-                },
+                |v, _, cx| v.stop(cx),
             ))
             .into_any_element()
     }
-    fn configuration(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn options(&self, cx: &mut Context<Self>) -> AnyElement {
         let l = self.language;
-        let p = Palette::new(self.night);
-        let enabled = self.page == Page::Configure && !self.picker_pending && !self.exiting;
-        let mut targets = div().flex().flex_col().gap(px(6.));
-        if !self.recoveries.is_empty() {
-            targets = targets.child(
-                div()
-                    .text_size(px(12.))
-                    .text_color(p.neutral)
-                    .child(l.text("恢复录制", "Recover a recording")),
-            );
-            for (index, entry) in self.recoveries.iter().enumerate() {
-                let item = entry.clone();
-                let label = match &entry.source {
-                    Some(source) => format!(
-                        "{} {} · {} × {}",
-                        l.text("恢复", "Recover"),
-                        time_label(source.duration),
-                        source.width,
-                        source.height
-                    ),
-                    None => l
-                        .text("重试结束上次录制…", "Retry finishing the last recording…")
-                        .into(),
-                };
-                targets = targets.child(self.button(
-                    ("record-recover", index),
-                    label,
-                    enabled,
-                    cx,
-                    move |v, _, cx| v.recover(item.clone(), cx),
-                ));
-            }
-            targets = targets.child(
-                div()
-                    .mt(px(8.))
-                    .text_size(px(12.))
-                    .text_color(p.neutral)
-                    .child(l.text("新录制", "New recording")),
-            );
-        }
-        if let Some(list) = &self.targets {
-            for item in &list.displays {
-                let id = item.id;
-                let selected = matches!(self.target, Some(RecordingTarget::Display(v)) if v == id);
-                let label = format!(
-                    "{}  {} × {}",
-                    item.label, item.bounds.width, item.bounds.height
-                );
-                targets = targets.child(self.target_button(
-                    ("record-display", id),
-                    label,
-                    selected,
-                    enabled,
-                    cx,
-                    move |v| v.target = Some(RecordingTarget::Display(id)),
-                ));
-            }
-            targets = targets.child(self.button(
-                "record-region",
-                match &self.target {
-                    Some(RecordingTarget::Region(r)) => format!(
-                        "{}  {} × {}",
-                        l.text("重新框选区域", "Select region again"),
-                        r.width,
-                        r.height
-                    ),
-                    _ => l.text("框选区域…", "Select region…").into(),
-                },
-                enabled,
-                cx,
-                |_, _, cx| cx.emit(RecordingEvent::SelectRegion),
-            ));
-            if !list.windows.is_empty() {
-                targets = targets.child(
-                    div()
-                        .mt(px(8.))
-                        .text_size(px(12.))
-                        .text_color(p.neutral)
-                        .child(l.text("指定窗口", "Application window")),
-                );
-            }
-            for item in &list.windows {
-                let id = item.id;
-                let selected = matches!(self.target, Some(RecordingTarget::Window(v)) if v == id);
-                targets = targets.child(self.target_button(
-                    ("record-window", id),
-                    item.label.clone(),
-                    selected,
-                    enabled,
-                    cx,
-                    move |v| v.target = Some(RecordingTarget::Window(id)),
-                ));
-            }
-        } else {
-            targets = targets.child(
-                div()
-                    .text_color(p.neutral)
-                    .child(l.text("正在读取屏幕与窗口…", "Reading displays and windows…")),
-            );
-        }
-        div()
+        let enabled = !self.exiting && !self.picker_pending;
+        let mut items = div()
+            .id("record-recoveries")
             .flex_1()
             .min_h_0()
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap(px(6.));
+        if !self.recoveries.is_empty() {
+            items = items.child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(Palette::new(self.night).neutral)
+                    .child(l.text("找回录屏", "Recover recordings")),
+            );
+        }
+        for (index, entry) in self.recoveries.iter().enumerate() {
+            let item = entry.clone();
+            let (title, info) = recording_details(entry, l);
+            let label = format!("{title}  ·  {info}");
+            items = items.child(div().flex_none().child(self.button(
+                ("record-recover", index),
+                label,
+                enabled,
+                cx,
+                move |v, _, cx| v.recover(item.clone(), cx),
+            )));
+        }
+        let panel = div()
+            .size_full()
             .flex()
             .flex_col()
             .gap(px(12.))
-            .child(
-                div()
-                    .h(px(28.))
-                    .window_control_area(WindowControlArea::Drag)
-                    .text_size(px(15.))
-                    .font_weight(FontWeight::MEDIUM)
-                    .child(l.text("录制范围", "Capture target")),
-            )
-            .child(
-                div()
-                    .flex()
-                    .gap(px(6.))
-                    .child(self.button(
-                        "capture-mode-screenshot",
-                        l.text("截图", "Screenshot"),
-                        enabled,
-                        cx,
-                        |_, _, cx| cx.emit(RecordingEvent::Screenshot),
-                    ))
-                    .child(self.button(
-                        "capture-mode-recording",
-                        l.text("录屏", "Recording"),
-                        false,
-                        cx,
-                        |_, _, _| {},
-                    )),
-            )
-            .child(
-                div()
-                    .id("record-target-list")
-                    .flex_1()
-                    .min_h(px(100.))
-                    .overflow_y_scroll()
-                    .child(targets),
-            )
+            .p(px(16.))
             .child(
                 div()
                     .flex()
                     .items_center()
                     .justify_between()
-                    .gap(px(12.))
-                    .child(l.text("系统声音", "System audio"))
+                    .child(
+                        div()
+                            .flex_1()
+                            .window_control_area(WindowControlArea::Drag)
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(l.text("录屏选项", "Recording options")),
+                    )
                     .child(self.button(
-                        "record-audio",
-                        if self.audio {
-                            l.text("开启", "On")
-                        } else {
-                            l.text("关闭", "Off")
-                        },
+                        "record-close",
+                        l.text("关闭", "Close"),
                         enabled,
                         cx,
-                        |v, _, cx| {
-                            let mut candidate = v.preferences;
-                            candidate.system_audio = !v.audio;
-                            v.save_preferences(candidate, cx);
-                            cx.notify();
-                        },
+                        |v, w, cx| v.close_preview(w, cx),
                     )),
             )
-            .child(self.preflight_controls(enabled, cx))
-            .when(cfg!(target_os = "macos") && self.preferences.clicks, |s| {
-                #[cfg(target_os = "macos")]
-                { return s.when(!recording::pointer_permission(), |s| s.child(self.button("record-mouse-access", l.text("允许捕获点击…", "Allow mouse event capture…"), enabled, cx, |v, _, cx| {
-                    if !recording::request_pointer_permission() { v.notice = Some(v.language.text("请在系统设置的输入监控中允许 Ameow，然后重试", "Allow Ameow in System Settings > Input Monitoring, then retry").into()); }
-                    cx.notify();
-                }))); }
-                #[cfg(not(target_os = "macos"))]
-                { s }
-            })
-            .when(self.countdown_remaining > 0, |s| {
-                s.child(format!(
-                    "{} {}",
-                    l.text("即将录制", "Starting in"),
-                    self.countdown_remaining
-                ))
-            })
             .child(
                 div()
                     .flex()
@@ -1570,760 +1839,258 @@ impl RecordingWindow {
                             .flex_1()
                             .min_w_0()
                             .truncate()
-                            .text_size(px(12.))
-                            .text_color(p.neutral)
                             .child(self.output.display().to_string()),
                     )
                     .child(self.button(
                         "record-folder",
-                        l.text("更改目录…", "Change folder…"),
+                        l.text("更改保存目录…", "Change folder…"),
                         enabled,
                         cx,
                         |v, _, cx| v.choose_directory(cx),
                     )),
-            )
+            );
+        #[cfg(target_os = "macos")]
+        let panel = panel.when(!recording::pointer_permission(), |s| {
+            s.child(self.button(
+                "record-mouse-access",
+                l.text("允许捕获点击…", "Allow mouse event capture…"),
+                enabled,
+                cx,
+                |v, _, cx| {
+                    if !recording::request_pointer_permission() {
+                        v.notice = Some(
+                            v.language
+                                .text(
+                                    "请在系统设置的输入监控中允许 Ameow，然后重试",
+                                    "Allow Ameow in System Settings > Input Monitoring, then retry",
+                                )
+                                .into(),
+                        );
+                    }
+                    cx.notify();
+                },
+            ))
+        });
+        panel
+            .child(items)
             .child(
                 div()
                     .flex()
-                    .justify_end()
                     .gap(px(8.))
+                    .justify_end()
                     .child(self.button(
                         "record-refresh",
-                        l.text("刷新窗口", "Refresh windows"),
+                        l.text("刷新", "Refresh"),
                         enabled,
                         cx,
-                        |v, _, cx| v.load_targets(cx),
+                        |v, _, cx| v.load_recoveries(cx),
                     ))
-                    .when(self.page == Page::Preparing, |s| {
-                        s.child(self.button(
-                            "record-cancel-preparation",
-                            l.text("取消", "Cancel"),
-                            !stop_requested(self.exiting, self.preparation.as_ref()),
-                            cx,
-                            |v, _, cx| v.stop(cx),
-                        ))
-                    })
                     .child(self.button(
-                        "record-start",
-                        if self.page == Page::Preparing {
-                            l.text("正在准备…", "Preparing…")
-                        } else {
-                            l.text("开始录制", "Start recording")
-                        },
-                        enabled && self.target.is_some(),
+                        "record-select",
+                        l.text("选择录制范围", "Select capture area"),
+                        enabled,
                         cx,
-                        |v, _, cx| v.start(cx),
+                        |v, _, cx| v.retake(cx),
                     )),
             )
             .into_any_element()
     }
-    fn target_button(
-        &self,
-        id: (&'static str, u64),
-        label: String,
-        selected: bool,
-        enabled: bool,
-        cx: &mut Context<Self>,
-        action: impl Fn(&mut Self) + 'static,
-    ) -> AnyElement {
-        let p = Palette::new(self.night);
-        let m = tokens::NeutralMaterial::new(self.night);
-        gpui_base::Button::new(id)
-            .w_full()
-            .h(px(32.))
-            .px(px(10.))
-            .justify_start()
-            .rounded(px(8.))
-            .border_1()
-            .border_color(if selected {
-                p.blue.opacity(0.55)
-            } else {
-                m.control_edge()
-            })
-            .bg(if selected {
-                m.selected_segment()
-            } else {
-                m.control_fill()
-            })
-            .text_size(px(13.))
-            .text_color(p.primary_text())
-            .accessibility_label(label.clone())
-            .disabled(!enabled)
-            .opacity(if enabled { 1. } else { 0.45 })
-            .child(div().truncate().child(label))
-            .when(enabled, |s| {
-                s.cursor_pointer()
-                    .hover(move |s| s.bg(m.control_hover()))
-                    .on_click(cx.listener(move |v, _, _, cx| {
-                        action(v);
-                        cx.notify();
-                    }))
-            })
-            .into_any_element()
-    }
-    fn controls(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn quick_save(&self, cx: &mut Context<Self>) -> AnyElement {
         let l = self.language;
-        let p = Palette::new(self.night);
-        let elapsed = self
-            .snapshot
-            .as_ref()
-            .map(|s| s.elapsed)
-            .unwrap_or_default();
-        let status = if self.page == Page::Settling {
-            l.text("正在结束录制…", "Finishing recording…")
-        } else if self
-            .snapshot
-            .as_ref()
-            .is_none_or(|s| s.phase == RecordingPhase::Starting)
-        {
-            l.text("正在启动录制…", "Starting recording…")
-        } else if self
-            .snapshot
-            .as_ref()
-            .is_some_and(|s| s.phase == RecordingPhase::Paused)
-        {
-            l.text("录制已暂停", "Recording paused")
-        } else {
-            l.text("正在录制", "Recording")
-        };
-        let audio = self
-            .snapshot
-            .as_ref()
-            .map(|s| match &s.system_audio {
-                SystemAudioStatus::Disabled => {
-                    l.text("系统声音已关", "System audio off").to_owned()
-                }
-                SystemAudioStatus::Starting => {
-                    l.text("系统声音准备中", "Starting system audio").into()
-                }
-                SystemAudioStatus::Capturing | SystemAudioStatus::Captured => {
-                    l.text("系统声音", "System audio").into()
-                }
-                SystemAudioStatus::Unavailable(reason) => format!(
-                    "{} {reason}",
-                    l.text("系统声音不可用", "System audio unavailable")
-                ),
-            })
-            .unwrap_or_default();
+        let encoding = self.exporting();
+        let enabled = !self.exiting && !self.picker_pending;
+        let retry = !encoding && self.saved_file.is_none();
         div()
+            .size_full()
+            .p(px(12.))
             .flex()
             .flex_col()
             .gap(px(8.))
             .child(
                 div()
-                    .flex()
-                    .items_center()
-                    .gap(px(10.))
-                    .child(div().size(px(7.)).rounded_full().bg(p.red).flex_none())
-                    .child(
-                        div()
-                            .flex_1()
-                            .h(px(28.))
-                            .window_control_area(WindowControlArea::Drag)
-                            .child(format!("{status}  {}", time_label(elapsed))),
-                    )
-                    .child(
-                        self.button(
-                            "record-pause",
-                            if self
-                                .snapshot
-                                .as_ref()
-                                .is_some_and(|s| s.phase == RecordingPhase::Paused)
-                            {
-                                l.text("继续", "Resume")
-                            } else {
-                                l.text("暂停录制", "Pause recording")
-                            },
-                            self.page == Page::Recording,
-                            cx,
-                            |v, _, cx| v.toggle_recording_pause(cx),
-                        ),
-                    )
-                    .child(self.button(
-                        "record-stop",
-                        l.text("停止", "Stop"),
-                        self.page == Page::Recording,
-                        cx,
-                        |v, _, cx| v.stop(cx),
-                    )),
-            )
-            .child(
-                div()
-                    .flex()
-                    .justify_between()
-                    .gap(px(8.))
-                    .text_size(px(11.))
-                    .text_color(p.neutral)
-                    .child(div().flex_1().min_w_0().truncate().child(audio))
-                    .child(self.stop_label.clone()),
-            )
-            .into_any_element()
-    }
-    fn timeline(&self, cx: &mut Context<Self>) -> AnyElement {
-        let p = Palette::new(self.night);
-        let l = self.language;
-        let (Some(source), Some(range)) = (&self.source, self.range) else {
-            return div().into_any_element();
-        };
-        let total = source.duration.as_secs_f64().max(0.001);
-        let start = (range.start.as_secs_f64() / total) as f32;
-        let end = (range.end.as_secs_f64() / total) as f32;
-        let position = (self.position.as_secs_f64() / total) as f32;
-        let bounds = self.timeline.clone();
-        let timeline = div()
-            .id("record-timeline")
-            .relative()
-            .h(px(36.))
-            .w_full()
-            .cursor_pointer()
-            .child(
-                canvas(|_, _, _| (), move |b, _, _, _| bounds.set(Some(b)))
-                    .absolute()
-                    .size_full(),
-            )
-            .child(
-                div()
-                    .absolute()
-                    .top(px(14.))
-                    .h(px(8.))
-                    .w_full()
-                    .rounded(px(3.))
-                    .bg(p.neutral.opacity(0.15)),
-            )
-            .child(
-                div()
-                    .absolute()
-                    .left(relative(start))
-                    .right(relative(1. - end))
-                    .top(px(14.))
-                    .h(px(8.))
-                    .bg(p.blue.opacity(0.30)),
-            )
-            .child(
-                div()
-                    .absolute()
-                    .left(relative(position))
-                    .top(px(7.))
-                    .w(px(2.))
-                    .h(px(22.))
-                    .bg(p.primary_text()),
-            )
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|v, event: &MouseDownEvent, _, cx| {
-                    v.dragging = Some(DragPoint::Playhead);
-                    v.seek(event.position.x, cx);
-                }),
-            )
-            .on_mouse_move(cx.listener(|v, event: &MouseMoveEvent, _, cx| {
-                if v.dragging.is_some() && event.pressed_button == Some(MouseButton::Left) {
-                    v.seek(event.position.x, cx);
-                }
-            }))
-            .on_mouse_up(
-                MouseButton::Left,
-                cx.listener(|v, _, _, cx| {
-                    v.dragging = None;
-                    v.save_selection(cx);
-                }),
-            )
-            .on_mouse_up_out(
-                MouseButton::Left,
-                cx.listener(|v, _, _, cx| {
-                    v.dragging = None;
-                    v.save_selection(cx);
-                }),
-            );
-        let mut timeline = timeline;
-        for (id, at, drag, label) in [
-            (
-                "record-in-handle",
-                start,
-                DragPoint::Start,
-                l.text("入点", "In"),
-            ),
-            (
-                "record-out-handle",
-                end,
-                DragPoint::End,
-                l.text("出点", "Out"),
-            ),
-        ] {
-            timeline = timeline.child(
-                div()
-                    .id(id)
-                    .absolute()
-                    .left(relative(at))
-                    .top(px(4.))
-                    .w(px(24.))
-                    .h(px(28.))
-                    .ml(px(-12.))
-                    .rounded(px(4.))
-                    .border_1()
-                    .border_color(p.blue)
-                    .bg(p.surface)
-                    .cursor_col_resize()
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |v, _, _, cx| {
-                            v.dragging = Some(drag);
-                            v.pause_playback(cx);
-                            cx.stop_propagation();
-                            cx.notify();
-                        }),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(11.))
-                            .text_center()
-                            .text_color(p.blue)
-                            .child(label),
-                    ),
-            );
-        }
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(2.))
-            .child(timeline)
-            .child(
-                div()
-                    .flex()
-                    .justify_between()
-                    .text_size(px(12.))
-                    .text_color(p.neutral)
-                    .child(format!(
-                        "{} {}",
-                        l.text("入点", "In"),
-                        time_label(range.start)
-                    ))
-                    .child(format!(
-                        "{}  /  {}",
-                        time_label(self.position),
-                        time_label(source.duration)
-                    ))
-                    .child(format!(
-                        "{} {}",
-                        l.text("出点", "Out"),
-                        time_label(range.end)
-                    )),
-            )
-            .into_any_element()
-    }
-    fn preview_tracks(&self, idle: bool, cx: &mut Context<Self>) -> AnyElement {
-        let available = self
-            .source
-            .as_ref()
-            .map(RecordedSource::captured_tracks)
-            .unwrap_or_default();
-        let l = self.language;
-        let mut row = div().flex().gap(px(6.)).flex_wrap();
-        for (id, zh, en, present, selected, which) in [
-            (
-                "record-output-audio",
-                "声音",
-                "Audio",
-                available.system_audio && !self.gif,
-                self.tracks.system_audio && !self.gif,
-                0,
-            ),
-            (
-                "record-output-cursor",
-                "鼠标",
-                "Cursor",
-                available.cursor,
-                self.tracks.cursor,
-                1,
-            ),
-            (
-                "record-output-clicks",
-                "点击",
-                "Clicks",
-                available.clicks,
-                self.tracks.clicks,
-                2,
-            ),
-        ] {
-            let state = if !present {
-                if which == 0 && self.gif {
-                    l.text("GIF 无声", "GIF is silent")
-                } else {
-                    l.text("未独立采集", "Not captured separately")
-                }
-            } else if selected {
-                l.text("保留", "Keep")
-            } else {
-                l.text("移除", "Remove")
-            };
-            row = row.child(self.button(
-                id,
-                format!("{} · {state}", l.text(zh, en)),
-                idle && present,
-                cx,
-                move |v, _, cx| {
-                    v.pause_playback(cx);
-                    match which {
-                        0 => v.tracks.system_audio = !v.tracks.system_audio,
-                        1 => v.tracks.cursor = !v.tracks.cursor,
-                        _ => v.tracks.clicks = !v.tracks.clicks,
-                    }
-                    v.frame_requested = None;
-                    v.frame_generation += 1;
-                    v.prepared_preview = None;
-                    v.save_selection(cx);
-                    cx.notify();
-                },
-            ));
-        }
-        row.into_any_element()
-    }
-    fn preview(&self, cx: &mut Context<Self>) -> AnyElement {
-        let l = self.language;
-        let p = Palette::new(self.night);
-        let idle = !self.exporting() && !self.picker_pending && !self.exiting;
-        let mut toolbar = div()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap(px(6.))
-            .child(self.button(
-                "record-play",
-                if self.playing {
-                    l.text("暂停", "Pause")
-                } else {
-                    l.text("播放", "Play")
-                },
-                idle,
-                cx,
-                |v, _, cx| {
-                    v.toggle_playback(cx);
-                },
-            ))
-            .child(self.button(
-                "record-set-in",
-                l.text("设为入点", "Set in"),
-                idle,
-                cx,
-                |v, _, cx| {
-                    v.pause_playback(cx);
-                    if let Some(r) = &mut v.range {
-                        r.start = v
-                            .position
-                            .min(r.end.saturating_sub(Duration::from_millis(1)));
-                    }
-                    v.save_selection(cx);
-                    cx.notify();
-                },
-            ))
-            .child(self.button(
-                "record-set-out",
-                l.text("设为出点", "Set out"),
-                idle,
-                cx,
-                |v, _, cx| {
-                    v.pause_playback(cx);
-                    if let Some(r) = &mut v.range {
-                        r.end = v.position.max(r.start + Duration::from_millis(1));
-                    }
-                    v.save_selection(cx);
-                    cx.notify();
-                },
-            ))
-            .child(self.button(
-                "record-full-range",
-                l.text("保留全段", "Keep full recording"),
-                idle,
-                cx,
-                |v, _, cx| {
-                    v.pause_playback(cx);
-                    v.range = v.source.as_ref().map(RecordedSource::full_range);
-                    v.save_selection(cx);
-                    cx.notify();
-                },
-            ));
-        toolbar = toolbar
-            .child(div().flex_1())
-            .child(self.format_button(false, idle, cx))
-            .child(self.format_button(true, idle, cx));
-        div()
-            .flex_1()
-            .min_h_0()
-            .flex()
-            .flex_col()
-            .gap(px(12.))
-            .child(
-                div()
-                    .h(px(24.))
+                    .truncate()
                     .window_control_area(WindowControlArea::Drag)
-                    .text_size(px(15.))
-                    .font_weight(FontWeight::MEDIUM)
-                    .child(l.text("录制预览", "Recording preview")),
+                    .child(self.export_notice.clone().unwrap_or_else(|| {
+                        if encoding {
+                            l.text("正在保存 MP4…", "Saving MP4…")
+                        } else {
+                            l.text("未能保存，录制已保留", "Save failed. Recording retained")
+                        }
+                        .to_string()
+                    })),
             )
             .child(
                 div()
-                    .flex_1()
-                    .min_h(px(120.))
-                    .overflow_hidden()
-                    .rounded(px(8.))
-                    .bg(p.neutral.opacity(0.08))
                     .flex()
-                    .items_center()
-                    .justify_center()
-                    .when_some(self.frame.clone(), |s, frame| {
-                        s.child(img(frame).size_full().object_fit(ObjectFit::Contain))
-                    })
-                    .when(self.frame.is_none(), |s| {
-                        s.child(
-                            div()
-                                .text_color(p.neutral)
-                                .child(l.text("正在读取预览…", "Loading preview…")),
-                        )
-                    }),
-            )
-            .child(self.timeline(cx))
-            .child(self.preview_tracks(idle, cx))
-            .child(toolbar)
-            .when(self.gif, |s| {
-                s.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(8.))
-                        .text_color(p.neutral)
-                        .text_size(px(12.))
-                        .child(l.text("GIF 无声音", "GIF has no audio"))
-                        .child(self.button(
-                            "record-gif-width",
-                            format!("{} px", self.gif_width),
-                            idle,
-                            cx,
-                            |v, _, cx| {
-                                v.gif_width = match v.gif_width {
-                                    640 => 960,
-                                    960 => 1280,
-                                    _ => 640,
-                                };
-                                v.save_selection(cx);
-                                cx.notify();
-                            },
-                        ))
-                        .child(self.button(
-                            "record-gif-fps",
-                            format!("{} fps", self.gif_fps),
-                            idle,
-                            cx,
-                            |v, _, cx| {
-                                v.gif_fps = match v.gif_fps {
-                                    8 => 12,
-                                    12 => 20,
-                                    _ => 8,
-                                };
-                                v.save_selection(cx);
-                                cx.notify();
-                            },
-                        )),
-                )
-            })
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_size(px(12.))
-                            .text_color(p.neutral)
-                            .child(self.output.display().to_string()),
-                    )
-                    .child(self.button(
-                        "record-save-as",
-                        l.text("另存为…", "Save as…"),
-                        idle,
-                        cx,
-                        |v, _, cx| v.save_as(cx),
-                    ))
-                    .when(!self.exporting(), |s| {
+                    .justify_end()
+                    .gap(px(6.))
+                    .when(encoding, |s| {
                         s.child(self.button(
-                            "record-export",
-                            l.text("保存选段", "Save selection"),
-                            idle,
-                            cx,
-                            |v, _, cx| v.export_to(v.output.join(v.suggested_name()), cx),
-                        ))
-                    })
-                    .when(self.exporting(), |s| {
-                        s.child(self.button(
-                            "record-cancel-export",
+                            "quick-cancel",
                             l.text("取消导出", "Cancel export"),
-                            true,
+                            enabled,
                             cx,
                             |v, _, cx| v.cancel_export(cx),
                         ))
+                    })
+                    .when(retry, |s| {
+                        s.child(self.button(
+                            "quick-retry",
+                            l.text("重试", "Retry"),
+                            enabled,
+                            cx,
+                            |v, _, cx| {
+                                if v.can_retry_export() {
+                                    v.retry_export(cx)
+                                } else {
+                                    v.save_default(false, cx)
+                                }
+                            },
+                        ))
+                        .child(self.button(
+                            "quick-save-as",
+                            l.text("另存为…", "Save as…"),
+                            enabled,
+                            cx,
+                            |v, _, cx| v.save_as(cx),
+                        ))
+                    })
+                    .when(!encoding, |s| {
+                        s.child(self.button(
+                            "quick-review",
+                            l.text("回放", "Review"),
+                            enabled,
+                            cx,
+                            |v, _, cx| {
+                                v.quick = false;
+                                v.page = Page::Preview;
+                                cx.notify();
+                            },
+                        ))
+                        .child(self.button(
+                            "quick-close",
+                            l.text("关闭", "Close"),
+                            enabled,
+                            cx,
+                            |v, w, cx| v.close_preview(w, cx),
+                        ))
                     }),
-            )
-            .when_some(self.export_notice.clone(), |s, text| {
-                s.child(div().text_size(px(12.)).text_color(p.neutral).child(text))
-            })
-            .when(self.export_start != ExportStart::Idle, |s| {
-                s.child(div().text_size(px(12.)).text_color(p.neutral).child(
-                    if self.export_start == ExportStart::Cancelled {
-                        l.text("正在取消导出…", "Cancelling export…")
-                    } else {
-                        l.text("正在准备导出…", "Preparing export…")
-                    },
-                ))
-            })
-            .when(self.selection_failed, |s| {
-                s.child(self.button(
-                    "record-retry-selection",
-                    l.text("重试保存选段", "Retry saving selection"),
-                    true,
-                    cx,
-                    |v, _, cx| {
-                        v.selection_failed = false;
-                        v.notice = None;
-                        v.persist_next_selection(cx);
-                        cx.notify();
-                    },
-                ))
-            })
-            .when_some(
-                self.export.as_ref().map(|job| job.snapshot().elapsed),
-                |s, elapsed| {
-                    s.child(
-                        div()
-                            .text_size(px(12.))
-                            .text_color(p.neutral)
-                            .child(format!(
-                                "{} {} · {}",
-                                l.text("正在导出", "Exporting"),
-                                if self.gif { "GIF" } else { "MP4" },
-                                time_label(elapsed)
-                            )),
-                    )
-                },
             )
             .into_any_element()
     }
-    fn format_button(&self, gif: bool, enabled: bool, cx: &mut Context<Self>) -> AnyElement {
-        let p = Palette::new(self.night);
-        let m = tokens::NeutralMaterial::new(self.night);
-        let selected = self.gif == gif;
-        let label = if gif { "GIF" } else { "MP4" };
-        gpui_base::Button::new(if gif {
-            "record-format-gif"
-        } else {
-            "record-format-mp4"
-        })
-        .accessibility_label(format!(
-            "{} {label}",
-            self.language.text("输出格式", "Output format")
-        ))
-        .disabled(!enabled)
-        .opacity(if enabled { 1. } else { 0.45 })
-        .h(px(32.))
-        .px(px(10.))
-        .rounded(px(tokens::CONTROL_RADIUS))
-        .border_1()
-        .border_color(if selected {
-            p.blue.opacity(0.55)
-        } else {
-            m.control_edge()
-        })
-        .bg(if selected {
-            m.selected_segment()
-        } else {
-            m.control_fill()
-        })
-        .text_color(p.primary_text())
-        .text_size(px(13.))
-        .child(label)
-        .when(enabled, |s| {
-            s.cursor_pointer()
-                .hover(move |s| s.bg(m.control_hover()))
-                .on_click(cx.listener(move |v, _, _, cx| {
-                    v.pause_playback(cx);
-                    v.gif = gif;
-                    v.save_selection(cx);
-                    cx.notify();
-                }))
-        })
-        .into_any_element()
-    }
 }
 impl Render for RecordingWindow {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.restore_live_focus(window, cx);
         let p = Palette::new(self.night);
-        let material = tokens::NeutralMaterial::new(self.night);
+        let panel = matches!(
+            self.page,
+            Page::Configure | Page::Preparing | Page::QuickSave
+        );
         div()
             .size_full()
-            .flex()
-            .flex_col()
-            .p(px(16.))
-            .gap(px(10.))
+            .relative()
             .font(tokens::desktop_ui_font())
             .text_size(px(13.))
             .text_color(p.primary_text())
-            .bg(material.settings_film())
+            .when(panel, |s| {
+                s.rounded(px(12.))
+                    .bg(tokens::NeutralMaterial::new(self.night).settings_film())
+            })
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|v, event: &KeyDownEvent, window, cx| {
                 if event.prefer_character_input {
                     return;
                 }
-                if event.keystroke.key == "escape" {
-                    if v.active() {
-                        v.stop(cx);
-                    } else {
-                        v.pause_playback(cx);
-                        v.dragging = None;
-                        cx.notify();
+                if v.page == Page::Preview && v.preview_key(event, window, cx) {
+                    return;
+                }
+                if v.active() && v.live_key(event, window, cx) {
+                    return;
+                }
+                match event.keystroke.key.as_str() {
+                    "escape" if v.page == Page::Preparing => v.stop(cx),
+                    "escape" if !v.active() => v.close_preview(window, cx),
+                    "space"
+                        if v.page == Page::Preview
+                            && !v.editing_crop
+                            && !v.exporting()
+                            && !v.picker_pending
+                            && !v.exiting =>
+                    {
+                        v.toggle_playback(cx)
                     }
-                } else if event.keystroke.key == "space"
-                    && v.page == Page::Preview
-                    && !v.exporting()
-                    && !v.picker_pending
-                    && !v.exiting
-                {
-                    v.toggle_playback(cx);
-                } else if event.keystroke.key == "tab" {
-                    if event.keystroke.modifiers.shift {
-                        window.focus_prev(cx);
-                    } else {
-                        window.focus_next(cx);
+                    "tab" => {
+                        if event.keystroke.modifiers.shift {
+                            window.focus_prev(cx);
+                        } else {
+                            window.focus_next(cx);
+                        }
                     }
+                    _ => {}
                 }
             }))
             .child(match self.page {
-                Page::Configure | Page::Preparing => self.configuration(cx),
+                Page::Configure => self.options(cx),
+                Page::Preparing => self.preparation(cx),
                 Page::Recording | Page::Settling => self.controls(cx),
                 Page::Preview => self.preview(cx),
+                Page::QuickSave => self.quick_save(cx),
             })
-            .when_some(self.notice.clone(), |s, text| {
+            .when(self.page == Page::Preview && self.can_retry_export(), |s| {
                 s.child(
                     div()
-                        .rounded(px(6.))
-                        .p(px(8.))
-                        .text_size(px(12.))
-                        .text_color(p.red)
-                        .bg(p.red.opacity(0.08))
-                        .child(text),
+                        .absolute()
+                        .right(px(8.))
+                        .top(px(4.))
+                        .rounded(px(tokens::CONTROL_RADIUS))
+                        .bg(p.surface)
+                        .child(self.button(
+                            "retry-export",
+                            self.language.text("重试导出", "Retry export"),
+                            true,
+                            cx,
+                            |v, _, cx| v.retry_export(cx),
+                        )),
                 )
             })
+            .when_some(
+                self.notice
+                    .clone()
+                    .filter(|_| !matches!(self.page, Page::Recording | Page::Settling)),
+                |s, text| {
+                    s.child(
+                        div()
+                            .absolute()
+                            .left(px(6.))
+                            .right(px(
+                                if self.page == Page::Preview && self.can_retry_export() {
+                                    124.
+                                } else {
+                                    6.
+                                },
+                            ))
+                            .when(self.active(), |el| el.bottom(px(3.)))
+                            .when(!self.active(), |el| el.top(px(4.)))
+                            .rounded(px(6.))
+                            .p(px(6.))
+                            .text_size(px(12.))
+                            .text_color(p.red)
+                            .bg(p.surface)
+                            .truncate()
+                            .child(text)
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|v, _, _, cx| {
+                                    v.notice = None;
+                                    cx.notify();
+                                }),
+                            ),
+                    )
+                },
+            )
     }
 }
-fn time_label(time: Duration) -> String {
-    let millis = time.as_millis();
-    format!(
-        "{:02}:{:02}.{:03}",
-        millis / 60000,
-        millis / 1000 % 60,
-        millis % 1000
-    )
-}
-
 #[cfg(windows)]
 fn native_handle(window: &Window) -> Result<windows::Win32::Foundation::HWND, String> {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -2343,8 +2110,19 @@ fn exclude_control_from_capture(window: &Window) -> Result<(), String> {
         use windows::Win32::UI::WindowsAndMessaging::{
             SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE,
         };
-        unsafe { SetWindowDisplayAffinity(native_handle(window)?, WDA_EXCLUDEFROMCAPTURE) }
-            .map_err(|e| format!("E_RECORDING_CONTROL_EXCLUSION: {e}"))?;
+        let hwnd = native_handle(window)?;
+        unsafe {
+            use windows::Win32::UI::WindowsAndMessaging::{
+                GWL_STYLE, SetWindowLongPtrW, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_POPUP,
+            };
+            SetWindowLongPtrW(
+                hwnd,
+                GWL_STYLE,
+                (WS_POPUP | WS_CLIPSIBLINGS | WS_CLIPCHILDREN).0 as isize,
+            );
+            SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE)
+        }
+        .map_err(|e| format!("E_RECORDING_CONTROL_EXCLUSION: {e}"))?;
     }
     let _ = window;
     Ok(())

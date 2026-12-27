@@ -147,6 +147,7 @@ impl NotesWindow {
             self.feedback = chrome::Feedback::default();
             self.save_now(cx);
             self.suspend_popup(cx);
+            self.clear_deleted_notice(cx);
             native::hide(window);
             self.tooltips.hide(cx);
         } else if !hide_during_capture && self.capture_restore {

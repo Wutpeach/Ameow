@@ -352,7 +352,37 @@ impl DisplayGeometry {
     }
 }
 
+pub(super) fn target_window_bounds(id: u64) -> Result<CaptureRect, String> {
+    let rect = crate::screen_capture::window_logical_bounds(id)?;
+    let mappings = crate::screen_capture::displays()?;
+    let overlap = |m: &&crate::screen_capture::DisplayMapping| {
+        let w = (rect.x + rect.width).min(m.logical.x + m.logical.width) - rect.x.max(m.logical.x);
+        let h =
+            (rect.y + rect.height).min(m.logical.y + m.logical.height) - rect.y.max(m.logical.y);
+        w.max(0.) * h.max(0.)
+    };
+    let display = mappings
+        .iter()
+        .filter(|m| overlap(m) > 0.)
+        .max_by(|a, b| overlap(a).total_cmp(&overlap(b)))
+        .ok_or("The selected window is outside all active displays")?;
+    Ok(CaptureRect {
+        x: (f64::from(display.physical.x) + (rect.x - display.logical.x) * display.scale_x).floor()
+            as i32,
+        y: (f64::from(display.physical.y) + (rect.y - display.logical.y) * display.scale_y).floor()
+            as i32,
+        width: (rect.width * display.scale_x).round() as u32,
+        height: (rect.height * display.scale_y).round() as u32,
+    })
+}
+
 pub(super) fn available_targets() -> Result<RecordingTargets, String> {
+    targets(false)
+}
+pub(super) fn preflight_targets() -> Result<RecordingTargets, String> {
+    targets(true)
+}
+fn targets(include_application: bool) -> Result<RecordingTargets, String> {
     autoreleasepool(|_| {
         let content = shareable_content()?;
         let mut targets = RecordingTargets {
@@ -398,6 +428,18 @@ pub(super) fn available_targets() -> Result<RecordingTargets, String> {
                 .map(|value| value.to_string())
                 .filter(|value| !value.is_empty())
                 .unwrap_or_else(|| format!("Window {id}"));
+            let label = if include_application {
+                let owner: Option<Retained<Object>> =
+                    unsafe { msg_send![&*window, owningApplication] };
+                let app: Option<Retained<NSString>> =
+                    owner.and_then(|owner| unsafe { msg_send![&*owner, applicationName] });
+                match app.map(|name| name.to_string()) {
+                    Some(name) if !name.is_empty() && name != label => format!("{name} · {label}"),
+                    _ => label,
+                }
+            } else {
+                label
+            };
             targets.windows.push(CaptureTarget {
                 id: u64::from(id),
                 label,

@@ -23,42 +23,28 @@ fn tray_image(index: usize, night: bool) -> Arc<Image> {
     images[match index { 0 => usize::from(night), 1 => 2, _ => 3 }].clone()
 }
 
-fn preview(night: bool) -> Div {
-    let p = Palette::new(night);
+fn preview(night: bool, cat: ameow_next::desktop_preferences::Cat) -> Div {
     let material = tokens::NeutralMaterial::new(night);
-    div().relative().size_full().bg(rgb(if night { 0x232730 } else { 0xe7eaf0 }))
-        .flex().items_center().justify_center().gap(px(3.))
-        .child(div().w(px(50.)).h(px(50.)).rounded(px(5.)).bg(material.settings_film())
-            .border_1().border_color(material.rim()).flex().flex_col().items_center().justify_center().gap(px(4.))
-            .child(div().w(px(16.)).h(px(2.)).rounded_full().bg(p.neutral.opacity(0.4)))
-            .child(canvas(|_, _, _| (), move |bounds, _, window, _| {
-                let center = bounds.center();
-                let radius = 6.;
-                for (fraction, color) in [(1., p.blue.opacity(0.14)), (0.46, p.blue)] {
-                    let mut path = PathBuilder::stroke(px(1.4));
-                    let points: Vec<_> = (0..=40).map(|step| {
-                        let angle = -std::f32::consts::FRAC_PI_2 + step as f32 / 40. * std::f32::consts::TAU * fraction;
-                        center + point(px(angle.cos() * radius), px(angle.sin() * radius))
-                    }).collect();
-                    path.add_polygon(&points, false);
-                    if let Ok(path) = path.build() { window.paint_path(path, color); }
-                }
-            }).size(px(15.)))
-            .child(div().w(px(24.)).h(px(4.)).rounded_full().bg(p.blue.opacity(0.14))))
-        .child(div().flex().flex_col().gap(px(2.)).children((0..4).map(|_| {
-            div().size(px(7.)).rounded_full().bg(material.selected_segment())
-                .border_1().border_color(material.rim())
-        })))
+    div().size_full().bg(rgb(if night { 0x232730 } else { 0xe7eaf0 }))
+        .flex().items_center().justify_center()
+        .child(div().relative().size(px(50.)).rounded(px(5.)).bg(material.settings_film())
+            .border_1().border_color(material.rim()).overflow_hidden()
+            .child(div().absolute().right(px(5.)).top(px(5.))
+                .child(crate::full_corner::tool_element(ameow_next::desktop_preferences::Tool::Screenshot, night, 10.)))
+            .child(div().absolute().left(px(5.)).bottom(px(10.))
+                .child(crate::full_corner::tool_element(ameow_next::desktop_preferences::Tool::Notes, night, 10.)))
+            .child(div().absolute().right_0().bottom_0()
+                .child(crate::full_corner::cat_element(cat, crate::full_corner::CatPose::default(), night))))
 }
 
-fn theme_preview(index: usize) -> Div {
+fn theme_preview(index: usize, cat: ameow_next::desktop_preferences::Cat) -> Div {
     let mut frame = div().w_full().h(px(57.)).rounded(px(tokens::THEME_PREVIEW_RADIUS)).overflow_hidden();
     if index == 0 {
-        // The split preview uses the same native scene in both appearances.
-        frame = frame.relative().child(preview(false))
+        // Both appearances reuse the native corner artwork.
+        frame = frame.relative().child(preview(false, cat))
             .child(div().absolute().top_0().right_0().w(relative(0.5)).h_full().overflow_hidden()
-                .child(div().absolute().right_0().w(relative(2.)).h_full().child(preview(true))));
-    } else { frame = frame.child(preview(index == 2)); }
+                .child(div().absolute().right_0().w(relative(2.)).h_full().child(preview(true, cat))));
+    } else { frame = frame.child(preview(index == 2, cat)); }
     frame
 }
 
@@ -119,7 +105,7 @@ impl SettingsWindow {
                     .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| this.visual_preference_key(kind, index, event, window, cx))));
             if theme {
                 control = control.p(px(4.)).flex().flex_col().items_center().gap(px(4.))
-                    .child(theme_preview(index))
+                    .child(theme_preview(index, self.projection.desktop.cat))
                     .child(div().h(px(18.)).text_size(px(11.)).line_height(px(18.))
                         .font_weight(if checked { FontWeight::SEMIBOLD } else { FontWeight::NORMAL }).child(labels[index]));
             } else {

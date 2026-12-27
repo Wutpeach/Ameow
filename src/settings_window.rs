@@ -51,11 +51,17 @@ mod preference_pages;
 use preference_pages::PreferenceKind;
 #[path = "settings_capture.rs"]
 mod capture_page_ui;
+#[cfg(all(feature="screen-tools-fixture",debug_assertions))]
+pub(crate) fn fixture_capture_example(night:bool)->Div {
+    capture_page_ui::capture_toolbar_example(Palette::new(night))
+}
 #[path = "settings_radial.rs"]
 mod radial_ui;
 #[cfg(any(test, all(feature = "app-update-fixture", debug_assertions)))]
 #[path = "settings_fixture.rs"]
 mod fixture;
+#[cfg(all(feature="app-update-fixture",any(feature="screen-tools-fixture",feature="notes-fixture"),debug_assertions))]
+pub(crate) use fixture::corner_raster as fixture_corner_raster;
 #[cfg(all(windows, feature="app-update-fixture", debug_assertions))]
 #[path = "settings_latency.rs"]
 pub(crate) mod latency;
@@ -344,7 +350,6 @@ pub struct SettingsWindow {
     notices_copied: Option<bool>,
     copy_feedback: HashMap<&'static str, std::time::Instant>,
     browser_ui: browser_sessions_ui::BrowserUi,
-    toolbar_drag: Option<(ameow_next::desktop_preferences::Tool, Point<Pixels>)>,
     overlay: Option<maintenance::Overlay>,
     extension_tutorial: maintenance::ExtensionTutorial,
     rate_input: Entity<gpui_component::input::InputState>,
@@ -476,7 +481,7 @@ impl SettingsWindow {
             control_focus.insert(target.record_id().to_owned(), recorder);
         }
         shortcut_subscriptions.push(cx.observe_window_activation(window, |this, window, cx| {
-            if !window.is_window_active() { this.finish_shortcut(cx); this.toolbar_drag = None; }
+            if !window.is_window_active() { this.finish_shortcut(cx); }
             #[cfg(target_os="macos")]
             if window.is_window_active() {this.refresh_capture_permissions();cx.notify();}
         }));
@@ -551,7 +556,6 @@ impl SettingsWindow {
             notices_copied: None,
             copy_feedback: HashMap::new(),
             browser_ui: browser_sessions_ui::BrowserUi::default(),
-            toolbar_drag: None,
             overlay: None,
             extension_tutorial: maintenance::ExtensionTutorial::default(),
             rate_input: cx.new(|cx| gpui_component::input::InputState::new(window,cx)),
@@ -939,7 +943,9 @@ impl SettingsWindow {
         let enabled = enabled && self.preference_available(select.kind);
         let p = Palette::new(self.projection.night);
         let material = tokens::NeutralMaterial::new(p.night);
-        let labels = select.kind.labels(self.projection.language);
+        let mut labels = select.kind.labels(self.projection.language);
+        if matches!(select.kind, PreferenceKind::RecordingFps | PreferenceKind::RecordingCountdown)
+            && select.kind.selected(&self.projection) != Some(3) { labels.pop(); }
         let option_count = labels.len();
         let selected = select.kind.selected(&self.projection);
         let value_label = select.kind.value_label(&self.projection);
@@ -998,9 +1004,10 @@ impl SettingsWindow {
                 }))
                 .child(div().absolute().left(px(4.)).right(px(4.)).top(px(4. + cursor_y)).h(px(31.)).rounded(px(tokens::MENU_ITEM_RADIUS)).bg(material.control_hover()));
             for (option, text) in labels.into_iter().enumerate() {
+                let text = if option == 3 && matches!(select.kind, PreferenceKind::RecordingFps | PreferenceKind::RecordingCountdown) { value_label.clone() } else { text.to_owned() };
                 menu = menu.child(div().id(("preference-option", option)).relative().h(px(31.)).px(px(9.)).rounded(px(tokens::MENU_ITEM_RADIUS))
                     .flex().items_center().justify_between().text_size(px(12.)).text_color(p.primary_text())
-                    .role(Role::ListBoxOption).aria_label(text).aria_selected(selected == Some(option))
+                    .role(Role::ListBoxOption).aria_label(text.clone()).aria_selected(selected == Some(option))
                     .when(open && select.cursor == option, |s| s.aria_active_descendant())
                     .child(text).when(selected == Some(option), |s| s.child(svg().path("icons/check.svg").size(px(12.)).text_color(p.neutral)))
                     .when(open, |s| s.cursor_pointer().on_hover(cx.listener(move |this, inside, _, cx| {
@@ -1581,10 +1588,9 @@ impl SettingsWindow {
         let material = tokens::NeutralMaterial::new(p.night);
         let enabled = enabled && !self.passive.get();
         let arrival = self.motion.change(format!("icon:{id}"), icon);
-        let toolbar_control=id.starts_with("toolbar-");
         let shortcut_clear=id=="shortcut-clear"||id.ends_with("-shortcut-clear");
-        let width=if toolbar_control {22.} else if shortcut_clear||id=="close-settings" {24.} else {tokens::CONTROL_HEIGHT};
-        let height=if toolbar_control {30.} else if shortcut_clear {28.} else if id=="close-settings" {24.} else {tokens::CONTROL_HEIGHT};
+        let width=if shortcut_clear||id=="close-settings" {24.} else {tokens::CONTROL_HEIGHT};
+        let height=if shortcut_clear {28.} else if id=="close-settings" {24.} else {tokens::CONTROL_HEIGHT};
         let (container, focus) = self.control_container(id, enabled, cx);
         let label = label.into();
         container.flex_none().child(
@@ -1596,7 +1602,7 @@ impl SettingsWindow {
                 .text_color(if enabled { p.neutral } else { p.disabled_text() })
                 .when(id != "close-settings" && (id != "update-restart" || self.help_open != Some("update-restart-notice")), |s| s
                     .tooltip_above(&self.tooltips, move |_, cx| cx.new(|_| HelpTooltip { text: label.clone(), night: p.night }).into()))
-                .child(svg().path(icon).size(px(if toolbar_control||shortcut_clear {12.} else if id == "close-settings" {13.} else {tokens::ICON_SIZE})).opacity(0.4 + 0.6 * arrival).text_color(if enabled { p.neutral } else { p.disabled_text() }))
+                .child(svg().path(icon).size(px(if shortcut_clear {12.} else if id == "close-settings" {13.} else {tokens::ICON_SIZE})).opacity(0.4 + 0.6 * arrival).text_color(if enabled { p.neutral } else { p.disabled_text() }))
                 .when(enabled, |s| s.cursor_pointer()
                     .hover(move |s| s.bg(material.control_hover()).text_color(p.primary_text()))
                     .active(move |s| s.bg(p.border))
@@ -1913,12 +1919,10 @@ impl Render for SettingsWindow {
             .line_height(px(20.))
             .on_mouse_move(cx.listener(|this, _, _, cx| this.update_interaction(cx)))
             .on_scroll(cx.listener(|this, _, _, cx| this.update_interaction(cx)))
-            .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _window, cx| {
+            .on_mouse_up(MouseButton::Left, cx.listener(|_, _, _window, _| {
                 #[cfg(any(test, all(feature = "app-update-fixture", debug_assertions)))]
                 fixture::close_trace("root-mouse-up",_window);
-                if this.toolbar_drag.take().is_some() { cx.notify(); }
             }))
-            .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, _, cx| { if this.toolbar_drag.take().is_some() { cx.notify(); } }))
             .capture_any_mouse_down(cx.listener(|this, _, _window, cx| {
                 #[cfg(any(test, all(feature = "app-update-fixture", debug_assertions)))]
                 fixture::close_trace("root-mouse-down",_window);
@@ -1930,7 +1934,6 @@ impl Render for SettingsWindow {
             }))
             .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 this.update_interaction(cx);
-                if event.keystroke.key == "escape" && this.toolbar_drag.take().is_some() { cx.notify(); cx.stop_propagation(); return; }
                 if this.overlay.is_some() {
                     this.extension_take_over();
                     if event.keystroke.key == "escape" { this.close_settings_overlay(window,cx); cx.stop_propagation(); return; }
@@ -2129,7 +2132,7 @@ fn path_preview(path: &str) -> String {
         .collect::<String>();
     format!("{start}…{end}")
 }
-fn display_path(path: &str) -> String {
+pub(crate) fn display_path(path: &str) -> String {
     let Some(rest) = path.strip_prefix(r"\\?\") else {
         return path.to_owned();
     };

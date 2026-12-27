@@ -1,5 +1,9 @@
 use serde::{Deserialize, Serialize};
 
+mod filter;
+pub(crate) mod glyphs;
+mod vector;
+
 const HISTORY_LIMIT: usize = 64;
 const MAX_IMAGE_BYTES: usize = 512 * 1024 * 1024;
 
@@ -102,6 +106,50 @@ pub enum Tool {
     Number,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Direction {
+    Line,
+    #[default]
+    Forward,
+    Both,
+}
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Tip {
+    #[default]
+    Solid,
+    Open,
+}
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Shape {
+    #[default]
+    Rectangle,
+    Ellipse,
+}
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Brush {
+    #[default]
+    Round,
+    Square,
+}
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Mask {
+    #[default]
+    Rectangle,
+    Stroke,
+}
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Filter {
+    #[default]
+    Pixelate,
+    Blur,
+}
+
+fn default_brush_size() -> u32 {
+    32
+}
+fn first_number() -> u32 {
+    1
+}
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Style {
     pub color: [u8; 4],
@@ -112,6 +160,44 @@ pub struct Style {
     pub font_family: String,
     #[serde(default)]
     pub bold: bool,
+    #[serde(default)]
+    pub direction: Direction,
+    #[serde(default)]
+    pub tip: Tip,
+    #[serde(default)]
+    pub shape: Shape,
+    #[serde(default)]
+    pub radius: u32,
+    #[serde(default)]
+    pub fill: bool,
+    #[serde(default)]
+    pub dashed: bool,
+    #[serde(default)]
+    pub opacity: Option<u8>,
+    #[serde(default)]
+    pub brush: Brush,
+    #[serde(default)]
+    pub soft: bool,
+    #[serde(default)]
+    pub mask: Mask,
+    #[serde(default)]
+    pub filter: Filter,
+    #[serde(default = "default_brush_size")]
+    pub brush_size: u32,
+    #[serde(default)]
+    pub italic: bool,
+    #[serde(default)]
+    pub underline: bool,
+    #[serde(default)]
+    pub outline: Option<[u8; 4]>,
+    #[serde(default)]
+    pub background: Option<[u8; 4]>,
+    #[serde(default)]
+    pub letters: bool,
+    #[serde(default)]
+    pub hollow: bool,
+    #[serde(default = "first_number")]
+    pub start: u32,
 }
 
 impl Default for Style {
@@ -123,7 +209,45 @@ impl Default for Style {
             mosaic_size: 12,
             font_family: String::new(),
             bold: false,
+            direction: Direction::Forward,
+            tip: Tip::Solid,
+            shape: Shape::Rectangle,
+            radius: 0,
+            fill: false,
+            dashed: false,
+            opacity: None,
+            brush: Brush::Round,
+            soft: false,
+            mask: Mask::Rectangle,
+            filter: Filter::Pixelate,
+            brush_size: default_brush_size(),
+            italic: false,
+            underline: false,
+            outline: None,
+            background: None,
+            letters: false,
+            hollow: false,
+            start: first_number(),
         }
+    }
+}
+
+impl Style {
+    pub fn ink(&self, tool: Tool) -> [u8; 4] {
+        let mut color = self.color;
+        color[3] = self.opacity.unwrap_or_else(|| {
+            if tool == Tool::Highlight {
+                color[3].min(80)
+            } else {
+                color[3]
+            }
+        });
+        color
+    }
+    pub fn valid_parameters(&self) -> bool {
+        (1..=512).contains(&self.brush_size)
+            && self.radius <= 512
+            && (1..=9999).contains(&self.start)
     }
 }
 
@@ -152,6 +276,17 @@ impl Annotation {
         let Some(first) = self.points.first().copied() else {
             return Rect::default();
         };
+        if self.tool == Tool::Mosaic && self.style.mask == Mask::Stroke {
+            let mut min = first;
+            let mut max = first;
+            for p in &self.points {
+                min.x = min.x.min(p.x);
+                min.y = min.y.min(p.y);
+                max.x = max.x.max(p.x);
+                max.y = max.y.max(p.y);
+            }
+            return Rect::from_points(min, max).expanded(self.style.brush_size as f32 / 2.);
+        }
         if self.tool == Tool::Text {
             let width = self
                 .text
@@ -190,6 +325,69 @@ impl Annotation {
             self.style.width.max(1.) / 2.
         })
     }
+    pub(crate) fn style_bounds(&self) -> Result<Rect, String> {
+        if self.tool != Tool::Text {
+            return Ok(self.paint_bounds());
+        }
+        // Native glyph metrics can be wider than the approximate selection box.
+        let text = glyphs::text(&self.text, &self.style)?;
+        Ok(Rect {
+            x: self.points[0].x.round(),
+            y: self.points[0].y.round(),
+            width: text.width as f32,
+            height: text.height as f32,
+        }
+        .expanded(1.))
+    }
+    fn paint_bounds(&self) -> Rect {
+        if self.tool == Tool::Mosaic {
+            return filter::bounds(self);
+        }
+        self.bounds().expanded((self.style.width * 5.).max(12.))
+    }
+
+    pub(crate) fn preview_patch(
+        &self,
+        bgra: &[u8],
+        width: u32,
+        height: u32,
+        origin: Point,
+    ) -> Result<Option<(Point, ImageData)>, String> {
+        self.validate()?;
+        let bounds = self.style_bounds()?;
+        let area = Rect {
+            x: bounds.x - origin.x,
+            y: bounds.y - origin.y,
+            ..bounds
+        }
+        .clipped(width, height);
+        let left = area.x.floor() as u32;
+        let top = area.y.floor() as u32;
+        let right = (area.x + area.width).ceil().min(width as f32) as u32;
+        let bottom = (area.y + area.height).ceil().min(height as f32) as u32;
+        if right <= left || bottom <= top {
+            return Ok(None);
+        }
+        let mut rgba = Vec::with_capacity(((right - left) * (bottom - top) * 4) as usize);
+        for row in top..bottom {
+            let start = ((row * width + left) * 4) as usize;
+            rgba.extend_from_slice(&bgra[start..start + ((right - left) * 4) as usize]);
+        }
+        swap_red_blue(&mut rgba);
+        let mut patch = ImageData {
+            width: right - left,
+            height: bottom - top,
+            rgba,
+        };
+        let mut draft = self.clone();
+        for point in &mut draft.points {
+            point.x -= origin.x + left as f32;
+            point.y -= origin.y + top as f32;
+        }
+        render_object(&mut patch, &draft)?;
+        Ok(Some((Point::new(left as f32, top as f32), patch)))
+    }
+
     fn validate(&self) -> Result<(), String> {
         if self.points.is_empty()
             || self.points.len() > 1_000_000
@@ -197,6 +395,7 @@ impl Annotation {
                 .points
                 .iter()
                 .any(|p| !p.finite() || p.x.abs() > 1_000_000. || p.y.abs() > 1_000_000.)
+            || !self.style.valid_parameters()
             || !self.style.width.is_finite()
             || !(0.5..=256.).contains(&self.style.width)
             || !self.style.font_size.is_finite()
@@ -386,39 +585,23 @@ impl Document {
         self.objects
             .iter()
             .rev()
-            .find(|a| {
-                if !a.bounds().expanded(tolerance).contains(point) {
-                    return false;
-                }
-                match a.tool {
-                    Tool::Arrow | Tool::Pen | Tool::Highlight => {
-                        a.points.windows(2).any(|p| {
-                            segment_distance(point, p[0], p[1]) <= tolerance + a.style.width / 2.
-                        }) || (a.points.len() == 1
-                            && distance(point, a.points[0]) <= tolerance + a.style.width / 2.)
-                    }
-                    Tool::RegionOutline => {
-                        let r = Rect::from_points(a.points[0], *a.points.last().unwrap());
-                        !Rect {
-                            x: r.x + tolerance,
-                            y: r.y + tolerance,
-                            width: (r.width - tolerance * 2.).max(0.),
-                            height: (r.height - tolerance * 2.).max(0.),
-                        }
-                        .contains(point)
-                    }
-                    _ => true,
+            .find(|a| match a.tool {
+                Tool::Mosaic => filter::hit(a, point, tolerance),
+                Tool::Text => a
+                    .style_bounds()
+                    .unwrap_or_else(|_| a.bounds())
+                    .expanded(tolerance)
+                    .contains(point),
+                Tool::Number => distance(point, a.points[0]) <= a.style.font_size * 0.7 + tolerance,
+                _ => {
+                    a.paint_bounds().expanded(tolerance).contains(point)
+                        && vector::hit(a, point, tolerance)
                 }
             })
             .map(|a| a.id)
     }
     pub fn render_full(&self) -> Result<ImageData, String> {
-        self.validate()?;
-        let mut image = self.source.as_ref().clone();
-        for object in &self.objects {
-            render_object(&mut image, object)?;
-        }
-        Ok(image)
+        self.render_with_underlay(true, |_, _| {})
     }
     pub fn cropped_for_pin(&self) -> Result<Self, String> {
         self.validate()?;
@@ -475,8 +658,95 @@ impl Document {
         Ok(document)
     }
     pub fn render(&self) -> Result<ImageData, String> {
-        let full = self.render_full()?;
-        let r = self.selection.clipped(full.width, full.height);
+        self.render_with_underlay(false, |_, _| {})
+    }
+    pub(crate) fn render_with_underlay(
+        &self,
+        full: bool,
+        paint: impl FnOnce(&mut ImageData, bool),
+    ) -> Result<ImageData, String> {
+        self.validate()?;
+        if !full && self.objects.is_empty() {
+            let mut image = self.crop(&self.source)?;
+            paint(&mut image, true);
+            return Ok(image);
+        }
+        let mut image = self.source.as_ref().clone();
+        paint(&mut image, false);
+        for object in &self.objects {
+            render_object(&mut image, object)?;
+        }
+        if full
+            || self.selection
+                == (Rect {
+                    x: 0.,
+                    y: 0.,
+                    width: image.width as f32,
+                    height: image.height as f32,
+                })
+        {
+            return Ok(image);
+        }
+        self.crop(&image)
+    }
+    /// Recompose from the source, including entire mosaic grids and subsequent occlusions.
+    pub(crate) fn style_patch(
+        &self,
+        id: u64,
+        before: Rect,
+        paint: impl FnOnce(&mut ImageData, Point),
+    ) -> Result<Option<(Point, ImageData)>, String> {
+        self.validate()?;
+        let Some(target) = self.objects.iter().find(|a| a.id == id) else {
+            return Ok(None);
+        };
+        let union = |a: Rect, b: Rect| {
+            Rect::from_points(
+                Point::new(a.x.min(b.x), a.y.min(b.y)),
+                Point::new(
+                    (a.x + a.width).max(b.x + b.width),
+                    (a.y + a.height).max(b.y + b.height),
+                ),
+            )
+        };
+        let mut area = union(before, target.style_bounds()?);
+        // Include overlapping chains even when the outermost block was drawn first.
+        let mut grids: Vec<_> = self
+            .objects
+            .iter()
+            .filter(|a| a.tool == Tool::Mosaic)
+            .map(Annotation::paint_bounds)
+            .collect();
+        while let Some(i) = grids.iter().position(|b| {
+            b.x < area.x + area.width
+                && b.y < area.y + area.height
+                && b.x + b.width > area.x
+                && b.y + b.height > area.y
+        }) {
+            area = union(area, grids.swap_remove(i));
+        }
+        let area = area.clipped(self.source.width, self.source.height);
+        if area.width <= 0. || area.height <= 0. {
+            return Ok(None);
+        }
+        let origin = Point::new(area.x.floor(), area.y.floor());
+        let mut image = Self::crop_area(&self.source, area)?;
+        paint(&mut image, origin);
+        for object in &self.objects {
+            let mut local = object.clone();
+            for p in &mut local.points {
+                p.x -= origin.x;
+                p.y -= origin.y;
+            }
+            render_object(&mut image, &local)?;
+        }
+        Ok(Some((origin, image)))
+    }
+    fn crop(&self, full: &ImageData) -> Result<ImageData, String> {
+        Self::crop_area(full, self.selection)
+    }
+    fn crop_area(full: &ImageData, selection: Rect) -> Result<ImageData, String> {
+        let r = selection.clipped(full.width, full.height);
         let x = r.x.floor() as u32;
         let y = r.y.floor() as u32;
         let right = (r.x + r.width).ceil().min(full.width as f32) as u32;
@@ -497,6 +767,13 @@ impl Document {
     }
 }
 
+pub(crate) fn swap_red_blue(bytes: &mut [u8]) {
+    for pixel in bytes.as_chunks_mut::<4>().0 {
+        let [red, green, blue, alpha] = *pixel;
+        *pixel = [blue, green, red, alpha];
+    }
+}
+
 fn distance(a: Point, b: Point) -> f32 {
     (a.x - b.x).hypot(a.y - b.y)
 }
@@ -512,132 +789,29 @@ fn segment_distance(p: Point, a: Point, b: Point) -> f32 {
 }
 
 fn render_object(image: &mut ImageData, object: &Annotation) -> Result<(), String> {
-    if object.tool == Tool::Mosaic {
-        mosaic(image, object);
-        return Ok(());
-    }
-    if object.tool == Tool::Text {
-        let text = raster_text(&object.text, &object.style, object.style.color)?;
-        blit(
-            image,
-            &text,
-            object.points[0].x.round() as i32,
-            object.points[0].y.round() as i32,
-        );
-        return Ok(());
-    }
-    let bounds = object
-        .bounds()
-        .expanded((object.style.width * 5.).max(12.))
-        .clipped(image.width, image.height);
-    let left = bounds.x.floor() as u32;
-    let top = bounds.y.floor() as u32;
-    let right = (bounds.x + bounds.width).ceil().min(image.width as f32) as u32;
-    let bottom = (bounds.y + bounds.height).ceil().min(image.height as f32) as u32;
-    if right <= left || bottom <= top {
-        return Ok(());
-    }
-    let transform = tiny_skia::Transform::from_translate(-(left as f32), -(top as f32));
-    let mut mask = tiny_skia::Pixmap::new(right - left, bottom - top)
-        .ok_or("Could not allocate annotation surface")?;
-    let mut paint = tiny_skia::Paint::default();
-    let mut color = object.style.color;
-    if object.tool == Tool::Highlight {
-        color[3] = color[3].min(80);
-    }
-    paint.set_color_rgba8(color[0], color[1], color[2], color[3]);
-    paint.anti_alias = true;
-    let stroke = tiny_skia::Stroke {
-        width: object.style.width,
-        line_cap: tiny_skia::LineCap::Round,
-        line_join: tiny_skia::LineJoin::Round,
-        ..Default::default()
-    };
-    let first = object.points[0];
-    let last = *object.points.last().unwrap();
     match object.tool {
-        Tool::Arrow | Tool::Pen | Tool::Highlight => {
-            let mut path = tiny_skia::PathBuilder::new();
-            path.move_to(first.x, first.y);
-            if object.points.len() == 1 {
-                path.line_to(first.x + 0.01, first.y);
-            } else {
-                for p in &object.points[1..] {
-                    path.line_to(p.x, p.y);
-                }
-            }
-            if let Some(path) = path.finish() {
-                mask.stroke_path(&path, &paint, &stroke, transform, None);
-            }
-            if object.tool == Tool::Arrow && distance(first, last) > 1. {
-                let angle = (last.y - first.y).atan2(last.x - first.x);
-                let length = (object.style.width * 4.)
-                    .max(10.)
-                    .min(distance(first, last) * 0.8);
-                let mut head = tiny_skia::PathBuilder::new();
-                head.move_to(last.x, last.y);
-                head.line_to(
-                    last.x - length * (angle - 0.45).cos(),
-                    last.y - length * (angle - 0.45).sin(),
-                );
-                head.line_to(
-                    last.x - length * (angle + 0.45).cos(),
-                    last.y - length * (angle + 0.45).sin(),
-                );
-                head.close();
-                if let Some(path) = head.finish() {
-                    mask.fill_path(&path, &paint, tiny_skia::FillRule::Winding, transform, None);
-                }
-            }
+        Tool::Mosaic => filter::paint(image, object),
+        Tool::Text => {
+            let text = glyphs::text(&object.text, &object.style)?;
+            blit(
+                image,
+                &text,
+                object.points[0].x.round() as i32,
+                object.points[0].y.round() as i32,
+            );
+            Ok(())
         }
-        Tool::RegionOutline | Tool::RegionFill => {
-            let r = Rect::from_points(first, last);
-            if let Some(rect) =
-                tiny_skia::Rect::from_xywh(r.x, r.y, r.width.max(0.1), r.height.max(0.1))
-            {
-                let path = tiny_skia::PathBuilder::from_rect(rect);
-                if object.tool == Tool::RegionFill {
-                    mask.fill_path(&path, &paint, tiny_skia::FillRule::Winding, transform, None);
-                } else {
-                    mask.stroke_path(&path, &paint, &stroke, transform, None);
-                }
-            }
-        }
-        Tool::Number => {
-            let radius = object.style.font_size * 0.7;
-            if let Some(path) = tiny_skia::PathBuilder::from_circle(first.x, first.y, radius) {
-                mask.fill_path(&path, &paint, tiny_skia::FillRule::Winding, transform, None);
-            }
-        }
-        Tool::Text | Tool::Mosaic => unreachable!(),
+        Tool::Number => glyphs::paint_number(image, object),
+        _ => vector::paint(image, object),
     }
-    for row in 0..mask.height() {
-        let offset = ((top + row) as usize * image.width as usize + left as usize) * 4;
-        let destinations = &mut image.rgba[offset..offset + mask.width() as usize * 4];
-        let sources =
-            &mask.pixels()[(row * mask.width()) as usize..((row + 1) * mask.width()) as usize];
-        for (destination, source) in destinations.chunks_exact_mut(4).zip(sources) {
-            let c = source.demultiply();
-            blend(destination, [c.red(), c.green(), c.blue(), c.alpha()]);
-        }
-    }
-    if object.tool == Tool::Number {
-        let label = object.number.to_string();
-        let mut label_style = object.style.clone();
-        label_style.font_size *= (1.8 / label.len().max(1) as f32).min(1.);
-        let text = raster_text(&label, &label_style, [255, 255, 255, 255])?;
-        blit(
-            image,
-            &text,
-            (first.x - text.width as f32 / 2.).round() as i32,
-            (first.y - text.height as f32 / 2.).round() as i32,
-        );
-    }
-    Ok(())
 }
 
 fn blend(destination: &mut [u8], source: [u8; 4]) {
     let sa = u32::from(source[3]);
+    if sa == 255 {
+        destination.copy_from_slice(&source);
+        return;
+    }
     let da = u32::from(destination[3]);
     let alpha = sa * 255 + da * (255 - sa);
     if alpha == 0 {
@@ -705,6 +879,13 @@ fn mosaic(image: &mut ImageData, object: &Annotation) {
 
 #[cfg(windows)]
 fn raster_text(text: &str, style: &Style, color: [u8; 4]) -> Result<ImageData, String> {
+    if text.is_empty() {
+        return Ok(ImageData {
+            width: 1,
+            height: 1,
+            rgba: vec![0; 4],
+        });
+    }
     let size = style.font_size;
     use windows::Win32::{
         Foundation::{COLORREF, RECT},
@@ -1096,6 +1277,65 @@ mod tests {
     }
 
     #[test]
+    fn draft_patch_matches_committed_pixels_without_entering_history() {
+        let mut source = image(380, 240, [0, 0, 0, 255]);
+        for (i, px) in source.rgba.chunks_exact_mut(4).enumerate() {
+            px[0] = i as u8;
+            px[2] = (i / 380) as u8;
+        }
+        let mut doc = Document::new(source).unwrap();
+        doc.add(region(
+            Tool::RegionFill,
+            Point::new(112., 94.),
+            Point::new(167., 114.),
+        ));
+        doc.selection = Rect {
+            x: 21.,
+            y: 12.,
+            width: 295.,
+            height: 182.,
+        };
+        for mut target in [doc.clone(), doc.cropped_for_pin().unwrap()] {
+            let mut base = target.render_full().unwrap();
+            swap_red_blue(&mut base.rgba);
+            for tool in [
+                Tool::Arrow,
+                Tool::RegionOutline,
+                Tool::RegionFill,
+                Tool::Mosaic,
+                Tool::Pen,
+                Tool::Highlight,
+            ] {
+                let draft = region(tool, Point::new(85.5, 81.5), Point::new(189.5, 137.5));
+                assert_eq!(draft.id, 0);
+                let (at, patch) = draft
+                    .preview_patch(&base.rgba, base.width, base.height, Point::default())
+                    .unwrap()
+                    .unwrap();
+                assert!(patch.width < base.width && patch.height < base.height);
+                let mut actual = base.clone();
+                swap_red_blue(&mut actual.rgba);
+                for (row, bytes) in patch
+                    .rgba
+                    .chunks_exact(patch.width as usize * 4)
+                    .enumerate()
+                {
+                    let i = ((row + at.y as usize) * base.width as usize + at.x as usize) * 4;
+                    actual.rgba[i..i + bytes.len()].copy_from_slice(bytes);
+                }
+                assert_ne!(actual.rgba, target.render_full().unwrap().rgba);
+                target.objects.push(draft.clone());
+                assert!(target.validate().is_err());
+                target.objects.pop();
+                target.add(draft);
+                assert!(actual == target.render_full().unwrap(), "{tool:?}");
+                assert!(target.undo());
+                assert_eq!(target.objects.len(), 1);
+            }
+        }
+    }
+
+    #[test]
     fn edit_move_delete_and_history_keep_original_pixels() {
         let source = image(40, 30, [20, 30, 40, 255]);
         let mut document = Document::new(source.clone()).unwrap();
@@ -1192,6 +1432,56 @@ mod tests {
     }
 
     #[test]
+    fn style_preview_matches_full_output_when_shrinking_below_occlusions() {
+        for tool in [
+            Tool::Arrow,
+            Tool::Pen,
+            Tool::Highlight,
+            Tool::RegionOutline,
+            Tool::Mosaic,
+            Tool::Number,
+            Tool::Text,
+        ] {
+            let mut doc = Document::new(image(600, 320, [212, 229, 255, 255])).unwrap();
+            let mut obj = region(tool, Point::new(140., 105.), Point::new(238., 172.));
+            obj.text = "Wide W".into();
+            obj.style.width = 7.;
+            obj.style.font_size = 28.;
+            let id = doc.add(obj);
+            doc.add(region(
+                Tool::Mosaic,
+                Point::new(165., 90.),
+                Point::new(267., 152.),
+            ));
+            doc.add(region(
+                Tool::RegionFill,
+                Point::new(143., 106.),
+                Point::new(151., 131.),
+            ));
+            let mut preview = doc.render_full().unwrap();
+            let old = doc.objects[0].style_bounds().unwrap();
+            doc.update(id, |a| {
+                a.style.width = 2.;
+                a.style.font_size = 17.;
+                a.style.mosaic_size = 3;
+            });
+            let (origin, patch) = doc.style_patch(id, old, |_, _| {}).unwrap().unwrap();
+            assert!(patch.width * patch.height < preview.width * preview.height / 2);
+            blit(&mut preview, &patch, origin.x as i32, origin.y as i32);
+            let expected = doc.render_full().unwrap();
+            assert!(
+                preview.rgba == expected.rgba,
+                "{tool:?} first mismatch {:?}",
+                preview
+                    .rgba
+                    .iter()
+                    .zip(&expected.rgba)
+                    .position(|(a, b)| a != b)
+            );
+        }
+    }
+
+    #[test]
     fn highlight_preserves_underlying_pixels_and_latest_object_wins_hit_test() {
         let mut document = Document::new(image(40, 30, [255, 255, 255, 255])).unwrap();
         let mut object = region(Tool::Highlight, Point::new(4., 15.), Point::new(30., 15.));
@@ -1239,5 +1529,156 @@ mod tests {
         assert_ne!(document.render().unwrap(), before);
         assert!(document.undo());
         assert_eq!(document.render().unwrap(), before);
+    }
+}
+
+#[cfg(test)]
+mod output_checks {
+    use super::*;
+    #[test]
+    fn megapixel_drafts_and_wheel_recomposition_match_final_pixels() {
+        let mut image = ImageData {
+            width: 2560,
+            height: 1440,
+            rgba: vec![255; 2560 * 1440 * 4],
+        };
+        for (i, p) in image.rgba.chunks_exact_mut(4).enumerate() {
+            p[0] = (i % 217) as u8;
+            p[1] = (i / 123) as u8;
+        }
+        let mut base = Document::new(image).unwrap();
+        let mut pen = Annotation::new(
+            Tool::Pen,
+            Point::new(1080., 629.),
+            Style {
+                soft: true,
+                brush: Brush::Square,
+                width: 17.,
+                ..Default::default()
+            },
+        );
+        pen.points.push(Point::new(1331., 713.));
+        base.add(pen);
+        let first = base.render_full().unwrap();
+        let mut bgra = first.rgba.clone();
+        swap_red_blue(&mut bgra);
+        for mask in [Mask::Stroke, Mask::Rectangle] {
+            for filter in [Filter::Pixelate, Filter::Blur] {
+                let mut doc = base.clone();
+                let mut obj = Annotation::new(
+                    Tool::Mosaic,
+                    Point::new(1178., 612.),
+                    Style {
+                        filter,
+                        mask,
+                        brush_size: 28,
+                        mosaic_size: 14,
+                        ..Default::default()
+                    },
+                );
+                obj.points.push(Point::new(1270., 679.));
+                obj.points.push(Point::new(1423., 763.));
+                let mut preview = first.clone();
+                let (at, patch) = obj
+                    .preview_patch(&bgra, first.width, first.height, Point::default())
+                    .unwrap()
+                    .unwrap();
+                assert!(patch.width * patch.height < first.width * first.height / 20);
+                blit(&mut preview, &patch, at.x as i32, at.y as i32);
+                let old = obj.style_bounds().unwrap();
+                let id = doc.add(obj);
+                assert!(
+                    doc.render_full().unwrap() == preview,
+                    "draft {mask:?} {filter:?}"
+                );
+                doc.update(id, |a| a.style.mosaic_size = 8);
+                let (at, patch) = doc.style_patch(id, old, |_, _| {}).unwrap().unwrap();
+                assert!(patch.width * patch.height < first.width * first.height / 20);
+                blit(&mut preview, &patch, at.x as i32, at.y as i32);
+                assert!(
+                    doc.render_full().unwrap() == preview,
+                    "wheel {mask:?} {filter:?}"
+                );
+                if std::env::var_os("AMEOW_MEASURE_ANNOTATIONS").is_some() {
+                    for round in 0..6 {
+                        for full in [round % 2 == 0, round % 2 != 0] {
+                            let started = std::time::Instant::now();
+                            let mut pixels = if full {
+                                doc.render_full().unwrap()
+                            } else {
+                                doc.style_patch(id, old, |_, _| {}).unwrap().unwrap().1
+                            };
+                            swap_red_blue(&mut pixels.rgba);
+                            std::hint::black_box(&pixels);
+                            println!(
+                                "raster {mask:?} {filter:?} {round} {full} {}",
+                                started.elapsed().as_micros()
+                            );
+                        }
+                    }
+                }
+                println!(
+                    "{mask:?} {filter:?} patch={}x{} source=2560x1440",
+                    patch.width, patch.height
+                );
+            }
+        }
+    }
+    #[test]
+    fn legacy_document_with_history_keeps_tool_identity_and_full_filter_coverage() {
+        let mut doc = Document::new(ImageData {
+            width: 64,
+            height: 40,
+            rgba: (0..2560)
+                .flat_map(|i| [(i % 239) as u8, 87, 127, 255])
+                .collect(),
+        })
+        .unwrap();
+        for tool in [Tool::Mosaic, Tool::Highlight] {
+            let mut obj = Annotation::new(tool, Point::new(5., 4.), Style::default());
+            obj.points.push(Point::new(32., 22.));
+            doc.add(obj);
+        }
+        doc.undo();
+        let mut raw = serde_json::to_value(&doc).unwrap();
+        fn strip(x: &mut serde_json::Value) {
+            match x {
+                serde_json::Value::Object(obj) => {
+                    if let Some(serde_json::Value::Object(st)) = obj.get_mut("style") {
+                        st.retain(|k, _| {
+                            matches!(
+                                k.as_str(),
+                                "color"
+                                    | "width"
+                                    | "font_size"
+                                    | "mosaic_size"
+                                    | "bold"
+                                    | "font_family"
+                            )
+                        });
+                    }
+                    for child in obj.values_mut() {
+                        strip(child);
+                    }
+                }
+                serde_json::Value::Array(items) => {
+                    for child in items {
+                        strip(child)
+                    }
+                }
+                _ => {}
+            }
+        }
+        strip(&mut raw);
+        let mut restored: Document = serde_json::from_value(raw).unwrap();
+        restored.validate().unwrap();
+        assert_eq!(restored.objects[0].style.mask, Mask::Rectangle);
+        assert_eq!(doc.render().unwrap(), restored.render().unwrap());
+        assert!(restored.redo());
+        assert!(doc.redo());
+        assert_eq!(restored.objects[1].style.ink(Tool::Highlight)[3], 80);
+        assert_eq!(restored.render().unwrap(), doc.render().unwrap());
+        assert!(restored.undo());
+        assert_eq!(restored.objects[0].tool, Tool::Mosaic);
     }
 }

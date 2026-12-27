@@ -33,6 +33,8 @@ mod wheel;
 mod native;
 #[path = "notes_popup.rs"]
 mod popup;
+#[path = "notes_notice.rs"]
+mod notice;
 #[path = "notes_window_preferences.rs"]
 mod note_preferences;
 #[cfg(all(test, feature = "screen-tools-fixture"))]
@@ -241,6 +243,8 @@ pub(super) struct NotesWindow {
     header_focus: [FocusHandle; 3],
     close_focus: FocusHandle,
     popup: popup::Owner,
+    deletion_notice: notice::State,
+    pending_deletions: Vec<Receipt>,
     menu_focus: FocusHandle,
     note_row_focus: [FocusHandle; 2],
     permanent_prompt: bool,
@@ -457,7 +461,7 @@ impl NotesWindow {
             false
         });
         let subscriptions = vec![
-            cx.on_release(|v, cx| v.dismiss_popup(cx)),
+            cx.on_release(|v, cx| { v.dismiss_popup(cx); v.clear_deleted_notice(cx); }),
             cx.observe_window_bounds(window, |v, window, cx| {
                 v.stop_wheel();
                 v.remember_bounds(window);
@@ -499,6 +503,8 @@ impl NotesWindow {
             header_focus: std::array::from_fn(|_| cx.focus_handle()),
             close_focus: cx.focus_handle(),
             popup: popup::Owner::default(),
+            deletion_notice: notice::State::default(),
+            pending_deletions: Vec::new(),
             menu_focus: cx.focus_handle(),
             note_row_focus: std::array::from_fn(|_| cx.focus_handle()),
             permanent_prompt: false,
@@ -705,7 +711,7 @@ impl NotesWindow {
             .and_then(|l| l.document_caret(self.current.editor.state.selection.head).map(|(_, p, h)| (p, h)))
         {
             let top = px(56.);
-            let bottom = window.viewport_size().height - px(50.);
+            let bottom = chrome::editor_clear_bottom(window.viewport_size());
             let dy = if p.y < top {
                 top - p.y
             } else if p.y + h > bottom {
@@ -819,9 +825,11 @@ impl NotesWindow {
                     None
                 };
                 let mut list_changed = false;
+                let mut deleted = false;
                 for (r, result, list_change) in result.0 {
                     failed |= result.is_err();
                     let saved = result.is_ok();
+                    let mut saved_deletion = false;
                     if let Some(s) = v.session_mut(&r.note_id).filter(|s| s.id == r.session_id) {
                         list_changed |= saved && (list_change.is_some() || s.envelope.modified_at != r.modified_at);
                         if let Some(change) = list_change {
@@ -831,8 +839,21 @@ impl NotesWindow {
                             s.list_change = None;
                         }
                         s.acknowledge(&r, result);
+                        saved_deletion = saved && s.envelope.deleted_at.is_some();
+                    }
+                    let matching = v.pending_deletions.iter().position(|pending|
+                        pending.note_id == r.note_id && pending.session_id == r.session_id
+                            && pending.revision <= r.revision);
+                    if let Some(index) = matching {
+                        if saved_deletion {
+                            v.pending_deletions.remove(index);
+                            deleted = true;
+                        } else if matches!(list_change, Some(notes::store::ListChange::Trash(_))) {
+                            v.pending_deletions.remove(index);
+                        }
                     }
                 }
+                if deleted { v.show_deleted_notice(cx); }
                 if list_changed && let Some(id) = selected.as_deref() {
                     v.keep_note_selection(id, cx);
                 }
@@ -874,6 +895,11 @@ impl NotesWindow {
         for session in std::iter::once(&mut self.current).chain(self.others.values_mut()) {
             discarded |= session.list_change.take().is_some();
         }
+        let deleted_sessions: Vec<_> = self.all_sessions()
+            .filter(|session| session.envelope.deleted_at.is_some())
+            .map(|session| (session.envelope.note_id.clone(), session.id.clone())).collect();
+        self.pending_deletions.retain(|pending| deleted_sessions.iter()
+            .any(|(note, session)| *note == pending.note_id && *session == pending.session_id));
         if discarded {
             let notice = self.language.text(
                 "笔记列表更改未保存，请重新操作。",
@@ -1087,6 +1113,7 @@ impl NotesWindow {
         self.remember_position();
         self.save_now(cx);
         self.dismiss_popup(cx);
+        self.clear_deleted_notice(cx);
         #[cfg(not(all(test, feature = "screen-tools-fixture")))]
         native::hide(window);
         window.blur(cx);
@@ -1680,6 +1707,11 @@ impl NotesWindow {
             Some(pinned) => ListChange::Pin(pinned),
             None => ListChange::Trash(model::now()),
         });
+        if pin.is_none() {
+            let receipt = Receipt { note_id: note.envelope.note_id.clone(), session_id: note.id.clone(),
+                revision: note.editor.revision, modified_at: note.editor.modified_at };
+            self.pending_deletions.push(receipt);
+        }
         self.message = None;
         self.save_now(cx);
         cx.notify();
@@ -1690,6 +1722,10 @@ impl NotesWindow {
             self.message = Some(e);
             return;
         }
+        self.pending_deletions.push(Receipt {
+            note_id: self.current.envelope.note_id.clone(), session_id: self.current.id.clone(),
+            revision: self.current.editor.revision, modified_at: self.current.editor.modified_at,
+        });
         let next = self
             .others
             .values()
@@ -2138,7 +2174,7 @@ impl NotesWindow {
                     window,
                     cx,
                 );
-                let content = if !self.reduced && block.content.iter().all(|inline| {
+                let content = if block.content.iter().all(|inline| {
                     matches!(inline, Inline::Text { marks, .. } if marks.link.is_none())
                 }) && !block.content.is_empty() {
                     scroll_lines::TextLeaf {
@@ -2273,7 +2309,7 @@ impl NotesWindow {
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
             .px(px(20.))
-            .py(px(16.))
+            .pt(px(16.)).pb(px(chrome::FOOTER_CLEARANCE))
             .cursor_text()
             .on_mouse_down(MouseButton::Left, cx.listener(Self::pointer_down))
             .on_mouse_move(cx.listener(Self::pointer_move))

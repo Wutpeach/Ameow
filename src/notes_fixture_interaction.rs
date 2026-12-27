@@ -810,7 +810,9 @@ pub(super) async fn run(
                 .unwrap()
                 .caret(v.current.editor.state.selection.head)
                 .unwrap();
-            assert!(caret.y + line >= w.viewport_size().height - px(FOOTER_HEIGHT + 20.));
+            let clear_bottom = super::super::chrome::editor_clear_bottom(w.viewport_size());
+            assert!(caret.y + line >= clear_bottom - line - px(4.));
+            assert!(caret.y + line <= clear_bottom + px(2.));
             type_text(v, "heading", w, cx);
         })
     })
@@ -829,10 +831,16 @@ pub(super) async fn run(
         assert_slash_geometry(v, w, "interaction-bottom-filtered");
         assert_eq!(v.slash.as_ref().unwrap().filter, "heading");
         assert_eq!(v.slash.as_ref().unwrap().selected, 2);
+        assert!(v.slash_actions()[2] == FormatAction::Heading3);
         w.render_to_image()
             .unwrap()
             .save(output.join("slash-bottom-filtered.png"))
             .unwrap();
+        key(w, cx, "enter", false);
+        let v = view.read(cx);
+        assert!(v.slash.is_none());
+        assert_eq!(v.current.editor.state.doc.blocks.last().unwrap().kind, BlockKind::Heading { level: 3 });
+        assert!(!v.current.editor.state.doc.plain().contains("/heading"));
         native::resize_quiet(w, original_size, cx);
     })
     .unwrap();

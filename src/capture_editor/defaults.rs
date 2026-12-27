@@ -61,7 +61,8 @@ impl DefaultsStore {
             Tool::RegionOutline | Tool::RegionFill | Tool::Mosaic
         ) || !matches!(value.pen, Tool::Pen | Tool::Highlight)
             || value.styles.iter().any(|s| {
-                !s.width.is_finite()
+                !s.valid_parameters()
+                    || !s.width.is_finite()
                     || !(1. ..=256.).contains(&s.width)
                     || !s.font_size.is_finite()
                     || !(4. ..=512.).contains(&s.font_size)
@@ -139,6 +140,36 @@ mod tests {
         assert_eq!(restored.value.region, Tool::Mosaic);
         assert_eq!(old.style.width, 3.);
         assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 1);
+    }
+    #[test]
+    fn old_eight_slots_keep_custom_colors_and_original_highlight_alpha() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("capture-properties.json");
+        let mut old = serde_json::to_value(Defaults::default()).unwrap();
+        old["region"] = serde_json::json!("Mosaic");
+        for (i, slot) in old["styles"].as_array_mut().unwrap().iter_mut().enumerate() {
+            *slot = serde_json::json!({"color":[i,17,31,255],"mosaic_size":23,"font_size":25.,"width":7.,"unknown":i});
+        }
+        let bytes = serde_json::to_vec(&old).unwrap();
+        std::fs::write(&path, &bytes).unwrap();
+        let mut store = DefaultsStore::open(root.path()).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        let mut value = store.value.clone();
+        assert_eq!(value.region, Tool::Mosaic);
+        assert_eq!(value.styles[3].mosaic_size, 23);
+        assert_eq!(value.styles[5].ink(Tool::Highlight), [5, 17, 31, 80]);
+        value.styles[5].opacity = Some(170);
+        value.styles[6].underline = true;
+        value.styles[7].letters = true;
+        store.save(value.clone()).unwrap();
+        let restored = DefaultsStore::open(root.path()).unwrap().value;
+        assert_eq!(restored.styles, value.styles);
+        assert_eq!(restored.styles[5].ink(Tool::Highlight)[3], 170);
+        let raw: serde_json::Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        for (i, slot) in raw["styles"].as_array().unwrap().iter().enumerate() {
+            assert_eq!(slot["unknown"], i);
+            assert_eq!(slot["color"][0], i);
+        }
     }
     #[test]
     fn corrupt_defaults_are_preserved() {

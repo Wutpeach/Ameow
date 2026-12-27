@@ -299,6 +299,21 @@ impl Drop for DibSurface {
     }
 }
 
+pub(super) fn copy_opaque_dib(rgba: &mut Vec<u8>, bgra: &[u8]) {
+    rgba.extend_from_slice(bgra);
+    for pixel in rgba.as_chunks_mut::<4>().0 {
+        let [blue, green, red, _] = *pixel;
+        *pixel = [red, green, blue, 255];
+    }
+}
+
+#[test]
+fn desktop_dib_ignores_reserved_alpha_and_keeps_the_last_pixel() {
+    let mut rgba = Vec::new();
+    copy_opaque_dib(&mut rgba, &[1, 2, 3, 0, 11, 12, 13, 127, 21, 22, 23, 255]);
+    assert_eq!(rgba, [3, 2, 1, 255, 13, 12, 11, 255, 23, 22, 21, 255]);
+}
+
 fn capture_pixels(rect: PixelRect) -> Result<PixelImage, String> {
     rect.checked_end()?;
     let bytes = PixelImage::byte_len(rect.width, rect.height)?;
@@ -332,9 +347,7 @@ fn capture_pixels(rect: PixelRect) -> Result<PixelImage, String> {
             .ok()
             .map_err(|e| format!("E_CAPTURE_GDI_FLUSH: {e}"))?;
         let bgra = std::slice::from_raw_parts(surface.bits.cast::<u8>(), bytes);
-        for pixel in bgra.chunks_exact(4) {
-            rgba.extend_from_slice(&[pixel[2], pixel[1], pixel[0], 255]);
-        }
+        copy_opaque_dib(&mut rgba, bgra);
     }
     PixelImage::new(rect.width, rect.height, rgba)
 }
@@ -1579,6 +1592,21 @@ impl Drop for GlobalLocked {
     }
 }
 
+fn fill_clipboard_pixels(target: &mut [u8], rgba: &[u8]) {
+    target.copy_from_slice(rgba);
+    for pixel in target.as_chunks_mut::<4>().0 {
+        let [r, g, b, a] = *pixel;
+        *pixel = [b, g, r, a];
+    }
+}
+
+#[test]
+fn clipboard_dib_keeps_row_order_and_alpha() {
+    let mut out = [0; 12];
+    fill_clipboard_pixels(&mut out, &[5, 7, 9, 0, 19, 8, 10, 72, 2, 3, 1, 255]);
+    assert_eq!(out, [9, 7, 5, 0, 10, 8, 19, 72, 1, 3, 2, 255]);
+}
+
 pub fn copy_image(image: &PixelImage) -> Result<(), String> {
     image.validate()?;
     let width = i32::try_from(image.width)
@@ -1620,9 +1648,7 @@ pub fn copy_image(image: &PixelImage) -> Result<(), String> {
             data.cast::<u8>().add(size_of::<BITMAPV5HEADER>()),
             image.rgba.len(),
         );
-        for (source, target) in image.rgba.chunks_exact(4).zip(target.chunks_exact_mut(4)) {
-            target.copy_from_slice(&[source[2], source[1], source[0], source[3]]);
-        }
+        fill_clipboard_pixels(target, &image.rgba);
     }
     drop(locked);
     // EmptyClipboard requires a real owner for subsequent SetClipboardData.

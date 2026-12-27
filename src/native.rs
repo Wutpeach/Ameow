@@ -266,14 +266,14 @@ impl Native {
         // The toolkit visibility cache can lag an externally hidden/restored popup.
         unsafe { IsWindowVisible(self.hwnd).as_bool() && !IsIconic(self.hwnd).as_bool() }
     }
-    pub fn apply_extended(&mut self, anchor: [f32; 2], surface: f32, gutter: f32, right: f32, input_rects: &[[f32; 4]], cx: &App) -> Result<()> {
+    pub fn apply_geometry(&mut self, anchor: [f32; 2], surface: f32, gutter: f32, input_rects: &[[f32; 4]], cx: &App) -> Result<()> {
         let scale = self.scale();
         let size = ((surface + gutter * 2.) * scale).round() as i32;
         let region = device_region(input_rects, scale);
         let mut rect = [
             (anchor[0] - gutter * scale).round() as i32,
             (anchor[1] - gutter * scale).round() as i32,
-            size + (right * scale).round() as i32,
+            size,
             size,
         ];
         if self.probe == "origin-only" {
@@ -446,36 +446,30 @@ mod tests {
     fn growing_surface_fits_applied_viewport_and_shrinking_keeps_its_curve() {
         for (fullness, applied) in [(0.7887446,168.), (0.9,197.), (1.,219.)] {
             let requested = crate::model::Geometry::at(fullness);
-            let g = presented_geometry(requested, [applied + 122.,applied]);
+            let g = presented_geometry(requested, [applied, applied]);
             assert!(g.native <= applied + 0.5);
             assert!(g.gutter + g.surface < applied);
             assert!(g.surface < requested.surface);
         }
         let mut shrinking = crate::model::Geometry::at(0.3);
         shrinking.surface += 0.8;
-        let g = presented_geometry(shrinking, [350.,228.]);
+        let g = presented_geometry(shrinking, [228., 228.]);
         assert_eq!((g.native,g.surface,g.radius), (shrinking.native,shrinking.surface,shrinking.radius));
     }
     #[test]
-    fn native_region_excludes_added_blank_and_preserves_tools_names_bridge_and_compact_at_dpi() {
-        let geometry = crate::model::Geometry::at(1.);
+    fn native_region_is_square_for_full_and_compact_at_dpi() {
         for scale in [1., 1.25, 1.5, 2.] {
-            for name in [None, Some(0), Some(3)] {
-                let mut toolbar = crate::full_toolbar::ToolbarPresentation::default();
-                toolbar.show(true, 0, true);
-                toolbar.label = name;
-                let rects = crate::full_surface::native_input_rects(geometry, &toolbar, 200, [0., 0.]);
+            for fullness in [0., 1.] {
+                let geometry = crate::model::Geometry::at(fullness);
+                let rects = crate::full_surface::native_input_rects(geometry);
                 let region = create_input_region(&device_region(&rects, scale)).unwrap();
-                let inside = |x: f32, y: f32| unsafe { PtInRegion(region.0, ((x + geometry.gutter) * scale).floor() as i32, ((y + geometry.gutter) * scale).floor() as i32).as_bool() };
-                assert!(!inside(290., 170.), "added blank must not be an OS region at scale {scale}");
-                for [x, y] in [[100.,100.], [206.,40.], [229.,28.], [229.,130.]] { assert!(inside(x,y)); }
-                assert_eq!(inside(290.,25.), name == Some(0));
-                assert_eq!(inside(290.,130.), name == Some(3));
+                let edge = (geometry.native * scale).ceil() as i32;
+                let inside = |x: i32, y: i32| unsafe { PtInRegion(region.0, x, y).as_bool() };
+                assert!(inside(0, 0));
+                assert!(inside(edge - 1, edge - 1));
+                assert!(!inside(edge, edge / 2), "right edge must not extend at scale {scale}");
+                assert!(!inside(edge / 2, edge), "bottom edge must remain square at scale {scale}");
             }
-            let compact = crate::model::Geometry::at(0.);
-            let region = create_input_region(&device_region(&crate::full_surface::native_input_rects(compact, &crate::full_toolbar::ToolbarPresentation::default(), 200, [0., 0.]), scale)).unwrap();
-            assert!(unsafe {PtInRegion(region.0, (40. * scale) as i32, (40. * scale) as i32).as_bool()});
-            assert!(!unsafe {PtInRegion(region.0, (81. * scale) as i32, (40. * scale) as i32).as_bool()});
         }
     }
 

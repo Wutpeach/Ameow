@@ -291,10 +291,13 @@ async fn selection(d: &mut Drive, root: &std::path::Path, cx: &mut AsyncWindowCo
                     }
                     m.downloads.as_mut().unwrap().hidden = initially_hidden;
                     if !initially_hidden && toolbar_proof {
-                        m.toolbar.show(true, m.now(), true);
-                        m.toolbar_action(crate::full_toolbar::ToolAction::Screenshot, cx);
+                        m.model.keyboard(true, m.now());
+                        m.presented_geometry = crate::model::Geometry::at(1.);
+                        m.corner.set_available(true, m.now(), true);
+                        m.corner.toggle(m.now(), true);
+                        m.corner_action(ameow_next::desktop_preferences::Tool::Screenshot, cx);
                     } else {
-                        m.start_screenshot(cx);
+                        m.capture_screen(false, "shortcut", cx);
                     }
                     let s = m.screens.as_ref().unwrap();
                     assert!(s.capture.is_some());

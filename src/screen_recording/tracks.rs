@@ -55,7 +55,19 @@ impl PointerWriter {
         if !recording {
             return Ok(());
         }
-        if !self.capture_clicks {
+        if !sample.visible {
+            if !self.capture_cursor || !self.previous.as_ref().is_some_and(|p| p.visible) {
+                return Ok(());
+            }
+            // End the last visible interval without persisting input outside the target.
+            sample.x = 0;
+            sample.y = 0;
+            sample.buttons = 0;
+            sample.pressed = 0;
+        } else if self.capture_clicks {
+            let held = self.previous.as_ref().map_or(0, |p| p.buttons);
+            sample.buttons &= held | sample.pressed;
+        } else {
             sample.buttons = 0;
             sample.pressed = 0;
         }
@@ -87,8 +99,9 @@ impl PointerWriter {
 }
 
 pub struct PreparedPreview {
-    source: RecordedSource,
-    overlay: Option<tempfile::NamedTempFile>,
+    pub(super) source: RecordedSource,
+    pub(super) overlay: Option<tempfile::NamedTempFile>,
+    pub(super) edits: VideoEdits,
 }
 impl PreparedPreview {
     pub fn frame(
@@ -97,15 +110,31 @@ impl PreparedPreview {
         at: Duration,
         max_width: u32,
     ) -> Result<PreviewFrame, String> {
-        media::preview_frame_prepared(&self.source, runtime, at, max_width, self.overlay.as_ref())
+        media::preview_frame_prepared(
+            &self.source,
+            runtime,
+            at,
+            max_width,
+            self.overlay.as_ref(),
+            self.edits,
+        )
     }
 }
 
 impl RecordedSource {
     pub fn prepare_preview(&self, tracks: ExportTracks) -> Result<PreparedPreview, String> {
+        self.prepare_preview_edited(tracks, VideoEdits::default())
+    }
+    pub fn prepare_preview_edited(
+        &self,
+        tracks: ExportTracks,
+        edits: VideoEdits,
+    ) -> Result<PreparedPreview, String> {
+        edits.validate(self)?;
         Ok(PreparedPreview {
             source: self.clone(),
             overlay: overlay(self, tracks, self.full_range())?,
+            edits,
         })
     }
     pub fn captured_tracks(&self) -> ExportTracks {

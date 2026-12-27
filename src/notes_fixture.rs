@@ -23,6 +23,11 @@ mod popover;
 mod feedback;
 #[path = "notes_fixture_line_scroll.rs"]
 mod line_scroll;
+#[path = "notes_fixture_footer.rs"]
+mod footer;
+#[cfg(windows)]
+#[path = "notes_fixture_delete.rs"]
+mod delete_capture;
 #[cfg(windows)]
 #[path = "notes_fixture_wheel.rs"]
 mod wheel;
@@ -44,13 +49,23 @@ pub(crate) fn run(args: &[String]) {
     let motion_exercise = args.iter().any(|a| a == "--notes-motion-exercise");
     let header_exercise = args.iter().any(|a| a == "--notes-header-exercise");
     let chrome_exercise = args.iter().any(|a| a == "--notes-chrome-exercise");
+    #[cfg(windows)]
+    let header_motion_capture = args.iter().any(|a| a == "--notes-header-motion-capture");
     let popup_exercise = args.iter().any(|a| a == "--notes-popup-exercise");
+    let query_shadow_exercise = args.iter().any(|a| a == "--notes-query-shadow-exercise");
     let slash_copy_exercise = args.iter().any(|a| a == "--notes-slash-copy-exercise");
     let feedback_exercise = args.iter().any(|a| a == "--notes-feedback-exercise");
     let round_controls_exercise = args.iter().any(|a| a == "--notes-round-controls-exercise");
     let toolbar_surface_exercise = args.iter().any(|a| a == "--notes-toolbar-surface-exercise");
     let material_scroll_exercise = args.iter().any(|a| a == "--notes-material-scroll-exercise");
     let line_scroll_exercise = args.iter().any(|a| a == "--notes-line-scroll-exercise");
+    let footer_capture = args.iter().any(|a| a == "--notes-footer-capture");
+    let footer_hover_capture = args.iter().any(|a| a == "--notes-footer-hover");
+    let footer_hit_exercise = args.iter().any(|a| a == "--notes-footer-hit-exercise");
+    #[cfg(windows)]
+    let delete_capture = value("--notes-delete-capture");
+    #[cfg(not(windows))]
+    let delete_capture: Option<String> = None;
     #[cfg(windows)]
     let wheel_exercise = value("--notes-wheel-exercise");
     let style_anchor_exercise = args.iter().any(|a| a == "--notes-style-anchor-exercise");
@@ -153,8 +168,8 @@ pub(crate) fn run(args: &[String]) {
     super::run_application(move|cx:&mut App|{
         #[cfg(target_os="macos")]cx.set_activation_policy(ActivationPolicy::Accessory);
         gpui_component::init(cx);tokens::sync_kit_theme(night,cx);cx.on_window_closed(|cx,_|{if cx.windows().is_empty(){cx.quit();}}).detach();let workspace=store.workspace().unwrap();let mut editor=None;let mut host_owner=None;
-        let bounds=Bounds::new(if show || popup_exercise || reopen_pinned || slash_copy_exercise || feedback_exercise || round_controls_exercise || style_anchor_exercise{point(px(160.),px(160.))}else{point(px(-20000.),px(-20000.))},size(px(width),px(height)));let window=cx.open_window(window_options(bounds),|w,cx|{let parent=if host_exercise || preferences_exercise || popup_exercise{let mut options=crate::Options::from_args();options.fixture=true;options.preview=false;options.preview_session=None;let main=cx.new(|cx|Prototype::new(options,w,cx));let(ui,commands)=crate::download_ui::DownloadUi::notes_test_transport();main.update(cx,|m,_|{m.downloads=Some(ui);m.notes_store=Some(store.clone());m.notes_enabled=true;m.language=language;m.night=night;if popup_exercise{m.notes_hidden_fixture=!show;}});host_owner=Some((main.clone(),commands));Some(main.downgrade())}else{None};let v=cx.new(|cx|NotesWindow::new(parent,store.clone(),workspace,language,night,reduced,w,cx));editor=Some(v.clone());cx.new(|cx|gpui_component::Root::new(v,w,cx).bg(transparent_black()))}).unwrap();
-        let view=editor.unwrap();window.update(cx,|_,w,cx|{native::prepare(w,bounds,cx);view.update(cx,|v,cx|{v.hidden_fixture=!show;v.native_popup_fixture=popup_exercise || reopen_pinned || slash_copy_exercise || feedback_exercise || round_controls_exercise || style_anchor_exercise;v.visible=true;v.task_probe_style=task_style;v.trace=Some(store.root.join("native-events.jsonl"));if matches!(scene.as_str(),"task-checked"|"task-unchecked"){let task=v.current.editor.state.doc.blocks.iter().find_map(|b|if let BlockKind::ListItem{style:ListStyle::Task{checked}}=b.kind{Some((b.id,checked))}else{None});if let Some((id,checked))=task{if checked!=(scene=="task-checked"){v.current.editor.toggle_task(id).unwrap();v.save_now(cx);}}}let panel=match scene.as_str(){"format"|"actions"=>Panel::Format,"browse"|"browse-pinned"|"search"|"search-empty"=>Panel::Browse,"deleted"=>Panel::Deleted,"headings"=>Panel::Headings,"lists"=>Panel::Lists,_=>Panel::Editor};v.panel(panel,w,cx);v.format_bar=matches!(scene.as_str(),"expanded"|"headings"|"lists");v.reduced=reduced;
+        let bounds=Bounds::new(if show || popup_exercise || delete_capture.is_some() || reopen_pinned || slash_copy_exercise || feedback_exercise || round_controls_exercise || style_anchor_exercise || query_shadow_exercise{point(px(160.),px(160.))}else{point(px(-20000.),px(-20000.))},size(px(width),px(height)));let window=cx.open_window(window_options(bounds),|w,cx|{let parent=if host_exercise || preferences_exercise || popup_exercise || delete_capture.is_some(){let mut options=crate::Options::from_args();options.fixture=true;options.preview=false;options.preview_session=None;let main=cx.new(|cx|Prototype::new(options,w,cx));let(ui,commands)=crate::download_ui::DownloadUi::notes_test_transport();main.update(cx,|m,_|{m.downloads=Some(ui);m.notes_store=Some(store.clone());m.notes_enabled=true;m.language=language;m.night=night;if popup_exercise || delete_capture.is_some(){m.notes_hidden_fixture=!show;}});host_owner=Some((main.clone(),commands));Some(main.downgrade())}else{None};let v=cx.new(|cx|NotesWindow::new(parent,store.clone(),workspace,language,night,reduced,w,cx));editor=Some(v.clone());cx.new(|cx|gpui_component::Root::new(v,w,cx).bg(transparent_black()))}).unwrap();
+        let view=editor.unwrap();window.update(cx,|_,w,cx|{native::prepare(w,bounds,cx);view.update(cx,|v,cx|{v.hidden_fixture=!show;v.native_popup_fixture=popup_exercise || delete_capture.is_some() || reopen_pinned || slash_copy_exercise || feedback_exercise || round_controls_exercise || style_anchor_exercise || query_shadow_exercise;v.visible=true;v.task_probe_style=task_style;v.trace=Some(store.root.join("native-events.jsonl"));if matches!(scene.as_str(),"task-checked"|"task-unchecked"){let task=v.current.editor.state.doc.blocks.iter().find_map(|b|if let BlockKind::ListItem{style:ListStyle::Task{checked}}=b.kind{Some((b.id,checked))}else{None});if let Some((id,checked))=task{if checked!=(scene=="task-checked"){v.current.editor.toggle_task(id).unwrap();v.save_now(cx);}}}let panel=match scene.as_str(){"format"|"actions"=>Panel::Format,"browse"|"browse-pinned"|"search"|"search-empty"=>Panel::Browse,"deleted"=>Panel::Deleted,"headings"=>Panel::Headings,"lists"=>Panel::Lists,_=>Panel::Editor};v.panel(panel,w,cx);v.format_bar=matches!(scene.as_str(),"expanded"|"headings"|"lists");v.reduced=reduced;
             if scene == "search" || scene == "search-empty" {
                 v.field.update(cx, |f, cx| f.set_value(if scene == "search" { "emoji" } else { "不存在的关键字" }, w, cx));
             }
@@ -175,12 +190,20 @@ if show{v.visible=true;native::show(w,cx);v.summon_focus(w,cx,true);} });}).unwr
                 line_scroll::capture(&view, cx, &output).await;
                 line_scroll::editing(&view, cx, &output);
             }
+            if footer_capture { footer::capture(&view, cx, &output).await; }
+            if footer_hover_capture { footer::hover(&view, cx, &output).await; }
+            if footer_hit_exercise { footer::hit(&view, cx, &output).await; }
+            #[cfg(windows)]
+            if let Some(case) = delete_capture { delete_capture::capture(&view, cx, &output, &case).await; }
             #[cfg(windows)]
             if let Some(case) = wheel_exercise { wheel::run(&view, cx, &output, &case).await; }
             if style_anchor_exercise { popover::style_anchors(&view, cx, &output).await; }
             if scene == "feedback-reopen" { feedback::reopen(&view, cx, &output); }
             if slash_copy_exercise { interaction::slash_copy(&view, cx, &output).await; }
             if chrome_exercise { chrome::run(&view, cx, &output).await; }
+            #[cfg(windows)]
+            if header_motion_capture { chrome::capture_header_motion(&view, cx, &output).await; }
+            if query_shadow_exercise { popover::query_shadow(&view, cx, &output).await; }
             if popup_exercise { popover::run(&view, cx, &output).await; }
             if reopen_pinned { popover::reopen_pinned(&view, cx, &output).await; }
             if preferences_exercise { preferences::run(&view,cx,&output).await; }
@@ -190,7 +213,7 @@ if show{v.visible=true;native::show(w,cx);v.summon_focus(w,cx,true);} });}).unwr
             if header_exercise { cx.update(|w,cx| {w.refresh();let _=w.draw(cx);capture_header(&view,w,cx,&output);}).unwrap(); }
             if motion_exercise { motion::run(&view, cx, &output).await; }
             if hold_ms > 0 {
-                if header_exercise { for _ in 0..(hold_ms/50) {cx.background_executor().timer(Duration::from_millis(50)).await;cx.update(|w,cx|{w.refresh();let _=w.draw(cx);}).unwrap();} }
+                if header_exercise || query_shadow_exercise { for _ in 0..(hold_ms/50) {cx.background_executor().timer(Duration::from_millis(50)).await;cx.update(|w,cx|{w.refresh();let _=w.draw(cx);}).unwrap();} }
                 else { cx.background_executor().timer(Duration::from_millis(hold_ms)).await; }
             }
             for _ in 0..5{cx.background_executor().timer(Duration::from_millis(160)).await;let _=cx.update(|w,cx|{w.refresh();let _=w.draw(cx);});}
@@ -205,6 +228,15 @@ if show{v.visible=true;native::show(w,cx);v.summon_focus(w,cx,true);} });}).unwr
     if !show && !ok.get() {
         std::process::exit(1);
     }
+}
+
+fn pump_frame(w: &mut Window, cx: &mut App) -> serde_json::Value {
+    let parent = w.window_handle();
+    let parent_callbacks = w.simulate_next_frame(cx);
+    let children = cx.windows().into_iter().filter(|handle| *handle != parent)
+        .filter_map(|handle| handle.update(cx, |_, window, cx| window.simulate_next_frame(cx)).ok())
+        .collect::<Vec<_>>();
+    serde_json::json!({"parent":parent_callbacks,"otherWindows":children})
 }
 
 fn capture_header(

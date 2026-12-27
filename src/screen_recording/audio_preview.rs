@@ -37,8 +37,23 @@ impl AudioPreview {
         start: Duration,
         end: Duration,
     ) -> Result<Self, String> {
+        Self::start_at_speed(source, runtime, start, end, 1.0)
+    }
+    /// Positions in snapshots and start/end are always in source time.
+    pub fn start_at_speed(
+        source: RecordedSource,
+        runtime: MediaRuntime,
+        start: Duration,
+        end: Duration,
+        speed: f64,
+    ) -> Result<Self, String> {
         let range = TimeRange { start, end };
         validate_range(&source, range)?;
+        VideoEdits {
+            speed,
+            ..VideoEdits::default()
+        }
+        .validate(&source)?;
         if !source.has_system_audio {
             return Err("This recording has no system-audio stream".into());
         }
@@ -55,7 +70,7 @@ impl AudioPreview {
             .name("recording-audio-preview".into())
             .spawn(move || {
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    play(&source, &runtime, range, &shared_stop, &shared_state)
+                    play(&source, &runtime, range, speed, &shared_stop, &shared_state)
                 }))
                 .unwrap_or_else(|_| Err("Audio preview owner panicked".into()));
                 let mut state = lock(&shared_state);
@@ -135,6 +150,7 @@ fn play(
     source: &RecordedSource,
     runtime: &MediaRuntime,
     range: TimeRange,
+    speed: f64,
     stop: &Arc<AtomicBool>,
     state: &Mutex<AudioPreviewSnapshot>,
 ) -> Result<(), String> {
@@ -142,7 +158,7 @@ fn play(
     if stop.load(Ordering::Acquire) {
         return Ok(());
     }
-    let process = runtime.audio_decoder(source, range)?;
+    let process = runtime.audio_decoder(source, range, speed)?;
     let mut pipe = lock(&process.child)
         .stdout
         .take()
@@ -168,8 +184,8 @@ fn play(
                 .map(|sample| f32::from_le_bytes(sample.try_into().unwrap()))
                 .collect();
             output.write(&samples, stop)?;
-            let position =
-                range.start + Duration::from_secs_f64(output.played_frames() as f64 / 48000.);
+            let position = range.start
+                + Duration::from_secs_f64(output.played_frames() as f64 / 48000. * speed);
             let mut state = lock(state);
             if !stop.load(Ordering::Acquire) {
                 state.phase = AudioPreviewPhase::Playing;
