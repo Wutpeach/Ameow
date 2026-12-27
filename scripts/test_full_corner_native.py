@@ -20,7 +20,7 @@ class Fixture:
         env = dict(os.environ, AMEOW_FULL_CORNER_FIXTURE=str(root),
                    AMEOW_CORNER_PREFS_ROOT=str(preferences))
         self.process = subprocess.Popen([str(exe), "--shortcut-native-acceptance"], env=env,
-                                        creationflags=subprocess.CREATE_NO_WINDOW)
+                                        creationflags=subprocess.CREATE_NO_WINDOW | subprocess.NORMAL_PRIORITY_CLASS)
         try:
             self.wait(lambda s: s["full_ui"]["corner"]["visible"])
         except BaseException:

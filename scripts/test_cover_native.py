@@ -27,7 +27,7 @@ def main():
     root.mkdir(parents=True, exist_ok=False)
     saved = root / "saved"
     saved.mkdir()
-    flags = subprocess.CREATE_NO_WINDOW if hasattr(subprocess, "CREATE_NO_WINDOW") else 0
+    flags = (subprocess.CREATE_NO_WINDOW | subprocess.NORMAL_PRIORITY_CLASS) if hasattr(subprocess, "CREATE_NO_WINDOW") else 0
     video = root / "silent-fixture.mp4"
     subprocess.run([str(args.ffmpeg.resolve()), "-nostdin", "-v", "error", "-f", "lavfi", "-i",
                     "color=c=gray:s=64x48:r=1", "-t", "1", "-an", "-c:v", "libx264", "-preset",
