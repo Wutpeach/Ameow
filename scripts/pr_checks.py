@@ -106,10 +106,26 @@ def run_behavior(command):
     return 0
 
 
+def downloader_change(paths):
+    return bool(paths & {
+        'scripts/pr_checks.py', 'scripts/test_pr_checks.py',
+        'scripts/downloader_updates.py', 'scripts/test_downloader_updates.py',
+        '.github/workflows/downloader-updates.yml', '.github/workflows/pr-checks.yml',
+        'assets/runtime-manifest.json', 'src/download/macos-runtime-manifest.json',
+        'src/download/macos_gallery.rs', 'src/download/release_signature.rs',
+        'assets/yt-dlp-release-rsa-modulus.bin', 'assets/gallery-dl-release-rsa-modulus.bin',
+        'distribution/notices/runtime-acquisition.md', 'src/download/macos-runtime-notice-inputs.md',
+        'src/download/macos-runtime-licenses.txt', 'distribution/macos-license-inputs.json',
+    } or any(path.startswith('assets/test/') and ('SHA256SUMS' in path or 'SHA2-256SUMS' in path)
+             for path in paths))
+
+
 def checks(paths):
     core = paths & {'scripts/pr_checks.py', 'scripts/test_pr_checks.py', '.github/workflows/pr-checks.yml'}
     if core:
         yield [sys.executable, '-B', 'scripts/test_pr_checks.py']
+    if core or downloader_change(paths):
+        yield [sys.executable, '-B', 'scripts/test_downloader_updates.py']
     if core or any(receipts.input_change(path) or path.startswith(READINESS + '/') for path in paths):
         yield [sys.executable, '-B', f'{READINESS}/test_release_readiness.py']
     materials = json.loads((ROOT / 'distribution/license-inputs.json').read_bytes())['materials']
@@ -129,8 +145,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--base', default='main')
     parser.add_argument('--needs-rust', action='store_true', help='print whether the selected checks use Cargo')
+    parser.add_argument('--needs-downloaders', action='store_true', help='print whether native downloader probes are needed')
     args = parser.parse_args()
-    commands = list(checks(changed_paths(args.base)))
+    paths = changed_paths(args.base)
+    if args.needs_downloaders:
+        print('true' if downloader_change(paths) else 'false')
+        return 0
+    commands = list(checks(paths))
     if args.needs_rust:
         print('true' if any(command[0] == 'cargo' for command in commands) else 'false')
         return 0
