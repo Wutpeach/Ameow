@@ -114,7 +114,7 @@ def main():
         return state
 
     try:
-        check("fresh-soot-duo", lambda s: corner(s)["cat"] == 2 and
+        check("fixture-seeded-soot-duo", lambda s: corner(s)["cat_appearance"] == "soot" and
               [b["action"] for b in corner(s)["buttons"]] == ["Screenshot", "Notes"])
         fixture.capture("soot-idle")
         fixture.command("pointer", x=178, y=178)
@@ -162,7 +162,7 @@ def main():
         for cat, name in [(0, "milk"), (1, "ginger"), (2, "soot")]:
             fixture.command("preferences", preferences=dict(cat=cat, reduced_motion=False,
                             corner_tools=["screenshot", "notes", "recording"]))
-            check(f"{name}-applies-live", lambda s, cat=cat: corner(s)["cat"] == cat and len(corner(s)["buttons"]) == 3)
+            check(f"{name}-applies-live", lambda s, name=name: corner(s)["cat_appearance"] == name and len(corner(s)["buttons"]) == 3)
             fixture.command("toggle")
             check(f"{name}-trio", fan_settled)
             fixture.capture(f"{name}-trio")
@@ -195,7 +195,7 @@ def main():
             fixture.close()
     fixture = Fixture(exe, output / "restart", preferences)
     try:
-        check("restart-retains-cat-and-trio", lambda s: corner(s)["cat"] == 2 and len(corner(s)["buttons"]) == 3)
+        check("restart-retains-cat-and-trio", lambda s: corner(s)["cat_appearance"] == "soot" and len(corner(s)["buttons"]) == 3)
     finally:
         if fixture.process.poll() is None:
             fixture.close()

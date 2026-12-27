@@ -232,7 +232,8 @@ impl Prototype {
         let english = self.language == crate::ui_text::Language::English;
         let [left, top] = [g.gutter + self.visual_offset[0], g.gutter + self.visual_offset[1]];
         let layer = div().id("full-corner").absolute().left(px(left)).top(px(top)).size(px(200.));
-        let cat = self.corner_art.element(self.desktop_preferences.cat, self.corner.pose(now), self.night);
+        let appearance = self.cat_appearance();
+        let cat = self.corner_art.element(appearance, self.corner.pose(now), self.night);
         let bounds = self.full_bounds.probe("corner-cat");
         // While the window owns the drag, paint the cat without a button or focus target.
         if self.window_dragging() {
@@ -312,7 +313,7 @@ impl Prototype {
             "surface":"synth", "source_glow":0.25,
             "stage":format!("{:?}",self.model.stage), "progress_target":self.model.progress.target, "preview":self.preview.is_some(),
             "corner": {"available":self.corner_available(g),"visible":self.full_bounds.0.borrow().contains_key("corner-cat"),"open":self.corner.is_open(),
-                "cat":u8::from(self.desktop_preferences.cat),"keyboard_modality":self.corner_keyboard,
+                "cat":u8::from(self.desktop_preferences.cat),"cat_appearance":self.cat_appearance(),"entry_progress":self.corner.pose(now).entry_progress,"keyboard_modality":self.corner_keyboard,
                 "last_action":self.corner_last_action.map(|a|format!("{a:?}")),"action_count":self.corner_action_count,
                 "buttons":self.corner_actions.iter().copied().enumerate().map(|(i,a)| {
                     let item=self.corner.entries(now).get(i).copied();

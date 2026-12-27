@@ -237,7 +237,7 @@ impl Idle {
         z = (z ^ (z >> 27)).wrapping_mul(0x94d049bb133111eb);
         min + (z ^ (z >> 31)) % (max - min + 1)
     }
-    /// Local window pointer events only. Coordinates use the 60px Compact artwork.
+    /// Existing window-relative pointer sample, in the 60px Compact artwork coordinates.
     pub fn pointer(&mut self, local: Option<[f32; 2]>, now: u64) {
         if self.was_reduced || self.last_wall_time.is_none() {
             return;

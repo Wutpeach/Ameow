@@ -63,6 +63,7 @@ fn execute_inner(request: &ExecutionRequest, context: &ExecutionContext<'_>, eng
     attempt_resolution::append_input(&mut args, input.as_ref(), &canonical);
     if let Some(input) = &input { input.validate()?; }
     if context.cancelled() { return Err("Cancelled before cover transfer".into()); }
+    check_generic_destination(accepted, &route)?;
     context.emit(AdapterEvent::Transferring);
     let outcome = context.run(ManagedCommand {
         tool: "yt-dlp.exe", args, stdout_limit: 65536, stderr_limit: 1024 * 1024,

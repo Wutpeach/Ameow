@@ -1,0 +1,141 @@
+"""Save, restart and capture six cats through the owned native settings transport.
+
+Requires the app-update-fixture,screen-tools-fixture,notes-fixture debug build.
+All rendering is GPUI on an off-screen owned window. No system input or network.
+"""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import time
+
+from PIL import Image, ImageChops
+import psutil
+
+from test_full_corner_native import Fixture, corner, fan_settled
+
+
+CHOICES = ("classic", "ameow_blue", "apricot", "milk", "ginger", "soot")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--exe", required=True, type=Path)
+    parser.add_argument("--output", required=True, type=Path)
+    args = parser.parse_args()
+    exe = args.exe.resolve(strict=True)
+    output = args.output.resolve()
+    output.mkdir(parents=True, exist_ok=False)
+    os.environ["AMEOW_CAT_APPEARANCE_FIXTURE"] = "1"
+    report = {
+        "exe": str(exe), "exe_sha256": hashlib.sha256(exe.read_bytes()).hexdigest(),
+        "method": "off-screen GPUI native rendering and real isolated settings owner",
+        "limits": "Synthetic native input and empty queue. No physical input, real browser bridge, macOS or user experience acceptance.",
+        "checks": [], "captures": [], "status": "running",
+    }
+    preferences = output / "preferences"
+    fixture = None
+
+    def save():
+        (output / "receipt.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
+
+    def check(name, predicate):
+        state = fixture.wait(predicate)
+        report["checks"].append({"name": name, "state": state})
+        save()
+        return state
+
+    def capture(name):
+        time.sleep(.18)
+        fixture.capture(name)
+        path = fixture.root / (name + ".png")
+        with Image.open(path) as frame:
+            assert frame.getbbox(), "native capture was empty"
+            size = list(frame.size)
+        report["captures"].append({"path": str(path), "size": size,
+                                    "sha256": hashlib.sha256(path.read_bytes()).hexdigest()})
+        save()
+        return path
+
+    try:
+        for choice in CHOICES:
+            fixture = Fixture(exe, output / (choice + "-save"), preferences)
+            fixture.command("pointer", x=500, y=500)
+            check(choice + "-settings-ready", lambda s: bool(s["settings"]) and not s["settings_pending"])
+            fixture.command("appearance", value=choice)
+            check(choice + "-saved", lambda s: s["settings"]["cat_appearance"] == choice
+                  and not s["settings_pending"] and corner(s)["cat_appearance"] == choice)
+            for night in (False, True):
+                fixture.command("theme", night=night)
+                check(choice + ("-dark" if night else "-light"),
+                      lambda s: s["night"] == night and not s["settings_pending"])
+                if choice == "classic":
+                    fixture.command("appearance-settings")
+                    settings_path = fixture.root / ("settings-appearance-dark.png" if night else "settings-appearance-light.png")
+                    fixture.wait(lambda _: settings_path.exists())
+                    report["captures"].append({"path": str(settings_path),
+                                                "sha256": hashlib.sha256(settings_path.read_bytes()).hexdigest()})
+                    save()
+                fixture.command("full")
+                check(choice + "-full-settled", lambda s: s["fullness"] >= .999 and corner(s)["entry_progress"] >= .999)
+                capture(choice + ("-full-dark" if night else "-full-light"))
+                fixture.command("compact")
+                check(choice + "-compact-settled", lambda s: s["fullness"] <= .001)
+                first = capture(choice + ("-compact-dark" if night else "-compact-light"))
+                if choice in ("classic", "ameow_blue", "apricot"):
+                    for state in ("mascot-drowsy@3500", "mascot-knead@600", "mascot-knead@1020",
+                                  "mascot-hide@1000", "mascot-slow-blink@1000", "mascot-observe@1000",
+                                  "mascot-ears@260", "mascot-pass@300", "mascot-welcome@500"):
+                        fixture.command("pose", state=state)
+                        capture(choice + ("-dark-" if night else "-light-") + state.replace("mascot-", "").replace("@", "-"))
+                    fixture.command("pose", state=None)
+                if choice in ("milk", "ginger", "soot"):
+                    before = fixture.state()["mascot_pose"]
+                    time.sleep(1.25)
+                    second = capture(choice + ("-still-dark" if night else "-still-light"))
+                    assert fixture.state()["mascot_pose"] == before, "crayon idle pose moved"
+                    with Image.open(first) as a, Image.open(second) as b:
+                        assert a.size == b.size and ImageChops.difference(a, b).getbbox() is None, "crayon pixels moved"
+                    check(choice + "-static", lambda s: s["mascot_pose"] == before)
+            fixture.close()
+            fixture = Fixture(exe, output / (choice + "-restart"), preferences)
+            check(choice + "-restarted", lambda s: bool(s["settings"])
+                  and s["settings"]["cat_appearance"] == choice
+                  and corner(s)["cat_appearance"] == choice)
+            fixture.close()
+            fixture = None
+
+        fixture = Fixture(exe, output / "fan-and-idle", preferences)
+        fixture.command("pointer", x=178, y=178)
+        check("inward-fan-opens", fan_settled)
+        capture("soot-inward-fan")
+        fixture.command("window-drag", active=True)
+        check("drag-keeps-cat", lambda s: corner(s)["visible"] and not corner(s)["available"])
+        capture("soot-during-drag")
+        fixture.command("window-drag", active=False)
+        fixture.command("pointer", x=500, y=500)
+        time.sleep(.8)
+        check("crayon-full-idle-no-animation-wake", lambda s: s["next_corner_wake_ms"] is None)
+        process = psutil.Process(fixture.process.pid)
+        start_cpu = sum(process.cpu_times()[:2])
+        start = time.monotonic()
+        time.sleep(3)
+        report["idle_sample"] = {"wall_seconds": time.monotonic() - start,
+                                  "process_cpu_seconds": sum(process.cpu_times()[:2]) - start_cpu,
+                                  "scope": "whole debug fixture, including its 25ms evidence loop; not production idle CPU"}
+        report["status"] = "passed"
+        save()
+    except BaseException as error:
+        report["status"] = "failed"
+        report["error"] = repr(error)
+        save()
+        raise
+    finally:
+        if fixture is not None:
+            fixture.close()
+    print(json.dumps({"status": report["status"], "receipt": str(output / "receipt.json")}))
+
+
+if __name__ == "__main__":
+    main()
