@@ -21,7 +21,56 @@ pub struct Message {
 struct PageMessage { version: u32, request_id: String, operation: PageOperation }
 #[derive(Deserialize)]
 #[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
-enum PageOperation { Submit { url: String, clip: Option<crate::download::request::ClipRange> } }
+enum PageOperation {
+    Submit { url: String, clip: Option<crate::download::request::ClipRange>, quality: Option<crate::download::request::Quality> },
+    Appearance {},
+    SubmitCover { url: String },
+}
+#[cfg(test)]
+mod page_protocol_tests {
+    use super::*;
+    use crate::download::request::Quality;
+    #[test]
+    fn legacy_submit_and_real_optional_quality_share_the_existing_schema() {
+        for quality in [None, Some("Highest"), Some("Balanced"), Some("Saver")] {
+            let mut value = serde_json::json!({"version":1,"request_id":"submit-legacy-01","operation":{"operation":"submit","url":"https://example.com/video"}});
+            if let Some(quality) = quality { value["operation"]["quality"] = serde_json::json!(quality); }
+            let parsed: PageMessage = serde_json::from_value(value).unwrap();
+            let PageOperation::Submit { url, clip, quality: actual } = parsed.operation else { panic!("expected submit") };
+            assert_eq!(url, "https://example.com/video");
+            assert!(clip.is_none());
+            assert_eq!(actual, quality.map(|quality| match quality { "Highest" => Quality::Highest, "Balanced" => Quality::Balanced, _ => Quality::Saver }));
+        }
+        for extra in [serde_json::json!({"quality":"1080p"}), serde_json::json!({"format_id":"137"}), serde_json::json!({"output_path":"private"})] {
+            let mut operation = serde_json::json!({"operation":"submit","url":"https://example.com/video"});
+            operation.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            assert!(serde_json::from_value::<PageOperation>(operation).is_err());
+        }
+    }
+    #[test]
+    fn appearance_and_cover_operations_cannot_accept_arbitrary_paths_or_arguments() {
+        assert!(matches!(serde_json::from_value::<PageOperation>(serde_json::json!({"operation":"appearance"})).unwrap(), PageOperation::Appearance {}));
+        assert!(matches!(serde_json::from_value::<PageOperation>(serde_json::json!({"operation":"submit_cover","url":"https://example.com/video"})).unwrap(), PageOperation::SubmitCover { .. }));
+        for operation in [serde_json::json!({"operation":"appearance","url":"https://example.com"}),
+            serde_json::json!({"operation":"submit_cover","url":"https://example.com/video","args":["--write-all-thumbnails"]}),
+            serde_json::json!({"operation":"submit_cover","url":"https://example.com/video","output_dir":"private"})] {
+            assert!(serde_json::from_value::<PageOperation>(operation).is_err());
+        }
+    }
+    #[test]
+    fn appearance_request_keeps_existing_request_identity_checks() {
+        let root = tempfile::tempdir().unwrap();
+        for request_id in ["short", "invalid_id_0001", ""] {
+            let request = serde_json::to_vec(&serde_json::json!({"version":1,"request_id":request_id,"operation":{"operation":"appearance"}})).unwrap();
+            let mut frame = (request.len() as u32).to_le_bytes().to_vec();
+            frame.extend(request);
+            let mut output = Vec::new();
+            serve_with_instance(&mut frame.as_slice(), &mut output, root.path(), Some(root.path().into())).unwrap();
+            let response: serde_json::Value = serde_json::from_slice(&output[4..]).unwrap();
+            assert_eq!(response["error"], "E_SESSION_PROTOCOL");
+        }
+    }
+}
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct IdentityMessage { version: u32, request_id: String, operation: IdentityOperation }
@@ -72,10 +121,22 @@ fn serve_with_identity_directory(input: &mut impl Read, output: &mut impl Write,
                 || !message.request_id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
                 serde_json::json!({"version":1,"ok":false,"error":"E_SESSION_PROTOCOL"})
             } else {
-                let PageOperation::Submit { url, clip } = message.operation;
-                match crate::control::cli::browser_submit(instance.clone(), url, clip, message.request_id.clone()) {
-                    Ok(accepted) => serde_json::json!({"version":1,"request_id":message.request_id,"ok":true,"accepted":accepted}),
-                    Err(code) => serde_json::json!({"version":1,"request_id":message.request_id,"ok":false,"error":code}),
+                match message.operation {
+                    PageOperation::Appearance {} => match crate::control::cli::browser_appearance(instance.clone()) {
+                        Ok(appearance) => serde_json::json!({"version":1,"request_id":message.request_id,"ok":true,"appearance":appearance,"available_quality":["Highest","Balanced","Saver"]}),
+                        Err(code) => serde_json::json!({"version":1,"request_id":message.request_id,"ok":false,"error":code}),
+                    },
+                    operation => {
+                        let result = match operation {
+                            PageOperation::Submit { url, clip, quality } => crate::control::cli::browser_submit(instance.clone(), url, clip, quality, message.request_id.clone()),
+                            PageOperation::SubmitCover { url } => crate::control::cli::browser_cover(instance.clone(), url, message.request_id.clone()),
+                            PageOperation::Appearance {} => unreachable!(),
+                        };
+                        match result {
+                            Ok(accepted) => serde_json::json!({"version":1,"request_id":message.request_id,"ok":true,"accepted":accepted}),
+                            Err(code) => serde_json::json!({"version":1,"request_id":message.request_id,"ok":false,"error":code}),
+                        }
+                    }
                 }
             }
         } else { match serde_json::from_slice::<Message>(&bytes) {
@@ -97,7 +158,7 @@ fn serve_with_identity_directory(input: &mut impl Read, output: &mut impl Write,
                                 .ok()
                                 .and_then(|p| fs::File::open(p).ok())
                                 .and_then(|f| crate::download::runtime::hash(f).ok());
-                            response["bridge"] = serde_json::json!({"version":env!("CARGO_PKG_VERSION"),"sha256":sha256,"capabilities":["ping","report_failure","page_submit_v1","clip_v1","precise_clip_v1"]});
+                            response["bridge"] = serde_json::json!({"version":env!("CARGO_PKG_VERSION"),"sha256":sha256,"capabilities":["ping","report_failure","page_submit_v1","clip_v1","precise_clip_v1","cat_appearance_v1","quality_submit_v1","cover_submit_v1"]});
                         }
                         response
                     }

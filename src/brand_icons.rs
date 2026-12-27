@@ -28,6 +28,13 @@ pub fn tray_resource(preference: TrayIconPreference, night: bool) -> u16 {
         TrayIconPreference::Apricot => 104,
     }
 }
+pub fn cat_resource(appearance: ameow_next::cat_appearance::CatAppearance, night: bool) -> u16 {
+    use ameow_next::cat_appearance::CatAppearance;
+    match appearance {
+        CatAppearance::Milk => 105, CatAppearance::Ginger => 106, CatAppearance::Soot => 107,
+        classic => tray_resource(classic.tray_icon(), night),
+    }
+}
 
 pub fn tray_size(requested: i32) -> i32 {
     [16, 20, 24, 32, 40, 48, 64]
@@ -59,6 +66,16 @@ pub fn load(resource: u16, size: i32) -> windows::core::Result<HICON> {
             return Ok(icon.0);
         }
         unsafe {
+            if let Some(cat) = match resource {
+                105 => Some(ameow_next::cat_appearance::CatAppearance::Milk),
+                106 => Some(ameow_next::cat_appearance::CatAppearance::Ginger),
+                107 => Some(ameow_next::cat_appearance::CatAppearance::Soot),
+                _ => None,
+            } {
+                let icon = CreateIconFromResourceEx(cat.preview_png(false), true, 0x00030000, size, size, LR_DEFAULTCOLOR)?;
+                icons.insert((resource, size), OwnedIcon(icon));
+                return Ok(icon);
+            }
             let module = HINSTANCE(GetModuleHandleW(None)?.0);
             // LR_SHARED caches only by resource name and can return the wrong DPI size.
             let handle = LoadImageW(
@@ -100,7 +117,7 @@ mod tests {
     #[cfg(target_os = "windows")]
     fn native_cache_keeps_requested_sizes_for_the_same_resource() {
         use windows::Win32::Graphics::Gdi::{DeleteObject, GetObjectW, BITMAP, HGDIOBJ};
-        for resource in [1, 101, 102, 103, 104] {
+        for resource in [1, 101, 102, 103, 104, 105, 106, 107] {
             for size in [16, 32, 20, 24, 40, 48, 64] {
                 let handle = load(resource, size).expect("embedded brand icon");
                 assert_eq!(handle, load(resource, size).unwrap());

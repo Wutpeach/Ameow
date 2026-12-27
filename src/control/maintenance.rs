@@ -292,7 +292,7 @@ impl Maintenance {
         }
         if !matches!(
             key,
-            "quality" | "output_dir" | "theme" | "language" | "tray_icon" | "shortcut" | "encoding" | "download" | "concurrent_downloads" | "connections_per_task" | "bandwidth_limit_bytes_per_second"
+            "quality" | "output_dir" | "theme" | "language" | "tray_icon" | "cat_appearance" | "shortcut" | "encoding" | "download" | "concurrent_downloads" | "connections_per_task" | "bandwidth_limit_bytes_per_second"
         ) {
             return Err(ControlError::new(
                 "E_INVALID_REQUEST",
@@ -383,12 +383,19 @@ impl Maintenance {
                     })?
                 }
                 "tray_icon" => {
-                    settings.tray_icon = serde_json::from_value(value.clone()).map_err(|_| {
+                    let tray_icon = serde_json::from_value(value.clone()).map_err(|_| {
                         ControlError::new(
                             "E_INVALID_REQUEST",
                             "tray_icon must be follow_appearance, ameow_blue or apricot",
                         )
-                    })?
+                    })?;
+                    settings.select_appearance(crate::cat_appearance::CatAppearance::from_tray(tray_icon));
+                }
+                "cat_appearance" => {
+                    let appearance = serde_json::from_value(value.clone()).map_err(|_| {
+                        ControlError::new("E_INVALID_REQUEST", "Unknown cat appearance")
+                    })?;
+                    settings.select_appearance(appearance);
                 }
                 "encoding" => {
                     settings.encoding = serde_json::from_value(value.clone()).map_err(|_| {

@@ -435,7 +435,7 @@ fn execute(options: Options) -> Result<Value, ControlError> {
         output_dir: root.join("output"),
         theme: Default::default(),
         language: Default::default(),
-        tray_icon: Default::default(),
+        tray_icon: Default::default(), cat_appearance: Default::default(),
     };
     let backend = if let Some(case) = &options.scenario {
         DownloadCoordinator::new(

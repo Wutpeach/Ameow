@@ -317,7 +317,10 @@ impl Tray {
             .collect()
     }
     pub fn set_preferences(&mut self, language: crate::ui_text::Language, preference: ameow_next::download::settings::TrayIconPreference, night: bool) -> Result<(), String> {
-        let resource = crate::brand_icons::tray_resource(preference, night);
+        self.set_cat_appearance(language, ameow_next::cat_appearance::CatAppearance::from_tray(preference), night)
+    }
+    pub fn set_cat_appearance(&mut self, language: crate::ui_text::Language, appearance: ameow_next::cat_appearance::CatAppearance, night: bool) -> Result<(), String> {
+        let resource = crate::brand_icons::cat_resource(appearance, night);
         let changed = self.state.language.replace(language) != language
             || self.state.resource.get() != resource || self.state.size.get() != current_icon_size();
         if changed || self.state.retry.get() {

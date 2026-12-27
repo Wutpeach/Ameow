@@ -55,6 +55,29 @@ fn submit() -> Command {
     }
 }
 #[test]
+fn canonical_appearance_and_explicit_legacy_tray_writes_share_one_saved_choice() {
+    use crate::cat_appearance::CatAppearance;
+    let root = tempfile::tempdir().unwrap();
+    let queue = DownloadCoordinator::update_test_queue(root.path());
+    let mut server = isolated_server();
+    server.attach_native_preferences(native_preferences::Handle::new(|request| { request.process(|_| Ok(())); Ok(()) }));
+    for (id, key, value, expected) in [
+        ("appearance_soot_01", "cat_appearance", "soot", CatAppearance::Soot),
+        ("appearance_theme01", "theme", "dark", CatAppearance::Soot),
+        // Even the same legacy fallback is an explicit choice at the CLI key boundary.
+        ("appearance_tray_01", "tray_icon", "follow_appearance", CatAppearance::Classic),
+        ("appearance_tray_02", "tray_icon", "ameow_blue", CatAppearance::AmeowBlue),
+        ("appearance_ginger01", "cat_appearance", "ginger", CatAppearance::Ginger),
+    ] {
+        let reply = server.handle(&request("instance_current", id, Command::SetPreference { key: key.into(), value: json!(value) }), &queue, true).0;
+        assert!(reply.ok, "{reply:?}");
+        assert_eq!(queue.snapshot().settings.appearance(), expected);
+        let saved: Value = serde_json::from_slice(&std::fs::read(root.path().join("defaults.json")).unwrap()).unwrap();
+        assert_eq!(saved["cat_appearance"], json!(expected));
+        assert_eq!(saved["tray_icon"], json!(expected.tray_icon()));
+    }
+}
+#[test]
 fn preference_writes_persist_replay_and_keep_previous_value_on_rejection() {
     let root = tempfile::tempdir().unwrap();
     let queue = DownloadCoordinator::update_test_queue(root.path());

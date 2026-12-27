@@ -62,6 +62,8 @@ mod radial_ui;
 mod fixture;
 #[cfg(all(feature="app-update-fixture",any(feature="screen-tools-fixture",feature="notes-fixture"),debug_assertions))]
 pub(crate) use fixture::corner_raster as fixture_corner_raster;
+#[cfg(all(feature="app-update-fixture",any(feature="screen-tools-fixture",feature="notes-fixture"),debug_assertions))]
+pub(crate) use fixture::appearance_raster as fixture_appearance_raster;
 #[cfg(all(windows, feature="app-update-fixture", debug_assertions))]
 #[path = "settings_latency.rs"]
 pub(crate) mod latency;
@@ -188,6 +190,7 @@ struct Projection {
     reduced: bool,
     language: Language,
     preferences: Option<(ThemePreference, LanguagePreference, TrayIconPreference)>,
+    cat_appearance: Option<ameow_next::cat_appearance::CatAppearance>,
     encoding: Option<EncodingPreference>,
     quality: Option<Quality>,
     shortcut: Option<ameow_next::shortcut::ShortcutPreference>,
@@ -249,6 +252,7 @@ impl Projection {
             preferences: ui
                 .and_then(|ui| ui.settings())
                 .map(|s| (s.theme, s.language, s.tray_icon)),
+            cat_appearance: ui.and_then(|ui| ui.settings()).map(|s| s.appearance()),
             queue: ui.and_then(|ui| ui.snapshot.clone()),
             preparation_retry_available: ui.is_some_and(|ui| ui.preparation_retry_available()),
             preparation_copy_pending: ui.is_some_and(|ui| ui.preparation_copy_pending),
@@ -379,7 +383,7 @@ impl SettingsWindow {
             "shortcut_notice":self.shortcut_notice,
             "shortcut_failed_save":self.projection.shortcut_failed_save,
             "shortcut_saving":self.projection.shortcut_pending,
-            "desktop":self.projection.desktop,"desktop_writable":self.projection.desktop_writable,"desktop_error":self.projection.desktop_error,
+            "desktop":self.projection.desktop,"cat_appearance":self.projection.cat_appearance,"desktop_writable":self.projection.desktop_writable,"desktop_error":self.projection.desktop_error,
             "download_preferences":self.projection.download,"notes_preferences":self.projection.notes,"notes_preferences_error":self.projection.notes_error,
             "notes_data_pending":self.notes_data_pending,"notes_data_notice":self.notes_data_notice,
             "screen_preferences":self.projection.screen,"shortcut_target":format!("{:?}",self.shortcut_target),
@@ -1024,6 +1028,23 @@ impl SettingsWindow {
     fn select_option(&mut self, kind: PreferenceKind, index: usize, cx: &mut Context<Self>) {
         if index >= kind.labels(self.projection.language).len() || !self.preference_available(kind) { cx.notify(); return; }
         if self.select_additional_option(kind, index, cx) { return; }
+        if matches!(kind, PreferenceKind::TrayIcon) {
+            let next = ameow_next::cat_appearance::CatAppearance::ALL[index];
+            if self.projection.preview {
+                self.projection.cat_appearance = Some(next);
+            } else if self.projection.cat_appearance != Some(next) && !self.projection.pending && !self.picker_pending {
+                self.notice = None;
+                let admitted = self.main.update(cx, |main, cx| {
+                    let now = main.now();
+                    let admitted = main.downloads.as_mut().is_some_and(|ui| ui.request_cat_appearance(next, now));
+                    cx.notify();
+                    admitted
+                }).unwrap_or(false);
+                if !admitted { self.notice = Some(("当前无法保存，若另一个设置正在保存，请稍后重试".into(), true)); }
+            }
+            cx.notify();
+            return;
+        }
         if matches!(kind, PreferenceKind::Quality) {
             let next = [Quality::Highest, Quality::Balanced, Quality::Saver][index];
             if self.projection.preview {
@@ -1062,7 +1083,6 @@ impl SettingsWindow {
                 self.projection.preferences = Some(match kind {
                     PreferenceKind::Theme => ([ThemePreference::System, ThemePreference::Light, ThemePreference::Dark][index], language, icon),
                     PreferenceKind::Language => (theme, [LanguagePreference::System, LanguagePreference::Chinese, LanguagePreference::English][index], icon),
-                    PreferenceKind::TrayIcon => (theme, language, [TrayIconPreference::FollowAppearance, TrayIconPreference::AmeowBlue, TrayIconPreference::Apricot][index]),
                     _ => unreachable!(),
                 });
                 match kind {
@@ -1073,7 +1093,7 @@ impl SettingsWindow {
             }
             cx.notify(); return;
         }
-        if let Some((theme, language, tray_icon)) = self.projection.preferences {
+        if let Some((theme, language, _tray_icon)) = self.projection.preferences {
             if matches!(kind, PreferenceKind::Theme) {
                 let next = [
                     ThemePreference::System,
@@ -1094,20 +1114,7 @@ impl SettingsWindow {
                     self.save_preferences(theme, next, cx);
                     return;
                 }
-            } else if matches!(kind, PreferenceKind::TrayIcon) {
-                let next = [TrayIconPreference::FollowAppearance, TrayIconPreference::AmeowBlue, TrayIconPreference::Apricot][index];
-                if next != tray_icon && !self.projection.pending && !self.picker_pending {
-                    self.notice = None;
-                    let admitted = self.main.update(cx, |main, cx| {
-                        let now = main.now();
-                        let admitted = main.downloads.as_mut().is_some_and(|ui| ui.request_tray_icon(next, now));
-                        cx.notify();
-                        admitted
-                    }).unwrap_or(false);
-                    if !admitted {
-                        self.notice = Some(("当前无法保存，若另一个设置正在保存，请稍后重试".into(), true));
-                    }
-                }
+
             }
         }
         cx.notify();
@@ -1863,7 +1870,7 @@ impl Render for SettingsWindow {
         if let Some(kind) = self.preview_select.take() {
             let trigger = match kind {
                 PreferenceKind::Theme => self.control_focus.borrow().get("theme-light").cloned(),
-                PreferenceKind::TrayIcon => self.control_focus.borrow().get("tray-appearance").cloned(),
+                PreferenceKind::TrayIcon => self.control_focus.borrow().get("cat-classic").cloned(),
                 _ => Some(self.selects.iter().find(|s| s.kind.id() == kind.id()).unwrap().trigger.clone()),
             };
             // Dispatch after the trigger exists in the rendered focus tree.
@@ -2473,6 +2480,7 @@ impl Prototype {
         projection.path = Some(PathBuf::from(r"C:\Users\Ameow\Downloads"));
         projection.preferences = Some((if self.night { ThemePreference::Dark } else { ThemePreference::Light },
             LanguagePreference::System, TrayIconPreference::FollowAppearance));
+        projection.cat_appearance = Some(Default::default());
         projection.encoding = Some(EncodingPreference::Auto);
         projection.quality = Some(Quality::Balanced);
         projection.error = None;

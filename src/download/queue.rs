@@ -1966,7 +1966,7 @@ mod tests {
     fn defaults(root: &std::path::Path) -> Settings {
         Settings { download: Default::default(), encoding: Default::default(),
             quality: Quality::Balanced,
-            output_dir: root.into(), theme: Default::default(), language: Default::default(), tray_icon: Default::default(), notes_shortcut: crate::shortcut::ShortcutPreference::notes_default(), shortcut: Default::default(),
+            output_dir: root.into(), theme: Default::default(), language: Default::default(), tray_icon: Default::default(), cat_appearance: Default::default(), notes_shortcut: crate::shortcut::ShortcutPreference::notes_default(), shortcut: Default::default(),
         }
     }
     #[test]
@@ -2007,7 +2007,7 @@ mod tests {
         let job = backend.submit("https://youtu.be/jNQXAC9IVRw".into())?;
         let frozen = backend.snapshot().jobs.iter().find(|row| row.job_id == job).unwrap().accepted.intent.clone();
         fs::remove_dir(&output).map_err(|e| e.to_string())?;
-        let icon_changed = Settings { tray_icon: TrayIconPreference::Apricot, shortcut: Default::default(), ..saved };
+        let icon_changed = Settings { tray_icon: TrayIconPreference::Apricot, cat_appearance: Default::default(), shortcut: Default::default(), ..saved };
         assert_eq!(backend.save_settings(icon_changed.clone())?, icon_changed);
         let changed = Settings { theme: ThemePreference::Dark, language: LanguagePreference::Chinese, ..icon_changed };
         assert_eq!(backend.save_settings(changed.clone())?, changed);
@@ -2464,12 +2464,12 @@ mod tests {
         let backend = fake_backend(root.path());
         let a = backend.save_settings(Settings { download: Default::default(), encoding: Default::default(),
             quality: Quality::Saver,
-            output_dir: out_a, theme: Default::default(), language: Default::default(), tray_icon: Default::default(), notes_shortcut: crate::shortcut::ShortcutPreference::notes_default(), shortcut: Default::default(),
+            output_dir: out_a, theme: Default::default(), language: Default::default(), tray_icon: Default::default(), cat_appearance: Default::default(), notes_shortcut: crate::shortcut::ShortcutPreference::notes_default(), shortcut: Default::default(),
         })?;
         let job = backend.submit("https://youtu.be/jNQXAC9IVRw".into())?;
         let b = backend.save_settings(Settings { download: Default::default(), encoding: Default::default(),
             quality: Quality::Highest,
-            output_dir: out_b, theme: Default::default(), language: Default::default(), tray_icon: Default::default(), notes_shortcut: crate::shortcut::ShortcutPreference::notes_default(), shortcut: Default::default(),
+            output_dir: out_b, theme: Default::default(), language: Default::default(), tray_icon: Default::default(), cat_appearance: Default::default(), notes_shortcut: crate::shortcut::ShortcutPreference::notes_default(), shortcut: Default::default(),
         })?;
         let view = backend.snapshot();
         let accepted = &view
@@ -2524,7 +2524,7 @@ mod tests {
         let backend = fake_backend(root.path());
         let defaults = backend.save_settings(Settings { download: Default::default(), encoding: Default::default(),
             quality: Quality::Balanced, output_dir: default_dir,
-            theme: Default::default(), language: Default::default(), tray_icon: Default::default(), notes_shortcut: crate::shortcut::ShortcutPreference::notes_default(), shortcut: Default::default(),
+            theme: Default::default(), language: Default::default(), tray_icon: Default::default(), cat_appearance: Default::default(), notes_shortcut: crate::shortcut::ShortcutPreference::notes_default(), shortcut: Default::default(),
         })?;
         let settings_bytes = fs::read(&backend.shared.settings_path).map_err(|e| e.to_string())?;
         let job = match backend.apply(QueueCommand::SubmitWithOptions {
@@ -2594,7 +2594,7 @@ mod tests {
         }
         backend.save_settings(Settings { download: Default::default(), encoding: Default::default(),
             quality: Quality::Saver,
-            output_dir: root.path().into(), theme: Default::default(), language: Default::default(), tray_icon: Default::default(), notes_shortcut: crate::shortcut::ShortcutPreference::notes_default(), shortcut: Default::default(),
+            output_dir: root.path().into(), theme: Default::default(), language: Default::default(), tray_icon: Default::default(), cat_appearance: Default::default(), notes_shortcut: crate::shortcut::ShortcutPreference::notes_default(), shortcut: Default::default(),
         })?;
         let new = backend.retry(job)?;
         assert!(new > job);
@@ -3291,7 +3291,7 @@ mod tests {
         fs::create_dir(&destination).map_err(|e| e.to_string())?;
         let frozen = backend.save_settings(Settings { download: Default::default(), encoding: Default::default(),
             quality: Quality::Saver,
-            output_dir: destination.clone(), theme: Default::default(), language: Default::default(), tray_icon: Default::default(), notes_shortcut: crate::shortcut::ShortcutPreference::notes_default(), shortcut: Default::default(),
+            output_dir: destination.clone(), theme: Default::default(), language: Default::default(), tray_icon: Default::default(), cat_appearance: Default::default(), notes_shortcut: crate::shortcut::ShortcutPreference::notes_default(), shortcut: Default::default(),
         })?;
         let queued = backend.submit("https://youtu.be/jNQXAC9IVRw".into())?;
         fs::remove_dir(&destination).map_err(|e| e.to_string())?;
@@ -4095,7 +4095,7 @@ impl DownloadCoordinator {
     pub fn notes_fixture_queue(root: &std::path::Path) -> Self {
         let mut model = Model::new(Settings { download: Default::default(), output_dir: root.join("output"), quality: Quality::Balanced,
             encoding: Default::default(), theme: Default::default(), language: Default::default(),
-            tray_icon: Default::default(), shortcut: Default::default(), notes_shortcut: crate::shortcut::ShortcutPreference::notes_default() });
+            tray_icon: Default::default(), cat_appearance: Default::default(), shortcut: Default::default(), notes_shortcut: crate::shortcut::ShortcutPreference::notes_default() });
         model.preparation_requested = false;
         let snapshot = model.snapshot();
         Self { shared: Arc::new(Shared { bandwidth: crate::download::bandwidth::Bandwidth::new(None),
@@ -4213,6 +4213,7 @@ impl DownloadCoordinator {
                 && (settings.theme != model.settings.theme
                     || settings.language != model.settings.language
                     || settings.tray_icon != model.settings.tray_icon
+                    || settings.cat_appearance != model.settings.cat_appearance
                     || settings.encoding != model.settings.encoding
                     || settings.shortcut != model.settings.shortcut
                     || settings.notes_shortcut != model.settings.notes_shortcut

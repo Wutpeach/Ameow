@@ -92,7 +92,8 @@ impl PreferenceKind {
                 l.text("深色", "Dark"),
             ],
             Self::Language => vec![l.text("跟随系统", "System"), "简体中文", "English"],
-            Self::TrayIcon => vec![l.text("跟随外观", "Appearance"), "Ameow Blue", "Apricot"],
+            Self::TrayIcon => vec![l.text("阿喵", "Classic"), "Ameow Blue", "Apricot",
+                l.text("奶团", "Milk"), l.text("小橘", "Ginger"), l.text("煤球", "Soot")],
             Self::Encoding => vec![l.text("自动", "Automatic"), "GPU", "CPU"],
             Self::Quality => vec![
                 l.text("最高", "Highest"),
@@ -232,11 +233,7 @@ impl PreferenceKind {
                 LanguagePreference::Chinese => 1,
                 LanguagePreference::English => 2,
             },
-            Self::TrayIcon => match p.preferences?.2 {
-                TrayIconPreference::FollowAppearance => 0,
-                TrayIconPreference::AmeowBlue => 1,
-                TrayIconPreference::Apricot => 2,
-            },
+            Self::TrayIcon => p.cat_appearance?.index(),
         })
     }
     pub fn value_label(self, p: &Projection) -> String {

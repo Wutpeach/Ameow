@@ -196,7 +196,7 @@ impl DownloadUi {
                     else { RuntimeRootSource::DefaultApplicationSupport };
                 let settings_path = match &isolated { Some(root) => root.join("settings.json"), None => value("--settings-path").map(PathBuf::from).unwrap_or_else(|| root.join("ui-settings.json")) };
                 let output_dir = match &isolated { Some(root) => root.join("output"), None => value("--output").map(PathBuf::from).map_or_else(crate::tray::downloads_directory, Ok)? };
-                let defaults = Settings { download: Default::default(), encoding: Default::default(), quality: Quality::Balanced, output_dir, theme: Default::default(), language: Default::default(), tray_icon: Default::default(), notes_shortcut: ameow_next::shortcut::ShortcutPreference::notes_default(), shortcut: Default::default() };
+                let defaults = Settings { download: Default::default(), encoding: Default::default(), quality: Quality::Balanced, output_dir, theme: Default::default(), language: Default::default(), tray_icon: Default::default(), cat_appearance: Default::default(), notes_shortcut: ameow_next::shortcut::ShortcutPreference::notes_default(), shortcut: Default::default() };
                 #[cfg(all(windows, debug_assertions, feature = "cancel-fixture"))]
                 if let Some(origin) = value("--cancel-fixture") {
                     if isolated.is_none() { return Err("Cancel fixture requires --instance-root".into()); }
@@ -724,7 +724,13 @@ impl DownloadUi {
             self.settings_status = SettingsStatus::Failed("下载设置尚未就绪，请稍后重试".into());
             return false;
         };
-        settings.tray_icon = tray_icon;
+        settings.select_appearance(ameow_next::cat_appearance::CatAppearance::from_tray(tray_icon));
+        self.request_settings(settings, now)
+    }
+    pub fn request_cat_appearance(&mut self, appearance: ameow_next::cat_appearance::CatAppearance, now: u64) -> bool {
+        if self.settings_pending { return false; }
+        let Some(mut settings) = self.settings() else { return false; };
+        settings.select_appearance(appearance);
         self.request_settings(settings, now)
     }
     pub fn request_encoding(&mut self, encoding: ameow_next::download::encoding::EncodingPreference, now: u64) -> bool {
@@ -1063,7 +1069,7 @@ pub(crate) fn command_summary(command: &QueueCommand) -> serde_json::Value {
         QueueCommand::RemoveBrowserSession { .. } => serde_json::json!({"type":"command","command":"remove-browser-session"}),
         QueueCommand::Submit { .. } | QueueCommand::SubmitWithOptions { .. } => serde_json::json!({"type":"command","command":"submit"}),
         QueueCommand::SaveSettings(settings) => {
-            serde_json::json!({"type":"command","command":"save-settings","quality":settings.quality,"theme":settings.theme,"language":settings.language,"tray_icon":settings.tray_icon})
+            serde_json::json!({"type":"command","command":"save-settings","quality":settings.quality,"theme":settings.theme,"language":settings.language,"tray_icon":settings.tray_icon,"cat_appearance":settings.appearance()})
         }
         QueueCommand::Cancel(job) => {
             serde_json::json!({"type":"command","command":"cancel","job":job})
@@ -1092,7 +1098,7 @@ fn reply_summary(reply: &CommandReply) -> serde_json::Value {
             serde_json::json!({"type":"reply","reply":"accepted","job":job})
         }
         CommandReply::SettingsSaved(settings) => {
-            serde_json::json!({"type":"reply","reply":"settings-saved","quality":settings.quality,"theme":settings.theme,"language":settings.language,"tray_icon":settings.tray_icon})
+            serde_json::json!({"type":"reply","reply":"settings-saved","quality":settings.quality,"theme":settings.theme,"language":settings.language,"tray_icon":settings.tray_icon,"cat_appearance":settings.appearance()})
         }
         CommandReply::Applied(applied) => {
             serde_json::json!({"type":"reply","reply":"applied","applied":applied})
@@ -3670,7 +3676,7 @@ mod tests {
         use super::*;
         let (mut ui,receiver)=row_ui(JobPhase::Failure,false);
         let old=ui.snapshot.as_ref().unwrap().settings.clone();
-        let newer=Settings{ download: Default::default(), encoding: Default::default(),quality:Quality::Balanced,output_dir:PathBuf::from("new-acknowledged-folder"),theme:Default::default(),language:Default::default(), tray_icon:Default::default(), notes_shortcut: ameow_next::shortcut::ShortcutPreference::notes_default(), shortcut: Default::default()};
+        let newer=Settings{ download: Default::default(), encoding: Default::default(),quality:Quality::Balanced,output_dir:PathBuf::from("new-acknowledged-folder"),theme:Default::default(),language:Default::default(), tray_icon:Default::default(), cat_appearance: Default::default(), notes_shortcut: ameow_next::shortcut::ShortcutPreference::notes_default(), shortcut: Default::default()};
         ui.settings_pending=true;ui.complete_settings(CommandReply::SettingsSaved(newer.clone()), 0);
         assert_eq!(ui.snapshot.as_ref().unwrap().settings,old);
         ui.request_quality(Quality::Saver,101);
@@ -4255,7 +4261,7 @@ mod tests {
         let mut ui = DownloadUi::with_transport(commands, evidence, replies, Arc::new(Mutex::new(None)));
         ui.fixture = true;
         for command in [QueueCommand::Submit { url: "https://youtu.be/jNQXAC9IVRw".into() },
-            QueueCommand::SaveSettings(Settings { download: Default::default(), encoding: Default::default(), quality: Quality::Balanced, output_dir: PathBuf::new(), theme: Default::default(), language: Default::default(), tray_icon: Default::default(), notes_shortcut: ameow_next::shortcut::ShortcutPreference::notes_default(), shortcut: Default::default() }),
+            QueueCommand::SaveSettings(Settings { download: Default::default(), encoding: Default::default(), quality: Quality::Balanced, output_dir: PathBuf::new(), theme: Default::default(), language: Default::default(), tray_icon: Default::default(), cat_appearance: Default::default(), notes_shortcut: ameow_next::shortcut::ShortcutPreference::notes_default(), shortcut: Default::default() }),
             QueueCommand::RetryPreparation] {
             assert!(!ui.send(command, 100));
             assert!(receiver.try_recv().is_err());
@@ -4429,7 +4435,7 @@ mod tests {
             settings: Settings { download: Default::default(), encoding: Default::default(),
                 quality: Quality::Balanced,
                 output_dir: std::env::temp_dir(),
-                theme: Default::default(), language: Default::default(), tray_icon: Default::default(), notes_shortcut: ameow_next::shortcut::ShortcutPreference::notes_default(), shortcut: Default::default(),
+                theme: Default::default(), language: Default::default(), tray_icon: Default::default(), cat_appearance: Default::default(), notes_shortcut: ameow_next::shortcut::ShortcutPreference::notes_default(), shortcut: Default::default(),
             },
             unfinished: 0,
             failures: 0,
@@ -4850,7 +4856,7 @@ mod tests {
         let settings = Settings { download: Default::default(), encoding: Default::default(),
             quality: Quality::Balanced,
             output_dir: root.path().into(),
-            theme: Default::default(), language: Default::default(), tray_icon: Default::default(), notes_shortcut: ameow_next::shortcut::ShortcutPreference::notes_default(), shortcut: Default::default(),
+            theme: Default::default(), language: Default::default(), tray_icon: Default::default(), cat_appearance: Default::default(), notes_shortcut: ameow_next::shortcut::ShortcutPreference::notes_default(), shortcut: Default::default(),
         };
         let mut snapshot = QueueSnapshot {
             browser_sessions: Default::default(),
@@ -4950,7 +4956,7 @@ mod shortcut_settings_tests {
         let mut ui = DownloadUi::with_transport(commands, evidence, replies, Arc::new(Mutex::new(None)));
         let old = Settings { download: Default::default(), encoding: Default::default(), quality: Quality::Saver, output_dir: PathBuf::from("owned-output"),
             theme: ThemePreference::Dark, language: LanguagePreference::English,
-            tray_icon: TrayIconPreference::Apricot, notes_shortcut: ameow_next::shortcut::ShortcutPreference::notes_default(), shortcut: Default::default() };
+            tray_icon: TrayIconPreference::Apricot, cat_appearance: Default::default(), notes_shortcut: ameow_next::shortcut::ShortcutPreference::notes_default(), shortcut: Default::default() };
         ui.acknowledged_settings = Some(old.clone());
         let preference = ameow_next::shortcut::ShortcutPreference { chord: Some(ameow_next::shortcut::ShortcutChord {
             platform: ameow_next::shortcut::ShortcutPlatform::Windows, key: "f9".into(), key_code: 0x78,
@@ -4987,7 +4993,7 @@ mod shortcut_settings_tests {
         let (_, replies) = mpsc::channel();
         let mut ui = DownloadUi::with_transport(commands, evidence, replies, Arc::new(Mutex::new(None)));
         ui.acknowledged_settings = Some(Settings { download: Default::default(), encoding: Default::default(), quality: Quality::Saver, output_dir: PathBuf::from("owned-output"),
-            theme: Default::default(), language: Default::default(), tray_icon: Default::default(), notes_shortcut: ameow_next::shortcut::ShortcutPreference::notes_default(), shortcut: Default::default() });
+            theme: Default::default(), language: Default::default(), tray_icon: Default::default(), cat_appearance: Default::default(), notes_shortcut: ameow_next::shortcut::ShortcutPreference::notes_default(), shortcut: Default::default() });
         assert!(ui.request_shortcut(ameow_next::shortcut::ShortcutPreference { chord: None }, 1));
         let _ = receiver.try_recv().unwrap();
         ui.complete_settings(CommandReply::Error("owned shortcut failure".into()), 2);

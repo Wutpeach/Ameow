@@ -684,7 +684,7 @@
         "menuLight": "{colors.desktop-menu-light}",
         "menuDark": "{colors.desktop-menu-dark}"
       },
-      "selection": "Theme one outer contour; tray shared neutral plate and original PNG styles; confirmed owner values only",
+      "selection": "Theme and cat appearance use one outer contour; cat appearance has six actual 38px previews in a 3 by 2 grid, 8px gaps, 12px radius, 4px inset and 11px labels; canonical confirmed owner value only; classic adapts theme, colored and crayon coats remain fixed; Windows tray follows appearance and macOS remains template",
       "quality": "Settings and Full share confirmed DownloadUi quality and request_quality; pending disables, failure retains previous confirmed value",
       "nativeMaterial": "Native GPUI gradients and neutral controls, not a claim of browser backdrop blur or physical refraction",
       "roundingSource": "DESIGN.md rounded.field/menu/menu-item/settings/theme-card/theme-preview/settings-icon"
