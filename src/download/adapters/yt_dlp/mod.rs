@@ -6,6 +6,7 @@ pub mod selection;
 pub(crate) mod aria2;
 mod bounded_http;
 mod attempt_resolution;
+pub(crate) mod cover;
 #[cfg(target_os = "macos")]
 pub(crate) mod settlement_macos;
 #[cfg(target_os = "macos")]
@@ -86,6 +87,9 @@ impl DownloaderAdapter for YtDlpAdapter {
         EVIDENCE
     }
     fn execute(&self, request: &ExecutionRequest, context: &ExecutionContext<'_>) -> AdapterResult {
+        if request.accepted.artifact == crate::download::request::RequestedArtifact::Cover {
+            return cover::execute(request, context);
+        }
         let accepted = &request.accepted;
         let working = context.workspace();
         let mut phase = Phase::Resolving;

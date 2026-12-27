@@ -138,6 +138,9 @@ impl DownloaderAdapter for AutomaticAdapter {
     }
     fn requirements_for(&self, accepted: &crate::download::request::Accepted, inspect_only: bool) -> TrustedRuntimeRequirements {
         if inspect_only { return self.requirements.subset(&["yt-dlp.exe"]); }
+        if accepted.artifact == crate::download::request::RequestedArtifact::Cover {
+            return self.requirements.subset(&["yt-dlp.exe", "ffmpeg.exe", "ffprobe.exe"]);
+        }
         let gallery = accepted.intent.clip.is_none() && (matches!(accepted.object, Object::Gallery { .. })
             || matches!(accepted.object, Object::Generic { .. }) && accepted.preferred_engine == Downloader::GalleryDl);
         self.requirements.subset(&[if gallery { "gallery-dl.exe" } else { "yt-dlp.exe" }, "ffmpeg.exe", "ffprobe.exe"])
@@ -160,7 +163,7 @@ impl DownloaderAdapter for AutomaticAdapter {
         request: &ExecutionRequest,
         context: &ExecutionContext<'_>,
     ) -> Result<ProducedBatch, Failure> {
-        if request.accepted.intent.clip.is_some() {
+        if request.accepted.intent.clip.is_some() || request.accepted.artifact == crate::download::request::RequestedArtifact::Cover {
             // A gallery fallback has no interval contract and must never download the whole source.
             context.emit(AdapterEvent::Engine(Downloader::YtDlp));
             return self.video.execute_batch(request, context);

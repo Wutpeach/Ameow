@@ -36,6 +36,7 @@ pub fn job(id: u64, phase: JobPhase, ticket: Option<u64>, fraction: Option<f32>)
         attempt: u32::from(ticket.is_some()),
         phase: phase.clone(),
         accepted: Accepted {
+            artifact: Default::default(),
             intent: DownloadIntent { encoding: Default::default(), clip: None,
                 url: String::new(),
                 quality: Quality::Balanced,

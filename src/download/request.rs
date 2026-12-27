@@ -61,10 +61,22 @@ pub enum Object {
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Accepted {
+    #[serde(default, skip_serializing_if = "RequestedArtifact::is_media")]
+    pub artifact: RequestedArtifact,
     #[serde(default)]
     pub preferred_engine: super::contract::Downloader,
     pub intent: DownloadIntent,
     pub object: Object,
+}
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum RequestedArtifact {
+    #[default]
+    Media,
+    Cover,
+}
+impl RequestedArtifact {
+    pub fn is_media(&self) -> bool { *self == Self::Media }
 }
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub enum Site {
@@ -241,7 +253,7 @@ impl Accepted {
         if !intent.output_dir.is_dir() {
             return Err("Output destination must be an existing directory".into());
         }
-        Ok(Self { intent, object, preferred_engine: Default::default() })
+        Ok(Self { intent, object, preferred_engine: Default::default(), artifact: RequestedArtifact::Media })
     }
 }
 

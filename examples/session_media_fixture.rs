@@ -67,7 +67,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             (None, None) => None,
             _ => return Err("both --start-ms and --end-ms are required".into()),
         };
-        let job = coordinator.submit_clip(url, None, None, clip)?;
+        let job = if args.iter().any(|arg| arg == "--cover") {
+            if clip.is_some() { return Err("cover fixture does not accept clip ranges".into()); }
+            coordinator.submit_cover(url)?
+        } else { coordinator.submit_clip(url, None, None, clip)? };
         let start = Instant::now();
         let mut revision = None;
         let mut cancelled = false;

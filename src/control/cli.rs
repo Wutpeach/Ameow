@@ -830,7 +830,7 @@ fn execute(options: &Options) -> Result<(Response, i32), CliError> {
     if connection
         .as_ref()
         .is_err_and(|e| e.code == "E_NOT_RUNNING")
-        && matches!(&options.action, Action::Request(Command::Submit { .. } | Command::Inspect { .. }))
+        && matches!(&options.action, Action::Request(Command::Submit { .. } | Command::SubmitCover { .. } | Command::Inspect { .. }))
         && !options.no_start
         && options.instance_id.is_none()
     {
@@ -867,7 +867,7 @@ fn execute(options: &Options) -> Result<(Response, i32), CliError> {
         )
         .into());
     }
-    if matches!(&options.action, Action::Request(Command::Submit { .. } | Command::Inspect { .. })) {
+    if matches!(&options.action, Action::Request(Command::Submit { .. } | Command::SubmitCover { .. } | Command::Inspect { .. })) {
         if let Action::Request(Command::Submit { clip: Some(range), .. }) = &options.action {
             clip_ready(greeting.result.as_ref().ok_or_else(|| ControlError::new("E_PROTOCOL", "hello omitted result"))?, *range)?;
         }
@@ -900,6 +900,10 @@ fn execute(options: &Options) -> Result<(Response, i32), CliError> {
     }
     if matches!(&options.action, Action::Request(Command::Inspect { .. })) {
         inspection_ready(greeting.result.as_ref().ok_or_else(|| ControlError::new("E_PROTOCOL", "hello omitted result"))?)?;
+    }
+    if matches!(&options.action, Action::Request(Command::SubmitCover { .. }))
+        && greeting.result.as_ref().is_none_or(|state| state["cover_v1"] != true) {
+        return Err(ControlError::new("E_COVER_UNSUPPORTED", "Selected owner does not support cover downloads; request was not sent").into());
     }
     let capability = match &options.action {
         Action::WaitMaintenance { kind, .. } => Some(kind.capability()),
