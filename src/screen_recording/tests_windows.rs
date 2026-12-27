@@ -6,6 +6,70 @@ use std::{
     process::{Command, Stdio},
 };
 
+#[test]
+fn paused_audio_preserves_all_pcm_pulses_at_both_sample_rates() {
+    for sample_rate in [44_100, 48_000] {
+        for (pauses, wall_pulses, wall_ms) in [
+            (vec![], [400, 1600, 2800, 3700], 4000),
+            (vec![(1000, 1600)], [400, 2200, 3400, 4300], 4600),
+            (
+                vec![(1000, 1400), (2400, 2900)],
+                [400, 2000, 3700, 4600],
+                4900,
+            ),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let options = RecordingOptions {
+                target: RecordingTarget::Display(1),
+                destination: root.path().into(),
+                system_audio: true,
+                fps: 30,
+            };
+            let sink = sink::NativeSink::new(&options, root.path().into()).unwrap();
+            sink.configure_audio(sink::AudioFormat {
+                sample_rate,
+                channels: 1,
+                sample_format: sink::AudioSampleFormat::I16,
+            })
+            .unwrap();
+            let mut clock = clock::CaptureClock::default();
+            let frame = |ms: usize| ms * sample_rate as usize / 1000;
+            let mut packet = vec![0i16; frame(wall_ms)];
+            for &(pause, resume) in &pauses {
+                clock.pause(Duration::from_millis(pause as u64));
+                clock.resume(Duration::from_millis(resume as u64));
+                packet[frame(pause)..frame(resume)].fill(9);
+            }
+            for (i, wall) in wall_pulses.into_iter().enumerate() {
+                packet[frame(wall)..frame(wall + 10)].fill(i as i16 + 1);
+            }
+            let origin = Duration::from_secs(100);
+            let now = Duration::from_millis(wall_ms as u64 + 200);
+            let packet: Vec<u8> = packet.into_iter().flat_map(i16::to_le_bytes).collect();
+            for (at, range) in clock.audio_segments(
+                Some((origin, origin + now)),
+                now,
+                packet.len() / 2,
+                sample_rate,
+            ) {
+                sink.submit_audio(at, &packet[range.start * 2..range.end * 2])
+                    .unwrap();
+            }
+            sink.flush_audio().unwrap();
+            let actual = fs::read(root.path().join("system-audio.pcm")).unwrap();
+            let mut expected = vec![0i16; frame(4000)];
+            for (i, media) in [400, 1600, 2800, 3700].into_iter().enumerate() {
+                expected[frame(media)..frame(media + 10)].fill(i as i16 + 1);
+            }
+            let expected: Vec<u8> = expected.into_iter().flat_map(i16::to_le_bytes).collect();
+            assert_eq!(
+                actual, expected,
+                "sample_rate={sample_rate}, pauses={pauses:?}"
+            );
+        }
+    }
+}
+
 pub(super) fn verify_independent_gif_viewer(path: &std::path::Path) {
     let root = path.parent().unwrap();
     let script = root.join("gif-viewer.ps1");

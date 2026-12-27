@@ -387,6 +387,7 @@ impl NativeSink {
     pub fn flush_pointer(&self) -> Result<(), String> {
         lock(&self.pointer).finish()
     }
+    #[cfg(target_os = "macos")]
     pub fn timestamp_from_host(&self, sample_host: Duration, now_host: Duration) -> Duration {
         let elapsed = self.elapsed();
         if sample_host <= now_host {
@@ -513,10 +514,44 @@ impl NativeSink {
         lock(&self.state).system_audio = SystemAudioStatus::Capturing;
         Ok(())
     }
+    #[cfg(windows)]
+    pub fn submit_audio_from_host(
+        &self,
+        host_time: Option<(Duration, Duration)>,
+        received_at: Instant,
+        bytes: &[u8],
+    ) -> Result<(), String> {
+        if self.is_stopping() {
+            return Ok(());
+        }
+        let format = lock(&self.audio)
+            .as_ref()
+            .ok_or("Audio format not configured")?
+            .format;
+        let alignment = usize::from(format.channels) * format.sample_format.bytes();
+        if bytes.len() % alignment != 0 || bytes.len() > 16 * 1024 * 1024 {
+            return Err("Misaligned system-audio samples".into());
+        }
+        let frames = bytes.len() / alignment;
+        let segments = lock(&self.clock).audio_segments(
+            host_time,
+            received_at.saturating_duration_since(self.started),
+            frames,
+            format.sample_rate,
+        );
+        for (at, range) in segments {
+            self.enqueue_audio(at, &bytes[range.start * alignment..range.end * alignment])?;
+        }
+        Ok(())
+    }
+    #[cfg(any(target_os = "macos", test))]
     pub fn submit_audio(&self, first_sample_at: Duration, bytes: &[u8]) -> Result<(), String> {
         if self.paused() || self.is_stopping() {
             return Ok(());
         }
+        self.enqueue_audio(first_sample_at, bytes)
+    }
+    fn enqueue_audio(&self, first_sample_at: Duration, bytes: &[u8]) -> Result<(), String> {
         let audio = lock(&self.audio);
         let audio = audio.as_ref().ok_or("Audio format not configured")?;
         let alignment = usize::from(audio.format.channels) * audio.format.sample_format.bytes();

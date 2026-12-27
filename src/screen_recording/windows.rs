@@ -756,13 +756,6 @@ fn qpc_frequency() -> Option<u64> {
     (unsafe { QueryPerformanceFrequency(&mut frequency) } != 0 && frequency > 0)
         .then_some(frequency as u64)
 }
-fn frame_time(frames: u64, sample_rate: u32) -> Duration {
-    let rate = u64::from(sample_rate);
-    Duration::new(
-        frames / rate,
-        ((frames % rate) * 1_000_000_000 / rate) as u32,
-    )
-}
 fn qpc_now(frequency: u64) -> Option<Duration> {
     let mut counter = 0;
     if unsafe { QueryPerformanceCounter(&mut counter) } == 0 || counter < 0 {
@@ -774,20 +767,21 @@ fn qpc_now(frequency: u64) -> Option<Duration> {
         ((u128::from(counter % frequency) * 1_000_000_000) / u128::from(frequency)) as u32,
     ))
 }
-struct AudioClockAnchor {
-    position: u64,
-    at: Duration,
-}
-impl AudioClockAnchor {
-    fn at_position(&self, position: u64, sample_rate: u32) -> Duration {
-        if position >= self.position {
-            self.at
-                .saturating_add(frame_time(position - self.position, sample_rate))
-        } else {
-            self.at
-                .saturating_sub(frame_time(self.position - position, sample_rate))
-        }
+fn audio_packet_host_time(
+    packet_qpc: u64,
+    flags: u32,
+    host_now: Option<Duration>,
+) -> Option<(Duration, Duration)> {
+    if flags & AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR.0 as u32 != 0 {
+        return None;
     }
+    let sample = Duration::new(
+        packet_qpc / 10_000_000,
+        ((packet_qpc % 10_000_000) * 100) as u32,
+    );
+    host_now
+        .filter(|&now| sample <= now)
+        .map(|now| (sample, now))
 }
 fn loopback(sink: &NativeSink, stop: &AtomicBool) -> Result<(), String> {
     let _apartment = Apartment::new()?;
@@ -860,7 +854,6 @@ fn loopback(sink: &NativeSink, stop: &AtomicBool) -> Result<(), String> {
     unsafe { client.Start() }.map_err(|e| format!("Start WASAPI system loopback: {e}"))?;
     let _running = AudioRunning(client);
     let frequency = qpc_frequency();
-    let mut clock: Option<AudioClockAnchor> = None;
     while !stop.load(Ordering::Acquire) && !sink.is_stopping() {
         while unsafe { capture.GetNextPacketSize() }
             .map_err(|e| format!("Read system playback packets: {e}"))?
@@ -869,14 +862,13 @@ fn loopback(sink: &NativeSink, stop: &AtomicBool) -> Result<(), String> {
             let mut data = ptr::null_mut();
             let mut frames = 0;
             let mut flags = 0;
-            let mut position = 0;
             let mut packet_qpc = 0;
             unsafe {
                 capture.GetBuffer(
                     &mut data,
                     &mut frames,
                     &mut flags,
-                    Some(&mut position),
+                    None,
                     Some(&mut packet_qpc),
                 )
             }
@@ -884,38 +876,15 @@ fn loopback(sink: &NativeSink, stop: &AtomicBool) -> Result<(), String> {
             if frames == 0 {
                 continue;
             }
-            let received_at = sink.elapsed();
+            let received_at = Instant::now();
             let host_now = frequency.and_then(qpc_now);
-            let result: Result<(Duration, Vec<u8>), String> = (|| {
+            let result: Result<Vec<u8>, String> = (|| {
                 let bytes = (frames as usize)
                     .checked_mul(block)
                     .ok_or("System audio packet length overflow")?;
                 if bytes > 16 * 1024 * 1024 {
                     return Err("System audio packet exceeds the bounded buffer limit".into());
                 }
-                let timestamp_valid = flags & AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR.0 as u32 == 0;
-                let first_sample_at = if timestamp_valid {
-                    if clock.is_none() {
-                        if let Some(now) = host_now {
-                            let packet_host = Duration::new(
-                                packet_qpc / 10_000_000,
-                                ((packet_qpc % 10_000_000) * 100) as u32,
-                            );
-                            clock = Some(AudioClockAnchor {
-                                position,
-                                at: sink.timestamp_from_host(packet_host, now),
-                            });
-                        }
-                    }
-                    clock
-                        .as_ref()
-                        .map(|anchor| anchor.at_position(position, wave.nSamplesPerSec))
-                } else {
-                    None
-                }
-                .unwrap_or_else(|| {
-                    received_at.saturating_sub(frame_time(u64::from(frames), wave.nSamplesPerSec))
-                });
                 let packet = if flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32 != 0 {
                     vec![
                         if sample_format == AudioSampleFormat::U8 {
@@ -931,13 +900,17 @@ fn loopback(sink: &NativeSink, stop: &AtomicBool) -> Result<(), String> {
                     }
                     unsafe { std::slice::from_raw_parts(data, bytes) }.to_vec()
                 };
-                Ok((first_sample_at, packet))
+                Ok(packet)
             })();
             let released = unsafe { capture.ReleaseBuffer(frames) }.map_err(|e| e.to_string());
             released?;
-            let (first_sample_at, packet) = result?;
-            sink.submit_audio(first_sample_at, &packet)
-                .inspect_err(|e| sink.fail(e.clone()))?;
+            let packet = result?;
+            sink.submit_audio_from_host(
+                audio_packet_host_time(packet_qpc, flags, host_now),
+                received_at,
+                &packet,
+            )
+            .inspect_err(|e| sink.fail(e.clone()))?;
             if stop.load(Ordering::Acquire) || sink.is_stopping() {
                 break;
             }
@@ -949,13 +922,22 @@ fn loopback(sink: &NativeSink, stop: &AtomicBool) -> Result<(), String> {
 
 #[cfg(test)]
 #[test]
-fn device_audio_timestamps_preserve_start_gap_and_overlapping_positions() {
-    let anchor = AudioClockAnchor {
-        position: 100,
-        at: Duration::from_millis(50),
-    };
-    assert_eq!(anchor.at_position(100, 1000), Duration::from_millis(50));
-    assert_eq!(anchor.at_position(110, 1000), Duration::from_millis(60));
-    assert_eq!(anchor.at_position(140, 1000), Duration::from_millis(90));
-    assert_eq!(anchor.at_position(90, 1000), Duration::from_millis(40));
+fn device_audio_timestamps_follow_each_packet_host_clock() {
+    let now = Duration::from_secs(8);
+    for (qpc, expected_ms) in [(10_000_000, 1000), (23_000_000, 2300), (21_000_000, 2100)] {
+        assert_eq!(
+            audio_packet_host_time(qpc, 0, Some(now)),
+            Some((Duration::from_millis(expected_ms), now))
+        );
+    }
+    assert_eq!(audio_packet_host_time(0, 0, None), None);
+    assert_eq!(audio_packet_host_time(90_000_000, 0, Some(now)), None);
+    assert_eq!(
+        audio_packet_host_time(
+            10_000_000,
+            AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR.0 as u32,
+            Some(now)
+        ),
+        None
+    );
 }
