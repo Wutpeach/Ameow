@@ -4,33 +4,98 @@
   "title": "Design System: Ameow",
   "extensions": {
     "nativeScreenTools": {
-      "sourceFiles": ["src/capture_editor.rs", "src/capture_editor/radial.rs", "src/capture_editor/pin_view.rs", "src/capture_editor/pin_menu.rs", "src/capture_editor/native.rs", "src/capture_annotation/vector.rs", "src/capture_annotation.rs", "src/capture_pin.rs", "src/recording_window.rs", "src/tokens.rs"],
+      "sourceFiles": [
+        "src/capture_editor.rs",
+        "src/capture_editor/radial.rs",
+        "src/capture_editor/pin_view.rs",
+        "src/capture_editor/pin_menu.rs",
+        "src/capture_editor/native.rs",
+        "src/capture_annotation/vector.rs",
+        "src/capture_annotation.rs",
+        "src/capture_pin.rs",
+        "src/recording_window.rs",
+        "src/tokens.rs"
+      ],
       "radial": {
-        "diameter": 216, "trackWidth": 4, "toolSize": 44, "iconSize": 24, "labelHeight": 30, "labelFontSize": 14,
-        "enterMs": 240, "exitMs": 110, "reducedMs": 65,
-        "groups": ["箭头", "区域", "画笔", "文字", "序号"],
+        "diameter": 216,
+        "trackWidth": 4,
+        "toolSize": 44,
+        "iconSize": 24,
+        "labelHeight": 30,
+        "labelFontSize": 14,
+        "enterMs": 240,
+        "exitMs": 110,
+        "reducedMs": 65,
+        "groups": [
+          "箭头",
+          "区域",
+          "画笔",
+          "文字",
+          "序号"
+        ],
         "fixedSlots": 8,
-        "defaultDirections": ["N", "E", "SE", "SW", "W"],
-        "actionLibrary": ["复制", "贴图", "贴图并复制", "保存", "另存为", "关闭截图"],
+        "defaultDirections": [
+          "N",
+          "E",
+          "SE",
+          "SW",
+          "W"
+        ],
+        "actionLibrary": [
+          "复制",
+          "贴图",
+          "贴图并复制",
+          "保存",
+          "另存为",
+          "关闭截图"
+        ],
         "settingsDiagramSize": 208,
         "settingsEditor": "top annotation/action tabs and undo/default text; icon/name pills with placed check; gray plus empty slots; only selected placed item shows remove; no redundant count/title/footer name",
         "entry": "截图编辑局部Ctrl+Tab主动呼出，无自动弹出或点击呼出按钮",
         "material": "v10轻中性材质、无中心环、根部渐隐及激活方向轨道染色",
         "interaction": "原锚点越圈快划；图标、间隙、名称连续命中；右键和Esc逐层返回；P就近参数；表单和IME优先"
       },
-      "pin": {"view":"新建与恢复均为贴边纯图，系统合成外部阴影。拖动移窗，滚轮等比缩放。空格切换标注，完成或逐层 Esc 返回纯图", "menu":"指针附近独立菜单，复制与保存、标注与原始大小、关闭分组。失败时追加重试，外点或失焦收起", "menuSize":[280,228], "rowHeight":32, "workAreaInset":4},
-      "solidArrow":"圆线帽收进实心三角形，预览、命中和成品共用几何",
+      "pin": {
+        "view": "新建与恢复均为贴边纯图，系统合成外部阴影。拖动移窗，滚轮等比缩放。空格切换标注，完成或逐层 Esc 返回纯图",
+        "menu": "指针附近独立菜单，复制与保存、标注与原始大小、关闭分组。失败时追加重试，外点或失焦收起",
+        "menuSize": [
+          280,
+          228
+        ],
+        "rowHeight": 32,
+        "workAreaInset": 4
+      },
+      "solidArrow": "圆线帽收进实心三角形，预览、命中和成品共用几何",
       "editor": "完整工具条默认，已有模式保留。按钮、Enter、双击选区空白复制成功后结束普通截图，Ctrl/Cmd+C和贴图复制留窗。PIN保留可编辑对象和原图，后台保存，失败可重试",
       "selection": {
-        "sourceFiles": ["src/capture_editor.rs", "src/capture_editor/selection.rs"],
-        "magnifier": {"width": 168, "height": 144, "columns": 15, "rows": 9, "cellSize": 10, "fontSize": 12, "lineHeight": 16, "padding": 8, "radius": 8, "pointerGap": 22},
+        "sourceFiles": [
+          "src/capture_editor.rs",
+          "src/capture_editor/selection.rs"
+        ],
+        "magnifier": {
+          "width": 168,
+          "height": 144,
+          "columns": 15,
+          "rows": 9,
+          "cellSize": 10,
+          "fontSize": 12,
+          "lineHeight": 16,
+          "padding": 8,
+          "radius": 8,
+          "pointerGap": 22
+        },
         "gridContrast": "网格按冻结源中心像素亮度选择黑色25%或白色25%，独立于面板明暗主题；保留黑白中心框",
         "windowsOverlay": "隐藏创建并按显示器物理边界摆位；原生popup/tool-window、DWM cloak下先合成首场景再呈现，仅覆盖窗禁用系统过渡，不重放GPUI隐藏placement或模拟Alt；PIN转为无标题置顶工具窗，恢复过渡。普通截图仅起始屏交互，按住跨屏才显示同一冻结选区预览，跨回后隐藏",
         "windowsSnapshot": "普通截图先冻结画面，再收起宿主；主窗口及其角落入口可入镜。保留便签隐藏偏好及旧覆盖窗显隐结算",
         "pointerIncludedByDefault": false,
         "information": "选区角标只显示真实目标宽×高；像素镜分两行显示坐标与色值，F1说明Shift、C和P；相对原点为当前显示器或已定选区左上角",
         "input": "寻找、框选和调整时启用像素镜键位，文字/IME、工具、属性、圆盘优先；Ctrl/Cmd+C保留截图复制；辅助沿F及已保存偏好",
-        "candidate": {"switchMs": 150, "reducedMs": 0, "easing": "cubic ease-out", "truth": "Windows 后台优先光标下的冻结窗口分支，补充经边界和遮挡复核的可见跨进程原生子窗，细选区可先到达。即时真实目标与独立显示过渡，打断从呈现矩形继续，静止不请求帧，人工选区和drag不接受迟到候选"},
+        "candidate": {
+          "switchMs": 150,
+          "reducedMs": 0,
+          "easing": "cubic ease-out",
+          "truth": "Windows 后台优先光标下的冻结窗口分支，补充经边界和遮挡复核的可见跨进程原生子窗，细选区可先到达。即时真实目标与独立显示过渡，打断从呈现矩形继续，静止不请求帧，人工选区和drag不接受迟到候选"
+        },
         "outsideExpansion": "外侧按下锁定超出的边，拖动可跨旧边界内缩，相对边固定，最小一像素。沿控制点/移动/工具/文字优先，一次手势一次撤销，标注图像坐标保留",
         "pixelBounds": "尺寸角标与区域输出共用源范围裁切后left/top floor、right/bottom ceil的整数边界，宽高取边界差，与Document导出一致；区域输出加桌面原点，支持负坐标",
         "verification": "源码配置；隐藏合成GPUI fixture执行、物理输入、Mac及本人UX按实际证据分别记录"
@@ -98,7 +163,11 @@
     },
     "downloadNetworkControls": {
       "layout": "38px行、192px右列、32px控件，与既有画质/编码菜单同密度",
-      "defaults": {"simultaneousTasks": 3, "connectionsPerTask": 4, "aggregateLimit": "unlimited"},
+      "defaults": {
+        "simultaneousTasks": 3,
+        "connectionsPerTask": 4,
+        "aggregateLimit": "unlimited"
+      },
       "rateInfo": "所有下载任务共用此速度上限，适用于 HTTP/HTTPS 下载；其他传输协议不受此限制。",
       "source": "src/settings_preferences.rs and confirmed queue settings owner"
     },
@@ -654,13 +723,34 @@
     "desktopControls": {
       "source": "设置 v34 于 2026-12-07 通过；沿用 Artifact 33 的中性材质与控件，实际值见 src/tokens.rs 和 src/settings_window.rs",
       "settings": {
-        "navigation": ["常规", "快捷键", "功能与入口", "下载", "截图与录屏", "便签", "更新与维护"],
+        "navigation": [
+          "常规",
+          "快捷键",
+          "功能与入口",
+          "下载",
+          "截图与录屏",
+          "便签",
+          "更新与维护"
+        ],
         "sidebarWidth": 144,
-        "windowsChrome": {"closeSize":24,"closeTop":8,"closeRight":8,"topDragArea":32,"contentBottom":8},
-        "macContentInsets": {"top":16,"bottom":12},
+        "windowsChrome": {
+          "closeSize": 24,
+          "closeTop": 8,
+          "closeRight": 8,
+          "topDragArea": 32,
+          "contentBottom": 8
+        },
+        "macContentInsets": {
+          "top": 16,
+          "bottom": 12
+        },
         "closeLifecycle": "Windows real settings hide and suspend refresh/radial; closed cache reanchors to current main/work area/DPI; visible or merely hidden windows preserve position; reopen reads confirmed owner; only abandoned entry errors clear; previews dispose; Mac unchanged",
         "modalFocus": "independent scroll reveals keyboard focus; close stays outside scrolling content",
-        "groupHeading": {"size": 14, "lineHeight": 21, "weight": 600},
+        "groupHeading": {
+          "size": 14,
+          "lineHeight": 21,
+          "weight": 600
+        },
         "titlePolicy": "flat navigation, no repeated page title, brand header or outline",
         "rowMinHeight": 38,
         "contentInset": 22,
@@ -668,8 +758,34 @@
         "menuInset": 4,
         "menuRowHeight": 31,
         "geometrySource": "components.settings-window / components.settings-field",
-        "radial": {"previewSize": 208, "runtimeSize": 216, "slots": 8, "slotOrder": ["N", "NE", "E", "SE", "S", "SW", "W", "NW"], "libraryItems": 11, "dragThreshold": 6, "commit": "on accepted release; cancel on empty/Esc/blur; one undo", "source": "src/settings_radial.rs / src/capture_editor/layout.rs"},
-        "maintenance": {"components": ["extension", "yt-dlp", "gallery-dl"], "extensionHelpSteps": 4, "source": "src/settings_maintenance.rs"}
+        "radial": {
+          "previewSize": 208,
+          "runtimeSize": 216,
+          "slots": 8,
+          "slotOrder": [
+            "N",
+            "NE",
+            "E",
+            "SE",
+            "S",
+            "SW",
+            "W",
+            "NW"
+          ],
+          "libraryItems": 11,
+          "dragThreshold": 6,
+          "commit": "on accepted release; cancel on empty/Esc/blur; one undo",
+          "source": "src/settings_radial.rs / src/capture_editor/layout.rs"
+        },
+        "maintenance": {
+          "components": [
+            "extension",
+            "yt-dlp",
+            "gallery-dl"
+          ],
+          "extensionHelpSteps": 4,
+          "source": "src/settings_maintenance.rs"
+        }
       },
       "settingsFilm": {
         "light": [
@@ -690,7 +806,7 @@
       "roundingSource": "DESIGN.md rounded.field/menu/menu-item/settings/theme-card/theme-preview/settings-icon"
     },
     "fullDesktop": {
-      "source": "Full surface and inward corner tools; src/full_surface.rs and src/desktop_preferences.rs",
+      "source": "src/full_surface.rs, src/full_corner/art.rs, src/full_corner/state.rs, src/cat_appearance.rs",
       "surface": {
         "mode": "synth",
         "sourceGlow": 0.25,
@@ -710,26 +826,75 @@
         "geometrySource": "components.full-surface"
       },
       "cornerTools": {
-        "origin": [178, 178],
+        "origin": [
+          178,
+          178
+        ],
         "catHitSize": 34,
         "catSize": 28,
         "iconSize": 18,
         "iconStyle": "crayon",
-        "iconFeedback": {"restOpacity": 0.81, "hoverOpacity": 1, "scale": 1.16, "liftPx": 0.6, "pressedScale": 0.95, "durationMs": 150, "reducedMotion": "opacity only"},
-        "skins": {"Milk": 0, "Ginger": 1, "Soot": 2},
-        "defaultSkin": 2,
-        "actions": ["Screenshot", "Notes", "Recording"],
-        "defaultActions": ["Screenshot", "Notes"],
+        "iconFeedback": {
+          "restOpacity": 0.81,
+          "hoverOpacity": 1,
+          "scale": 1.16,
+          "liftPx": 0.6,
+          "pressedScale": 0.95,
+          "durationMs": 150,
+          "reducedMotion": "opacity only"
+        },
+        "actions": [
+          "Screenshot",
+          "Notes",
+          "Recording"
+        ],
+        "defaultActions": [
+          "Screenshot",
+          "Notes"
+        ],
         "ordering": "Recording remains last",
-        "twoActions": {"reach": 45, "angles": [14, 76]},
-        "threeActions": {"reach": 48, "angles": [0, 45, 90]},
+        "twoActions": {
+          "reach": 45,
+          "angles": [
+            14,
+            76
+          ]
+        },
+        "threeActions": {
+          "reach": 48,
+          "angles": [
+            0,
+            45,
+            90
+          ]
+        },
         "hoverDwellMs": 115,
         "leaveGraceMs": 145,
         "fanOpenMs": 420,
         "fanCloseMs": 280,
         "placement": "inside the 200px Full surface; no native right extension",
         "interaction": "hover dwell opens; leave grace closes; moving Full keeps the cat visible without tools or input; suppress while busy or conflicting; reduced motion reaches the correct state without spatial motion",
-        "geometrySource": "components.full-corner-cat / components.full-corner-action"
+        "geometrySource": "components.full-corner-cat / components.full-corner-action",
+        "legacySkins": {
+          "Milk": 0,
+          "Ginger": 1,
+          "Soot": 2
+        },
+        "appearances": [
+          "classic",
+          "ameow_blue",
+          "apricot",
+          "milk",
+          "ginger",
+          "soot"
+        ],
+        "defaultAppearance": "classic",
+        "entry": {
+          "classicMs": 438,
+          "crayonMs": 344,
+          "anchor": "fixed bottom right",
+          "crayonIdle": "static"
+        }
       },
       "info": {
         "hit": [
@@ -787,14 +952,24 @@
         "actionTextColor": "{colors.popup-action-text-light}"
       },
       "full-corner-cat": {
-        "origin": [178, 178],
+        "origin": [
+          178,
+          178
+        ],
         "hitSize": "34px",
         "catSize": "28px",
         "iconSize": "18px",
         "twoActionReach": "45px",
-        "twoActionAngles": [14, 76],
+        "twoActionAngles": [
+          14,
+          76
+        ],
         "threeActionReach": "48px",
-        "threeActionAngles": [0, 45, 90],
+        "threeActionAngles": [
+          0,
+          45,
+          90
+        ],
         "defaultSkin": "Soot (2)"
       }
     },
@@ -838,9 +1013,22 @@
         "font": "tokens::DESKTOP_FONT",
         "size": 15,
         "lineHeight": 22.5,
-        "readingSizes": [13, 15, 17, 19],
-        "readingFonts": ["system", "monospace", "serif"],
-        "lineSpacingFactors": [1.3, 1.5, 1.8]
+        "readingSizes": [
+          13,
+          15,
+          17,
+          19
+        ],
+        "readingFonts": [
+          "system",
+          "monospace",
+          "serif"
+        ],
+        "lineSpacingFactors": [
+          1.3,
+          1.5,
+          1.8
+        ]
       },
       "readingPreferences": {
         "contentHeightDefault": false,
@@ -884,8 +1072,14 @@
         "systemTitlebar": false,
         "clientSurfaceRadius": 18,
         "clientSurface": {
-          "light": ["#FFFFFF", "#F2F4F7"],
-          "dark": ["#303236", "#282B32"],
+          "light": [
+            "#FFFFFF",
+            "#F2F4F7"
+          ],
+          "dark": [
+            "#303236",
+            "#282B32"
+          ],
           "finish": "continuous opaque vertical film with subtle NeutralMaterial reflection and inner rim; transparent corners"
         },
         "windowsFrame": "DWM nonclient rendering and rounding disabled, zero frame extension; original thickframe/client geometry and explicit eight-way resize hit testing",
@@ -911,8 +1105,14 @@
           "height": 32,
           "gap": 2,
           "radius": 16,
-          "lightFace": ["#FDFDFE", "#F1F3F5"],
-          "darkFace": ["#383A40", "#303239"],
+          "lightFace": [
+            "#FDFDFE",
+            "#F1F3F5"
+          ],
+          "darkFace": [
+            "#383A40",
+            "#303239"
+          ],
           "finish": "fine edge, lower inner highlight and lighter downward shadow than the footer",
           "enterMs": 120,
           "exitMs": 90,
@@ -926,8 +1126,14 @@
         "viewport": "48px absolute overlay, 8px below surfaces; stable centered tray and trailing toggle; expanded footer owns non-scroll mouse hits including gaps while wheel passes to body; collapsed footer adds no blanket hit barrier",
         "state": "derived from editor Snapshot",
         "surface": {
-          "lightFace": ["#FBFCFD", "#E9ECF0"],
-          "darkFace": ["#35373D", "#2C2F35"],
+          "lightFace": [
+            "#FBFCFD",
+            "#E9ECF0"
+          ],
+          "darkFace": [
+            "#35373D",
+            "#2C2F35"
+          ],
           "finish": "opaque top-to-bottom neutral gradient, fine edge, lower inner highlight, shallow contact shadow and soft downward falloff"
         },
         "toggle": {
@@ -942,9 +1148,21 @@
           "surface": "same finish and diameter as tray height, centered behind the 28px hit and feedback circle"
         },
         "expandedTray": {
-          "height": 36, "radius": 18, "target": 28,
-          "roomy": {"minClientWidth": 352, "width": 238, "padding": 3, "gap": 6},
-          "narrow": {"clientWidth": 320, "width": 206, "padding": 1.4, "gap": 1.2},
+          "height": 36,
+          "radius": 18,
+          "target": 28,
+          "roomy": {
+            "minClientWidth": 352,
+            "width": 238,
+            "padding": 3,
+            "gap": 6
+          },
+          "narrow": {
+            "clientWidth": 320,
+            "width": 206,
+            "padding": 1.4,
+            "gap": 1.2
+          },
           "resize": "continuous padding/gap compression only; no height threshold or delayed layout animation; painted toggle clearance >=8px; shared menu-anchor geometry",
           "placement": "centered across Notes client width",
           "surface": "shared footer finish beneath individual control states"
@@ -957,8 +1175,28 @@
         "placement": "Browse and Recently Deleted reserve a permanent 28px notice lane after header plus 6px gap; toast never moves search; Actions and Link keep original header anchor; all clamp to work area",
         "headerHeight": 38,
         "fill": "Browse, Recently Deleted and Actions use opaque Palette::surface; other menus retain their material",
-        "windowsShadowInsets": {"horizontal": 24, "top": 20, "bottom": 24},
-        "queryShadow": {"contact": {"offsetY": 1, "blur": 3, "spread": -1, "lightAlpha": 0.08, "darkAlpha": 0.18}, "diffuse": {"offsetY": 3, "blur": 9, "spread": -1, "lightAlpha": 0.10, "darkAlpha": 0.20}, "geometry": "visible-card-first placement preserves normal card anchor/size; full shadow constrained to work area; gutters and rounded corners transparent to input; macOS uses system shadow only"},
+        "windowsShadowInsets": {
+          "horizontal": 24,
+          "top": 20,
+          "bottom": 24
+        },
+        "queryShadow": {
+          "contact": {
+            "offsetY": 1,
+            "blur": 3,
+            "spread": -1,
+            "lightAlpha": 0.08,
+            "darkAlpha": 0.18
+          },
+          "diffuse": {
+            "offsetY": 3,
+            "blur": 9,
+            "spread": -1,
+            "lightAlpha": 0.1,
+            "darkAlpha": 0.2
+          },
+          "geometry": "visible-card-first placement preserves normal card anchor/size; full shadow constrained to work area; gutters and rounded corners transparent to input; macOS uses system shadow only"
+        },
         "commandRowHeight": 30,
         "commandGroupHeight": 20,
         "shortcutColumn": 82,
