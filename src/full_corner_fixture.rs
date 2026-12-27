@@ -135,6 +135,14 @@ pub(super) fn run(root: PathBuf) {
                                 } else { view.night = night; }
                             }
                             Some("reduced") => view.model.set_reduced(command["value"].as_bool().unwrap_or(false),now),
+                            Some("visible") => {
+                                let visible = command["value"].as_bool().unwrap();
+                                if let Some(ui) = &mut view.downloads { ui.hidden = !visible; }
+                                if let Some(native) = &view.native {
+                                    if visible { crate::tray::Tray::restore_quiet(native.hwnd); }
+                                    else { crate::tray::Tray::hide(native.hwnd); }
+                                }
+                            }
                             Some("capture") => {
                                 #[cfg(any(feature="notes-fixture",feature="screen-tools-fixture"))]
                                 window.render_to_image().unwrap().save(root.join(format!("frame-{step}.png"))).unwrap();
@@ -163,6 +171,12 @@ pub(super) fn run(root: PathBuf) {
                         "settings":view.downloads.as_ref().and_then(|ui|ui.settings()),
                         "settings_pending":view.downloads.as_ref().is_some_and(|ui|ui.settings_pending),
                         "mascot_pose":format!("{:?}",view.mascot.pose),
+                        "mascot_next_wake_ms":view.fixture_mascot_wake,
+                        "visible":view.native.as_ref().is_some_and(native::Native::visible),
+                        "hwnd":view.native.as_ref().map(|native|native.hwnd.0 as usize),
+                        "dpi_scale":view.native.as_ref().map(native::Native::scale),
+                        "source_commit":option_env!("AMEOW_DEV_BUILD_COMMIT"),
+                        "source_sha256":option_env!("AMEOW_DEV_BUILD_SOURCE_SHA256"),
                         "fullness":view.model.fullness,"anchor":view.anchor,"night":view.night,"reduced":view.model.reduced,
                         "viewport":[f32::from(window.viewport_size().width),f32::from(window.viewport_size().height)],
                         "focused":view.corner_focus.iter().map(|f|f.is_focused(window)).collect::<Vec<_>>(),

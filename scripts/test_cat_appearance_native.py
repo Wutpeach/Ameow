@@ -54,6 +54,7 @@ def main():
             assert frame.getbbox(), "native capture was empty"
             size = list(frame.size)
         report["captures"].append({"path": str(path), "size": size,
+                                    "state": fixture.state(),
                                     "sha256": hashlib.sha256(path.read_bytes()).hexdigest()})
         save()
         return path
@@ -124,6 +125,21 @@ def main():
         report["idle_sample"] = {"wall_seconds": time.monotonic() - start,
                                   "process_cpu_seconds": sum(process.cpu_times()[:2]) - start_cpu,
                                   "scope": "whole debug fixture, including its 25ms evidence loop; not production idle CPU"}
+        fixture.command("compact")
+        check("compact-before-reduced", lambda s: s["fullness"] <= .001)
+        fixture.command("appearance", value="classic")
+        check("classic-before-reduced", lambda s: s["settings"]["cat_appearance"] == "classic" and not s["settings_pending"])
+        fixture.command("reduced", value=True)
+        check("reduced-classic-has-no-mascot-animation-wake", lambda s: s["reduced"] and s["mascot_next_wake_ms"] is None)
+        fixture.command("reduced", value=False)
+        fixture.command("visible", value=False)
+        check("hidden-classic-has-no-mascot-animation-wake", lambda s: not s["visible"] and s["mascot_next_wake_ms"] is None)
+        frozen = fixture.state()["mascot_pose"]
+        time.sleep(1.2)
+        check("hidden-pose-clock-stays-paused", lambda s: not s["visible"] and s["mascot_pose"] == frozen)
+        fixture.command("visible", value=True)
+        check("owned-window-restores-without-activation", lambda s: s["visible"])
+        capture("classic-restored")
         report["status"] = "passed"
         save()
     except BaseException as error:

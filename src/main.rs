@@ -345,6 +345,8 @@ struct Prototype {
     fixture_appearance: Option<ameow_next::cat_appearance::CatAppearance>,
     #[cfg(any(test, all(feature = "app-update-fixture", debug_assertions)))]
     fixture_mascot_pose: Option<mascot_motion::Pose>,
+    #[cfg(any(test, all(feature = "app-update-fixture", debug_assertions)))]
+    fixture_mascot_wake: Option<u64>,
     presented_geometry: Geometry,
     full_bounds: full_surface::BoundsRegistry,
     corner: full_corner::CornerPresentation,
@@ -410,7 +412,11 @@ impl Prototype {
         let mascot_entity = cx.entity().downgrade();
         let mascot_visibility = window.observe_window_visibility(move |_, _, cx| {
             let _ = mascot_entity.update(cx, |this, cx| {
-                this.mascot.sample(this.now(), false, this.model.reduced);
+                let delay = this.mascot.sample(this.now(), false, this.model.reduced);
+                #[cfg(any(test, all(feature = "app-update-fixture", debug_assertions)))]
+                { this.fixture_mascot_wake = delay; }
+                #[cfg(not(any(test, all(feature = "app-update-fixture", debug_assertions))))]
+                let _ = delay;
                 this.mascot_reveal.sample(this.now(), this.model.target_full, this.model.fullness, false, this.model.reduced);
                 cx.notify();
             });
@@ -461,6 +467,8 @@ impl Prototype {
             fixture_appearance: None,
             #[cfg(any(test, all(feature = "app-update-fixture", debug_assertions)))]
             fixture_mascot_pose: None,
+            #[cfg(any(test, all(feature = "app-update-fixture", debug_assertions)))]
+            fixture_mascot_wake: None,
             presented_geometry: Geometry::at(0.),
             full_bounds: full_surface::BoundsRegistry::default(),
             corner: full_corner::CornerPresentation::new(corner_actions.len()),
@@ -955,6 +963,8 @@ impl Render for Prototype {
             mascot_delay = None;
         }
         self.mascot.pose = mascot_scene::idle_pose(self.mascot.pose, mascot_scene.idle_weight);
+        #[cfg(any(test, all(feature = "app-update-fixture", debug_assertions)))]
+        { self.fixture_mascot_wake = mascot_delay; }
         let mascot_alpha = self.mascot_reveal.alpha();
         let surface_frame = mascot::SurfaceFrame::new(g);
         let surface_image = self.mascot.image(self.night, surface_frame, mascot_alpha, mascot_scene, window, cx);
