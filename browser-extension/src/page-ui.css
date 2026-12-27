@@ -20,10 +20,13 @@ svg { fill:none; stroke:currentColor; stroke-width:1.8; stroke-linecap:round; st
 .toolbar svg { width:16px; height:16px; flex:none; }
 .toolbar .download { right:0; top:0; width:36px; height:36px; min-height:36px; }
 .toolbar .download:hover { background:transparent; }
-.download-icon { position:absolute; inset:4px; display:grid; place-items:center; width:28px; height:28px; pointer-events:none; }
+.download-icon { position:absolute; inset:4px; display:grid; place-items:center; width:28px; height:28px; pointer-events:none; rotate:0deg; scale:1; transition:transform 110ms cubic-bezier(.16,1,.3,1); }
 .download-icon svg,.download-icon img { width:28px; height:28px; object-fit:contain; fill:none; stroke:none; }
 .download-icon svg { fill:currentColor; }
+.toolbar .download[data-cat-active] { background:#e9edf2; }
 .toolbar .download:active .download-icon { opacity:.75; }
+.toolbar .download[data-cat-active]:not(:disabled):active .download-icon { transform:scale(.94); transition-duration:70ms; }
+.toolbar[data-status] .download-icon { transform:none; transition:none; }
 .download-label { display:none; }
 .toolbar .select,.toolbar .quality { opacity:0; visibility:hidden; pointer-events:none; transition:opacity 90ms ease-out; }
 .toolbar .select { right:106px; width:68px; }
@@ -130,4 +133,4 @@ button[data-tip]:hover::after,button[data-tip]:focus-visible::after { opacity:1;
 
 :host([data-theme=dark]) { --surface:#232427; --text:#e4e5e7; --muted:#a5a8ad; --control:#2b2c2f; --hover:#36383c; --line:#2e3033; --focus:#3d9aff; --success:#3cbb72; --error:#ee5c61; color-scheme:dark; }
 :host([data-theme=light]) { --surface:#fff; --text:#292a2c; --muted:#62656b; --control:#f2f2f3; --hover:#ecedef; --line:#ecedef; --focus:#0285ff; --success:#199a4d; --error:#b8323c; color-scheme:light; }
-@media(prefers-reduced-motion:reduce) { .capsule,.toolbar .quality,.toolbar .quality svg { transition:none!important; } }
+@media(prefers-reduced-motion:reduce) { .capsule,.toolbar .quality,.toolbar .quality svg { transition:none!important; } .toolbar .download:active .download-icon { transform:none!important; } }

@@ -1,4 +1,5 @@
 import { markRange } from './page-fixture.mjs';
+import {catState,createCatEntryFixture} from './cat-entry-fixture.mjs';
 // Owned profile + real action popups/content scripts; intercepted synthetic VOD, no desktop.
 // Run from the repository root: node browser-extension/tests/extension-ui.e2e.mjs <fresh-output> <browser> <8s-mp4>
 import assert from 'node:assert/strict';
@@ -8,10 +9,13 @@ import { randomUUID, createHash } from 'node:crypto';
 import { chromium } from 'playwright-core';
 import { prepareIsolatedExtension, assertRuntimeIsolation, nativeAudit } from './isolation.mjs';
 
+const entrySmoke=process.argv.includes('--entry-smoke');
+const reuseMotion=process.argv.find(arg=>arg.startsWith('--reuse-motion='))?.slice('--reuse-motion='.length);
 const root = resolve(process.argv[2]), executablePath = resolve(process.argv[3]);
 const longDomain = 'a-very-long-website-name-that-must-stay-readable-in-popup.example';
 await mkdir(root); // Preserve earlier evidence.
 await copyFile(new URL(import.meta.url), join(root, 'executed-script.mjs'));
+await copyFile(new URL('./cat-entry-fixture.mjs',import.meta.url),join(root,'executed-cat-entry-fixture.mjs'));
 const media = await readFile(resolve(process.argv[4]));
 const extension = join(root, 'extension'), fixtureHost = 'org.ameow.browser_sessions.fixture.ui_' + randomUUID().replaceAll('-', '');
 const fixtureBuild = await prepareIsolatedExtension(resolve('browser-extension/dist'), extension, fixtureHost);
@@ -38,7 +42,7 @@ function installFixtureResponses(allowedHost) {
   chrome.action.setIcon = async value => { await setIcon(value); await chrome.storage.local.set({fixture_action_icon:value.path}); };
   chrome.runtime.sendNativeMessage = async (host, message) => {
     if (host !== allowedHost) throw Error('TEST_NATIVE_HOST_FORBIDDEN');
-    const fixture = await chrome.storage.local.get(['fixture_desktop_appearance','fixture_disconnected','fixture_submits']);
+    const fixture = await chrome.storage.local.get(['fixture_desktop_appearance','fixture_disconnected','fixture_submits','fixture_submit_delay_ms','fixture_submit_error']);
     if (fixture.fixture_disconnected) throw Error('E_BRIDGE');
     const operation = message.operation.operation;
     const reply = {version:1,ok:true,request_id:message.request_id,sites:[]};
@@ -47,6 +51,8 @@ function installFixtureResponses(allowedHost) {
     if (operation === 'task_status') return {...reply,task:{task_id:message.operation.task_id,phase:'Success',resources_released:true,accepted:{artifact:'cover'},files:[{path:'owned-fixture-cover.jpg',bytes:120,sha256:'a'.repeat(64)}]}};
     if (['submit','submit_cover'].includes(operation)) {
       await chrome.storage.local.set({fixture_submits:[...(fixture.fixture_submits || []),message.operation]});
+      if (fixture.fixture_submit_delay_ms) await new Promise(resolve => setTimeout(resolve, fixture.fixture_submit_delay_ms));
+      if (fixture.fixture_submit_error) throw Error(fixture.fixture_submit_error);
       return {...reply,accepted:{task_id:'fixture:' + crypto.randomUUID()}};
     }
     if (operation === 'report_extension_identity') return reply;
@@ -61,6 +67,7 @@ async function contentState(page) {
     capsuleFocused: globalThis.ameowPageTools?.root?.activeElement === globalThis.ameowPageTools?.select,
   }) }))[0].result, tab.id);
 }
+const cats=createCatEntryFixture({worker,context,root,pause});
 async function actionPopup() {
   await worker.evaluate(async () => {
     const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
@@ -137,13 +144,13 @@ try {
     if (url.hostname.endsWith('.example')) return route.fulfill({ contentType: 'text/html', body: '<!doctype html><title>Owned long domain</title>Owned long domain fixture' });
     return route.abort();
   });
-  for (const site of ['youtube', 'bilibili']) {
+  for (const site of (entrySmoke ? ['youtube'] : ['youtube', 'bilibili'])) {
     const page = await context.newPage();
     await page.goto(site === 'youtube' ? 'https://www.youtube.com/watch?v=aqz-KE-bpKQ' : 'https://www.bilibili.com/video/BV17x411w7KC/');
     await page.locator('ameow-page-tools').waitFor();
     await page.evaluate(() => { const v = document.querySelector('video'); v.pause(); v.currentTime = 1.25; });
     const host = page.locator('ameow-page-tools'), controls = page.locator('ameow-peek-controls');
-    for (const theme of ['light','dark']) for (const cat_appearance of ['classic','ameow_blue','apricot','milk','ginger','soot']) {
+    for (const theme of (entrySmoke ? ['light'] : ['light','dark'])) for (const cat_appearance of (entrySmoke ? ['classic','soot'] : ['classic','ameow_blue','apricot','milk','ginger','soot'])) {
       await worker.evaluate(value => chrome.storage.local.set({fixture_desktop_appearance:value}),{cat_appearance,theme});
       const popup = await actionPopup();
       assert.equal(await popup.evaluate('document.documentElement.dataset.theme'),theme);
@@ -151,14 +158,29 @@ try {
       await popup.screenshot(site + '-' + theme + '-' + cat_appearance + '-popup.png');
       await popup.close(); await page.bringToFront();
       await page.waitForFunction(theme => document.querySelector('ameow-page-tools')?.dataset.theme === theme,theme);
-      await host.locator('.download-icon img').evaluate(image=>image.decode());
-      await host.locator('.download').hover(); await pause(260);
-      await host.locator('.toolbar').screenshot({path:join(root,site + '-' + theme + '-' + cat_appearance + '-capsule.png')});
+      const {idle,opening,hovered,settled,reduced}=await cats.basic(page,host,{site,theme,cat_appearance});
+      if(theme==='light' && ['classic','soot'].includes(cat_appearance)) report.checks.push({site,cat_appearance,entry:await cats.detailed(page,host,{cat_appearance})});
       const appearance = await worker.evaluate(() => chrome.storage.local.get(['appearance','fixture_action_icon']));
       assert.deepEqual(appearance.appearance,{cat_appearance,theme});
       assert(appearance.fixture_action_icon['16'].includes(cat_appearance === 'classic' ? 'classic-' + theme : cat_appearance));
-      report.checks.push({site,theme,cat_appearance,appearanceSynced:true,toolbarIcon:appearance.fixture_action_icon});
+      report.checks.push({site,theme,cat_appearance,appearanceSynced:true,toolbarIcon:appearance.fixture_action_icon,motion:{idle,opening,hovered,settled,reduced}});
+
     }
+    if(entrySmoke){await page.close();continue;}
+    if(site==='youtube'){
+      if(reuseMotion){
+        const previous=JSON.parse(await readFile(join(resolve(reuseMotion),'report.json'),'utf8'));
+        assert.equal(previous.result,'PASS');assert.equal(previous.fixtureBuild.originalBuild.sourceSha256,fixtureBuild.originalBuild.sourceSha256,'reused motion must belong to the same actual dist');
+        report.motion=previous.motion;report.motionEvidenceReused=resolve(reuseMotion);
+      }else{report.motion=[];report.motion.push(await cats.capture(page,host,'soot-hover','soot'));report.motion.push(await cats.capture(page,host,'classic-hover','classic'));report.motion.push(await cats.capture(page,host,'soot-reduced','soot',true));}
+    }
+    await page.emulateMedia({reducedMotion:'no-preference'});
+    await worker.evaluate(()=>chrome.storage.local.set({fixture_submit_error:'E_REQUEST_REJECTED'}));
+    await host.locator('.download').click();
+    await host.locator('.feedback').getByText('Ameow 未受理，请在桌面查看是否已有相同任务或正在退出。',{exact:true}).waitFor();
+    assert(!(await catState(host)).highlighted);
+    await host.locator('.toolbar').screenshot({path:join(root,site+'-download-failed.png')});
+    await worker.evaluate(()=>chrome.storage.local.set({fixture_submit_error:null}));
     await host.locator('.download').hover(); await host.locator('.quality').click(); await host.locator('[data-preset=Balanced]').waitFor();
     await host.locator('[data-preset=Balanced]').click(); await pause(100);
     let submissions = await worker.evaluate(() => chrome.storage.local.get('fixture_submits'));
@@ -241,6 +263,7 @@ try {
     report.checks.push({ site, explicitOffRemovesPeekAndCapsule: true, offSurvivesReload: true, reenableAndReopen: true, nativePopup: before });
     await page.close();
   }
+  if(!entrySmoke){
   const page = await context.newPage(); await page.goto('https://' + longDomain + '/'); await page.bringToFront();
   const popup = await actionPopup();
   await pause(250);
@@ -264,9 +287,22 @@ try {
     report.icons.push({ size, path, sha256: createHash('sha256').update(bytes).digest('hex') });
   }
   await popup.close();
+  }
   report.nativeAudit = await nativeAudit(worker);
   assert(report.nativeAudit.filter(row => row.allowed).every(row => row.host === fixtureHost));
+  report.mode=entrySmoke?'entry-smoke':'full';
   report.result = 'PASS';
-} catch (error) { report.error = error.stack; throw error; }
+} catch (error) {
+  report.error=error.stack;report.failurePages=[];
+  for(const page of context.pages())try{
+    if(!await page.locator('ameow-page-tools').count())continue;
+    const name='failure-'+report.failurePages.length;
+    const state=await catState(page.locator('ameow-page-tools'));
+    const trace=await page.evaluate(()=>window.ameowMotionTrace||[]);
+    await writeFile(join(root,name+'-trace.json'),JSON.stringify(trace,null,2));
+    await page.screenshot({path:join(root,name+'.png')});report.failurePages.push({url:page.url(),state,trace:name+'-trace.json'});
+  }catch{}
+  throw error;
+}
 finally { await context.close(); await writeFile(join(root, 'report.json'), JSON.stringify(report, null, 2)); }
 console.log(JSON.stringify({ result: report.result, checks: report.checks.length, popup: report.popup, icons: report.icons }, null, 2));

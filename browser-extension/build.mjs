@@ -13,7 +13,7 @@ for (const file of ['manifest.json','popup.html','popup.css','build.mjs','packag
 for(const name of ['copy','check','rotate-ccw','circle-alert','info','chevron-down']) {
   const file='../assets/'+name+'.svg'; source.update(file); source.update(await readFile(new URL(file,import.meta.url)));
 }
-for (const file of ['src/appearance.mjs','src/cat-art.mjs',...(await readdir(new URL('src/cats/', import.meta.url))).sort().map(name => 'src/cats/' + name)]) {
+for (const file of ['src/appearance.mjs','src/cat-art.mjs','src/classic-cat.mjs',...['light','night','blue','apricot'].map(name=>'../assets/mascot/'+name+'-02-corner.svg'),...(await readdir(new URL('src/cats/', import.meta.url))).sort().map(name => 'src/cats/' + name)]) {
   source.update(file); source.update(await readFile(new URL(file, import.meta.url)));
 }
 const identity = { version: manifest.version, extensionId, sourceSha256: source.digest('hex'),
