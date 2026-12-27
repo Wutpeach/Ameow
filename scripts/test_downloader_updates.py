@@ -1,4 +1,5 @@
 import copy
+from contextlib import redirect_stderr
 import hashlib
 import io
 import json
@@ -10,6 +11,7 @@ import tarfile
 import tempfile
 import unittest
 from unittest.mock import patch, Mock
+from urllib.error import HTTPError
 import zipfile
 
 import downloader_updates as updates
@@ -49,7 +51,144 @@ def wheel(requirements='Requires-Dist: Requests>=2.11.0\n', python='>=3.8', tag=
     return updates.Asset('https://files.pythonhosted.org/gallery.whl', buffer.getvalue())
 
 
+def http_response(url, data=b'good'):
+    response = Mock(url=url, headers={'Content-Length': str(len(data))})
+    response.read.return_value = data
+    response.__enter__ = Mock(return_value=response)
+    response.__exit__ = Mock(return_value=False)
+    return response
+
+
 class Trust(unittest.TestCase):
+    def test_transient_http_retry_preserves_source_and_sanitizes_diagnostics(self):
+        initial = 'https://github.com/yt-dlp/yt-dlp/releases/download/2026.12.12/SHA2-256SUMS.sig'
+        resolved = 'https://release-assets.githubusercontent.com/asset?X-Amz-Signature=signed-query-secret'
+        attempts = []
+
+        def open_request(request, timeout):
+            attempts.append(request.full_url)
+            redirect = updates.Redirects().redirect_request(request, None, 302, 'redirect', {}, resolved)
+            self.assertEqual(redirect.full_url, resolved)
+            if len(attempts) < 3:
+                raise HTTPError(resolved, 403 if len(attempts) == 1 else 429,
+                                'credential-secret', {'Retry-After': '600' if len(attempts) == 1 else 'header-secret'},
+                                io.BytesIO(b'response-body-secret'))
+            return http_response(resolved)
+
+        diagnostic = io.StringIO()
+        with patch.object(updates, 'build_opener') as opener, patch.object(updates.time, 'sleep') as sleep, \
+                redirect_stderr(diagnostic):
+            opener.return_value.open.side_effect = open_request
+            self.assertEqual(updates.fetch(initial, size=4), b'good')
+        self.assertEqual(attempts, [initial] * 3)
+        self.assertEqual([call.args[0] for call in sleep.call_args_list], [5, 2])
+        self.assertEqual(diagnostic.getvalue().splitlines(), [
+            'downloader HTTP host=github.com status=403 attempt=1/3',
+            'downloader HTTP host=github.com status=429 attempt=2/3'])
+        self.assertNotIn('secret', diagnostic.getvalue())
+        self.assertNotIn('https://', diagnostic.getvalue())
+
+    def test_persistent_and_permanent_http_failures_are_bounded(self):
+        for status, maximum in [(403, 3), (408, 3), (425, 3), (429, 3), (500, 3),
+                                (502, 3), (503, 3), (504, 3), (404, 1), (401, 1)]:
+            with self.subTest(status=status), patch.object(updates, 'build_opener') as opener, \
+                    patch.object(updates.time, 'sleep') as sleep, redirect_stderr(io.StringIO()) as diagnostic:
+                def fail(*args, **kwargs):
+                    raise HTTPError('https://codeberg.org/hidden?token=secret', status, 'private', {}, io.BytesIO(b'secret'))
+                opener.return_value.open.side_effect = fail
+                with self.assertRaises(HTTPError):
+                    updates.fetch('https://codeberg.org/mikf/gallery-dl/releases/download/v1.32.23/SHA256SUMS.sig')
+                self.assertEqual(opener.return_value.open.call_count, maximum)
+                self.assertEqual(sleep.call_count, maximum - 1)
+                self.assertIn(f'host=codeberg.org status={status} attempt={maximum}/3', diagnostic.getvalue())
+                self.assertNotIn('secret', diagnostic.getvalue())
+
+    def test_retries_keep_redirect_and_final_response_guards(self):
+        for destination, through_redirect in [('https://evil.test/asset', True),
+                                               ('http://github.com/asset', True),
+                                               ('https://user:secret@github.com/asset', True),
+                                               ('https://evil.test/asset', False)]:
+            count = 0
+
+            def open_request(request, timeout):
+                nonlocal count
+                count += 1
+                if count == 1:
+                    raise HTTPError('https://github.com/asset', 503, 'temporary', {}, io.BytesIO())
+                if through_redirect:
+                    updates.Redirects().redirect_request(request, None, 302, 'redirect', {}, destination)
+                return http_response(destination)
+
+            with self.subTest(destination=destination, redirect=through_redirect), \
+                    patch.object(updates, 'build_opener') as opener, patch.object(updates.time, 'sleep') as sleep, \
+                    redirect_stderr(io.StringIO()):
+                opener.return_value.open.side_effect = open_request
+                with self.assertRaises(ValueError):
+                    updates.fetch('https://github.com/asset')
+                self.assertEqual(count, 2)
+                sleep.assert_called_once_with(1)
+
+    def test_retry_after_seconds_dates_and_invalid_values_are_capped(self):
+        with patch.object(updates.time, 'time', return_value=0):
+            for header, expected in [('0', 0), ('3', 3), ('99999', 5),
+                                     ('Thu, 01 Jan 1970 00:00:04 GMT', 4),
+                                     ('Thu, 01 Jan 1970 00:05:00 GMT', 5),
+                                     ('Wed, 31 Dec 1969 23:59:59 GMT', 0), ('invalid', 2)]:
+                with self.subTest(header=header):
+                    self.assertEqual(updates.retry_delay({'Retry-After': header}, 2), expected)
+            self.assertEqual(updates.retry_delay(None, 1), 1)
+
+    def test_actual_hash_and_signature_failures_are_never_retried(self):
+        sums = hashlib.sha256(b'good').hexdigest().encode() + b'  tool\n'
+        with patch.object(updates, 'build_opener') as opener, patch.object(updates.time, 'sleep') as sleep:
+            opener.return_value.open.return_value = http_response('https://files.pythonhosted.org/tool', b'evil')
+            with self.assertRaisesRegex(ValueError, 'Signed checksum mismatch'):
+                updates.signed_asset('https://files.pythonhosted.org/tool', 4, sums, 'tool')
+            self.assertEqual(opener.return_value.open.call_count, 1)
+            sleep.assert_not_called()
+        fixture = updates.ROOT / 'assets/test/yt-dlp-2026.10.26-SHA2-256SUMS'
+        damaged = b'!' + fixture.read_bytes()[1:]
+        signature = fixture.with_name(fixture.name + '.sig').read_bytes()
+        manifest = json.loads(snapshot()[updates.WINDOWS])
+        releases = [{'tag_name': ('v' if name == 'gallery-dl' else '') + updates.component(manifest, name)['version'],
+                     'draft': False, 'prerelease': False, 'assets': []} for name in ('yt-dlp', 'gallery-dl')]
+        with patch.object(updates, 'metadata', side_effect=releases), patch.object(updates, 'build_opener') as opener, \
+                patch.object(updates.time, 'sleep') as sleep:
+            opener.return_value.open.side_effect = [http_response('https://github.com/sums', damaged),
+                                                    http_response('https://github.com/signature', signature)]
+            with self.assertRaises(updates.UpdateFailure) as failure:
+                updates.discover(validate_current=True)
+            self.assertEqual(failure.exception.code, 'E_SIGNATURE')
+            self.assertEqual(opener.return_value.open.call_count, 2)
+            sleep.assert_not_called()
+
+    def test_signature_http_failure_retains_targets_and_stable_network_identity(self):
+        manifest = json.loads(snapshot()[updates.WINDOWS])
+        versions = {name: updates.component(manifest, name)['version'] for name in ('yt-dlp', 'gallery-dl')}
+        results = []
+        for _ in range(2):
+            with tempfile.TemporaryDirectory() as temporary:
+                releases = [{'tag_name': ('v' if name == 'gallery-dl' else '') + versions[name],
+                             'draft': False, 'prerelease': False, 'assets': []} for name in versions]
+                errors = [HTTPError('https://release-assets.githubusercontent.com/asset?token=' + temporary,
+                                    503, temporary, {'Retry-After': '0'}, io.BytesIO(b'secret')) for _ in range(3)]
+                with patch.object(updates, 'metadata', side_effect=releases), \
+                        patch.object(updates, 'build_opener') as opener, patch.object(updates.time, 'sleep'), \
+                        patch.object(updates, 'verify_signature') as verify, patch.object(updates, 'publish') as publish, \
+                        patch.object(updates, 'emit') as emit, redirect_stderr(io.StringIO()) as diagnostic:
+                    opener.return_value.open.side_effect = [http_response('https://github.com/sums', b'sums'), *errors]
+                    self.assertEqual(updates.main(['check', '--validate-current', '--platform', 'windows']), 1)
+                    self.assertEqual(opener.return_value.open.call_count, 4)
+                    self.assertEqual(emit.call_args.args[0].versions, versions)
+                    self.assertEqual(emit.call_args.args[0].reason, 'E_DOWNLOAD: HTTPError')
+                    self.assertIn('host=github.com status=503 attempt=3/3', diagnostic.getvalue())
+                    self.assertNotIn(temporary, diagnostic.getvalue())
+                    self.assertNotIn('secret', diagnostic.getvalue())
+                    verify.assert_not_called()
+                    publish.assert_not_called()
+                    results.append(emit.call_args.args[0])
+        self.assertEqual(results[0].notification_key, results[1].notification_key)
+
     def test_pinned_signatures_and_tampering(self):
         for name, fixture in [('yt-dlp', 'yt-dlp-2026.10.26-SHA2-256SUMS'),
                               ('gallery-dl', 'gallery-dl-1.32.21-SHA256SUMS')]:

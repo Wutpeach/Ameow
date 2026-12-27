@@ -6,6 +6,7 @@ from dataclasses import asdict, dataclass
 from datetime import date
 import difflib
 from email.parser import BytesParser
+from email.utils import parsedate_to_datetime
 import hashlib
 import io
 import json
@@ -17,6 +18,8 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import time
+from urllib.error import HTTPError
 from urllib.parse import urlparse
 from urllib.request import Request, build_opener, HTTPRedirectHandler
 import zipfile
@@ -33,6 +36,9 @@ ALLOWED = (WINDOWS, MAC, GALLERY, NOTICES, MAC_NOTICES, LICENSES, LICENSE_INPUTS
 BRANCH = 'automation/downloader-updates'
 HOSTS = {'api.github.com', 'github.com', 'release-assets.githubusercontent.com',
          'codeberg.org', 'pypi.org', 'files.pythonhosted.org'}
+HTTP_ATTEMPTS = 3
+RETRYABLE_HTTP = {403, 408, 425, 429, 500, 502, 503, 504}
+MAX_RETRY_DELAY = 5
 FINGERPRINTS = {'yt-dlp': 'ac0cbbe6848d6a873464af4e57cf65933b5a7581',
                 'gallery-dl': '3e09f5908333dd83dbdce7375680ca389d365a88'}
 
@@ -107,19 +113,45 @@ class Redirects(HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
+def retry_delay(headers, attempt):
+    delay = 2 ** (attempt - 1)
+    value = headers.get('Retry-After') if headers is not None else None
+    if value:
+        try:
+            if re.fullmatch(r'[0-9]+', value.strip()):
+                delay = int(value)
+            else:
+                retry_at = parsedate_to_datetime(value)
+                if retry_at.tzinfo is not None:
+                    delay = retry_at.timestamp() - time.time()
+        except (ValueError, TypeError, OverflowError, OSError):
+            pass
+    return min(MAX_RETRY_DELAY, max(0, delay))
+
+
 def fetch(url, limit=128 * 1024 * 1024, size=None):
     request = Request(checked_url(url), headers={'User-Agent': 'Ameow-downloader-updates/1'})
-    with build_opener(Redirects()).open(request, timeout=120) as response:
-        checked_url(response.url)
-        length = response.headers.get('Content-Length')
-        if length is not None and (int(length) > limit or (size is not None and int(length) != size)):
-            raise ValueError('Download length mismatch')
-        data = response.read(limit + 1)
-        if not data or len(data) > limit or (size is not None and len(data) != size):
-            raise ValueError('Incomplete or oversized download')
-        if length is not None and int(length) != len(data):
-            raise ValueError('Truncated download')
-        return data
+    hostname = urlparse(url).hostname
+    for attempt in range(1, HTTP_ATTEMPTS + 1):
+        try:
+            with build_opener(Redirects()).open(request, timeout=120) as response:
+                checked_url(response.url)
+                length = response.headers.get('Content-Length')
+                if length is not None and (int(length) > limit or (size is not None and int(length) != size)):
+                    raise ValueError('Download length mismatch')
+                data = response.read(limit + 1)
+                if not data or len(data) > limit or (size is not None and len(data) != size):
+                    raise ValueError('Incomplete or oversized download')
+                if length is not None and int(length) != len(data):
+                    raise ValueError('Truncated download')
+                return data
+        except HTTPError as error:
+            print(f'downloader HTTP host={hostname} status={error.code} attempt={attempt}/{HTTP_ATTEMPTS}', file=sys.stderr)
+            delay = retry_delay(error.headers, attempt)
+            error.close()
+            if error.code not in RETRYABLE_HTTP or attempt == HTTP_ATTEMPTS:
+                raise
+            time.sleep(delay)
 
 
 def metadata(url):
@@ -464,8 +496,9 @@ def discover(root=ROOT, validate_current=False):
             sums_name = 'SHA2-256SUMS' if name == 'yt-dlp' else 'SHA256SUMS'
             code = 'E_DOWNLOAD'
             sums = fetch(f'{base}/{sums_name}', 1024 * 1024)
+            signature = fetch(f'{base}/{sums_name}.sig', 4096)
             code = 'E_SIGNATURE'
-            verify_signature(name, sums, fetch(f'{base}/{sums_name}.sig', 4096), root)
+            verify_signature(name, sums, signature, root)
             code = 'E_ASSET'
             for suffix, filename in [('windows', f'{name}.exe')] + ([('macos', 'yt-dlp')] if name == 'yt-dlp' else []):
                 records = [item for item in items if item.get('name') == filename]

@@ -6,6 +6,8 @@ Downloader Updates checks official stable releases daily at 00:23 UTC and throug
 
 The Python entry is scripts/downloader_updates.py. It reads yt-dlp's GitHub release API and gallery-dl's Codeberg release API. Versions must be numeric stable releases. Drafts, prereleases, malformed metadata, and downgrades fail the run.
 
+Public upstream HTTP 403, 408, 425, 429, 500, 502, 503, and 504 responses receive at most three attempts from the same original allowlisted URL. Retry waits use a short backoff or Retry-After, capped at five seconds per wait. Redirect, HTTPS, size, and hash checks remain in force. Each failed HTTP attempt logs only the initial upstream hostname, HTTP status, and attempt count to stderr. Persistent HTTP failure still fails the run. Invalid signatures and hash mismatches are never retried. A failed signature-file download is E_DOWNLOAD; E_SIGNATURE identifies the cryptographic verification step.
+
 An unchanged recommendation produces status no_change, no step summary, and no candidate artifact. The daily check reads release metadata without downloading native assets in this case.
 
 A newer release requires all of these checks:
