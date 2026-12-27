@@ -109,21 +109,24 @@ impl RecordingWindow {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
-        self.place_for(self.page, w, cx)
+        if let Some(task) = self.place_for(self.page, w, cx)? {
+            task.detach();
+        }
+        Ok(())
     }
     pub(super) fn place_for(
         &mut self,
         page: Page,
         w: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Result<(), String> {
+    ) -> Result<Option<Task<Result<(), String>>>, String> {
         let controls = if self.active() {
             self.live_size()
         } else {
             size(px(0.), px(0.))
         };
         if self.placement == Some((page, controls)) {
-            return Ok(());
+            return Ok(None);
         }
         let display = display_for(self.anchor)?;
         let mut scale = display.scale_x as f32;
@@ -176,15 +179,68 @@ impl RecordingWindow {
                 }
             }
         }
-        place(w, bounds, scale, cx)?;
-        #[cfg(target_os = "macos")]
-        if let Some(native) = crate::native::handle(w).window() {
-            native.setLevel(4);
-            native.setHasShadow(false);
-            native.setHidesOnDeactivate(false);
+        #[cfg(windows)]
+        {
+            let hwnd = native_handle(w)?;
+            let handle = w.window_handle();
+            self.placement_generation += 1;
+            let generation = self.placement_generation;
+            let key = (page, controls);
+            self.placement = Some(key);
+            return Ok(Some(cx.spawn(async move |this, cx| {
+                let current = cx
+                    .update_window(handle, |_, _, cx| {
+                        this.read_with(cx, |v, _| {
+                            v.placement_generation == generation
+                                && v.placement == Some(key)
+                                && !stop_requested(v.exiting, v.preparation.as_ref())
+                        })
+                        .unwrap_or(false)
+                    })
+                    .unwrap_or(false);
+                if !current {
+                    return Err("Recording placement cancelled".into());
+                }
+                // Monitor changes synchronously call GPUI. No App borrow may span this call.
+                let result = crate::capture_editor::native::place_client(hwnd, bounds, scale);
+                cx.update_window(handle, |_, window, cx| {
+                    this.update(cx, |v, cx| {
+                        if v.placement_generation != generation
+                            || v.placement != Some(key)
+                            || stop_requested(v.exiting, v.preparation.as_ref())
+                        {
+                            return Err("Recording placement cancelled".into());
+                        }
+                        match result {
+                            Ok(()) => {
+                                window.bounds_changed(cx);
+                                Ok(())
+                            }
+                            Err(error) => {
+                                v.placement = None;
+                                v.stop(cx);
+                                v.notice = Some(error.clone());
+                                cx.notify();
+                                Err(error)
+                            }
+                        }
+                    })
+                    .map_err(|error| error.to_string())?
+                })
+                .map_err(|error| error.to_string())?
+            })));
         }
-        self.placement = Some((page, controls));
-        Ok(())
+        #[cfg(target_os = "macos")]
+        {
+            place(w, bounds, scale, cx)?;
+            if let Some(native) = crate::native::handle(w).window() {
+                native.setLevel(4);
+                native.setHasShadow(false);
+                native.setHidesOnDeactivate(false);
+            }
+            self.placement = Some((page, controls));
+            Ok(None)
+        }
     }
 }
 

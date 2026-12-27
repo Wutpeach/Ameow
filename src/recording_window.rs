@@ -200,6 +200,8 @@ pub struct RecordingWindow {
     crop_focus: [FocusHandle; 9],
     anchor: Option<CaptureRect>,
     placement: Option<(Page, Size<Pixels>)>,
+    #[cfg(windows)]
+    placement_generation: u64,
     quick: bool,
     export_intent: Option<ExportIntent>,
     skip_countdown: Rc<Cell<bool>>,
@@ -390,6 +392,8 @@ impl RecordingWindow {
             crop_focus: std::array::from_fn(|_| cx.focus_handle().tab_index(0).tab_stop(true)),
             anchor: None,
             placement: None,
+            #[cfg(windows)]
+            placement_generation: 0,
             quick: false,
             export_intent: None,
             skip_countdown: Rc::new(Cell::new(false)),
@@ -656,7 +660,7 @@ impl RecordingWindow {
         }));
         cx.notify();
     }
-    fn start(&mut self, cx: &mut Context<Self>) {
+    fn start(&mut self, placement: Option<Task<Result<(), String>>>, cx: &mut Context<Self>) {
         if self.page != Page::Configure || self.picker_pending || self.exiting {
             return;
         }
@@ -679,14 +683,42 @@ impl RecordingWindow {
         self.preparation = Some(control.clone());
         self.page = Page::Preparing;
         self.notice = None;
+        let handle = self.window_handle;
         self._work = Some(cx.spawn(async move |this, cx| {
-            let prepared = cx
-                .background_executor()
-                .spawn({
-                    let control = control.clone();
-                    async move { MediaRuntime::prepare_with_control(root, &control) }
-                })
-                .await;
+            let placed = if let Some(placement) = placement {
+                match placement.await {
+                    Ok(()) => cx
+                        .update_window(handle, |_, window, cx| {
+                            this.update(cx, |v, _| {
+                                if stop_requested(v.exiting, Some(&control)) {
+                                    return Err("Recording preparation cancelled".to_owned());
+                                }
+                                #[cfg(all(feature = "screen-tools-fixture", debug_assertions))]
+                                if v.fixture_quiet {
+                                    return Ok(());
+                                }
+                                selection_visibility(window, true)
+                            })
+                            .map_err(|error| error.to_string())?
+                        })
+                        .map_err(|error| error.to_string())
+                        .and_then(|result| result),
+                    Err(error) => Err(error),
+                }
+            } else {
+                Ok(())
+            };
+            let prepared = match placed {
+                Err(error) => Err(error),
+                Ok(()) => {
+                    cx.background_executor()
+                        .spawn({
+                            let control = control.clone();
+                            async move { MediaRuntime::prepare_with_control(root, &control) }
+                        })
+                        .await
+                }
+            };
             let result = match prepared {
                 Err(error) => Err(error),
                 Ok(runtime) => {
@@ -711,6 +743,15 @@ impl RecordingWindow {
                         v.countdown_remaining = 0;
                         cx.notify();
                     });
+                    if !cx
+                        .update_window(handle, |_, _, cx| {
+                            this.read_with(cx, |v, _| !stop_requested(v.exiting, Some(&control)))
+                                .unwrap_or(false)
+                        })
+                        .unwrap_or(false)
+                    {
+                        control.cancel();
+                    }
                     cx.background_executor()
                         .spawn(async move {
                             if control.is_cancelled() {
@@ -721,31 +762,53 @@ impl RecordingWindow {
                                 controls,
                                 runtime.clone(),
                             )?;
+                            if control.is_cancelled() {
+                                session.wait();
+                                return Err("Recording preparation cancelled".into());
+                            }
                             Ok::<_, String>((runtime, Arc::new(session)))
                         })
                         .await
                 }
             };
-            let _ = this.update(cx, |v, cx| {
-                let preparation = v.preparation.take();
-                match result {
-                    Ok((runtime, session)) => {
-                        v.runtime = Some(runtime);
-                        v.session = Some(session);
-                        v.page = Page::Recording;
-                        cx.emit(RecordingEvent::Active(true));
-                        if stop_requested(v.exiting, preparation.as_ref()) {
-                            v.stop(cx);
+            let mut result = Some(result);
+            let updated = cx.update_window(handle, |_, _, cx| {
+                this.update(cx, |v, cx| {
+                    let preparation = v.preparation.take();
+                    match result.take().unwrap() {
+                        Ok((runtime, session)) => {
+                            v.runtime = Some(runtime);
+                            v.session = Some(session);
+                            v.page = Page::Recording;
+                            cx.emit(RecordingEvent::Active(true));
+                            if stop_requested(v.exiting, preparation.as_ref()) {
+                                v.stop(cx);
+                            }
+                        }
+                        Err(error) => {
+                            v.notice = Some(error);
+                            v.page = Page::Configure;
+                            cx.emit(RecordingEvent::CaptureStateChanged);
                         }
                     }
-                    Err(error) => {
-                        v.notice = Some(error);
-                        v.page = Page::Configure;
-                        cx.emit(RecordingEvent::CaptureStateChanged);
-                    }
-                }
-                cx.notify();
+                    cx.notify();
+                })
             });
+            if !matches!(updated, Ok(Ok(()))) {
+                if let Some(Ok((_, session))) = result {
+                    cx.background_executor()
+                        .spawn(async move {
+                            session.wait();
+                        })
+                        .await;
+                }
+                let _ = this.update(cx, |v, cx| {
+                    v.preparation = None;
+                    v.page = Page::Configure;
+                    cx.emit(RecordingEvent::CaptureStateChanged);
+                    cx.notify();
+                });
+            }
         }));
         cx.notify();
     }
@@ -1577,15 +1640,15 @@ impl RecordingWindow {
         {
             self.output = path;
         }
-        self.place_for(Page::Preparing, window, cx)?;
+        let placement = self.place_for(Page::Preparing, window, cx)?;
         #[cfg(all(feature = "screen-tools-fixture", debug_assertions))]
         let show = !self.fixture_quiet;
         #[cfg(not(all(feature = "screen-tools-fixture", debug_assertions)))]
         let show = true;
-        if show {
+        if show && placement.is_none() {
             selection_visibility(window, true)?;
         }
-        self.start(cx);
+        self.start(placement, cx);
         Ok(())
     }
     pub fn show_recovered(

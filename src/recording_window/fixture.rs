@@ -42,7 +42,7 @@ pub(crate) fn exit_start(view: &Entity<RecordingWindow>, window: u64, cx: &mut A
     view.update(cx, |v, cx| {
         v.target = Some(RecordingTarget::Window(window));
         v.audio = false;
-        v.start(cx);
+        v.start(None, cx);
     });
 }
 #[cfg(feature = "notes-fixture")]
@@ -673,6 +673,111 @@ async fn live_controls(
     .unwrap();
 }
 
+#[cfg(windows)]
+fn placement_only(output: PathBuf) {
+    assert!(output.is_absolute());
+    std::fs::create_dir(&output).expect("use a new placement evidence directory");
+    let done = Rc::new(Cell::new(false));
+    let finished = done.clone();
+    gpui_platform::application().with_assets(crate::Assets).run(move |cx: &mut App| {
+        gpui_component::init(cx);
+        tokens::sync_kit_theme(false, cx);
+        let root = output.join("isolated-data");
+        std::fs::create_dir(&root).unwrap();
+        let (handle, view) = super::open(
+            root.clone(), root.clone(), Language::English, false, String::new(), cx,
+        ).unwrap();
+        view.update(cx, |v, _| v.fixture_quiet = true);
+        let displays = ameow_next::screen_capture::displays().unwrap();
+        let anchors: Vec<_> = displays.iter().map(|d| CaptureRect {
+            x: d.physical.x + (d.physical.width / 4) as i32,
+            y: d.physical.y + (d.physical.height / 4) as i32,
+            width: (d.physical.width / 2).max(1),
+            height: (d.physical.height / 2).max(1),
+        }).collect();
+        assert!(!anchors.is_empty());
+        cx.spawn(async move |cx| {
+            let mut placements = Vec::new();
+            for index in (0..anchors.len()).chain((0..anchors.len()).rev()) {
+                assert_passive();
+                let task = handle.update(cx, |v, w, cx| {
+                    assert!(!w.is_visible());
+                    v.anchor = Some(anchors[index]);
+                    v.placement = None;
+                    v.place_for(Page::Preparing, w, cx).unwrap().unwrap()
+                }).unwrap();
+                task.await.unwrap();
+                let bounds = handle.update(cx, |v, w, _| {
+                    assert!(!w.is_visible() && v.session.is_none() && !v.capturing());
+                    let b = w.bounds();
+                    let d = &displays[index].logical;
+                    let center = b.center();
+                    assert!(center.x.as_f32() >= d.x as f32 && center.x.as_f32() < (d.x + d.width) as f32);
+                    assert!(center.y.as_f32() >= d.y as f32 && center.y.as_f32() < (d.y + d.height) as f32);
+                    [b.left().as_f32(), b.top().as_f32(), b.size.width.as_f32(), b.size.height.as_f32()]
+                }).unwrap();
+                assert_passive();
+                placements.push(serde_json::json!({"display":index,"bounds":bounds}));
+            }
+            let (stale, latest) = handle.update(cx, |v, w, cx| {
+                v.placement = None;
+                let stale = v.place_for(Page::Configure, w, cx).unwrap().unwrap();
+                let latest = v.place_for(Page::Preparing, w, cx).unwrap().unwrap();
+                (stale, latest)
+            }).unwrap();
+            assert!(stale.await.is_err());
+            latest.await.unwrap();
+            let bounds = anchors[0];
+            let cancelled = handle.update(cx, |v, w, cx| {
+                v.begin_take(RecordingTarget::Region(bounds), bounds, RecordingPreferences::default(), false, w, cx).unwrap();
+                v.stop(cx);
+                v._work.take().unwrap()
+            }).unwrap();
+            cancelled.await;
+            view.update(cx, |v, _| {
+                assert!(!v.capturing() && v.session.is_none() && v.runtime.is_none());
+            });
+            let failed = view.update(cx, |v, cx| {
+                v.configure_region(None, cx).unwrap();
+                let failure = cx.spawn(async move |_, _| Err("injected placement failure".to_owned()));
+                v.start(Some(failure), cx);
+                v._work.take().unwrap()
+            });
+            failed.await;
+            view.update(cx, |v, _| {
+                assert!(!v.capturing() && v.session.is_none() && v.runtime.is_none());
+                assert_eq!(v.notice.as_deref(), Some("injected placement failure"));
+            });
+            let closed = handle.update(cx, |v, w, cx| {
+                v.begin_take(RecordingTarget::Region(bounds), bounds, RecordingPreferences::default(), false, w, cx).unwrap();
+                let work = v._work.take().unwrap();
+                w.remove_window();
+                work
+            }).unwrap();
+            closed.await;
+            view.update(cx, |v, _| {
+                assert!(!v.capturing() && v.preparation.is_none() && v.session.is_none() && v.runtime.is_none());
+            });
+            assert!(std::fs::read_dir(&root).unwrap().next().is_none());
+            assert_passive();
+            let receipt = serde_json::json!({
+                "mode":"hidden production recording window placement only",
+                "captureStarted":false,"physicalInput":false,"systemAudio":false,
+                "displayCount":displays.len(),"crossMonitorCovered":displays.len() > 1,
+                "placements":placements,
+                "checks":["forward and reverse placement","stale placement rejected","cancel before placement","placement failure blocks startup","close before placement","isolated data remains empty","hidden and never foreground"],
+                "exe":std::env::current_exe().unwrap(),
+                "buildCommit":option_env!("AMEOW_DEV_BUILD_COMMIT"),
+                "buildSourceSha256":option_env!("AMEOW_DEV_BUILD_SOURCE_SHA256"),
+            });
+            std::fs::write(output.join("placement-receipt.json"), serde_json::to_vec_pretty(&receipt).unwrap()).unwrap();
+            finished.set(true);
+            cx.update(|cx| cx.quit());
+        }).detach();
+    });
+    assert!(done.get(), "placement fixture did not finish");
+}
+
 pub(crate) fn run(args: &[String]) {
     let output = args
         .iter()
@@ -680,6 +785,11 @@ pub(crate) fn run(args: &[String]) {
         .and_then(|i| args.get(i + 1))
         .map(PathBuf::from)
         .expect("--recording-fixture <absolute-output-directory>");
+    #[cfg(windows)]
+    if args.iter().any(|arg| arg == "--recording-placement-only") {
+        placement_only(output);
+        return;
+    }
     let value = |flag: &str| {
         args.iter()
             .position(|v| v == flag)
