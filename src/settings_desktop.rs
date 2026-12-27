@@ -1,5 +1,5 @@
 use super::*;
-use ameow_next::desktop_preferences::{Cat, Preferences, Tool};
+use ameow_next::desktop_preferences::{Preferences, Tool};
 
 impl SettingsWindow {
     pub(super) fn group_heading(&self, title: &'static str) -> Div {
@@ -159,106 +159,6 @@ impl SettingsWindow {
             )
             .child(control)
     }
-    fn choose_cat(&mut self, cat: Cat, cx: &mut Context<Self>) {
-        if cat == self.projection.desktop.cat {
-            return;
-        }
-        let mut next = self.projection.desktop.clone();
-        next.cat = cat;
-        self.save_desktop(next, cx);
-    }
-    fn cat_choices(&self, enabled: bool, cx: &mut Context<Self>) -> AnyElement {
-        let l = self.projection.language;
-        let p = Palette::new(self.projection.night);
-        let material = tokens::NeutralMaterial::new(p.night);
-        let ids = ["corner-cat-milk", "corner-cat-ginger", "corner-cat-soot"];
-        let labels = [
-            l.text("奶团", "Milk"),
-            l.text("小橘", "Ginger"),
-            l.text("煤球", "Soot"),
-        ];
-        let mut choices = div()
-            .id("corner-cat-choices")
-            .role(Role::RadioGroup)
-            .aria_label(l.text("猫咪", "Cat"))
-            .w_full()
-            .flex()
-            .gap(px(2.))
-            .p(px(3.))
-            .rounded(px(tokens::THEME_CARD_RADIUS))
-            .border_1()
-            .border_color(material.control_edge())
-            .bg(material.well());
-        for (index, cat) in Cat::ALL.into_iter().enumerate() {
-            let selected = self.projection.desktop.cat == cat;
-            let (container, focus) = self.control_container(ids[index], enabled, cx);
-            let control = gpui_base::Button::new(ids[index])
-                .role(Role::RadioButton)
-                .accessibility_label(labels[index])
-                .disabled(!enabled)
-                .track_focus(&focus)
-                .aria_toggled(if selected {
-                    Toggled::True
-                } else {
-                    Toggled::False
-                })
-                .w_full()
-                .min_w(px(0.))
-                .h(px(56.))
-                .rounded(px(tokens::THEME_CARD_RADIUS))
-                .border_1()
-                .border_color(transparent_black())
-                .bg(if selected {
-                    material.selected_segment()
-                } else {
-                    transparent_black()
-                })
-                .flex()
-                .flex_col()
-                .gap(px(2.))
-                .items_center()
-                .justify_center()
-                .text_size(px(11.))
-                .text_color(if enabled && selected {
-                    p.primary_text()
-                } else {
-                    p.neutral
-                })
-                .opacity(if enabled { 1. } else { 0.5 })
-                .child(crate::full_corner::cat_element(
-                    cat,
-                    crate::full_corner::CatPose::default(),
-                    p.night,
-                ))
-                .child(labels[index])
-                .when(enabled, |s| {
-                    s.cursor_pointer()
-                        .hover(move |s| s.bg(material.control_hover()))
-                        .active(move |s| s.bg(material.well()))
-                        .when(self.keyboard_focus, |s| {
-                            s.focus(move |s| s.border_color(p.blue))
-                        })
-                        .on_click(cx.listener(move |this, _, _, cx| this.choose_cat(cat, cx)))
-                        .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
-                            let next = match event.keystroke.key.as_str() {
-                                "left" | "up" => (index + 2) % 3,
-                                "right" | "down" => (index + 1) % 3,
-                                "home" => 0,
-                                "end" => 2,
-                                _ => return,
-                            };
-                            this.choose_cat(Cat::ALL[next], cx);
-                            if let Some(focus) = this.control_focus.borrow().get(ids[next]) {
-                                window.focus(focus, cx);
-                            }
-                            this.reveal_focus.set(true);
-                            cx.stop_propagation();
-                        }))
-                });
-            choices = choices.child(container.flex_1().min_w(px(0.)).child(control));
-        }
-        choices.into_any_element()
-    }
     pub(super) fn features_page(&self, cx: &mut Context<Self>) -> AnyElement {
         let l = self.projection.language;
         let p = Palette::new(self.projection.night);
@@ -354,7 +254,6 @@ impl SettingsWindow {
             .child(self.notice_bar("notes-enable-error", self.projection.notes_notice.clone().map(|e| (e, true))))
             .child(self.group_separator())
             .child(self.group_heading(l.text("Full 角落", "Full corner")))
-            .child(self.settings_row(l.text("猫咪", "Cat"), self.cat_choices(enabled, cx)))
             .child(corner)
             .child(div().mt(px(6.)).text_size(px(12.)).line_height(px(18.)).text_color(p.neutral).child(l.text(
                 "选择角落扇面中的工具。隐藏录屏入口后，仍可从截图内开始录屏。",

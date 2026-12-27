@@ -3,10 +3,13 @@ use crate::{mascot_motion::{Idle, Pose}, mascot_reveal::Scene, mascot_scene::Pre
 use gpui::*;
 use std::sync::Arc;
 use tiny_skia::{Pixmap, Transform};
-use crate::mascot_layers::{Parts, LIGHT, NIGHT};
+use crate::mascot_layers::Parts;
+use ameow_next::cat_appearance::CatAppearance;
 
 pub struct Mascot {
     idle: Idle,
+    appearance: CatAppearance,
+    appearance_changed: bool,
     pub pose: Pose,
     prepared: Option<(Pose, bool, f32, Pixmap)>,
     scene_prepared: Option<(Pose, bool, f32, Prepared)>,
@@ -16,10 +19,21 @@ pub struct Mascot {
 }
 impl Mascot {
     pub fn new(seed: u64) -> Self {
-        Self { idle: Idle::new(seed), pose: Pose::default(), prepared: None, scene_prepared: None, cache: None, raster_us: 0, prepare_us: 0 }
+        Self { idle: Idle::new(seed), appearance: CatAppearance::Classic, appearance_changed: false, pose: Pose::default(), prepared: None, scene_prepared: None, cache: None, raster_us: 0, prepare_us: 0 }
+    }
+    pub fn set_appearance(&mut self, appearance: CatAppearance) {
+        if self.appearance == appearance { return; }
+        self.appearance = appearance;
+        self.appearance_changed = true;
+        self.prepared = None;
+        self.scene_prepared = None;
+        self.pose = Pose::default();
+    }
+    pub fn pointer(&mut self, local: Option<[f32; 2]>, now: u64) {
+        if !crate::mascot_layers::is_crayon(self.appearance) { self.idle.pointer(local, now); }
     }
     pub fn sample(&mut self, now: u64, visible: bool, reduced: bool) -> Option<u64> {
-        let (pose, delay) = self.idle.sample(now, visible, reduced);
+        let (pose, delay) = self.idle.sample(now, visible, reduced || crate::mascot_layers::is_crayon(self.appearance));
         self.pose = pose;
         delay
     }
@@ -27,7 +41,7 @@ impl Mascot {
         let scale = window.scale_factor();
         self.prepare_us = 0;
         if let Some((pose, cached_night, cached_scale, cached_frame, cached_alpha, cached_scene, image)) = &self.cache {
-            if *pose == self.pose && *cached_night == night && *cached_scale == scale && *cached_frame == frame && *cached_alpha == alpha && *cached_scene == scene {
+            if !self.appearance_changed && *pose == self.pose && *cached_night == night && *cached_scale == scale && *cached_frame == frame && *cached_alpha == alpha && *cached_scene == scene {
                 self.raster_us = 0;
                 return image.clone();
             }
@@ -40,23 +54,39 @@ impl Mascot {
         self.raster_us = started.elapsed().as_micros();
         if let Some((_, _, _, _, _, _, previous)) = self.cache.take() { let _ = window.drop_image(previous); }
         self.cache = Some((self.pose, night, scale, frame, alpha, scene, image.clone()));
+        self.appearance_changed = false;
         image
     }
     pub(crate) fn compose_frame(&mut self, night: bool, frame: SurfaceFrame, alpha: f32, scene: Scene, scale: f32, renderer: &SvgRenderer) -> Pixmap {
         let started = std::time::Instant::now();
         self.prepare_us = 0;
+        if crate::mascot_layers::is_crayon(self.appearance) {
+            if !self.prepared.as_ref().is_some_and(|(_, n, s, _)| *n == night && *s == scale) {
+                let rgba = crayon_pixels(self.appearance, night);
+                let side = (60. * scale * 2.).round() as u32;
+                let mut canvas = image::RgbaImage::new(side, side);
+                let cat_side = (side as f32 * 49. / 60.).round() as u32;
+                let cat = image::imageops::resize(&rgba, cat_side, cat_side, image::imageops::FilterType::Lanczos3);
+                image::imageops::overlay(&mut canvas, &cat, ((side-cat_side)/2) as i64, ((side-cat_side)/2) as i64);
+                for pixel in canvas.pixels_mut() { pixel.0.swap(0,2); }
+                let source = RenderImage::new(vec![image::Frame::new(canvas)]);
+                self.prepared = Some((Pose::default(),night,scale,prepared_pixels(&source)));
+            }
+            // Crayon Compact has no entrance or idle deformation.
+            return frame.compose(self.prepared.as_ref().map(|(_,_,_,p)|p), alpha, night, scale);
+        }
         let resting = scene == crate::mascot_reveal::scene(1.) && frame.surface <= 60.;
         if alpha > 0. && resting && !self.prepared.as_ref().is_some_and(|(pose, n, s, _)| *pose == self.pose && *n == night && *s == scale) {
-            let svg = rig(self.pose, night);
+            let svg = self.rig(night);
             let source = renderer.render_single_frame(svg.as_bytes(), scale).expect("embedded Mascot rig");
             self.prepared = Some((self.pose, night, scale, prepared_pixels(&source)));
             self.prepare_us = started.elapsed().as_micros();
         } else if alpha > 0. && !resting && !self.scene_prepared.as_ref().is_some_and(|(pose, n, s, _)| *pose == self.pose && *n == night && *s == scale) {
-            let svg = rig(self.pose, night);
+            let svg = self.rig(night);
             let parts = Parts::new(&svg);
             let render = |body| renderer.render_single_frame(parts.document(body).as_bytes(), scale).expect("approved Mascot layer");
             if let Some((pose, _, _, layers)) = self.scene_prepared.as_mut().filter(|(_, n, s, _)| *n == night && *s == scale) {
-                layers.update_head(render(parts.head));
+                layers.update(render(parts.head), render(parts.paws));
                 *pose = self.pose;
             } else {
                 self.scene_prepared = Some((self.pose, night, scale, Prepared::new(render(parts.head), render(parts.perch), render(parts.paws))));
@@ -67,6 +97,7 @@ impl Mascot {
             frame.compose(self.prepared.as_ref().map(|(_, _, _, pixels)| pixels), alpha, night, scale)
         } else {
             let mut pixels = frame.background(night, scale);
+            paint_coat_background(&mut pixels, frame, self.appearance, scale);
             if alpha > 0. {
                 if let Some((_, _, _, prepared)) = &self.scene_prepared { prepared.paint(&mut pixels, frame, scene, alpha, scale); }
             }
@@ -74,6 +105,29 @@ impl Mascot {
             pixels
         }
     }
+    fn rig(&self, night: bool) -> String {
+        let mut svg = crate::mascot_layers::rig_source(crate::mascot_layers::classic_source(self.appearance, night, false), self.pose, night || self.appearance != CatAppearance::Classic);
+        let backdrop = match self.appearance {
+            CatAppearance::AmeowBlue => Some(r##"<defs><linearGradient id="coat" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#008dff"/><stop offset="0.58" stop-color="#0053b6"/><stop offset="1" stop-color="#003477"/></linearGradient></defs><circle cx="30" cy="30" r="30" fill="url(#coat)"/>"##),
+            CatAppearance::Apricot => Some(r##"<defs><linearGradient id="coat" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#fff1de"/><stop offset="1" stop-color="#ffe7d2"/></linearGradient></defs><circle cx="30" cy="30" r="30" fill="url(#coat)"/>"##),
+            _ => None,
+        };
+        if let Some(backdrop) = backdrop { let at=svg.find('>').unwrap()+1; svg.insert_str(at,backdrop); }
+        svg
+    }
+}
+
+fn paint_coat_background(pixels:&mut Pixmap,frame:SurfaceFrame,appearance:CatAppearance,scale:f32) {
+    let stops=match appearance {
+        CatAppearance::AmeowBlue => vec![tiny_skia::GradientStop::new(0.,tiny_skia::Color::from_rgba8(0,141,255,255)),tiny_skia::GradientStop::new(0.58,tiny_skia::Color::from_rgba8(0,83,182,255)),tiny_skia::GradientStop::new(1.,tiny_skia::Color::from_rgba8(0,52,119,255))],
+        CatAppearance::Apricot => vec![tiny_skia::GradientStop::new(0.,tiny_skia::Color::from_rgba8(255,241,222,255)),tiny_skia::GradientStop::new(1.,tiny_skia::Color::from_rgba8(255,231,210,255))],
+        _=>return,
+    };
+    if frame.surface>60. {return;}
+    let origin=(frame.native-frame.surface)*0.5;
+    let shader=tiny_skia::LinearGradient::new(tiny_skia::Point::from_xy(origin,origin),tiny_skia::Point::from_xy(origin+frame.surface,origin+frame.surface),stops,tiny_skia::SpreadMode::Pad,Transform::identity()).expect("coat gradient");
+    let paint=tiny_skia::Paint{shader,..Default::default()};
+    pixels.fill_path(&rounded_path(origin,frame.surface,frame.radius),&paint,tiny_skia::FillRule::Winding,Transform::from_scale(scale,scale),None);
 }
 
 // SVG output is straight BGRA; tiny-skia input is premultiplied RGBA. Convert
@@ -162,31 +216,85 @@ fn rounded_path(origin: f32, side: f32, radius: f32) -> tiny_skia::Path {
     p.finish().expect("rounded surface")
 }
 
-fn rig(p: Pose, night: bool) -> String {
-    let mut svg = if night { NIGHT } else { LIGHT }.to_owned();
-    svg = svg.replace("id=\"head\" transform=\"translate(0 0)\"",
-        &format!("id=\"head\" transform=\"translate({} {}) rotate({} 30 40)\"", p.head[0], p.head[1], p.head_tilt.to_degrees()));
-    for (side, pivot, angle) in [("left", 17, p.ears[0]), ("right", 43, p.ears[1])] {
-        svg = svg.replace(&format!("id=\"ear-{side}\" transform=\"rotate(0 {pivot} 28)\""),
-            &format!("id=\"ear-{side}\" transform=\"rotate({} {pivot} 28)\"", angle.to_degrees()));
-        // One eye group keeps socket, pupil and glint on the same closing lid.
-        svg = svg.replace(&format!("id=\"eye-{side}\" transform=\"translate(0 33.3) scale(1 1) translate(0 -33.3)\""),
-            &format!("id=\"eye-{side}\" transform=\"translate(0 33.3) scale(1 {}) translate(0 -33.3)\"", 1. - 0.925 * p.blink));
-        svg = svg.replace(&format!("id=\"gaze-{side}\" transform=\"translate(0 0)\""),
-            &format!("id=\"gaze-{side}\" transform=\"translate({} {})\"", p.gaze[0], p.gaze[1]));
-        svg = svg.replace(&format!("id=\"glint-{side}\" opacity=\"1\""),
-            &format!("id=\"glint-{side}\" opacity=\"{}\"", (1. - p.blink).powi(2)));
+pub(crate) fn crayon_pixels(choice: CatAppearance, night: bool) -> image::RgbaImage {
+    let i = match choice {
+        CatAppearance::Milk => 0,
+        CatAppearance::Ginger => 1,
+        _ => 2,
+    };
+    let heads: [&[u8]; 3] = [
+        include_bytes!("../assets/full-corner/head0.png"),
+        include_bytes!("../assets/full-corner/head1.png"),
+        include_bytes!("../assets/full-corner/head2.png"),
+    ];
+    let eyes: [&[u8]; 3] = [
+        include_bytes!("../assets/full-corner/gaze0.png"),
+        include_bytes!("../assets/full-corner/gaze1.png"),
+        include_bytes!("../assets/full-corner/gaze2.png"),
+    ];
+    let mut head = image::load_from_memory_with_format(heads[i], image::ImageFormat::Png)
+        .expect("embedded crayon")
+        .into_rgba8();
+    if night && i == 2 {
+        head = soot_outline(&head);
     }
-    svg
+    let eyes = image::load_from_memory_with_format(eyes[i], image::ImageFormat::Png)
+        .expect("embedded eyes")
+        .into_rgba8();
+    image::imageops::overlay(&mut head, &eyes, 0, 0);
+    head
+}
+
+fn soot_outline(head: &image::RgbaImage) -> image::RgbaImage {
+    let (width, height) = head.dimensions();
+    let radius = 8;
+    let mut horizontal = vec![0_u8; (width * height) as usize];
+    for y in 0..height {
+        for x in 0..width {
+            horizontal[(y * width + x) as usize] = (x.saturating_sub(radius)
+                ..=(x + radius).min(width - 1))
+                .map(|sx| head.get_pixel(sx, y)[3])
+                .max()
+                .unwrap_or(0);
+        }
+    }
+    image::RgbaImage::from_fn(width, height, |x, y| {
+        let alpha = (y.saturating_sub(radius)..=(y + radius).min(height - 1))
+            .map(|sy| horizontal[(sy * width + x) as usize])
+            .max()
+            .unwrap_or(0) as f32
+            / 255.;
+        let source = head.get_pixel(x, y);
+        let ink = source[3] as f32 / 255.;
+        let under = alpha * (1. - ink);
+        let out = ink + under;
+        if out == 0. {
+            return image::Rgba([0; 4]);
+        }
+        let mut p = [0; 4];
+        for c in 0..3 {
+            p[c] = ((source[c] as f32 * ink + [216., 219., 227.][c] * under) / out).round() as u8;
+        }
+        p[3] = (out * 255.).round() as u8;
+        image::Rgba(p)
+    })
+}
+
+#[cfg(test)]
+fn rig(p: Pose, night: bool) -> String {
+    crate::mascot_layers::rig_source(crate::mascot_layers::classic_source(CatAppearance::Classic, night, false), p, night)
 }
 
 pub fn preview_pose(state: &str) -> Option<Pose> {
-    match state {
-        "mascot-blink" => Some(Pose { blink: 1., ..Pose::default() }),
-        "mascot-observe" => Some(Pose { gaze: [-0.6, -0.12], head: [-0.3, -0.06], head_tilt: -0.075, ..Pose::default() }),
-        "mascot-ears" => Some(Pose { ears: [0.14, -0.02], ..Pose::default() }),
-        _ => None,
-    }
+    use crate::mascot_motion::{Action, action_pose};
+    let (name, timestamp) = state.split_once('@').map_or((state, None), |(name,time)| (name,time.parse::<u64>().ok()));
+    let (action, peak) = match name {
+        "mascot-blink" => (Action::Blink,130), "mascot-observe" => (Action::Observe,1300), "mascot-ears" => (Action::Ears,120),
+        "mascot-drowsy" => (Action::Drowsy,2710), "mascot-knead" => (Action::Knead,1020), "mascot-hide" => (Action::Hide,1200),
+        "mascot-slow-blink" => (Action::SlowBlink,1200), "mascot-pass" => (Action::Pass,112), "mascot-welcome" => (Action::Welcome,550),
+        _ => return None,
+    };
+    Some(action_pose(action,timestamp.unwrap_or(peak),1.))
 }
 
 #[cfg(test)]
@@ -413,7 +521,7 @@ mod tests {
     fn native_rig_preserves_foreground_and_closes_both_eyes_without_glints() {
         for night in [false, true] {
             let rest = rig(Pose::default(), night);
-            let closed = rig(Pose { blink: 1., gaze: [0.6, -0.12], head: [0.3, -0.06], head_tilt: 0.075, ears: [0.14, -0.045] }, night);
+            let closed = rig(Pose { blink: 1., gaze: [0.6, -0.12], head: [0.3, -0.06], head_tilt: 0.075, ears: [0.14, -0.045], ..Pose::default() }, night);
             for side in ["left", "right"] {
                 assert!(closed.contains(&format!("id=\"glint-{side}\" opacity=\"0\"")));
             }
@@ -445,9 +553,37 @@ mod tests {
                     }
                 }
             }
-            let foreground = |s: &str| s[s.find("id=\"perch-a\"").unwrap()..].to_owned();
-            assert_eq!(foreground(&rest), foreground(&closed));
+            let resting_parts = crate::mascot_layers::Parts::new(&rest);
+            let closed_parts = crate::mascot_layers::Parts::new(&closed);
+            assert_eq!(resting_parts.perch, closed_parts.perch);
+            assert_eq!(resting_parts.paws, closed_parts.paws);
             assert!(closed.contains("rx=\"30\""));
+        }
+    }
+
+    #[test]
+    fn approved_action_keyframes_use_the_native_svg_renderer() {
+        use crate::mascot_motion::{Action, action_pose};
+        use ameow_next::cat_appearance::CatAppearance;
+        let renderer=SvgRenderer::new(Arc::new(()));
+        for choice in [CatAppearance::Classic,CatAppearance::AmeowBlue,CatAppearance::Apricot] {
+            for night in [false,true] {
+                for action in [Action::Drowsy,Action::Knead,Action::Hide,Action::SlowBlink,Action::Pass,Action::Welcome] {
+                    for t in [0,action.duration()/4,action.duration()/2,action.duration()*3/4,action.duration()] {
+                        let svg=crate::mascot_layers::rig_source(crate::mascot_layers::classic_source(choice,night,false),action_pose(action,t,1.),night||choice!=CatAppearance::Classic);
+                        let image=renderer.render_single_frame(svg.as_bytes(),1.).expect("approved action must render");
+                        assert!(image.as_bytes(0).unwrap().chunks_exact(4).any(|p|p[3]!=0));
+                        if let Some(directory)=std::env::var_os("AMEOW_MASCOT_RASTER_DIR") {
+                            let directory=std::path::PathBuf::from(directory);
+                            std::fs::create_dir_all(&directory).unwrap();
+                            let mut bytes=image.as_bytes(0).unwrap().to_vec();
+                            for pixel in bytes.chunks_exact_mut(4) {pixel.swap(0,2);}
+                            let size=image.size(0);
+                            image::save_buffer(directory.join(format!("{choice:?}-{night}-{action:?}-{t}.png")),&bytes,size.width.0 as u32,size.height.0 as u32,image::ColorType::Rgba8).unwrap();
+                        }
+                    }
+                }
+            }
         }
     }
 }

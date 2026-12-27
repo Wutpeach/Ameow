@@ -3,6 +3,44 @@ import assert from 'node:assert/strict';
 import { pageHost, canonicalTarget, clipRange, formatTime } from '../src/page-core.mjs';
 import { PageTools } from '../src/page-background.mjs';
 import { Sessions } from '../src/core.mjs';
+
+test('default submit omits unknown metadata; quality and cover send only validated one-shot payloads', async () => {
+  const target = {key:'youtube:jNQXAC9IVRw',url:'https://www.youtube.com/watch?v=jNQXAC9IVRw',duration:19};
+  const calls = []; let capabilities = ['page_submit_v1','clip_v1'];
+  const pages = new PageTools({runtime:{sendNativeMessage:async (_host, message) => {
+    calls.push(message.operation); return message.operation.operation === 'ping' ? {ok:true,bridge:{capabilities}}
+      : {version:1,request_id:message.request_id,ok:true,accepted:{task_id:'fixture:1'}};
+  }}}); pages.binding = async () => target;
+  const message = {...target,request_id:'00000000-0000-0000-0000-000000000000',clip:null};
+  await pages.submit(message,{}); assert.deepEqual(calls.at(-1),{operation:'submit',url:target.url,clip:null});
+  await assert.rejects(pages.submit({...message,quality:'Highest'},{}),/E_QUALITY_UNSUPPORTED/);
+  await assert.rejects(pages.submitCover(message,{}),/E_COVER_UNSUPPORTED/);
+  capabilities = [...capabilities,'quality_submit_v1','cover_submit_v1'];
+  for (const quality of ['Highest','Balanced','Saver']) {
+    await pages.submit({...message,quality,output_dir:'ignored',args:['ignored']},{});
+    assert.deepEqual(calls.at(-1),{operation:'submit',url:target.url,clip:null,quality});
+  }
+  await assert.rejects(pages.submit({...message,quality:'1080p'},{}),/E_QUALITY_UNSUPPORTED/);
+  await pages.submitCover({...message,url:target.url,image_url:'https://attacker.invalid/image',output_dir:'ignored'},{});
+  assert.deepEqual(calls.at(-1),{operation:'submit_cover',url:target.url});
+  const count = calls.length;
+  await assert.rejects(pages.submitCover({...message,key:'changed'},{}),/E_PAGE_TARGET/);
+  assert.equal(calls.length,count);
+});
+
+test('task reads are restricted to tasks accepted by the same tab and bound work', async () => {
+  const calls = [], sender = {tab:{id:7}}, target = {key:'owned-video',url:'https://www.youtube.com/watch?v=jNQXAC9IVRw'};
+  const pages = new PageTools({runtime:{sendNativeMessage:async (_host, message) => {
+    calls.push(message.operation); return message.operation.operation === 'ping' ? {ok:true,bridge:{capabilities:['task_status_v1']}}
+      : {version:1,ok:true,request_id:message.request_id,task:{task_id:message.operation.task_id,phase:'Queued',resources_released:false}};
+  }}}); pages.binding = async () => target;
+  pages.remember('instance:1',target,sender);
+  assert.equal((await pages.taskStatus({task_id:'instance:1',key:target.key},sender)).phase,'Queued');
+  assert.deepEqual(calls.at(-1),{operation:'task_status',task_id:'instance:1'});
+  const before = calls.length;
+  for (const [message, origin] of [[{task_id:'instance:2',key:target.key},sender],[{task_id:'instance:1',key:'changed'},sender],[{task_id:'instance:1',key:target.key},{tab:{id:8}}]]) await assert.rejects(pages.taskStatus(message,origin),/E_PAGE_TARGET/);
+  assert.equal(calls.length,before);
+});
 test('only the current unambiguous VOD is bound, including the Bilibili part', () => {
   const yt = 'https://www.youtube.com/watch?v=jNQXAC9IVRw';
   const evidence = { id: 'jNQXAC9IVRw', duration: 19.021, count: 1 };

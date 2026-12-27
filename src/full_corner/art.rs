@@ -1,14 +1,152 @@
 use super::{CAT_SIZE, CatPose};
-use ameow_next::desktop_preferences::{Cat, Tool};
+use ameow_next::{cat_appearance::CatAppearance, desktop_preferences::Tool};
 use gpui::{prelude::*, *};
 use std::sync::{Arc, OnceLock};
 
 #[derive(Default)]
-pub struct CatArt;
+pub struct CatArt {
+    cache: Option<(CatAppearance, CatPose, bool, Arc<RenderImage>)>,
+}
 impl CatArt {
-    pub fn element(&self, cat: Cat, pose: CatPose, night: bool) -> impl IntoElement + use<> {
-        cat_element(cat, pose, night)
+    pub fn element(&mut self, choice: CatAppearance, pose: CatPose, night: bool) -> AnyElement {
+        let crayon = crate::mascot_layers::is_crayon(choice);
+        let cache_pose = if crayon { CatPose::default() } else { pose };
+        let mut retired = None;
+        if !self
+            .cache
+            .as_ref()
+            .is_some_and(|(c, p, n, _)| *c == choice && *p == cache_pose && *n == night)
+        {
+            let image = if crayon {
+                render_image(crate::mascot::crayon_pixels(choice, night))
+            } else {
+                let svg = classic_rig(choice, pose, night);
+                SvgRenderer::new(Arc::new(()))
+                    .render_single_frame(svg.as_bytes(), 2.)
+                    .expect("approved corner rig")
+            };
+            retired = self
+                .cache
+                .replace((choice, cache_pose, night, image))
+                .map(|(_, _, _, image)| image);
+        }
+        let image = self.cache.as_ref().unwrap().3.clone();
+        let entry = entry_transform(pose.entry_progress, crayon);
+        canvas(
+            |_, _, _| (),
+            move |bounds, _, window, _| {
+                if let Some(old) = &retired {
+                    let _ = window.drop_image(old.clone());
+                }
+                let width = bounds.size.width * entry[0];
+                let height = bounds.size.height * if crayon { entry[1] } else { 29. / 52. };
+                let destination = Bounds::new(
+                    bounds.origin
+                        + point(
+                            (bounds.size.width - width) * 0.5,
+                            (bounds.size.height - height) * 0.5 + px(entry[2]),
+                        ),
+                    size(width, height),
+                );
+                if entry[3] > 0. {
+                    let _ = window.paint_image(
+                        destination,
+                        destination,
+                        Corners::default(),
+                        image.clone(),
+                        0,
+                        false,
+                    );
+                }
+            },
+        )
+        .size(px(CAT_SIZE))
+        .opacity(entry[3])
+        .into_any_element()
     }
+}
+
+/// Settings display the resting artwork without starting a performance.
+pub fn cat_element(choice: CatAppearance, pose: CatPose, night: bool) -> AnyElement {
+    CatArt::default().element(choice, pose, night)
+}
+
+fn classic_rig(choice: CatAppearance, pose: CatPose, night: bool) -> String {
+    let u = pose.entry_progress.clamp(0., 1.) * 438.;
+    let head_y = if u < 332. {
+        25. - 26.15 * ease((u - 110.) / 222.)
+    } else {
+        -1.15 * (1. - smooth((u - 332.) / 106.))
+    };
+    let p = crate::mascot_motion::Pose {
+        gaze: pose.gaze.map(|v| v * 0.85),
+        head: [
+            pose.gaze[0] * 1.2,
+            pose.gaze[1] * 0.58 - 1.65 * pose.nod + head_y,
+        ],
+        head_tilt: (pose.gaze[0] * 6. - 2. * pose.nod).to_radians(),
+        blink: pose.blink,
+        ears: if pose.right_ear {
+            [0., -0.2 * pose.ear]
+        } else {
+            [0.2 * pose.ear, 0.]
+        },
+        ..Default::default()
+    };
+    let mut svg = crate::mascot_layers::rig_source(
+        crate::mascot_layers::classic_source(choice, night, true),
+        p,
+        night || choice != CatAppearance::Classic,
+    );
+    for (i, delay) in [18., 47.].into_iter().enumerate() {
+        let v = u - delay;
+        let y = 8.6 * (1. - ease(v / 99.))
+            + 0.5 * (smooth((v - 90.) / 29.) - smooth((v - 119.) / 106.));
+        // rig_source owns the paw transform. Wrap it so the entry retains its own clock.
+        let start = svg
+            .find(&format!("<g id=\"paw{i}\""))
+            .expect("approved paw");
+        let end = crate::mascot_layers::group_end(&svg, start);
+        svg.insert_str(end, "</g>");
+        svg.insert_str(
+            start,
+            &format!(
+                "<g opacity=\"{}\" transform=\"translate(0 {y})\">",
+                smooth(v / 28.)
+            ),
+        );
+    }
+    svg = svg.replace(
+        "id=\"head\" transform=",
+        &format!(
+            "id=\"head\" opacity=\"{}\" transform=",
+            smooth((u - 110.) / 38.)
+        ),
+    );
+    svg
+}
+
+pub fn entry_transform(progress: f32, crayon: bool) -> [f32; 4] {
+    let k = progress.clamp(0., 1.);
+    if !crayon {
+        return [1., 1., 0., if k > 0. { 1. } else { 0. }];
+    }
+    let first = 1. - (1. - (k / 0.49).clamp(0., 1.)).powf(2.65);
+    let settle = smooth((k - 0.49) / 0.27);
+    let home = smooth((k - 0.76) / 0.24);
+    [
+        0.56 + 0.51 * first - 0.085 * settle + 0.015 * home,
+        0.31 + 0.82 * first - 0.18 * settle + 0.05 * home,
+        5. - 6.25 * first + 1.5 * settle - 0.25 * home,
+        smooth(k * 344. / 52.),
+    ]
+}
+fn ease(t: f32) -> f32 {
+    1. - (1. - t.clamp(0., 1.)).powi(3)
+}
+fn smooth(t: f32) -> f32 {
+    let t = t.clamp(0., 1.);
+    t * t * (3. - 2. * t)
 }
 
 pub fn tool_element(tool: Tool, night: bool, size: f32) -> gpui::Img {
@@ -24,278 +162,62 @@ pub fn tool_element(tool: Tool, night: bool, size: f32) -> gpui::Img {
                 .expect("embedded Full tool icon")
                 .into_rgba8();
             let mut chalk = ink.clone();
-            for pixel in chalk.pixels_mut() {
-                pixel.0[..3].fill(255);
+            for p in chalk.pixels_mut() {
+                p.0[..3].fill(255);
             }
             [render_image(ink), render_image(chalk)]
         })
     });
-    let index = match tool {
+    let i = match tool {
         Tool::Screenshot => 0,
         Tool::Notes => 1,
         Tool::Recording => 2,
     };
-    img(icons[index][usize::from(night)].clone())
+    img(icons[i][usize::from(night)].clone())
         .size(px(size))
         .flex_none()
 }
-
-struct Layers {
-    head: Arc<RenderImage>,
-    gaze: Arc<RenderImage>,
-    night_head: Arc<RenderImage>,
-}
-
-fn artwork() -> &'static [Layers; 3] {
-    static ART: OnceLock<[Layers; 3]> = OnceLock::new();
-    ART.get_or_init(|| {
-        let heads: [&[u8]; 3] = [
-            include_bytes!("../../assets/full-corner/head0.png"),
-            include_bytes!("../../assets/full-corner/head1.png"),
-            include_bytes!("../../assets/full-corner/head2.png"),
-        ];
-        let eyes: [&[u8]; 3] = [
-            include_bytes!("../../assets/full-corner/gaze0.png"),
-            include_bytes!("../../assets/full-corner/gaze1.png"),
-            include_bytes!("../../assets/full-corner/gaze2.png"),
-        ];
-        std::array::from_fn(|index| {
-            let head_pixels =
-                image::load_from_memory_with_format(heads[index], image::ImageFormat::Png)
-                    .expect("embedded corner head")
-                    .into_rgba8();
-            let outlined = (index == 2).then(|| render_image(soot_outline(&head_pixels)));
-            let head = render_image(head_pixels);
-            let night_head = outlined.unwrap_or_else(|| head.clone());
-            Layers {
-                head,
-                gaze: render_image(
-                    image::load_from_memory_with_format(eyes[index], image::ImageFormat::Png)
-                        .expect("embedded corner gaze")
-                        .into_rgba8(),
-                ),
-                night_head,
-            }
-        })
-    })
-}
-
 fn render_image(mut pixels: image::RgbaImage) -> Arc<RenderImage> {
-    for pixel in pixels.pixels_mut() {
-        pixel.0.swap(0, 2);
+    for p in pixels.pixels_mut() {
+        p.0.swap(0, 2);
     }
     Arc::new(RenderImage::new(vec![image::Frame::new(pixels)]))
 }
 
-fn soot_outline(head: &image::RgbaImage) -> image::RgbaImage {
-    let (width, height) = head.dimensions();
-    let radius = 8;
-    let mut horizontal = vec![0_u8; (width * height) as usize];
-    for y in 0..height {
-        for x in 0..width {
-            horizontal[(y * width + x) as usize] = (x.saturating_sub(radius)
-                ..=(x + radius).min(width - 1))
-                .map(|sx| head.get_pixel(sx, y)[3])
-                .max()
-                .unwrap_or(0);
+#[cfg(test)]
+mod tests {
+    use super::{CatAppearance, CatPose, classic_rig, entry_transform};
+    #[test]
+    fn crayon_entry_is_one_whole_elastic_reveal_then_exactly_static() {
+        assert!(entry_transform(0.4, true)[0] > 1.);
+        for t in [1., 2., 10.] {
+            let p = entry_transform(t, true);
+            assert!(
+                (p[0] - 1.).abs() < 0.00001 && (p[1] - 1.).abs() < 0.00001 && p[2].abs() < 0.00001
+            );
         }
     }
-    image::RgbaImage::from_fn(width, height, |x, y| {
-        let alpha = (y.saturating_sub(radius)..=(y + radius).min(height - 1))
-            .map(|sy| horizontal[(sy * width + x) as usize])
-            .max()
-            .unwrap_or(0) as f32
-            / 255.;
-        let source = head.get_pixel(x, y);
-        let ink = source[3] as f32 / 255.;
-        let under = alpha * (1. - ink);
-        let out = ink + under;
-        if out == 0. {
-            return image::Rgba([0; 4]);
-        }
-        let mut pixel = [0; 4];
-        for channel in 0..3 {
-            pixel[channel] = ((source[channel] as f32 * ink + [216., 219., 227.][channel] * under)
-                / out)
-                .round() as u8;
-        }
-        pixel[3] = (out * 255.).round() as u8;
-        image::Rgba(pixel)
-    })
-}
-
-/// Cached source pixels stay in the atlas. Expressions move and crop image quads.
-pub fn cat_element(cat: Cat, pose: CatPose, night: bool) -> impl IntoElement {
-    let index = match cat {
-        Cat::Milk => 0,
-        Cat::Ginger => 1,
-        Cat::Soot => 2,
-    };
-    let layers = &artwork()[index];
-    let head = if night {
-        layers.night_head.clone()
-    } else {
-        layers.head.clone()
-    };
-    let gaze = layers.gaze.clone();
-    canvas(
-        |_, _, _| (),
-        move |bounds, _, window, _| {
-            let scale_x = 1. + 0.037 * pose.attention;
-            let scale_y = 1. + 0.048 * pose.attention;
-            let angle = pose.gaze[0] * 0.104 - 0.035 * pose.nod;
-            let transform = Rig {
-                bounds,
-                scale_x,
-                scale_y,
-                angle,
-                x: pose.gaze[0] * 1.15,
-                y: pose.gaze[1] * 0.95 - 3.15 * pose.attention - 1.65 * pose.nod,
-            };
-            if pose.ear > 0.005 || angle.abs() > 0.002 {
-                for band in 0..34 {
-                    let top = band as f32 * 3.;
-                    let height = (100. - top).min(3.);
-                    let lift = pose.ear * smooth((34. - top) / 21.);
-                    let skew = 6. * lift;
-                    if lift <= 0.005 {
-                        paint_region(
-                            window,
-                            head.clone(),
-                            [0., top, 100., height],
-                            transform.region([0., top, 100., height]),
-                        );
-                        continue;
-                    }
-                    let split = if pose.right_ear { 60. } else { 40. };
-                    let left = if pose.right_ear {
-                        [0., top, split, height]
-                    } else {
-                        [-skew, top, split + skew, height]
-                    };
-                    let right = if pose.right_ear {
-                        [split, top, 100. - split + skew, height]
-                    } else {
-                        [split, top, 100. - split, height]
-                    };
-                    paint_region(
-                        window,
-                        head.clone(),
-                        [0., top, split, height],
-                        transform.region(left),
-                    );
-                    paint_region(
-                        window,
-                        head.clone(),
-                        [split, top, 100. - split, height],
-                        transform.region(right),
-                    );
-                }
-            } else {
-                paint_region(
-                    window,
-                    head.clone(),
-                    [0., 0., 100., 100.],
-                    transform.region([0., 0., 100., 100.]),
-                );
+    #[test]
+    fn classic_repeek_stays_on_its_anchor_and_paws_lead_the_head() {
+        for choice in [
+            CatAppearance::Classic,
+            CatAppearance::AmeowBlue,
+            CatAppearance::Apricot,
+        ] {
+            let svg = classic_rig(
+                choice,
+                CatPose {
+                    entry_progress: 0.2,
+                    ..Default::default()
+                },
+                false,
+            );
+            assert!(svg.contains("id=\"head\" opacity=\"0\""));
+            assert!(svg.contains("id=\"paw0\""));
+            for t in [0., 0.25, 0.5, 1.] {
+                let e = entry_transform(t, false);
+                assert_eq!(&e[..3], &[1., 1., 0.]);
             }
-            let anchor = [52.5, 49.5, 51.5][index];
-            let eye_scale_x = 1. + 0.04 * pose.blink;
-            let eye_scale_y = 1. - 0.83 * pose.blink;
-            let eyes = [
-                pose.gaze[0] * 2.5,
-                anchor + pose.gaze[1] * 2.2 + 0.95 * pose.blink - anchor * eye_scale_y,
-                100. * eye_scale_x,
-                100. * eye_scale_y,
-            ];
-            if angle.abs() > 0.002 {
-                for band in 0..34 {
-                    let top = band as f32 * 3.;
-                    let height = (100. - top).min(3.);
-                    paint_region(
-                        window,
-                        gaze.clone(),
-                        [0., top, 100., height],
-                        transform.region([
-                            eyes[0],
-                            eyes[1] + top * eye_scale_y,
-                            eyes[2],
-                            height * eye_scale_y,
-                        ]),
-                    );
-                }
-            } else {
-                paint_region(
-                    window,
-                    gaze.clone(),
-                    [0., 0., 100., 100.],
-                    transform.region(eyes),
-                );
-            }
-        },
-    )
-    .size(px(CAT_SIZE))
-}
-
-struct Rig {
-    bounds: Bounds<Pixels>,
-    scale_x: f32,
-    scale_y: f32,
-    angle: f32,
-    x: f32,
-    y: f32,
-}
-impl Rig {
-    fn region(&self, region: [f32; 4]) -> Bounds<Pixels> {
-        let [x, y, width, height] = region;
-        let cx = (x + width * 0.5 - 50.) * self.scale_x;
-        let cy = (y + height * 0.5 - 55.) * self.scale_y;
-        let (sin, cos) = self.angle.sin_cos();
-        let center = [
-            50. + self.x + cx * cos - cy * sin,
-            55. + self.y + cx * sin + cy * cos,
-        ];
-        let w = width * self.scale_x;
-        let h = height * self.scale_y;
-        Bounds::new(
-            self.bounds.origin
-                + point(
-                    self.bounds.size.width * ((center[0] - w * 0.5) / 100.),
-                    self.bounds.size.height * ((center[1] - h * 0.5) / 100.),
-                ),
-            size(
-                self.bounds.size.width * (w / 100.),
-                self.bounds.size.height * (h / 100.),
-            ),
-        )
+        }
     }
-}
-
-fn paint_region(
-    window: &mut Window,
-    image: Arc<RenderImage>,
-    source: [f32; 4],
-    destination: Bounds<Pixels>,
-) {
-    let [x, y, width, height] = source;
-    let whole = size(
-        destination.size.width * (100. / width),
-        destination.size.height * (100. / height),
-    );
-    let image_bounds = Bounds::new(
-        destination.origin - point(whole.width * (x / 100.), whole.height * (y / 100.)),
-        whole,
-    );
-    let _ = window.paint_image(
-        destination,
-        image_bounds,
-        Corners::default(),
-        image,
-        0,
-        false,
-    );
-}
-fn smooth(t: f32) -> f32 {
-    let t = t.clamp(0., 1.);
-    t * t * (3. - 2. * t)
 }

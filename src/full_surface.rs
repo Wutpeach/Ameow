@@ -187,15 +187,20 @@ impl Prototype {
         cx.notify();
         Ok(())
     }
-    pub(super) fn corner_available(&self, g: Geometry) -> bool {
+    pub(super) fn corner_visible(&self, g: Geometry) -> bool {
         self.model.target_full && g.surface >= 199.5 && self.model.stage == Stage::Idle
             && !self.corner_actions.is_empty() && !self.unknown_downloading
-            && !self.model.locks.drag && !self.model.locks.drop && !self.model.locks.menu
-            && self.drag.is_none() && self.model.directory.is_none()
+            && !self.model.locks.drop && !self.model.locks.menu && self.model.directory.is_none()
             && !self.surface_menu.is_open() && self.surface_menu.menu_alpha(self.now(), self.model.reduced) <= 0.001
             && !self.full_info_pinned && self.ui_motion.sampled("full-preparation-popup").unwrap_or(0.) <= 0.001
             && !self.downloads.as_ref().is_some_and(|ui| ui.queue_open || ui.exit_open || ui.preparation_hovered
                 || ui.snapshot.as_ref().is_some_and(|s| s.jobs.iter().any(|job| !job.inspect_only && !job.phase.terminal())))
+    }
+    pub(super) fn window_dragging(&self) -> bool {
+        self.model.locks.drag || self.drag.is_some()
+    }
+    fn corner_available(&self, g: Geometry) -> bool {
+        self.corner_visible(g) && !self.window_dragging()
     }
     pub(super) fn corner_action(&mut self, action: Tool, cx: &mut Context<Self>) {
         let Some(index) = self.corner_actions.iter().position(|tool| *tool == action) else { return; };
@@ -226,6 +231,15 @@ impl Prototype {
         let p = Palette::new(self.night);
         let english = self.language == crate::ui_text::Language::English;
         let [left, top] = [g.gutter + self.visual_offset[0], g.gutter + self.visual_offset[1]];
+        let layer = div().id("full-corner").absolute().left(px(left)).top(px(top)).size(px(200.));
+        let appearance = self.cat_appearance();
+        let cat = self.corner_art.element(appearance, self.corner.pose(now), self.night);
+        let bounds = self.full_bounds.probe("corner-cat");
+        // While the window owns the drag, paint the cat without a button or focus target.
+        if self.window_dragging() {
+            return layer.child(div().absolute().left(px(161.)).top(px(161.)).size(px(34.))
+                .flex().items_center().justify_center().child(bounds).child(cat)).into_any_element();
+        }
         let trigger_focus = self.corner_focus[0].clone();
         let trigger_label = if self.corner.is_open() { if english { "Close tools" } else { "收起工具" } }
             else if english { "Open tools" } else { "展开工具" };
@@ -246,10 +260,8 @@ impl Prototype {
                     cx.notify();
                 }
             }))
-            .child(self.full_bounds.probe("corner-cat"))
-            .child(self.corner_art.element(self.desktop_preferences.cat, self.corner.pose(now), self.night));
-        let mut result = div().id("full-corner").absolute().left(px(left)).top(px(top)).size(px(200.))
-            .child(trigger);
+            .child(bounds).child(cat);
+        let mut result = layer.child(trigger);
         for (index, tool) in self.corner_actions.clone().into_iter().enumerate() {
             let Some(item) = self.corner.entries(now).get(index).copied() else { continue; };
             if item.alpha <= 0.001 { continue; }
@@ -300,8 +312,8 @@ impl Prototype {
             "presented_geometry": {"surface":g.surface,"native":g.native,"gutter":g.gutter,"radius":g.radius},
             "surface":"synth", "source_glow":0.25,
             "stage":format!("{:?}",self.model.stage), "progress_target":self.model.progress.target, "preview":self.preview.is_some(),
-            "corner": {"available":self.corner_available(g),"visible":self.corner.visible(),"open":self.corner.is_open(),
-                "cat":u8::from(self.desktop_preferences.cat),"keyboard_modality":self.corner_keyboard,
+            "corner": {"available":self.corner_available(g),"visible":self.full_bounds.0.borrow().contains_key("corner-cat"),"open":self.corner.is_open(),
+                "cat":u8::from(self.desktop_preferences.cat),"cat_appearance":self.cat_appearance(),"entry_progress":self.corner.pose(now).entry_progress,"keyboard_modality":self.corner_keyboard,
                 "last_action":self.corner_last_action.map(|a|format!("{a:?}")),"action_count":self.corner_action_count,
                 "buttons":self.corner_actions.iter().copied().enumerate().map(|(i,a)| {
                     let item=self.corner.entries(now).get(i).copied();

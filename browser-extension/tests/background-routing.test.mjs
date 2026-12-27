@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { Appearance, catAssetName } from '../src/appearance.mjs';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import vm from 'node:vm';
@@ -26,7 +27,7 @@ function fixture() {
     if (fault) throw Error(fault);
     return [];
   }})); } }
-  vm.runInNewContext(source, { chrome, PageTools, Sessions, within, scope, siteFromUrl, setTimeout, clearTimeout });
+  vm.runInNewContext(source, { chrome, PageTools, Sessions, Appearance, catAssetName, within, scope, siteFromUrl, setTimeout, clearTimeout });
   return {saved,operations,requests,listeners,decide:value => decide(value),fault:value => {fault=value;},
     click(action,extra={}) {
       let response;
@@ -101,7 +102,7 @@ test('permission additions reconcile page scripts without session synchronizatio
   const chrome = { runtime: { onInstalled:event('install'), onStartup:event('startup'), onMessage:event('message') },
     alarms: { onAlarm:event('alarm'), get:async () => ({}), create:async () => calls.push('alarm-create') },
     permissions: { onAdded:event('added'), onRemoved:event('removed') }, cookies: { onChanged:event('cookies') } };
-  vm.runInNewContext(source, { chrome, PageTools, Sessions, within:() => false, setTimeout, clearTimeout });
+  vm.runInNewContext(source, { chrome, PageTools, Sessions, Appearance, catAssetName, within:() => false, setTimeout, clearTimeout });
   listeners.added({ origins: ['https://www.youtube.com/*'] });
   await new Promise(resolve => setImmediate(resolve));
   assert.deepEqual(calls, ['pages']);

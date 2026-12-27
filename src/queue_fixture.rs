@@ -36,6 +36,7 @@ pub fn job(id: u64, phase: JobPhase, ticket: Option<u64>, fraction: Option<f32>)
         attempt: u32::from(ticket.is_some()),
         phase: phase.clone(),
         accepted: Accepted {
+            artifact: Default::default(),
             intent: DownloadIntent { encoding: Default::default(), clip: None,
                 url: String::new(),
                 quality: Quality::Balanced,
@@ -102,7 +103,7 @@ pub fn snapshot(jobs: Vec<JobSnapshot>) -> QueueSnapshot {
         jobs,
         settings: Settings { download: Default::default(), encoding: Default::default(),
             quality: Quality::Balanced,
-            output_dir: PathBuf::new(), theme: Default::default(), language: Default::default(), tray_icon: Default::default(), notes_shortcut: ameow_next::shortcut::ShortcutPreference::notes_default(), shortcut: Default::default(),
+            output_dir: PathBuf::new(), theme: Default::default(), language: Default::default(), tray_icon: Default::default(), cat_appearance: Default::default(), notes_shortcut: ameow_next::shortcut::ShortcutPreference::notes_default(), shortcut: Default::default(),
         },
         preparing: false,
         preparation_held: false,

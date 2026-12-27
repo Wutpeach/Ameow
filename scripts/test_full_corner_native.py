@@ -1,4 +1,4 @@
-"""Exercise the owned, off-screen Full corner fixture without system input.
+"""Exercise the owned Full corner fixture without system input.
 
 Build ameow with app-update-fixture,screen-tools-fixture,notes-fixture first.
 This proves synthetic native rendering and host state, not physical pointer or touch.
@@ -20,7 +20,7 @@ class Fixture:
         env = dict(os.environ, AMEOW_FULL_CORNER_FIXTURE=str(root),
                    AMEOW_CORNER_PREFS_ROOT=str(preferences))
         self.process = subprocess.Popen([str(exe), "--shortcut-native-acceptance"], env=env,
-                                        creationflags=subprocess.CREATE_NO_WINDOW)
+                                        creationflags=subprocess.CREATE_NO_WINDOW | subprocess.NORMAL_PRIORITY_CLASS)
         try:
             self.wait(lambda s: s["full_ui"]["corner"]["visible"])
         except BaseException:
@@ -105,7 +105,8 @@ def main():
     fixture = Fixture(exe, output / "first-run", preferences)
     results = []
     identity = dict(executable=str(exe), sha256=hashlib.sha256(exe.read_bytes()).hexdigest(),
-                    method="off-screen native fixture; no system input")
+                    appearance_source="explicit legacy fixture seed, not the production default",
+                    method="owned native fixture; no system input; actual position in snapshots")
 
     def check(name, predicate):
         state = fixture.wait(predicate)
@@ -114,7 +115,7 @@ def main():
         return state
 
     try:
-        check("fresh-soot-duo", lambda s: corner(s)["cat"] == 2 and
+        check("fixture-seeded-soot-duo", lambda s: corner(s)["cat_appearance"] == "soot" and
               [b["action"] for b in corner(s)["buttons"]] == ["Screenshot", "Notes"])
         fixture.capture("soot-idle")
         fixture.command("pointer", x=178, y=178)
@@ -130,6 +131,21 @@ def main():
         fixture.command("pointer", x=134, y=167)
         check("ink-follows-notes", lambda s: [b["ink"] for b in corner(s)["buttons"]] == [0, 1])
         fixture.capture("soot-notes-hover")
+        fixture.command("window-drag", active=True)
+        fixture.command("pointer", x=178, y=178)
+        fixture.wait(lambda s: not corner(s)["available"] and not corner(s)["open"])
+        time.sleep(.2)  # Keep the pointer over the cat longer than its hover delay.
+        fixture.capture("soot-drag")
+        dragged = fixture.state()
+        assert "corner-cat" in dragged["full_ui"]["painted_bounds_local_xywh"], "cat vanished during window drag"
+        check("drag-keeps-cat-without-tools", lambda s: corner(s)["visible"] and not corner(s)["available"]
+              and not corner(s)["open"] and not any(s["focused"]) and s["next_corner_wake_ms"] is None
+              and not any(k.startswith("corner-tool-") for k in s["full_ui"]["painted_bounds_local_xywh"]))
+        fixture.command("window-drag", active=False)
+        check("release-restores-cat-only", lambda s: corner(s)["available"] and not corner(s)["open"])
+        fixture.command("pointer", x=90, y=90)
+        fixture.command("pointer", x=178, y=178)
+        check("hover-after-drag-opens", fan_settled)
         fixture.command("scene", name="full.downloading")
         check("download-interrupts-open-fan", lambda s: not corner(s)["visible"] and not corner(s)["open"])
         fixture.capture("download-no-corner")
@@ -147,7 +163,7 @@ def main():
         for cat, name in [(0, "milk"), (1, "ginger"), (2, "soot")]:
             fixture.command("preferences", preferences=dict(cat=cat, reduced_motion=False,
                             corner_tools=["screenshot", "notes", "recording"]))
-            check(f"{name}-applies-live", lambda s, cat=cat: corner(s)["cat"] == cat and len(corner(s)["buttons"]) == 3)
+            check(f"{name}-applies-live", lambda s, name=name: corner(s)["cat_appearance"] == name and len(corner(s)["buttons"]) == 3)
             fixture.command("toggle")
             check(f"{name}-trio", fan_settled)
             fixture.capture(f"{name}-trio")
@@ -180,7 +196,7 @@ def main():
             fixture.close()
     fixture = Fixture(exe, output / "restart", preferences)
     try:
-        check("restart-retains-cat-and-trio", lambda s: corner(s)["cat"] == 2 and len(corner(s)["buttons"]) == 3)
+        check("restart-retains-cat-and-trio", lambda s: corner(s)["cat_appearance"] == "soot" and len(corner(s)["buttons"]) == 3)
     finally:
         if fixture.process.poll() is None:
             fixture.close()

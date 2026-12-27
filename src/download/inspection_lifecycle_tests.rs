@@ -149,7 +149,7 @@ fn inspection_uses_formal_session_and_settles_without_transfer_or_delivery() {
             output_dir: output.clone(),
             theme: Default::default(),
             language: Default::default(),
-            tray_icon: Default::default(),
+            tray_icon: Default::default(), cat_appearance: Default::default(),
             notes_shortcut: crate::shortcut::ShortcutPreference::notes_default(), shortcut: Default::default(),
         },
     )

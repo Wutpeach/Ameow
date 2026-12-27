@@ -3,6 +3,14 @@ use serde_json::{Value, json};
 
 #[cfg(any(feature="screen-tools-fixture",feature="notes-fixture"))]
 pub(crate) fn corner_raster(main:Entity<Prototype>,night:bool,output:PathBuf,cx:&mut App) {
+    settings_raster(main, night, output, Page::Features, cx);
+}
+#[cfg(any(feature="screen-tools-fixture",feature="notes-fixture"))]
+pub(crate) fn appearance_raster(main:Entity<Prototype>,night:bool,output:PathBuf,cx:&mut App) {
+    settings_raster(main, night, output, Page::General, cx);
+}
+#[cfg(any(feature="screen-tools-fixture",feature="notes-fixture"))]
+fn settings_raster(main:Entity<Prototype>,night:bool,output:PathBuf,page:Page,cx:&mut App) {
     let mut projection=Projection::from_main(main.read(cx));
     projection.preview=true;
     projection.night=night;
@@ -13,7 +21,12 @@ pub(crate) fn corner_raster(main:Entity<Prototype>,night:bool,output:PathBuf,cx:
         window_background:WindowBackgroundAppearance::Transparent,..Default::default()
     },move |window,cx| {
         window.resize(size(px(580.),px(440.)));
-        let view=cx.new(|cx| {let mut view=SettingsWindow::new(main,projection,window,cx);view.page=Page::Features;view});
+        let view=cx.new(|cx| {
+            let mut view=SettingsWindow::new(main,projection,window,cx);
+            view.page=page;
+            if page == Page::General { view.scroll.set_offset(point(px(0.),px(-110.))); }
+            view
+        });
         cx.new(|cx|Root::new(view,window,cx).bg(transparent_black()))
     }).unwrap();
     cx.spawn(async move |cx| {
@@ -94,10 +107,13 @@ impl SettingsWindow {
                 self.save_desktop(next, cx);
             }
             "cat" => {
-                let mut next = self.projection.desktop.clone();
-                next.cat = serde_json::from_value(command["value"].clone())
-                    .map_err(|error| error.to_string())?;
-                self.save_desktop(next, cx);
+                let cat: ameow_next::desktop_preferences::Cat = serde_json::from_value(command["value"].clone()).map_err(|e| e.to_string())?;
+                let index = match cat { ameow_next::desktop_preferences::Cat::Milk => 3, ameow_next::desktop_preferences::Cat::Ginger => 4, ameow_next::desktop_preferences::Cat::Soot => 5 };
+                self.select_option(PreferenceKind::TrayIcon, index, cx);
+            }
+            "appearance" => {
+                let appearance: ameow_next::cat_appearance::CatAppearance = serde_json::from_value(command["value"].clone()).map_err(|e| e.to_string())?;
+                self.select_option(PreferenceKind::TrayIcon, appearance.index(), cx);
             }
             "download" => {
                 let next =

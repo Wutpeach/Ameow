@@ -602,7 +602,7 @@ mod audit_tests {
             std::fs::create_dir(&session.root).unwrap();
             let path=root.path().join("ui-settings.json");std::fs::write(&path,b"{broken defaults").unwrap();
             let defaults=Settings{ download: Default::default(),output_dir:root.path().join("output"),quality:crate::download::request::Quality::Balanced,
-                encoding:Default::default(),theme:Default::default(),language:Default::default(),tray_icon:Default::default(),shortcut:Default::default(),notes_shortcut:crate::shortcut::ShortcutPreference::notes_default()};
+                encoding:Default::default(),theme:Default::default(),language:Default::default(),tray_icon:Default::default(), cat_appearance: Default::default(),shortcut:Default::default(),notes_shortcut:crate::shortcut::ShortcutPreference::notes_default()};
             assert!(Settings::load(&path,defaults).unwrap_err().starts_with("E_SETTINGS_READ"));
             session.download_startup_failed();
             eprintln!("STARTUP_FAILURE stable={stable} quit={}",session.quit.load(Ordering::Acquire));

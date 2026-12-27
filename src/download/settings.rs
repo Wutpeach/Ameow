@@ -76,6 +76,8 @@ pub struct Settings {
     #[serde(default)]
     pub tray_icon: TrayIconPreference,
     #[serde(default)]
+    pub cat_appearance: Option<crate::cat_appearance::CatAppearance>,
+    #[serde(default)]
     pub shortcut: crate::shortcut::ShortcutPreference,
     #[serde(default = "crate::shortcut::ShortcutPreference::notes_default")]
     pub notes_shortcut: crate::shortcut::ShortcutPreference,
@@ -89,7 +91,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("settings.json");
         let defaults = Settings { download: Default::default(), encoding: Default::default(), quality: Quality::Balanced,
-            output_dir: root.path().into(), theme: Default::default(), language: Default::default(), tray_icon: Default::default(),
+            output_dir: root.path().into(), theme: Default::default(), language: Default::default(), tray_icon: Default::default(), cat_appearance: Default::default(),
             shortcut: Default::default(), notes_shortcut: crate::shortcut::ShortcutPreference::notes_default() };
         let mut original = serde_json::to_value(&defaults).unwrap();
         original.as_object_mut().unwrap().remove("download");
@@ -113,7 +115,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("settings.json");
         let defaults = Settings { download: Default::default(), encoding: EncodingPreference::Cpu, quality: Quality::Balanced, output_dir: root.path().into(),
-            theme: Default::default(), language: Default::default(), tray_icon: Default::default(), notes_shortcut: crate::shortcut::ShortcutPreference::notes_default(), shortcut: Default::default() };
+            theme: Default::default(), language: Default::default(), tray_icon: Default::default(), cat_appearance: Default::default(), notes_shortcut: crate::shortcut::ShortcutPreference::notes_default(), shortcut: Default::default() };
         fs::write(&path, serde_json::json!({"quality":"Balanced","output_dir":root.path()}).to_string()).unwrap();
         assert_eq!(Settings::load(&path, defaults.clone()).unwrap().encoding, EncodingPreference::Auto);
         for encoding in [EncodingPreference::Hardware, EncodingPreference::Cpu, EncodingPreference::Auto] {
@@ -125,7 +127,7 @@ mod tests {
     fn old_settings_default_preferences_and_new_preferences_round_trip() {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("settings.json");
-        let defaults = Settings { download: Default::default(), encoding: Default::default(), quality: Quality::Saver, output_dir: root.path().into(), theme: ThemePreference::Dark, language: LanguagePreference::English, tray_icon: TrayIconPreference::Apricot, notes_shortcut: crate::shortcut::ShortcutPreference::notes_default(), shortcut: Default::default() };
+        let defaults = Settings { download: Default::default(), encoding: Default::default(), quality: Quality::Saver, output_dir: root.path().into(), theme: ThemePreference::Dark, language: LanguagePreference::English, tray_icon: TrayIconPreference::Apricot, cat_appearance: Default::default(), notes_shortcut: crate::shortcut::ShortcutPreference::notes_default(), shortcut: Default::default() };
         fs::write(&path, serde_json::json!({"quality": "Balanced", "output_dir": root.path()}).to_string()).unwrap();
         let old = Settings::load(&path, defaults).unwrap();
         assert_eq!(old.theme, ThemePreference::Light);
@@ -148,7 +150,7 @@ mod tests {
             (TrayIconPreference::AmeowBlue, "ameow_blue"),
             (TrayIconPreference::Apricot, "apricot"),
         ] {
-            let settings = Settings { download: Default::default(), encoding: Default::default(), quality: Quality::Balanced, output_dir: root.path().into(), theme: Default::default(), language: Default::default(), tray_icon, notes_shortcut: crate::shortcut::ShortcutPreference::notes_default(), shortcut: Default::default() };
+            let settings = Settings { download: Default::default(), encoding: Default::default(), quality: Quality::Balanced, output_dir: root.path().into(), theme: Default::default(), language: Default::default(), tray_icon, cat_appearance: Default::default(), notes_shortcut: crate::shortcut::ShortcutPreference::notes_default(), shortcut: Default::default() };
             let saved = settings.persist(&path).unwrap();
             assert_eq!(Settings::load(&path, settings).unwrap(), saved);
             let json: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
@@ -161,7 +163,7 @@ mod tests {
         let output = root.path().join("output");
         fs::create_dir(&output).unwrap();
         let path = root.path().join("settings.json");
-        let first = Settings { download: Default::default(), encoding: Default::default(), quality: Quality::Balanced, output_dir: output , theme: Default::default(), language: Default::default(), tray_icon: Default::default(), notes_shortcut: crate::shortcut::ShortcutPreference::notes_default(), shortcut: Default::default()}.persist(&path).unwrap();
+        let first = Settings { download: Default::default(), encoding: Default::default(), quality: Quality::Balanced, output_dir: output , theme: Default::default(), language: Default::default(), tray_icon: Default::default(), cat_appearance: Default::default(), notes_shortcut: crate::shortcut::ShortcutPreference::notes_default(), shortcut: Default::default()}.persist(&path).unwrap();
         let next = Settings { quality: Quality::Saver, ..first };
         let saved = next.persist(&path).unwrap();
         assert_eq!(saved.quality, Quality::Saver);
@@ -172,11 +174,11 @@ mod tests {
     fn directory_validation_keeps_acknowledged_defaults_and_removes_probe() {
         let root=tempfile::tempdir().unwrap();let output=root.path().join("output");fs::create_dir(&output).unwrap();
         let path=root.path().join("settings.json");
-        let saved=Settings{ download: Default::default(), encoding: Default::default(),quality:Quality::Balanced,output_dir:output.clone(), theme: Default::default(), language: Default::default(), tray_icon: Default::default(), notes_shortcut: crate::shortcut::ShortcutPreference::notes_default(), shortcut: Default::default()}.persist(&path).unwrap();
+        let saved=Settings{ download: Default::default(), encoding: Default::default(),quality:Quality::Balanced,output_dir:output.clone(), theme: Default::default(), language: Default::default(), tray_icon: Default::default(), cat_appearance: Default::default(), notes_shortcut: crate::shortcut::ShortcutPreference::notes_default(), shortcut: Default::default()}.persist(&path).unwrap();
         assert_eq!(fs::read_dir(&output).unwrap().count(),0);
         let before=fs::read(&path).unwrap();let file=root.path().join("file.txt");fs::write(&file,b"ordinary").unwrap();
         for candidate in [file,root.path().join("missing")] {
-            assert!(Settings{ download: Default::default(), encoding: Default::default(),quality:Quality::Saver,output_dir:candidate, theme: Default::default(), language: Default::default(), tray_icon: Default::default(), notes_shortcut: crate::shortcut::ShortcutPreference::notes_default(), shortcut: Default::default()}.persist(&path).is_err());
+            assert!(Settings{ download: Default::default(), encoding: Default::default(),quality:Quality::Saver,output_dir:candidate, theme: Default::default(), language: Default::default(), tray_icon: Default::default(), cat_appearance: Default::default(), notes_shortcut: crate::shortcut::ShortcutPreference::notes_default(), shortcut: Default::default()}.persist(&path).is_err());
             assert_eq!(fs::read(&path).unwrap(),before);
             assert_eq!(Settings::load(&path,saved.clone()).unwrap(),saved);
         }
@@ -185,8 +187,30 @@ mod tests {
 }
 
 impl Settings {
+    pub fn appearance(&self) -> crate::cat_appearance::CatAppearance {
+        self.cat_appearance.unwrap_or_else(|| crate::cat_appearance::CatAppearance::from_tray(self.tray_icon))
+    }
+
+    pub fn select_appearance(&mut self, appearance: crate::cat_appearance::CatAppearance) {
+        self.cat_appearance = Some(appearance);
+        self.tray_icon = appearance.tray_icon();
+    }
+
     pub fn load(path: &Path, defaults: Self) -> Result<Self, String> {
-        let settings = Self::read_saved(path)?.unwrap_or(defaults);
+        let mut settings = Self::read_saved(path)?.unwrap_or(defaults);
+        let appearance = settings.cat_appearance.unwrap_or_else(|| {
+            if settings.tray_icon != TrayIconPreference::FollowAppearance {
+                return crate::cat_appearance::CatAppearance::from_tray(settings.tray_icon);
+            }
+            path.parent().and_then(|root| crate::desktop_preferences::Preferences::load(root).ok())
+                .and_then(|desktop| match desktop.cat {
+                    crate::desktop_preferences::Cat::Milk => Some(crate::cat_appearance::CatAppearance::Milk),
+                    crate::desktop_preferences::Cat::Ginger => Some(crate::cat_appearance::CatAppearance::Ginger),
+                    // Old saves wrote Soot even when no cat had been chosen.
+                    crate::desktop_preferences::Cat::Soot => None,
+                }).unwrap_or_default()
+        });
+        settings.select_appearance(appearance);
         settings.download.validate().map_err(|_| "E_SETTINGS_READ: Invalid download preferences".to_owned())?;
         Ok(settings)
     }
@@ -226,7 +250,7 @@ impl Settings {
             output_dir,
             theme: self.theme,
             language: self.language,
-            tray_icon: self.tray_icon,
+            tray_icon: self.tray_icon, cat_appearance: self.cat_appearance,
             shortcut: self.shortcut.clone(),
             notes_shortcut: self.notes_shortcut.clone(),
         };
@@ -234,6 +258,19 @@ impl Settings {
     }
 
     pub(super) fn persist_preferences(&self, path: &Path) -> Result<Self, String> {
+        let mut normalized = self.clone();
+        if normalized.cat_appearance.is_none() {
+            let previous = Self::read_saved(path)?;
+            let appearance = previous.filter(|saved| saved.tray_icon == self.tray_icon)
+                .and_then(|saved| saved.cat_appearance).unwrap_or_else(|| self.appearance());
+            normalized.select_appearance(appearance);
+        } else {
+            normalized.select_appearance(normalized.appearance());
+        }
+        normalized.write_preferences(path)
+    }
+
+    fn write_preferences(&self, path: &Path) -> Result<Self, String> {
         self.download.validate()?;
         self.shortcut.validate().map_err(|_| "E_SETTINGS_SAVE: Invalid summon shortcut".to_owned())?;
         self.notes_shortcut.validate().map_err(|_| "E_SETTINGS_SAVE: Invalid Notes shortcut".to_owned())?;
@@ -289,6 +326,113 @@ fn merge_preferences(saved: &mut serde_json::Value, current: serde_json::Value) 
 }
 
 #[cfg(test)]
+mod appearance_tests {
+    use super::*;
+    use crate::cat_appearance::CatAppearance as Appearance;
+
+    fn defaults(root: &Path) -> Settings {
+        Settings { download: Default::default(), encoding: Default::default(), quality: Quality::Balanced,
+            output_dir: root.into(), theme: Default::default(), language: Default::default(),
+            tray_icon: Default::default(), cat_appearance: None, shortcut: Default::default(),
+            notes_shortcut: crate::shortcut::ShortcutPreference::notes_default() }
+    }
+
+    #[test]
+    fn appearance_migration_has_deterministic_cross_file_precedence() {
+        for saved_settings in [false, true] {
+            for tray in [TrayIconPreference::FollowAppearance, TrayIconPreference::AmeowBlue, TrayIconPreference::Apricot] {
+                if !saved_settings && tray != TrayIconPreference::FollowAppearance { continue; }
+                for desktop in [None, Some(0), Some(1), Some(2)] {
+                    for canonical in std::iter::once(None).chain(Appearance::ALL.map(Some)) {
+                        if !saved_settings && canonical.is_some() { continue; }
+                        let root = tempfile::tempdir().unwrap();
+                        let path = root.path().join("settings.json");
+                        let legacy_path = root.path().join("desktop-preferences.json");
+                        let legacy = desktop.map(|cat| serde_json::json!({"cat":cat,"future":{"preserve":true}}).to_string());
+                        if let Some(value) = &legacy { fs::write(&legacy_path, value).unwrap(); }
+                        if saved_settings {
+                            let mut old = serde_json::to_value(defaults(root.path())).unwrap();
+                            old["tray_icon"] = serde_json::to_value(tray).unwrap();
+                            old["cat_appearance"] = serde_json::to_value(canonical).unwrap();
+                            fs::write(&path, old.to_string()).unwrap();
+                        }
+                        let expected = canonical.unwrap_or_else(|| match tray {
+                            TrayIconPreference::AmeowBlue => Appearance::AmeowBlue,
+                            TrayIconPreference::Apricot => Appearance::Apricot,
+                            TrayIconPreference::FollowAppearance => match desktop { Some(0) => Appearance::Milk, Some(1) => Appearance::Ginger, _ => Appearance::Classic },
+                        });
+                        let loaded = Settings::load(&path, defaults(root.path())).unwrap();
+                        assert_eq!(loaded.appearance(), expected, "settings={saved_settings}, tray={tray:?}, desktop={desktop:?}, canonical={canonical:?}");
+                        assert_eq!(loaded.tray_icon, expected.tray_icon());
+                        assert_eq!(fs::read_to_string(&legacy_path).ok(), legacy);
+                        let saved = loaded.persist(&path).unwrap();
+                        assert_eq!(Settings::load(&path, defaults(root.path())).unwrap(), saved);
+                        assert_eq!(fs::read_to_string(&legacy_path).ok(), legacy);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn six_appearances_save_reload_and_keep_legacy_clients_readable() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("settings.json");
+        for appearance in Appearance::ALL {
+            let mut settings = defaults(root.path());
+            settings.select_appearance(appearance);
+            let saved = settings.persist(&path).unwrap();
+            assert_eq!(Settings::load(&path, defaults(root.path())).unwrap(), saved);
+            let value: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+            assert_eq!(value["cat_appearance"], serde_json::to_value(appearance).unwrap());
+            assert_eq!(serde_json::from_value::<TrayIconPreference>(value["tray_icon"].clone()).unwrap(), appearance.tray_icon());
+            // A legacy payload has no canonical field and changes an unrelated preference.
+            let mut old_payload = value;
+            old_payload.as_object_mut().unwrap().remove("cat_appearance");
+            old_payload["quality"] = serde_json::json!("Saver");
+            let old: Settings = serde_json::from_value(old_payload).unwrap();
+            assert_eq!(old.persist(&path).unwrap().appearance(), appearance);
+        }
+    }
+    #[test]
+    fn missing_and_default_legacy_files_do_not_imply_an_explicit_soot_choice() {
+        let root = tempfile::tempdir().unwrap();
+        let settings = root.path().join("settings.json");
+        let desktop = root.path().join("desktop-preferences.json");
+        assert_eq!(Settings::load(&settings, defaults(root.path())).unwrap().appearance(), Appearance::Classic);
+        for value in [serde_json::json!({}), serde_json::json!({"cat":2})] {
+            fs::write(&desktop, value.to_string()).unwrap();
+            assert_eq!(Settings::load(&settings, defaults(root.path())).unwrap().appearance(), Appearance::Classic);
+            let mut legacy = serde_json::to_value(defaults(root.path())).unwrap();
+            legacy.as_object_mut().unwrap().remove("cat_appearance");
+            fs::write(&settings, legacy.to_string()).unwrap();
+            assert_eq!(Settings::load(&settings, defaults(root.path())).unwrap().appearance(), Appearance::Classic);
+        }
+    }
+
+    #[test]
+    fn explicit_legacy_tray_change_and_new_choice_preserve_unknown_fields() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("settings.json");
+        let mut value = serde_json::to_value(defaults(root.path())).unwrap();
+        value["cat_appearance"] = serde_json::json!("soot");
+        value["future"] = serde_json::json!({"nested":["keep",1]});
+        value["download"]["future_download"] = serde_json::json!({"keep":true});
+        fs::write(&path, value.to_string()).unwrap();
+        let mut old: Settings = serde_json::from_value(value.clone()).unwrap();
+        old.cat_appearance = None;
+        old.tray_icon = TrayIconPreference::AmeowBlue;
+        assert_eq!(old.persist(&path).unwrap().appearance(), Appearance::AmeowBlue);
+        let mut settings = Settings::load(&path, defaults(root.path())).unwrap();
+        settings.select_appearance(Appearance::Classic);
+        assert_eq!(settings.persist(&path).unwrap().appearance(), Appearance::Classic);
+        let saved: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(saved["future"], value["future"]);
+        assert_eq!(saved["download"]["future_download"], value["download"]["future_download"]);
+    }
+}
+
+#[cfg(test)]
 mod shortcut_tests {
     use super::*;
     #[test]
@@ -296,7 +440,7 @@ mod shortcut_tests {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("settings.json");
         let defaults = Settings { download: Default::default(), encoding: Default::default(), quality: Quality::Balanced, output_dir: root.path().into(),
-            theme: Default::default(), language: Default::default(), tray_icon: Default::default(), notes_shortcut: crate::shortcut::ShortcutPreference::notes_default(), shortcut: Default::default() };
+            theme: Default::default(), language: Default::default(), tray_icon: Default::default(), cat_appearance: Default::default(), notes_shortcut: crate::shortcut::ShortcutPreference::notes_default(), shortcut: Default::default() };
         fs::write(&path, serde_json::json!({"quality":"Balanced","output_dir":root.path()}).to_string()).unwrap();
         let loaded = Settings::load(&path, defaults.clone()).unwrap();
         assert_eq!(loaded.shortcut.chord.as_ref().unwrap().accessible_label(), "Control+Shift+F");
@@ -321,7 +465,7 @@ mod shortcut_tests {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("settings.json");
         let defaults = Settings { download: Default::default(), encoding: Default::default(), quality: Quality::Balanced, output_dir: root.path().into(),
-            theme: Default::default(), language: Default::default(), tray_icon: Default::default(),
+            theme: Default::default(), language: Default::default(), tray_icon: Default::default(), cat_appearance: Default::default(),
             shortcut: Default::default(), notes_shortcut: crate::shortcut::ShortcutPreference::notes_default() };
         let mut custom = crate::shortcut::ShortcutPreference::notes_default();
         let chord = custom.chord.as_mut().unwrap();
@@ -347,7 +491,7 @@ mod shortcut_tests {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("settings.json");
         let saved = Settings { download: Default::default(), encoding: Default::default(), quality: Quality::Balanced, output_dir: root.path().into(),
-            theme: Default::default(), language: Default::default(), tray_icon: Default::default(),
+            theme: Default::default(), language: Default::default(), tray_icon: Default::default(), cat_appearance: Default::default(),
             shortcut: Default::default(), notes_shortcut: crate::shortcut::ShortcutPreference::notes_default() }
             .persist(&path).unwrap();
         let before = fs::read(&path).unwrap();
@@ -370,7 +514,7 @@ mod shortcut_tests {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("settings.json");
         let defaults = Settings { download: Default::default(), encoding: Default::default(), quality: Quality::Balanced, output_dir: root.path().into(),
-            theme: Default::default(), language: Default::default(), tray_icon: Default::default(),
+            theme: Default::default(), language: Default::default(), tray_icon: Default::default(), cat_appearance: Default::default(),
             shortcut: Default::default(), notes_shortcut: crate::shortcut::ShortcutPreference::notes_default() };
         let original = crate::shortcut::ShortcutPreference::notes_default();
         let legacy = serde_json::json!({"quality":"Balanced","output_dir":root.path(),"shortcut":original});

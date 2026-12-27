@@ -341,6 +341,12 @@ struct Prototype {
     ui_motion: ui_motion::Motion,
     full_material: full_surface::Material,
     corner_art: full_corner::CatArt,
+    #[cfg(any(test, all(feature = "app-update-fixture", debug_assertions)))]
+    fixture_appearance: Option<ameow_next::cat_appearance::CatAppearance>,
+    #[cfg(any(test, all(feature = "app-update-fixture", debug_assertions)))]
+    fixture_mascot_pose: Option<mascot_motion::Pose>,
+    #[cfg(any(test, all(feature = "app-update-fixture", debug_assertions)))]
+    fixture_mascot_wake: Option<u64>,
     presented_geometry: Geometry,
     full_bounds: full_surface::BoundsRegistry,
     corner: full_corner::CornerPresentation,
@@ -406,7 +412,11 @@ impl Prototype {
         let mascot_entity = cx.entity().downgrade();
         let mascot_visibility = window.observe_window_visibility(move |_, _, cx| {
             let _ = mascot_entity.update(cx, |this, cx| {
-                this.mascot.sample(this.now(), false, this.model.reduced);
+                let delay = this.mascot.sample(this.now(), false, this.model.reduced);
+                #[cfg(any(test, all(feature = "app-update-fixture", debug_assertions)))]
+                { this.fixture_mascot_wake = delay; }
+                #[cfg(not(any(test, all(feature = "app-update-fixture", debug_assertions))))]
+                let _ = delay;
                 this.mascot_reveal.sample(this.now(), this.model.target_full, this.model.fullness, false, this.model.reduced);
                 cx.notify();
             });
@@ -453,6 +463,12 @@ impl Prototype {
             surface_menu: context_menu::Menu::default(),
             full_material: full_surface::Material::default(),
             corner_art: full_corner::CatArt::default(),
+            #[cfg(any(test, all(feature = "app-update-fixture", debug_assertions)))]
+            fixture_appearance: None,
+            #[cfg(any(test, all(feature = "app-update-fixture", debug_assertions)))]
+            fixture_mascot_pose: None,
+            #[cfg(any(test, all(feature = "app-update-fixture", debug_assertions)))]
+            fixture_mascot_wake: None,
             presented_geometry: Geometry::at(0.),
             full_bounds: full_surface::BoundsRegistry::default(),
             corner: full_corner::CornerPresentation::new(corner_actions.len()),
@@ -539,6 +555,12 @@ impl Prototype {
     fn now(&self) -> u64 {
         self.clock.elapsed().as_millis() as u64
     }
+    fn cat_appearance(&self) -> ameow_next::cat_appearance::CatAppearance {
+        #[cfg(any(test, all(feature = "app-update-fixture", debug_assertions)))]
+        if let Some(appearance) = self.fixture_appearance { return appearance; }
+        self.downloads.as_ref().and_then(|ui| ui.settings())
+            .map(|settings| settings.appearance()).unwrap_or_default()
+    }
     fn clear_directory_drag(&mut self) {
         self.directory_drag = None;
         self.directory_probe = None;
@@ -586,9 +608,9 @@ impl Prototype {
         if let(Some(handle),Some(view))=(self.notes_window,self.notes_view.clone()){
             if !view.read(cx).matches_preferences(self.night,self.language,self.model.reduced){let night=self.night;let language=self.language;let reduced=self.model.reduced;let _=handle.update(cx,|_,window,cx|view.update(cx,|v,cx|v.preferences(night,language,reduced,window,cx)));}
         }
-        let icon = self.downloads.as_ref().and_then(|ui| ui.settings()).map(|s| s.tray_icon).unwrap_or_default();
+        let appearance = self.cat_appearance();
         if let Some(tray) = &mut self.tray {
-            if let Err(error) = tray.set_preferences(self.language, icon, self.night) {
+            if let Err(error) = tray.set_cat_appearance(self.language, appearance, self.night) {
                 eprintln!("Tray preferences: {error}");
             }
             #[cfg(target_os = "macos")]
@@ -918,25 +940,38 @@ impl Render for Prototype {
         let g = native::presented_geometry(g, drawable);
         self.presented_geometry = g;
         let p = Palette::new(self.night);
+        let appearance = self.cat_appearance();
         let native = self.native.as_ref().unwrap();
         let cursor = Native::cursor();
         let scale = native.scale();
-        let reveal_delay = self.mascot_reveal.sample(now, self.model.target_full, self.model.fullness, native.visible(), self.model.reduced);
+        self.mascot.set_appearance(appearance);
+        self.mascot.pointer((native.visible() && !self.model.target_full).then_some([
+            (cursor[0] - self.anchor[0]) / scale - self.visual_offset[0],
+            (cursor[1] - self.anchor[1]) / scale - self.visual_offset[1],
+        ]), now);
+        let reveal_delay = self.mascot_reveal.sample(now, self.model.target_full, self.model.fullness, native.visible(), self.model.reduced || !appearance.is_classic());
         let mascot_scene = mascot_reveal::scene(self.mascot_reveal.progress);
         let mascot_visible = native.visible() && self.mascot_reveal.idle_ready() && self.model.fullness <= 0.001;
         let mut mascot_delay = self.mascot.sample(now, mascot_visible, self.model.reduced);
-        if let Some(pose) = self.preview.as_ref().and_then(|p| mascot::preview_pose(&p.scene().state)) {
+        if let Some(pose) = self.preview.as_ref().filter(|_| appearance.is_classic()).and_then(|p| mascot::preview_pose(&p.scene().state)) {
+            self.mascot.pose = pose;
+            mascot_delay = None;
+        }
+        #[cfg(any(test, all(feature = "app-update-fixture", debug_assertions)))]
+        if appearance.is_classic() && let Some(pose) = self.fixture_mascot_pose {
             self.mascot.pose = pose;
             mascot_delay = None;
         }
         self.mascot.pose = mascot_scene::idle_pose(self.mascot.pose, mascot_scene.idle_weight);
+        #[cfg(any(test, all(feature = "app-update-fixture", debug_assertions)))]
+        { self.fixture_mascot_wake = mascot_delay; }
         let mascot_alpha = self.mascot_reveal.alpha();
         let surface_frame = mascot::SurfaceFrame::new(g);
         let surface_image = self.mascot.image(self.night, surface_frame, mascot_alpha, mascot_scene, window, cx);
         if let Some(log) = &mut self.telemetry {
             let pose = self.mascot.pose;
             let _ = writeln!(log, "{}", serde_json::json!({
-                "type":"mascot", "ms":now, "visible":mascot_visible, "delay":mascot_delay,
+                "type":"mascot", "ms":now, "cat_appearance":appearance, "visible":mascot_visible, "delay":mascot_delay,
                 "reveal":self.mascot_reveal.progress,"reveal_delay":reveal_delay,"alpha":mascot_alpha,
                 "local_side":mascot_reveal::local_side(g.surface),"local_origin":mascot_reveal::local_origin(g.native,g.surface),
                 "blink":pose.blink, "gaze":pose.gaze, "head":pose.head, "head_tilt":pose.head_tilt, "ears":pose.ears,
@@ -1000,7 +1035,10 @@ impl Render for Prototype {
         #[cfg(target_os = "macos")]
         let alpha = ((((g.gutter - 10.) / 4.) - 0.72) / 0.28).clamp(0., 1.);
         self.visual_offset = visual_offset;
-        let corner_available = self.corner_available(g) && native.visible();
+        let show_corner = self.corner_visible(g) && native.visible();
+        let corner_available = show_corner && !self.window_dragging();
+        self.corner.set_appearance(appearance, now, self.model.reduced);
+        self.corner.set_visible(show_corner, now, self.model.reduced);
         self.corner.set_available(corner_available, now, self.model.reduced);
         let corner_focus = corner_available.then(|| self.corner_focus.iter().position(|f| f.is_focused(window))).flatten()
             .map(|index| if index == 0 { full_corner::Target::Trigger } else { full_corner::Target::Action(index - 1) });
@@ -1395,7 +1433,7 @@ impl Render for Prototype {
             }))
             .child(visual_group)
             .child(overlays)
-            .when(self.corner.visible(), |root| root.child(self.full_corner(g, window, cx)))
+            .when(show_corner, |root| root.child(self.full_corner(g, window, cx)))
             .when(self.downloads.is_none() && self.model.locks.menu, |s| {
                 s.child(self.menu(cx))
             }).tooltip_root(&self.tooltips);

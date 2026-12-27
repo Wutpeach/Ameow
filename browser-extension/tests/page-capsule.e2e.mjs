@@ -10,6 +10,7 @@ const report={scope:'synthetic player/media/binding/ACK; actual DOM/layout/keybo
 try {
   for(const site of ['bilibili','youtube'])for(const theme of ['light','dark']){
     const context=await browser.newContext({viewport:{width:1100,height:800},colorScheme:theme});
+    context.setDefaultTimeout(10000);
     const page=await context.newPage(),selector=site==='bilibili'?'.bpx-player-container':'#movie_player';
     const url=site==='bilibili'?'https://www.bilibili.com/video/BV17x411w7KC/':'https://www.youtube.com/watch?v=aqz-KE-bpKQ';
     await page.route('**/*',route=>route.fulfill({contentType:'text/html',body:'<!doctype html><style>body{margin:0;background:'+(theme==='dark'?'#232427':'#fff')+'}.player{position:relative;width:640px;height:360px;margin:40px auto;background:#555}video{width:100%;height:100%}.bpx-player-top-wrap{position:absolute;right:10px;top:10px}.bpx-player-top-issue{display:inline-block;width:24px;height:24px}</style><button class="bpx-player-top-issue" id="outside">Outside player</button><div class="player '+(site==='bilibili'?'bpx-player-container':'')+'" id="'+(site==='youtube'?'movie_player':'fixture')+'"><video controls></video><div class="bpx-player-top-wrap"><div class="bpx-player-top-issue"><span class="bpx-player-top-issue-icon">Feedback fixture</span></div><button id="unrelated">Other native control</button></div></div>'}));
@@ -31,21 +32,26 @@ try {
     const waitNative=async value=>page.waitForFunction(({selector,value})=>document.querySelector(selector).style.visibility===value,{selector:selector+' .bpx-player-top-issue',value});
     await host.waitFor();await waitNative(expected);
     for(const id of ['outside','unrelated'])assert.equal(await page.locator('#'+id).evaluate(node=>node.style.visibility),'');
-    await page.mouse.move(1,1);await page.waitForFunction(()=>document.querySelector('ameow-page-tools').shadowRoot.querySelector('.toolbar').hasAttribute('data-dim'));await page.waitForTimeout(200);
-    assert.equal(await toolbar.evaluate(node=>getComputedStyle(node).opacity),'0.6');
-    assert.equal((await toolbar.boundingBox()).width,32);assert.equal((await toolbar.boundingBox()).height,32);
-    assert.equal(await host.locator('.download-icon svg').evaluate(node=>node.getBoundingClientRect().width),16);
+    await page.mouse.move(1,1);await page.waitForFunction(()=>document.querySelector('ameow-page-tools').shadowRoot.querySelector('.toolbar').hasAttribute('data-dim'));await page.waitForTimeout(400);
+    assert.equal(await toolbar.evaluate(node=>getComputedStyle(node).opacity),'0.5');
+    assert.equal((await toolbar.boundingBox()).width,36);assert.equal((await toolbar.boundingBox()).height,36);
+    assert.equal(await host.locator('.download-icon img').evaluate(node=>node.getBoundingClientRect().width),28);
     await toolbar.screenshot({path:join(output,site+'-'+theme+'-idle.png')});
-    const collapsed=await toolbar.boundingBox();
-    await page.mouse.move(collapsed.x+16,collapsed.y+16);await page.waitForTimeout(230);
-    assert.equal((await toolbar.boundingBox()).width,156);
+    const collapsed=await toolbar.boundingBox(), primary=await download.boundingBox();
+    await page.mouse.move(collapsed.x+18,collapsed.y+18);await page.waitForTimeout(230);
+    assert.equal((await toolbar.boundingBox()).width,177);
+    assert.deepEqual(await download.boundingBox(), primary, 'cat primary hit center stays fixed across expansion');
+    await host.locator('.quality').click(); await host.locator('.quality-menu').waitFor();
+    assert.equal(await host.locator('.quality-menu [role=menuitem]').count(),1,'unknown metadata keeps only real default pathway');
+    await page.keyboard.press('Escape'); await host.locator('.quality-menu').waitFor({state:'hidden'}); await host.evaluate(node=>node.shadowRoot.activeElement?.blur());
+    assert.deepEqual(await download.boundingBox(), primary);
     await host.locator('.select').hover();assert.equal(await toolbar.getAttribute('data-expanded'),'');
     await download.hover();await page.mouse.move(1,1);await page.waitForTimeout(80);
-    await page.mouse.move(collapsed.x+16,collapsed.y+16);await page.waitForTimeout(230);
-    assert.equal((await toolbar.boundingBox()).width,156);
-    await page.mouse.move(1,1);await page.waitForTimeout(550);assert.equal((await toolbar.boundingBox()).width,32);
+    await page.mouse.move(collapsed.x+18,collapsed.y+18);await page.waitForTimeout(230);
+    assert.equal((await toolbar.boundingBox()).width,177);
+    await page.mouse.move(1,1);await page.waitForTimeout(550);assert.equal((await toolbar.boundingBox()).width,36);
     await download.focus();await page.waitForTimeout(230);
-    assert.equal((await toolbar.boundingBox()).width,156);assert.equal(await toolbar.evaluate(node=>getComputedStyle(node).opacity),'1');
+    assert.equal((await toolbar.boundingBox()).width,177);assert.equal(await toolbar.evaluate(node=>getComputedStyle(node).opacity),'1');
     await toolbar.screenshot({path:join(output,site+'-'+theme+'-expanded.png')});
     for(const width of [320,960]){
       await page.locator(selector).evaluate((node,width)=>{node.style.width=width+'px';node.style.height=width*9/16+'px';},width);
@@ -53,13 +59,13 @@ try {
       assert.equal(p.x+p.width-h.x-h.width,10);assert.equal(h.y-p.y,10);
     }
     await page.locator(selector).evaluate(node=>{node.style.width='640px';node.style.height='360px';});
-    await page.locator('#unrelated').click();await page.locator(selector).evaluate(node=>node.requestFullscreen());
+    await host.evaluate(node=>node.shadowRoot.activeElement?.blur()); await page.locator('#outside').click();await page.locator(selector).evaluate(node=>node.requestFullscreen());
     await page.waitForFunction(()=>!!document.fullscreenElement);
     const full=await page.locator(selector).boundingBox(),fullHost=await host.boundingBox();
     assert.equal(full.x+full.width-fullHost.x-fullHost.width,10);assert.equal(fullHost.y-full.y,10);
     await toolbar.screenshot({path:join(output,site+'-'+theme+'-fullscreen.png')});
     await page.evaluate(()=>document.exitFullscreen());await page.waitForFunction(()=>!document.fullscreenElement);
-    await host.locator('.select').focus();await page.keyboard.press('Enter');await page.locator('.ameow-peek[data-transition]').waitFor({state:'detached'});await waitNative('');
+    await download.focus(); await host.locator('.select').focus();await page.keyboard.press('Enter');await page.locator('.ameow-peek[data-transition]').waitFor({state:'detached'}); await waitNative('');
     await page.keyboard.press('Escape');await page.locator('.ameow-peek').waitFor({state:'detached'});await waitNative(expected);
     await download.focus();await page.keyboard.press('Enter');await page.waitForFunction(()=>fixtureSubmits.length===1);
     assert.equal(await toolbar.getAttribute('data-status'),'pending');assert.equal(await host.getByRole('button',{name:'已加入队列'}).count(),0);
@@ -87,7 +93,7 @@ try {
     await host.evaluate(node=>node.remove());await waitNative('');
     await page.evaluate(()=>ameowPageTools.unbind());await page.evaluate(()=>ameowPageTools.refresh());await host.waitFor();await waitNative(expected);
     await page.evaluate(async()=>{fixtureEnabled=false;await ameowPageTools.refresh();});await host.waitFor({state:'detached'});await waitNative('');
-    report.checks.push({site,theme,idle:32,expanded:156,icon:16,opacity:.6,feedback:site==='bilibili'?'exact target hides/restores':'no rule; native preserved',lifecycle:'Peek/offscreen/host hidden+removed/ancestor hidden/target replaced/unbind/disabled',binding:'mock',ack:'mock delayed'});
+    report.checks.push({site,theme,idle:36,expanded:177,icon:28,opacity:.5,fixedPrimary:true,unknownMetadataDefault:true,feedback:site==='bilibili'?'exact target hides/restores':'no rule; native preserved',lifecycle:'Peek/offscreen/host hidden+removed/ancestor hidden/target replaced/unbind/disabled',binding:'mock',ack:'mock delayed'});
     await context.close();
   }
   report.browserVersion=browser.version();report.build=JSON.parse(await readFile('browser-extension/dist/build.json','utf8'));report.result='PASS';

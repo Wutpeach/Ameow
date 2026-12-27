@@ -29,6 +29,9 @@ use std::{
 };
 
 pub const MAX_SLOTS: usize = 3;
+#[cfg(test)]
+#[path = "queue_cover_tests.rs"]
+mod cover_tests;
 #[path = "queue_control_recovery.rs"]
 mod control_recovery;
 pub use control_recovery::{CleanupRecovery, CleanupToken};
@@ -1963,7 +1966,7 @@ mod tests {
     fn defaults(root: &std::path::Path) -> Settings {
         Settings { download: Default::default(), encoding: Default::default(),
             quality: Quality::Balanced,
-            output_dir: root.into(), theme: Default::default(), language: Default::default(), tray_icon: Default::default(), notes_shortcut: crate::shortcut::ShortcutPreference::notes_default(), shortcut: Default::default(),
+            output_dir: root.into(), theme: Default::default(), language: Default::default(), tray_icon: Default::default(), cat_appearance: Default::default(), notes_shortcut: crate::shortcut::ShortcutPreference::notes_default(), shortcut: Default::default(),
         }
     }
     #[test]
@@ -2004,7 +2007,7 @@ mod tests {
         let job = backend.submit("https://youtu.be/jNQXAC9IVRw".into())?;
         let frozen = backend.snapshot().jobs.iter().find(|row| row.job_id == job).unwrap().accepted.intent.clone();
         fs::remove_dir(&output).map_err(|e| e.to_string())?;
-        let icon_changed = Settings { tray_icon: TrayIconPreference::Apricot, shortcut: Default::default(), ..saved };
+        let icon_changed = Settings { tray_icon: TrayIconPreference::Apricot, cat_appearance: Default::default(), shortcut: Default::default(), ..saved };
         assert_eq!(backend.save_settings(icon_changed.clone())?, icon_changed);
         let changed = Settings { theme: ThemePreference::Dark, language: LanguagePreference::Chinese, ..icon_changed };
         assert_eq!(backend.save_settings(changed.clone())?, changed);
@@ -2461,12 +2464,12 @@ mod tests {
         let backend = fake_backend(root.path());
         let a = backend.save_settings(Settings { download: Default::default(), encoding: Default::default(),
             quality: Quality::Saver,
-            output_dir: out_a, theme: Default::default(), language: Default::default(), tray_icon: Default::default(), notes_shortcut: crate::shortcut::ShortcutPreference::notes_default(), shortcut: Default::default(),
+            output_dir: out_a, theme: Default::default(), language: Default::default(), tray_icon: Default::default(), cat_appearance: Default::default(), notes_shortcut: crate::shortcut::ShortcutPreference::notes_default(), shortcut: Default::default(),
         })?;
         let job = backend.submit("https://youtu.be/jNQXAC9IVRw".into())?;
         let b = backend.save_settings(Settings { download: Default::default(), encoding: Default::default(),
             quality: Quality::Highest,
-            output_dir: out_b, theme: Default::default(), language: Default::default(), tray_icon: Default::default(), notes_shortcut: crate::shortcut::ShortcutPreference::notes_default(), shortcut: Default::default(),
+            output_dir: out_b, theme: Default::default(), language: Default::default(), tray_icon: Default::default(), cat_appearance: Default::default(), notes_shortcut: crate::shortcut::ShortcutPreference::notes_default(), shortcut: Default::default(),
         })?;
         let view = backend.snapshot();
         let accepted = &view
@@ -2521,7 +2524,7 @@ mod tests {
         let backend = fake_backend(root.path());
         let defaults = backend.save_settings(Settings { download: Default::default(), encoding: Default::default(),
             quality: Quality::Balanced, output_dir: default_dir,
-            theme: Default::default(), language: Default::default(), tray_icon: Default::default(), notes_shortcut: crate::shortcut::ShortcutPreference::notes_default(), shortcut: Default::default(),
+            theme: Default::default(), language: Default::default(), tray_icon: Default::default(), cat_appearance: Default::default(), notes_shortcut: crate::shortcut::ShortcutPreference::notes_default(), shortcut: Default::default(),
         })?;
         let settings_bytes = fs::read(&backend.shared.settings_path).map_err(|e| e.to_string())?;
         let job = match backend.apply(QueueCommand::SubmitWithOptions {
@@ -2591,7 +2594,7 @@ mod tests {
         }
         backend.save_settings(Settings { download: Default::default(), encoding: Default::default(),
             quality: Quality::Saver,
-            output_dir: root.path().into(), theme: Default::default(), language: Default::default(), tray_icon: Default::default(), notes_shortcut: crate::shortcut::ShortcutPreference::notes_default(), shortcut: Default::default(),
+            output_dir: root.path().into(), theme: Default::default(), language: Default::default(), tray_icon: Default::default(), cat_appearance: Default::default(), notes_shortcut: crate::shortcut::ShortcutPreference::notes_default(), shortcut: Default::default(),
         })?;
         let new = backend.retry(job)?;
         assert!(new > job);
@@ -3288,7 +3291,7 @@ mod tests {
         fs::create_dir(&destination).map_err(|e| e.to_string())?;
         let frozen = backend.save_settings(Settings { download: Default::default(), encoding: Default::default(),
             quality: Quality::Saver,
-            output_dir: destination.clone(), theme: Default::default(), language: Default::default(), tray_icon: Default::default(), notes_shortcut: crate::shortcut::ShortcutPreference::notes_default(), shortcut: Default::default(),
+            output_dir: destination.clone(), theme: Default::default(), language: Default::default(), tray_icon: Default::default(), cat_appearance: Default::default(), notes_shortcut: crate::shortcut::ShortcutPreference::notes_default(), shortcut: Default::default(),
         })?;
         let queued = backend.submit("https://youtu.be/jNQXAC9IVRw".into())?;
         fs::remove_dir(&destination).map_err(|e| e.to_string())?;
@@ -3747,6 +3750,7 @@ impl Model {
         let key = accepted.object.provisional_key();
         if let Some(existing) = self.records.values().find(|r| {
             !r.view.phase.terminal()
+                && r.view.accepted.artifact == accepted.artifact
                 && r.view.accepted.intent.clip == accepted.intent.clip
                 && (r.view.accepted.object.provisional_key() == key
                     || r.frozen_identity.as_ref() == Some(&key)
@@ -4091,7 +4095,7 @@ impl DownloadCoordinator {
     pub fn notes_fixture_queue(root: &std::path::Path) -> Self {
         let mut model = Model::new(Settings { download: Default::default(), output_dir: root.join("output"), quality: Quality::Balanced,
             encoding: Default::default(), theme: Default::default(), language: Default::default(),
-            tray_icon: Default::default(), shortcut: Default::default(), notes_shortcut: crate::shortcut::ShortcutPreference::notes_default() });
+            tray_icon: Default::default(), cat_appearance: Default::default(), shortcut: Default::default(), notes_shortcut: crate::shortcut::ShortcutPreference::notes_default() });
         model.preparation_requested = false;
         let snapshot = model.snapshot();
         Self { shared: Arc::new(Shared { bandwidth: crate::download::bandwidth::Bandwidth::new(None),
@@ -4158,12 +4162,15 @@ impl DownloadCoordinator {
         self.submit_clip(url, quality, output_dir, None)
     }
     pub fn submit_clip(&self, url: String, quality: Option<Quality>, output_dir: Option<PathBuf>, clip: Option<super::request::ClipRange>) -> Result<u64, String> {
-        self.submit_kind(url, quality, output_dir, clip, false)
+        self.submit_kind(url, quality, output_dir, clip, false, super::request::RequestedArtifact::Media)
     }
     pub fn inspect(&self, url: String, quality: Quality) -> Result<u64, String> {
-        self.submit_kind(url, Some(quality), None, None, true)
+        self.submit_kind(url, Some(quality), None, None, true, super::request::RequestedArtifact::Media)
     }
-    fn submit_kind(&self, url: String, quality: Option<Quality>, output_dir: Option<PathBuf>, clip: Option<super::request::ClipRange>, inspect_only: bool) -> Result<u64, String> {
+    pub fn submit_cover(&self, url: String) -> Result<u64, String> {
+        self.submit_kind(url, Some(Quality::Highest), None, None, false, super::request::RequestedArtifact::Cover)
+    }
+    fn submit_kind(&self, url: String, quality: Option<Quality>, output_dir: Option<PathBuf>, clip: Option<super::request::ClipRange>, inspect_only: bool, artifact: super::request::RequestedArtifact) -> Result<u64, String> {
         let _ordered = lock(&self.shared.command_gate);
         let settings = lock(&self.shared.model).settings.clone();
         if inspect_only { super::runtime::safe_dir(&self.shared.manager.root)?; }
@@ -4174,8 +4181,12 @@ impl DownloadCoordinator {
             output_dir: if inspect_only { self.shared.manager.root.clone() } else { output_dir.unwrap_or(settings.output_dir) },
         })
         .map_err(|_| "E_INPUT: Use a public single-video URL and existing destination")?;
+        accepted.artifact = artifact;
         let mut model = lock(&self.shared.model);
-        accepted.preferred_engine = if inspect_only { super::contract::Downloader::YtDlp } else { model.downloader_preferences.preferred(&accepted) };
+        accepted.preferred_engine = if inspect_only || artifact == super::request::RequestedArtifact::Cover { super::contract::Downloader::YtDlp } else { model.downloader_preferences.preferred(&accepted) };
+        if artifact == super::request::RequestedArtifact::Cover && matches!(accepted.object, super::request::Object::Gallery { .. }) {
+            return Err("E_COVER_UNSUPPORTED: cover requires one supported video work".into());
+        }
         if inspect_only && matches!(accepted.object, super::request::Object::Gallery { .. }) { return Err("E_OBJECT_UNSUPPORTED: inspection requires one yt-dlp work".into()); }
         let job = model.accept(accepted, None)?;
         model.records.get_mut(&job).ok_or("E_RUNTIME")?.view.inspect_only = inspect_only;
@@ -4202,6 +4213,7 @@ impl DownloadCoordinator {
                 && (settings.theme != model.settings.theme
                     || settings.language != model.settings.language
                     || settings.tray_icon != model.settings.tray_icon
+                    || settings.cat_appearance != model.settings.cat_appearance
                     || settings.encoding != model.settings.encoding
                     || settings.shortcut != model.settings.shortcut
                     || settings.notes_shortcut != model.settings.notes_shortcut
@@ -4648,6 +4660,7 @@ fn admit_identity(shared: &Shared, job: u64, proof: &IdentityAttestation) -> Res
     if let Some(existing) = model.records.values().find(|record| {
         record.view.job_id != job
             && !record.view.phase.terminal()
+            && record.view.accepted.artifact == current.view.accepted.artifact
             && record.view.accepted.intent.clip == current.view.accepted.intent.clip
             && (record.frozen_identity.as_ref() == Some(&key)
                 || record

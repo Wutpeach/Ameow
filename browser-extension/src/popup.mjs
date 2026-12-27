@@ -1,5 +1,7 @@
 import { siteFromUrl, SYNC_ERRORS } from './core.mjs';
 import { PAGE_ORIGINS, pageHost } from './page-core.mjs';
+import { normalizeAppearance } from './appearance.mjs';
+import { catArt } from './cat-art.mjs';
 import copyIcon from '../../assets/copy.svg';
 import checkIcon from '../../assets/check.svg';
 import refreshIcon from '../../assets/rotate-ccw.svg';
@@ -10,6 +12,14 @@ const icons = {copy:copyIcon, check:checkIcon, refresh:refreshIcon, alert:alertI
 const $ = id => document.getElementById(id);
 const english = (navigator.language || '').toLowerCase().startsWith('en');
 const t = (zh, en) => english ? en : zh;
+function applyAppearance(value) {
+  const appearance = normalizeAppearance(value);
+  document.documentElement.dataset.theme = appearance.theme;
+  const cat = document.querySelector('.cat');
+  cat.style.background = 'url("' + catArt(appearance, true) + '") center / contain no-repeat'; cat.style.mask = 'none';
+}
+void chrome.storage?.local?.get('appearance').then(value => applyAppearance(value.appearance)).catch(() => {});
+void chrome.runtime.sendMessage({action:'appearance'}).then(reply => { if (reply?.ok) applyAppearance(reply.value); }).catch(() => {});
 document.documentElement.lang = english ? 'en' : 'zh-CN';
 let site, current, sourceId, lastGrant, lastError, connectionState = 'unknown', host, tabId, toolsEnabled = false;
 let copiedTimer, feedbackTimer, diagnosticReport = '', authorized = false, pending = false, busy = '', syncedFeedback = false, stateKnown = false;
@@ -312,6 +322,7 @@ async function loadTab() {
   }
 }
 chrome.storage?.onChanged?.addListener((changes, area) => {
+  if (area === 'local' && changes.appearance) applyAppearance(changes.appearance.newValue);
   if (area === 'local' && site && (changes.grants || changes.source_id)) void loadSession();
 });
 void loadTab();

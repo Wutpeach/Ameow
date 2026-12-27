@@ -180,7 +180,7 @@ fn held_is_never_cancelled_or_settled_and_log_is_bounded() {
             output_dir: root.join("output"),
             theme: Default::default(),
             language: Default::default(),
-            tray_icon: Default::default(),
+            tray_icon: Default::default(), cat_appearance: Default::default(),
         },
     )
     .unwrap();

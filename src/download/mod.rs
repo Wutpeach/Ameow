@@ -676,7 +676,8 @@ fn execute(
             return Ok(());
         }
         let artifact = batch.artifacts.into_iter().next().ok_or("Missing produced artifact")?;
-        if artifact.kind != services.adapter.kind()
+        let expected_kind = if accepted.artifact == request::RequestedArtifact::Cover { contract::MediaKind::Data } else { services.adapter.kind() };
+        if artifact.kind != expected_kind
             || lock(&state)
                 .snapshot
                 .identity
@@ -694,9 +695,12 @@ fn execute(
         }
         update(&state, job, attempt, Phase::Validating, String::new());
         let identity = artifact.identity.clone();
-        let media = services
+        let mut media = services
             .verifiers
             .verify(&artifact, working, runtime, &control, observer)?;
+        if accepted.artifact == request::RequestedArtifact::Cover {
+            media.facts.extension = Some(adapters::yt_dlp::cover::image_extension(&media.path)?.to_owned());
+        }
         update(
             &state,
             job,

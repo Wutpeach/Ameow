@@ -1,5 +1,5 @@
 import { build } from 'esbuild';
-import { mkdir, copyFile, writeFile, readFile } from 'node:fs/promises';
+import { mkdir, copyFile, writeFile, readFile, readdir } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 const out = new URL('./dist/', import.meta.url);
@@ -13,12 +13,17 @@ for (const file of ['manifest.json','popup.html','popup.css','build.mjs','packag
 for(const name of ['copy','check','rotate-ccw','circle-alert','info','chevron-down']) {
   const file='../assets/'+name+'.svg'; source.update(file); source.update(await readFile(new URL(file,import.meta.url)));
 }
+for (const file of ['src/appearance.mjs','src/cat-art.mjs',...(await readdir(new URL('src/cats/', import.meta.url))).sort().map(name => 'src/cats/' + name)]) {
+  source.update(file); source.update(await readFile(new URL(file, import.meta.url)));
+}
 const identity = { version: manifest.version, extensionId, sourceSha256: source.digest('hex'),
-  capabilities: ['session_sync_v1', 'page_tools_v1', 'page_submit_v1', 'clip_v1', 'precise_clip_v1'] };
+  capabilities: ['session_sync_v1', 'page_tools_v1', 'page_submit_v1', 'clip_v1', 'precise_clip_v1', 'cat_appearance_v1', 'quality_submit_v1', 'cover_submit_v1', 'task_status_v1'] };
 await mkdir(out, { recursive: true });
-await build({ entryPoints: ['src/background.mjs', 'src/popup.mjs'], outdir: fileURLToPath(out), bundle: true, format: 'esm', target: 'chrome120', minify: false, loader:{'.svg':'text'},
+await build({ entryPoints: ['src/background.mjs', 'src/popup.mjs'], outdir: fileURLToPath(out), bundle: true, format: 'esm', target: 'chrome120', minify: false, loader:{'.svg':'text','.png':'dataurl'},
   define: { __AMEOW_EXTENSION_IDENTITY__: JSON.stringify(identity) } });
-await build({ entryPoints: ['src/page.mjs'], outdir: fileURLToPath(out), bundle: true, format: 'iife', target: 'chrome120', loader: { ".svg": "text", ".css": "text" } });
+await build({ entryPoints: ['src/page.mjs'], outdir: fileURLToPath(out), bundle: true, format: 'iife', target: 'chrome120', loader: { ".svg": "text", ".css": "text", '.png':'dataurl' } });
+await mkdir(new URL('cats/', out), {recursive:true});
+for (const name of await readdir(new URL('src/cats/', import.meta.url))) if (name.endsWith('.png')) await copyFile(new URL('src/cats/' + name, import.meta.url), new URL('cats/' + name, out));
 await copyFile(new URL('../assets/brand/tray/macos/ameow-menu-bar-white.svg', import.meta.url), new URL('ameow-cat.svg', out));
 await copyFile(new URL('src/page.css', import.meta.url), new URL('page.css', out));
 for (const file of ['manifest.json', 'popup.html', 'popup.css']) await copyFile(new URL(file, import.meta.url), new URL(file, out));

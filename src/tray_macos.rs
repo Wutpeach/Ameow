@@ -234,25 +234,12 @@ impl Tray {
         self.item.setMenu(Some(&build_menu(&self.target, &entries)));
         *self.menu_entries.borrow_mut() = entries;
     }
-    fn set_image(&self, preference: TrayIconPreference, night: bool) -> Result<(), String> {
-        let resource = crate::brand_icons::tray_resource(preference,
-            night && preference != TrayIconPreference::FollowAppearance);
+    fn set_image(&self, _preference: TrayIconPreference, _night: bool) -> Result<(), String> {
+        let resource = crate::brand_icons::tray_resource(TrayIconPreference::FollowAppearance, false);
         if self.resource.get() == Some(resource) {
             return Ok(());
         }
-        let image = if preference == TrayIconPreference::FollowAppearance {
-            template_image()?
-        } else {
-            let bytes: &[u8] = match resource {
-                103 => include_bytes!("../assets/brand/tray/ameow-blue/32.png"),
-                _ => include_bytes!("../assets/brand/tray/apricot/32.png"),
-            };
-            let image = NSImage::initWithData(NSImage::alloc(), &NSData::with_bytes(bytes))
-                .ok_or("E_STATUS_IMAGE")?;
-            image.setSize(NSSize::new(18., 18.));
-            image.setTemplate(false);
-            image
-        };
+        let image = template_image()?;
         self.item
             .button(native::marker())
             .ok_or("E_STATUS_BUTTON")?
@@ -262,6 +249,9 @@ impl Tray {
     }
     pub fn poll(&self) -> Vec<TrayEvent> {
         self.target.ivars().borrow_mut().drain(..).collect()
+    }
+    pub fn set_cat_appearance(&mut self, language: crate::ui_text::Language, _appearance: ameow_next::cat_appearance::CatAppearance, night: bool) -> Result<(), String> {
+        self.set_preferences(language, TrayIconPreference::FollowAppearance, night)
     }
     pub fn set_preferences(
         &mut self,

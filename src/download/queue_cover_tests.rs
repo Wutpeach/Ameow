@@ -1,0 +1,50 @@
+use super::*;
+use crate::download::request::RequestedArtifact;
+
+#[test]
+fn cover_and_video_have_independent_admission_and_cover_never_changes_quality_default() {
+    let root = tempfile::tempdir().unwrap();
+    let queue = DownloadCoordinator::update_test_queue(root.path());
+    let before = queue.snapshot().settings;
+    let url = "https://youtu.be/00000000001".to_owned();
+    let video = queue.submit(url.clone()).unwrap();
+    let cover = queue.submit_cover(url.clone()).unwrap();
+    assert_ne!(cover, video);
+    assert!(queue.submit_cover(url).unwrap_err().starts_with("E_DUPLICATE:"));
+    let snapshot = queue.snapshot();
+    assert_eq!(snapshot.settings, before);
+    let selected = snapshot.jobs.iter().find(|job| job.job_id == cover).unwrap();
+    assert_eq!(selected.accepted.artifact, RequestedArtifact::Cover);
+    assert_eq!(selected.accepted.preferred_engine, super::super::contract::Downloader::YtDlp);
+    assert!(selected.accepted.intent.clip.is_none());
+    assert!(selected.delivered.is_none());
+    assert!(!selected.phase.terminal());
+}
+
+#[test]
+fn cover_rejects_collection_and_private_urls_before_job_admission() {
+    let root = tempfile::tempdir().unwrap();
+    let queue = DownloadCoordinator::update_test_queue(root.path());
+    for url in ["https://imgur.com/a/abc1234", "http://localhost/image.jpg", "file:///image.jpg"] {
+        assert!(queue.submit_cover(url.into()).is_err(), "unexpected admission: {url}");
+    }
+    assert!(queue.snapshot().jobs.is_empty());
+}
+
+#[test]
+fn legacy_accepted_payload_stays_media_and_cover_retry_keeps_artifact() {
+    let root = tempfile::tempdir().unwrap();
+    let queue = DownloadCoordinator::update_test_queue(root.path());
+    let id = queue.submit_cover("https://youtu.be/00000000001".into()).unwrap();
+    {
+        let mut model = lock(&queue.shared.model);
+        model.records.get_mut(&id).unwrap().view.phase = JobPhase::Failure;
+    }
+    let retried = queue.retry(id).unwrap();
+    let snapshot = queue.snapshot();
+    assert_eq!(snapshot.jobs.iter().find(|job| job.job_id == retried).unwrap().accepted.artifact, RequestedArtifact::Cover);
+    let mut old = serde_json::to_value(&snapshot.jobs[0].accepted).unwrap();
+    old.as_object_mut().unwrap().remove("artifact");
+    let decoded: Accepted = serde_json::from_value(old).unwrap();
+    assert_eq!(decoded.artifact, RequestedArtifact::Media);
+}

@@ -97,6 +97,11 @@ scripts/test_gallery_native.py 对 Gallery 的截图按钮、分类双主题总�
 不是物理鼠标覆盖测试，额外使用已安装的 psutil。它不会完成全目录的双主题矩阵。
 scripts/test_gpui_compatibility.py 不保存截图，仅做短时普通/reduced 动画和真实 Shell
 托盘图标注册、所属窗口回调与退出清理；不证明其他 DPI、跨屏、真实 Shell 点击或合成帧节奏。
+`scripts/test_cat_appearance_native.py` 使用隔离的真实设置 owner，检查六款保存、重启、双主题、
+临时 Shell 托盘及原生关键帧，保留 GPUI readback GIF。蜡笔静止检查在窗口落稳后比较像素；
+夹具自身的 25ms 证据循环和 CPU 样本不能证明生产空闲无唤醒。
+`scripts/test_cover_native.py` 使用既有固定测试域代理与受管 yt-dlp，检查单张真实封面、
+重名保护、无封面及失败，无视频回退。它不证明公共站点、浏览器权限或本人操作手感。
 scripts/test_gallery_tools.py 不打开窗口，检查防覆盖、回执边界、取消/失败标记及控制器崩溃清理。
 scripts/test_gallery_popup.py 定向检查扩展入口的打开/重复打开/停止/重试、服务复用和退出清理，
 使用所属 HWND 的 Win32 消息；debug 构建通过 AMEOW_GALLERY_URL_CAPTURE 将打开地址写入

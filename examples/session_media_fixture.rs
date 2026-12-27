@@ -44,7 +44,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let settings = Settings { download: Default::default(), encoding,
         quality,
         output_dir: PathBuf::from(value("--output").ok_or("--output required")?),
-        theme: Default::default(), language: Default::default(), tray_icon: Default::default(), notes_shortcut: ameow_next::shortcut::ShortcutPreference::notes_default(), shortcut: Default::default(),
+        theme: Default::default(), language: Default::default(), tray_icon: Default::default(), cat_appearance: Default::default(), notes_shortcut: ameow_next::shortcut::ShortcutPreference::notes_default(), shortcut: Default::default(),
     };
     let cancel = value("--cancel-after-ms")
         .map(|s| s.parse::<u64>())
@@ -67,7 +67,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             (None, None) => None,
             _ => return Err("both --start-ms and --end-ms are required".into()),
         };
-        let job = coordinator.submit_clip(url, None, None, clip)?;
+        let job = if args.iter().any(|arg| arg == "--cover") {
+            if clip.is_some() { return Err("cover fixture does not accept clip ranges".into()); }
+            coordinator.submit_cover(url)?
+        } else { coordinator.submit_clip(url, None, None, clip)? };
         let start = Instant::now();
         let mut revision = None;
         let mut cancelled = false;

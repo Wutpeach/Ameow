@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import vm from 'node:vm';
+const appearanceFixture = { Appearance:class { async current() { return {}; } async refresh() { return {}; } }, catAssetName:() => 'classic-light' };
 import {Sessions,nativeClient} from '../src/core.mjs';
 
 function localStore(seed = {}) {
@@ -101,7 +102,7 @@ test('page and session reads bypass a blocked cookie mutation while mutations re
   class PageTools {async enabled(){return true;}}
   const chrome={runtime:{id:'test',getURL:path=>'chrome-extension://test/'+path,onInstalled:event('install'),onStartup:event('startup'),onMessage:event('message')},
     alarms:{onAlarm:event('alarm'),get:async()=>({})},cookies:{onChanged:event('cookie')},permissions:{onRemoved:event('removed'),onAdded:event('added')}};
-  vm.runInNewContext(source,{chrome,Sessions,PageTools,crypto,scope:()=>[],setTimeout,clearTimeout});
+  vm.runInNewContext(source,{...appearanceFixture,chrome,Sessions,PageTools,crypto,scope:()=>[],setTimeout,clearTimeout});
   const sender={id:'test',url:chrome.runtime.getURL('popup.html')};
   const call=action=>new Promise(resolve=>listeners.message({action,site:'example.com',host:'www.bilibili.com'},sender,resolve));
   const sync=call('sync');await new Promise(resolve=>setImmediate(resolve));
