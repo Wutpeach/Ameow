@@ -6,14 +6,14 @@
       "obligation": "Describe pinned components, license material and unresolved source and notice coverage.",
       "source": "src/download/macos-runtime-notice-inputs.md",
       "destination": "licenses/macos-runtime-notice-inputs.md",
-      "sha256": "0E386051C6D98021F6F9579578950FECF34960783672B93A3BAC9DC4B486B75E"
+      "sha256": "FB53B02EDD7FDCE7585D0CCC41D081D9CDD5E25003F41A8BA5C277173F091DDF"
     },
     {
       "kind": "macOS Python, gallery and aria2 license texts",
       "obligation": "Preserve the verified Python, wheel and aria2 license texts and authors; review remaining bundled native dependencies.",
       "source": "src/download/macos-runtime-licenses.txt",
       "destination": "licenses/macos-runtime-licenses.txt",
-      "sha256": "9DD15BA336835A54C653C424EF8EF4E2C60887B1EE5F4CF3A64083BF8B16F792"
+      "sha256": "4660E338559A7D04A4F28DDD33E7EAD69BB3F70A3310B6DBA1EC061035B5889B"
     },
     {
       "kind": "macOS FFmpeg GPL text",

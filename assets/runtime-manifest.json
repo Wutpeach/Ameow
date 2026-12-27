@@ -4,19 +4,19 @@
   "components": [
     {
       "name": "yt-dlp",
-      "version": "2026.11.23",
-      "url": "https://github.com/yt-dlp/yt-dlp/releases/download/2026.11.23/yt-dlp.exe",
-      "bytes": 23627865,
-      "sha256": "622ED48023CAC1DAA52A3BF3A6AC38F03514DE214B5F0FA069389FD0F6D17E5C",
-      "license": "GPL-3.0-or-later (official bundled executable); repository Unlicense; bundled EJS 0.8.0 Unlicense with ISC/MIT third-party notices",
-      "source": "https://github.com/yt-dlp/yt-dlp/tree/2026.11.23",
+      "version": "2026.12.12",
+      "url": "https://github.com/yt-dlp/yt-dlp/releases/download/2026.12.12/yt-dlp.exe",
+      "bytes": 23676803,
+      "sha256": "4ECF269CF8D492DF9A1E5C8B52658A2B531BB18CB7739045229707FA3D8C76B6",
+      "license": "GPL-3.0-or-later (official bundled executable); repository Unlicense; bundled EJS 0.9.0 Unlicense with ISC/MIT third-party notices",
+      "source": "https://github.com/yt-dlp/yt-dlp/tree/2026.12.12",
       "files": [
         {
           "archive_path": null,
           "name": "yt-dlp.exe",
-          "sha256": "622ED48023CAC1DAA52A3BF3A6AC38F03514DE214B5F0FA069389FD0F6D17E5C",
+          "sha256": "4ECF269CF8D492DF9A1E5C8B52658A2B531BB18CB7739045229707FA3D8C76B6",
           "probe": "--version",
-          "version_contains": "2026.11.23"
+          "version_contains": "2026.12.12"
         }
       ]
     },
@@ -65,19 +65,19 @@
     },
     {
       "name": "gallery-dl",
-      "version": "1.32.21",
-      "url": "https://codeberg.org/mikf/gallery-dl/releases/download/v1.32.21/gallery-dl.exe",
-      "bytes": 22660844,
-      "sha256": "310018A5D4581A217419E30E1A55FEC4B15552687EFE4D3411A0BB42A4ADD8AE",
+      "version": "1.32.23",
+      "url": "https://codeberg.org/mikf/gallery-dl/releases/download/v1.32.23/gallery-dl.exe",
+      "bytes": 22783366,
+      "sha256": "558EFA58AC58504C2A2612F91598F6D60CD55D7A07BF7B075007C89AD2C68397",
       "license": "GPL-2.0-only; standalone bundled dependencies retain their licenses",
-      "source": "https://github.com/mikf/gallery-dl/tree/v1.32.21",
+      "source": "https://github.com/mikf/gallery-dl/tree/v1.32.23",
       "files": [
         {
           "archive_path": null,
           "name": "gallery-dl.exe",
-          "sha256": "310018A5D4581A217419E30E1A55FEC4B15552687EFE4D3411A0BB42A4ADD8AE",
+          "sha256": "558EFA58AC58504C2A2612F91598F6D60CD55D7A07BF7B075007C89AD2C68397",
           "probe": "--version",
-          "version_contains": "1.32.21"
+          "version_contains": "1.32.23"
         }
       ]
     },

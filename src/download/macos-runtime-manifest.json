@@ -22,19 +22,19 @@
     },
     {
       "name": "yt-dlp",
-      "version": "2026.11.23",
-      "url": "https://github.com/yt-dlp/yt-dlp/releases/download/2026.11.23/yt-dlp",
-      "bytes": 3073120,
-      "sha256": "E8665ED64D6B9172773E812F891FB707A0CB1EE8D9EF4FC1ACB00CABEE4C5256",
+      "version": "2026.12.12",
+      "url": "https://github.com/yt-dlp/yt-dlp/releases/download/2026.12.12/yt-dlp",
+      "bytes": 3080686,
+      "sha256": "64DC23FCD1838B1C085D20B4E60C63ADD7D8847F93348F58F28DC91DDF9A07CF",
       "license": "Unlicense; bundled EJS and dependencies retain their licenses",
-      "source": "https://github.com/yt-dlp/yt-dlp/tree/2026.11.23",
+      "source": "https://github.com/yt-dlp/yt-dlp/tree/2026.12.12",
       "files": [
         {
           "archive_path": null,
           "name": "yt-dlp",
-          "sha256": "E8665ED64D6B9172773E812F891FB707A0CB1EE8D9EF4FC1ACB00CABEE4C5256",
+          "sha256": "64DC23FCD1838B1C085D20B4E60C63ADD7D8847F93348F58F28DC91DDF9A07CF",
           "probe": "--version",
-          "version_contains": "2026.11.23"
+          "version_contains": "2026.12.12"
         }
       ]
     },
@@ -94,19 +94,19 @@
     },
     {
       "name": "gallery-dl",
-      "version": "1.32.21",
-      "url": "https://files.pythonhosted.org/packages/80/e3/889fb3ac6dabd28ff432763e0414ddb7d0d6a3b38df88d6e602e185548c8/gallery_dl-1.32.21-py3-none-any.whl",
-      "bytes": 957131,
-      "sha256": "F3F3E62BF3863CAE6E1635045748C50FC51D52C111CA64B068D618E9334E8811",
+      "version": "1.32.23",
+      "url": "https://files.pythonhosted.org/packages/c4/df/eff64daee42cf54a4227942410e36123fd9f1facca3b9b21dbc3508fafd5/gallery_dl-1.32.23-py3-none-any.whl",
+      "bytes": 970340,
+      "sha256": "F21E8E5F821E631F5C0E4A38FB33603CE5C00A7CB7FF16866327296133EEAC8C",
       "license": "GPL-2.0-only; wheel dependencies have separate licenses",
-      "source": "https://github.com/mikf/gallery-dl/tree/v1.32.21",
+      "source": "https://github.com/mikf/gallery-dl/tree/v1.32.23",
       "files": [
         {
           "archive_path": null,
           "name": "gallery-dl",
           "sha256": "006B2522083767789CFE0F1D9B4E5A8BEEC14C319642F348A06FC0786AB5C20C",
           "probe": "--version",
-          "version_contains": "1.32.21"
+          "version_contains": "1.32.23"
         }
       ]
     },

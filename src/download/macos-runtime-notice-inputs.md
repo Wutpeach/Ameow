@@ -18,7 +18,7 @@ rights.
 | --- | --- | --- |
 | aria2 | 1.37.0, Ameow source build | Optional App-bundled archive, source bundle://aria2c.tgz. The original GPL-2.0-or-later COPYING, AUTHORS and build script are inside the archive. Source is unmodified official release-1.37.0 (02f2d0d8472b3c38c29b4dba8c75ebd5fdd2899a), tar.xz SHA-256 60a420ad7085eb616cb6e2bdf0a7206d68ff3d37fb5a956dc44242eb2f79b66b. Uses AppleTLS, system zlib and system frameworks only; actual library closure is checked by scripts/build_aria2_macos.sh. See docs/aria2-runtime.md for build and source obligations. |
 | Astral python-build-standalone CPython | 3.13.18+20261110, Apple Silicon `install_only` | CPython `python/lib/python3.13/LICENSE.txt`; the archive also includes pip 26.3 and its vendored license files, preserved in the companion text. Additional bundled native library notices and complete source correspondence remain to be inventoried. |
-| gallery-dl | 1.32.21 wheel | GPL-2.0-only; `gallery_dl-1.32.21.dist-info/licenses/LICENSE`. |
+| gallery-dl | 1.32.23 wheel | GPL-2.0-only; `gallery_dl-1.32.23.dist-info/licenses/LICENSE`. |
 | requests | 2.34.2 wheel | Apache-2.0; `requests-2.34.2.dist-info/licenses/LICENSE` and `NOTICE`. |
 | idna | 3.20 wheel | BSD 3-Clause; `idna-3.20.dist-info/licenses/LICENSE.md`. |
 | urllib3 | 2.8.0 wheel | MIT; `urllib3-2.8.0.dist-info/licenses/LICENSE.txt`. |
@@ -64,6 +64,12 @@ OpenSSL 3.6.4, opus 1.6.1, rav1e 0.8.1, SDL 2.32.10, snappy 1.2.2, srt
 libvpx 1.16.0, vvenc 1.14.0, libwebp 1.6.0, x264 0.165.x, x265 4.2,
 libxml2 2.15.3, zimg 3.0.6, zlib 1.3.2 and zvbi 0.2.35. This is the
 publisher's report, not an independent proof of every linked source.
+
+The yt-dlp 2026.12.12 zipapp includes EJS 0.9.0. Its bytes and the gallery-dl
+1.32.23 wheel matched the upstream checksum lists signed by the release keys
+already pinned in Ameow. The wheel also matched its PyPI SHA-256 and size. Its
+Python >=3.8 and Requests >=2.11.0 requirements fit the existing fixed Python
+3.13.18 and Requests 2.34.2 closure; optional extras remain disabled.
 
 The yt-dlp zipapp and Deno have their own pinned releases, bundled third-party
 terms and source obligations. Their macOS-specific complete notice coverage
