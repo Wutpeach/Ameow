@@ -753,11 +753,13 @@
       "limits": "Native cached film approximates the material; no claim of OS refraction or measured FPS"
     },
     "componentDetails": {
+      "compact-crayon-mascot": {"source": "src/mascot.rs", "appearances": ["milk", "ginger", "soot"], "artSizePx": 44, "surfacePx": 60, "alignment": "center", "motion": "static"},
       "page-video-toolbar": {
         "expandedWidth": "177px",
         "primaryHitSize": "36px",
         "iconSize": "16px",
         "brandIconSize": "28px",
+        "downloadCatMotion": {"crayon": {"angleDeg": 10, "groupMs": 1100, "pauseMs": 418, "iterationsPerEntry": 1}, "classic": {"durationMs": 1500, "headRiseSvgUnits": 7, "blinkMs": [255, 435], "pawLiftSvgUnits": 4, "fixedLowerClip": true}, "exitMs": 110, "pressedScale": 0.94, "reducedMotion": "static neutral background and focus outline", "trigger": "available primary hover or focus-visible after width transition completes at 177px; replay on return from either secondary action, never on binding refresh"},
         "idleOpacity": "0.5",
         "idleDelay": "3000ms after leave",
         "playerInset": "10px"

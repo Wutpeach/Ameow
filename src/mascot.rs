@@ -65,7 +65,7 @@ impl Mascot {
                 let rgba = crayon_pixels(self.appearance, night);
                 let side = (60. * scale * 2.).round() as u32;
                 let mut canvas = image::RgbaImage::new(side, side);
-                let cat_side = (side as f32 * 49. / 60.).round() as u32;
+                let cat_side = (side as f32 * 44. / 60.).round() as u32;
                 let cat = image::imageops::resize(&rgba, cat_side, cat_side, image::imageops::FilterType::Lanczos3);
                 image::imageops::overlay(&mut canvas, &cat, ((side-cat_side)/2) as i64, ((side-cat_side)/2) as i64);
                 for pixel in canvas.pixels_mut() { pixel.0.swap(0,2); }

@@ -4,8 +4,9 @@ import cat from "../../assets/brand/tray/macos/ameow-menu-bar-white.svg";
 import scissors from "./icons/scissors.svg";
 import markerIn from "./icons/marker-range-in.svg";
 import markerOut from "./icons/marker-range-out.svg";
-import { normalizeAppearance, QUALITY_PRESETS } from './appearance.mjs';
+import { normalizeAppearance, QUALITY_PRESETS, catAssetName } from './appearance.mjs';
 import { catArt } from './cat-art.mjs';
+import { createClassicCat, CLASSIC_DURATION, CLASSIC_TRACKS } from './classic-cat.mjs';
 
 const english = (navigator.language || "").toLowerCase().startsWith("en");
 const t = (zh, en) => english ? en : zh;
@@ -65,11 +66,15 @@ class PageVideoTools {
   constructor() {
     this.binding = null; this.draft = { start_ms: null, end_ms: null }; this.precise = false; this.pending = false; this.stopped = false;
     this.motion = matchMedia("(prefers-reduced-motion: reduce)");
+    this.catMotion = null; this.catEntryPlayed = false;
+    this.catInput = 'pointer'; this.catPointerTarget = null;
+    this.onMotion = () => { if (this.motion.matches) this.stopCatMotion(true); this.syncCatMotion(); };
+    this.motion.addEventListener('change', this.onMotion);
     this.appearance = normalizeAppearance({theme:matchMedia('(prefers-color-scheme:dark)').matches ? 'dark' : 'light'});
     this.onAppearance = (changes, area) => { if (area === 'local' && changes.appearance) this.applyAppearance(changes.appearance.newValue); };
     chrome.storage?.onChanged?.addListener(this.onAppearance);
     void chrome.storage?.local?.get('appearance').then(value => { if (value.appearance) this.applyAppearance(value.appearance); }).catch(() => {});
-    this.onVisibility = () => { this.syncNativeFeedback(); if (!document.hidden) void this.refresh(); };
+    this.onVisibility = () => { this.syncNativeFeedback(); this.syncCatMotion(); if (!document.hidden) void this.refresh(); };
     document.addEventListener("visibilitychange", this.onVisibility);
     this.onResize = () => { if (this.dialog && !this.closing) this.fitPeek(); };
     window.addEventListener("resize", this.onResize);
@@ -115,6 +120,7 @@ class PageVideoTools {
     this.select = iconButton(this.toolbar, "peek", "切片", icons.select + '<span>切片</span>', "select");
     this.select.tabIndex = -1; this.select.inert = true;
     this.download = iconButton(this.toolbar, "download", "下载", '<span class="download-icon">' + cat + '</span><span class="download-label">下载</span>', "download");
+    this.download.title = "下载";
     this.applyAppearance(this.appearance);
     this.select.onclick = () => { this.closeQuality(); this.openPeek(); };
     this.download.onclick = () => { this.closeQuality(); void this.submit(null); };
@@ -126,6 +132,7 @@ class PageVideoTools {
     this.onQualityOutside = event => { if (!event.composedPath().includes(this.host)) this.closeQuality(); };
     document.addEventListener("pointerdown", this.onQualityOutside, true);
     this.root.addEventListener("keydown", event => {
+      this.catInput = 'keyboard'; queueMicrotask(() => this.syncCatMotion());
       if (event.key === "Escape" && this.qualityMenu?.hidden === false) { event.preventDefault(); this.closeQuality(); this.quality.focus(); }
       if (event.key === "ArrowLeft" && event.target === this.download) { event.preventDefault(); this.quality.focus(); }
       if (event.key === "ArrowLeft" && event.target === this.quality) { event.preventDefault(); this.select.focus(); }
@@ -137,8 +144,22 @@ class PageVideoTools {
     this.toolbar.addEventListener("mouseleave", () => this.rest());
     this.toolbar.addEventListener("focusin", () => this.wake());
     this.toolbar.addEventListener("focusout", () => queueMicrotask(() => this.rest()));
+    for (const button of [this.download, this.select, this.quality]) {
+      button.addEventListener('pointerenter', () => { this.catInput='pointer'; this.catPointerTarget=button; this.wake(); this.syncCatMotion(); });
+      button.addEventListener('pointerleave', () => { if (this.catPointerTarget===button) this.catPointerTarget=null; this.syncCatMotion(); });
+      button.addEventListener('pointermove', () => { if (this.catInput!=='pointer') { this.catInput='pointer'; this.catPointerTarget=button; this.syncCatMotion(); } });
+      button.addEventListener('focus', () => { if (button.matches(':focus-visible')) this.catInput='keyboard'; this.wake(); queueMicrotask(() => this.syncCatMotion()); });
+      button.addEventListener('blur', () => queueMicrotask(() => this.syncCatMotion()));
+    }
+    for (const event of ['transitionend','transitioncancel']) this.toolbar.addEventListener(event, e => {
+      if (e.target===this.toolbar && e.propertyName==='width') this.syncCatMotion();
+    });
+    this.catStateObserver = new MutationObserver(() => this.syncCatMotion());
+    this.catStateObserver.observe(this.toolbar,{attributes:true,attributeFilter:['data-status','data-expanded']});
+    this.catStateObserver.observe(this.download,{attributes:true,attributeFilter:['disabled']});
+    this.catStateObserver.observe(this.root.querySelector('.feedback'),{childList:true,characterData:true,subtree:true});
     this.intersection = new IntersectionObserver(entries => {
-      this.host.style.visibility = entries[0].isIntersecting ? "" : "hidden"; this.syncNativeFeedback();
+      this.host.style.visibility = entries[0].isIntersecting ? "" : "hidden"; this.syncNativeFeedback(); this.syncCatMotion();
     });
     this.feedbackObserver = new MutationObserver(() => this.syncNativeFeedback());
     this.feedbackObserver.observe(this.player, { childList:true, subtree:true });
@@ -196,8 +217,73 @@ class PageVideoTools {
     if (this.download && this.toolbar.dataset.status !== 'accepted') this.renderCat();
   }
   renderCat() {
-    const image = document.createElement('img'); image.src = catArt(this.appearance); image.alt = '';
-    this.download.querySelector('.download-icon').replaceChildren(image);
+    const family = ['milk','ginger','soot'].includes(this.appearance.cat_appearance) ? 'crayon' : 'classic';
+    const art = this.download.querySelector('.download-icon'), key=catAssetName(this.appearance);
+    const existing = family==='classic' ? art.querySelector('.classic-cat') : art.querySelector('img');
+    if (art.dataset.catKey===key && existing) return;
+    const progress = this.catMotion?.mode==='play' ? (this.catMotion.animations[0].currentTime || 0)/this.catMotion.duration : null;
+    this.stopCatMotion(true);
+    this.download.dataset.catFamily = family;
+    if (family==='classic') art.replaceChildren(createClassicCat(this.appearance));
+    else { const image=document.createElement('img'); image.src=catArt(this.appearance); image.alt=''; art.replaceChildren(image); }
+    art.dataset.catKey=key;
+    if (progress!==null && this.download.hasAttribute('data-cat-active') && this.catReady() && !this.motion.matches) this.playCatMotion(progress);
+  }
+  catReady() {
+    return this.toolbar.hasAttribute('data-expanded') && parseFloat(getComputedStyle(this.toolbar).width)>=176.99 &&
+      !this.toolbar.getAnimations().some(animation=>animation.transitionProperty==='width' && animation.playState==='running');
+  }
+  syncCatMotion() {
+    if (!this.download) return;
+    const entered = this.catInput==='pointer' ? this.catPointerTarget===this.download :
+      this.root.activeElement===this.download && this.download.matches(':focus-visible');
+    if (!entered) this.catEntryPlayed = false;
+    const available = entered && !this.pending && !this.download.disabled && !this.toolbar.hasAttribute('data-status') &&
+      !this.root.querySelector('.feedback').textContent && this.qualityMenu?.hidden !== false &&
+      !document.hidden && this.host.checkVisibility({checkVisibilityCSS:true});
+    this.download.toggleAttribute('data-cat-active', available);
+    if (!available || !this.toolbar.hasAttribute('data-expanded')) {
+      if (entered) this.catEntryPlayed=true;
+      this.stopCatMotion(document.hidden || this.toolbar.hasAttribute('data-status')); return;
+    }
+    if (this.catEntryPlayed) return;
+    if (!this.catReady()) return;
+    this.catEntryPlayed = true;
+    if (this.motion.matches) return;
+    this.playCatMotion();
+  }
+  playCatMotion(progress = null) {
+    const art = this.download.querySelector('.download-icon');
+    const crayon = this.download.dataset.catFamily === 'crayon';
+    const frames = [
+      {rotate:'0deg',offset:0},{rotate:'-10deg',offset:.1},{rotate:'1.6deg',offset:.22},
+      {rotate:'0deg',offset:.29},{rotate:'0deg',offset:.67},{rotate:'10deg',offset:.78},
+      {rotate:'-1.6deg',offset:.9},{rotate:'0deg',offset:.97},{rotate:'0deg',offset:1},
+    ];
+    const tracks = crayon ? [{element:art,property:'rotate',neutral:'0deg',frames}] :
+      CLASSIC_TRACKS.map(track => ({...track,element:art.querySelector('[data-cat-part="'+track.part+'"]')}));
+    const presented = tracks.map(track => getComputedStyle(track.element)[track.property]);
+    this.stopCatMotion(true);
+    const plans=tracks.map((track,i)=>({...track,frames:track.frames.map((frame,n)=>({easing:'cubic-bezier(.22,.8,.3,1)',...frame,
+      ...(n===0 && progress===null ? {[track.property]:presented[i]} : {})}))}));
+    this.runCatMotion(plans,crayon ? 1100 : CLASSIC_DURATION,'play',progress || 0);
+  }
+  runCatMotion(tracks,duration,mode,progress=0) {
+    const animations=tracks.map(track=>track.element.animate(track.frames,{duration}));
+    if (progress>0) for (const animation of animations) animation.currentTime=Math.min(progress,1)*duration;
+    const group={tracks,animations,duration,mode}; this.catMotion=group;
+    Promise.all(animations.map(animation=>animation.finished.catch(()=>{}))).then(()=>{if(this.catMotion===group)this.catMotion=null;});
+  }
+  stopCatMotion(immediate = false) {
+    if (!this.catMotion) return;
+    if (this.catMotion.mode==='reset' && !immediate && !this.motion.matches) return;
+    const tracks=this.catMotion.tracks.map(track=>({...track,frames:[
+      {[track.property]:getComputedStyle(track.element)[track.property],easing:'cubic-bezier(.16,1,.3,1)'},
+      {[track.property]:track.neutral},
+    ]}));
+    for (const animation of this.catMotion.animations) animation.cancel();
+    this.catMotion=null;
+    if (!immediate && !this.motion.matches) this.runCatMotion(tracks,110,'reset');
   }
   async openQuality() {
     if (!this.binding) return;
@@ -217,6 +303,7 @@ class PageVideoTools {
       this.qualityMenu.addEventListener("mouseleave", () => this.rest());
     }
     this.qualityMenu.hidden = false; this.quality.setAttribute("aria-expanded", "true");
+    this.syncCatMotion();
     const menu = this.qualityMenu, key = this.binding.key, generation = this.optionsGeneration = (this.optionsGeneration || 0) + 1;
     menu.querySelectorAll('[data-preset], [data-cover]').forEach(node => node.remove());
     const output = menu.querySelector('p'); output.textContent = t('正在读取可用选项…', 'Checking available options…');
@@ -283,7 +370,7 @@ class PageVideoTools {
   closeQuality() {
     clearTimeout(this.coverTimer);
     if (this.qualityMenu) this.qualityMenu.hidden = true;
-    this.quality?.setAttribute("aria-expanded", "false"); this.rest();
+    this.quality?.setAttribute("aria-expanded", "false"); this.syncCatMotion(); this.rest();
   }
   async submit(clip, quality) {
     if (this.pending || !this.binding) return;
@@ -304,6 +391,7 @@ class PageVideoTools {
       clearTimeout(this.ackTimer); this.ackTimer = setTimeout(() => {
         if (this.download) { this.renderCat(); this.download.setAttribute("aria-label", "下载"); }
         if (this.toolbar) delete this.toolbar.dataset.status;
+        this.syncCatMotion();
         if (this.submitButton) this.setSubmitStatus();
         this.updateFields(); this.rest();
       }, 1600);
@@ -312,6 +400,7 @@ class PageVideoTools {
     } finally {
       this.pending = false;
       if (this.download) this.download.disabled = false;
+      this.syncCatMotion();
       if (this.submitButton && this.submitButton.dataset.status !== "accepted") this.setSubmitStatus();
       this.updateFields(); this.rest();
     }
@@ -319,6 +408,7 @@ class PageVideoTools {
   status(text) {
     const output = this.controls?.querySelector(".status") || this.root?.querySelector(".feedback");
     if (output) output.textContent = text || "";
+    this.syncCatMotion();
   }
   openPeek() {
     if (!this.binding || !this.player.isConnected) return;
@@ -776,6 +866,8 @@ class PageVideoTools {
     time.setAttribute("aria-label", position < 0 ? t("播放位置在视窗之前", "Playback position is before the view") : position > 100 ? t("播放位置在视窗之后", "Playback position is after the view") : t("播放位置", "Playback position"));
   }
   unbind() {
+    this.stopCatMotion(true); this.catEntryPlayed = false;
+    this.catPointerTarget=null; this.catInput='pointer'; this.catStateObserver?.disconnect();
     this.closePeek(true);
     clearTimeout(this.coverTimer); this.coverTask = null;
     document.removeEventListener("pointerdown", this.onQualityOutside, true);
@@ -791,6 +883,7 @@ class PageVideoTools {
     this.stopped = true; clearTimeout(this.timer); this.unbind();
     document.removeEventListener("visibilitychange", this.onVisibility); chrome.runtime.onMessage.removeListener(this.onStop);
     chrome.storage?.onChanged?.removeListener(this.onAppearance);
+    this.motion.removeEventListener('change', this.onMotion);
     window.removeEventListener("resize", this.onResize);
     delete globalThis.ameowPageTools;
   }
