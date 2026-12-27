@@ -54,7 +54,8 @@ chrome.cookies.onChanged.addListener(change => {
 });
 chrome.runtime.onMessage.addListener((message, sender, respond) => {
   if (sender.id === chrome.runtime.id && sender.tab && ["page-binding", "page-submit", "page-options", "page-cover", "page-task-status"].includes(message.action)) {
-    void appearance.refresh();
+    // Binding and task checks consume the cached appearance without waking the native host.
+    if (['page-submit', 'page-options', 'page-cover'].includes(message.action)) void appearance.refresh();
     const action = {"page-binding":() => pages.binding(sender), "page-submit":() => pages.submit(message, sender),
       "page-options":() => pages.options(sender), "page-cover":() => pages.submitCover(message, sender), "page-task-status":() => pages.taskStatus(message, sender)}[message.action];
     action().then(value => respond({ ok: true, value }), error => respond({ ok: false, error: /^E_[A-Z_]+$/.test(error.message) ? error.message : "E_BRIDGE" }));
