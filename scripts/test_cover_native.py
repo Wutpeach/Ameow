@@ -117,7 +117,7 @@ def main():
             assert image.suffix == ".png" and image.read_bytes() == png, "saved cover content differs"
             with Image.open(image) as actual:
                 assert actual.size == picture.size and actual.convert("RGB").tobytes() == picture.tobytes()
-            assert job["delivered"]["sha256"] == report["expected_image_sha256"]
+            assert job["delivered"]["sha256"].lower() == report["expected_image_sha256"]
         else:
             assert result.returncode != 0 and job["phase"] == "Failure", job
             assert not added and job["delivered"] is None, "failed cover saved media"

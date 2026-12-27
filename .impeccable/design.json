@@ -754,10 +754,12 @@
     },
     "componentDetails": {
       "page-video-toolbar": {
-        "expandedWidth": "156px",
+        "expandedWidth": "177px",
+        "primaryHitSize": "36px",
         "iconSize": "16px",
-        "brandIconSize": "16px",
-        "idleOpacity": "0.6",
+        "brandIconSize": "28px",
+        "idleOpacity": "0.5",
+        "idleDelay": "3000ms after leave",
         "playerInset": "10px"
       },
       "page-video-controls": {

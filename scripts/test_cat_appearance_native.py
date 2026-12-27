@@ -104,11 +104,13 @@ def main():
                     report["captures"].append({"path": str(settings_path),
                                                 "sha256": hashlib.sha256(settings_path.read_bytes()).hexdigest()})
                     save()
+                fixture.command("pointer", x=10, y=10)
                 fixture.command("full")
-                check(choice + "-full-settled", lambda s: s["fullness"] >= .999 and corner(s)["entry_progress"] >= .999)
+                check(choice + "-full-settled", lambda s: s["fullness"] == 1 and corner(s)["visible"] and corner(s)["entry_progress"] == 1)
                 capture(choice + ("-full-dark" if night else "-full-light"))
+                fixture.command("pointer", x=500, y=500)
                 fixture.command("compact")
-                check(choice + "-compact-settled", lambda s: s["fullness"] <= .001)
+                check(choice + "-compact-settled", lambda s: s["fullness"] == 0)
                 first = capture(choice + ("-compact-dark" if night else "-compact-light"))
                 if choice in ("classic", "ameow_blue", "apricot"):
                     for state in ("mascot-drowsy@3500", "mascot-knead@600", "mascot-knead@1020",

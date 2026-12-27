@@ -103,7 +103,7 @@ spacing:
   xxl: 32px
 components:
   page-video-toolbar:
-    height: 32px
+    height: 36px
     typography: '{typography.body}'
     rounded: '{rounded.circle}'
   page-video-controls:
@@ -360,7 +360,7 @@ Full 录屏入口直接进入选区，截图切录屏保留当前范围。选区
 
 ### 浏览器会话与配置扩展
 
-页面胶囊固定于播放器右上角，top/right各10px；收起32×32px、品牌及操作图标16px，展开156px并保持右侧下载命中位置。闲置整体不透明度60%，hover/focus恢复100%，沿用原背景和向左展开。仅胶囊实际显示期间隐藏绑定播放器内已核实的确切反馈按钮；Peek、离屏、关闭或解绑恢复，不匹配则不动，不做避让、拖拽或位置记忆。当前真实DOM仅确认Bilibili `.bpx-player-top-issue`；YouTube样本未确认目标，保持原样。
+页面胶囊固定于播放器右上角，top/right各10px；猫头主下载命中36×36px、猫头28px、次要图标16px，向左展开至177px，猫头及其点击中心固定。收起无底，悬停显示中性底片，离开3秒后整体半透明，hover/focus恢复100%。切片直接打开原有Peek独立浮窗；画质独立下拉，最高／均衡／省流为真实单次策略，不冒充精确分辨率，默认下载不等待元数据。下载封面仅受理当前单视频作品，受理和已验证保存分别反馈，未提供封面与失败如实显示。猫头、Popup与浏览器工具栏同步桌面六款外观和主题，断连保留确认缓存。仅胶囊实际显示期间隐藏绑定播放器内已核实的确切反馈按钮；Peek、离屏、关闭或解绑恢复，不匹配则不动，不做避让、拖拽或位置记忆。当前真实DOM仅确认Bilibili `.bpx-player-top-issue`；YouTube样本未确认目标，保持原样。
 
 Popup工具开关中文名为“切片/下载 工具条”，英文为“Clip/download toolbar”；右侧复用14px info图标、24px命中与原popover，按需显示“在支持的视频页面显示下载与切片入口。”／“Show download and clip actions on supported video pages.”，Tab及Enter/Space打开、Esc关闭；不增加常驻说明或设置。名称允许自然换行，开关不压缩。
 

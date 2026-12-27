@@ -223,14 +223,14 @@ pub(crate) fn crayon_pixels(choice: CatAppearance, night: bool) -> image::RgbaIm
         _ => 2,
     };
     let heads: [&[u8]; 3] = [
-        include_bytes!("../../assets/full-corner/head0.png"),
-        include_bytes!("../../assets/full-corner/head1.png"),
-        include_bytes!("../../assets/full-corner/head2.png"),
+        include_bytes!("../assets/full-corner/head0.png"),
+        include_bytes!("../assets/full-corner/head1.png"),
+        include_bytes!("../assets/full-corner/head2.png"),
     ];
     let eyes: [&[u8]; 3] = [
-        include_bytes!("../../assets/full-corner/gaze0.png"),
-        include_bytes!("../../assets/full-corner/gaze1.png"),
-        include_bytes!("../../assets/full-corner/gaze2.png"),
+        include_bytes!("../assets/full-corner/gaze0.png"),
+        include_bytes!("../assets/full-corner/gaze1.png"),
+        include_bytes!("../assets/full-corner/gaze2.png"),
     ];
     let mut head = image::load_from_memory_with_format(heads[i], image::ImageFormat::Png)
         .expect("embedded crayon")
