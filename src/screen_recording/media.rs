@@ -10,7 +10,7 @@ use std::{
     io::Write,
     path::Path,
     process::{Child, Command, Stdio},
-    sync::atomic::{AtomicBool, AtomicU8, Ordering},
+    sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering},
 };
 #[cfg(test)]
 #[path = "tests_edited_media.rs"]
@@ -292,11 +292,11 @@ fn encode_capture_inner(runtime: &MediaRuntime, sink: &Arc<NativeSink>) -> Resul
         .take()
         .ok_or("Recording encoder input unavailable")?;
     let monitor = CaptureWatchdog::start(&process, sink.clone(), Duration::from_secs(15));
+    let trace = std::env::var_os("AMEOW_RECORDING_TRACE").is_some();
+    let mut pipe_write = Duration::ZERO;
+    let mut frames = 0u64;
+    let mut input = stdin;
     let result = (|| {
-        let trace = std::env::var_os("AMEOW_RECORDING_TRACE").is_some();
-        let mut pipe_write = Duration::ZERO;
-        let mut input = stdin;
-        let mut frames = 0u64;
         let mut canvas = Vec::new();
         let mut painted = Vec::new();
         let mut schedule = FrameSchedule {
@@ -304,6 +304,12 @@ fn encode_capture_inner(runtime: &MediaRuntime, sink: &Arc<NativeSink>) -> Resul
             pending: None,
         };
         loop {
+            if monitor.drain.load(Ordering::Acquire) {
+                return Err(sink.snapshot().error.unwrap_or_else(|| {
+                    "Recording stopped before all frames could be written; recovery files retained"
+                        .into()
+                }));
+            }
             let elapsed = if sink.is_stopping() {
                 sink.snapshot().elapsed
             } else {
@@ -347,9 +353,17 @@ fn encode_capture_inner(runtime: &MediaRuntime, sink: &Arc<NativeSink>) -> Resul
                 pipe_write += write_started.elapsed();
             }
             frames += 1;
+            monitor.frames.store(frames, Ordering::Release);
         }
-        drop(input);
-        let wait_started = Instant::now();
+        Ok(())
+    })();
+    if let Err(error) = &result {
+        sink.fail(error.clone());
+    }
+    // EOF lets FFmpeg seal the readable prefix even when frame production failed.
+    drop(input);
+    let wait_started = Instant::now();
+    let finalized = (|| {
         #[cfg(windows)]
         {
             use std::os::windows::io::AsRawHandle;
@@ -384,22 +398,24 @@ fn encode_capture_inner(runtime: &MediaRuntime, sink: &Arc<NativeSink>) -> Resul
             }
             thread::sleep(Duration::from_millis(20));
         }
-        if trace {
-            eprintln!(
-                "recording_trace phase=encoder_summary frames={frames} pipe_write_ms={} drain_ms={}",
-                pipe_write.as_millis(),
-                wait_started.elapsed().as_millis()
-            );
-        }
         Ok(())
     })();
+    if trace {
+        eprintln!(
+            "recording_trace phase=encoder_summary frames={frames} pipe_write_ms={} drain_ms={}",
+            pipe_write.as_millis(),
+            wait_started.elapsed().as_millis()
+        );
+    }
     drop(monitor);
-    process.verify_settled()?;
-    result
+    let settled = process.verify_settled();
+    result.and(finalized).and(settled)
 }
 
 struct CaptureWatchdog {
     done: Arc<AtomicBool>,
+    frames: Arc<AtomicU64>,
+    drain: Arc<AtomicBool>,
     owner: Option<JoinHandle<()>>,
 }
 impl CaptureWatchdog {
@@ -407,9 +423,26 @@ impl CaptureWatchdog {
         let termination = process.terminator();
         let done = Arc::new(AtomicBool::new(false));
         let finished = done.clone();
+        let frames = Arc::new(AtomicU64::new(0));
+        let written = frames.clone();
+        let drain = Arc::new(AtomicBool::new(false));
+        let close_input = drain.clone();
         let owner = thread::spawn(move || {
+            let started = Instant::now();
+            let mut backlog = CaptureBacklog::default();
             let mut stopping = None;
             while !finished.load(Ordering::Acquire) {
+                if !sink.is_stopping()
+                    && backlog.is_sustained(
+                        started.elapsed(),
+                        sink.elapsed(),
+                        written.load(Ordering::Acquire),
+                        sink.fps,
+                    )
+                {
+                    sink.fail("Recording encoder cannot keep up at the selected frame rate; recording stopped and recovery files retained".into());
+                    close_input.store(true, Ordering::Release);
+                }
                 if sink.is_stopping() && stopping.is_none() {
                     stopping = Some(Instant::now());
                 }
@@ -418,13 +451,40 @@ impl CaptureWatchdog {
                     sink.fail("Recording encoder stop timed out; process tree terminated and recovery files retained".into());
                     break;
                 }
+                if !close_input.load(Ordering::Acquire)
+                    && stopping.is_some_and(|at: Instant| at.elapsed() >= timeout * 2 / 3)
+                    && written.load(Ordering::Acquire)
+                        < (sink.snapshot().elapsed.as_secs_f64() * f64::from(sink.fps)).ceil()
+                            as u64
+                {
+                    sink.fail("Recording encoder drain timed out before the stop deadline; recording stopped and recovery files retained".into());
+                    close_input.store(true, Ordering::Release);
+                }
                 thread::park_timeout(Duration::from_millis(25));
             }
         });
         Self {
             done,
+            frames,
+            drain,
             owner: Some(owner),
         }
+    }
+}
+
+#[derive(Default)]
+struct CaptureBacklog {
+    since: Option<Duration>,
+}
+impl CaptureBacklog {
+    fn is_sustained(&mut self, now: Duration, elapsed: Duration, frames: u64, fps: u32) -> bool {
+        let written = Duration::from_secs_f64(frames as f64 / f64::from(fps));
+        if elapsed.saturating_sub(written) < Duration::from_secs(2) {
+            self.since = None;
+            return false;
+        }
+        let since = *self.since.get_or_insert(now);
+        now.saturating_sub(since) >= Duration::from_secs(2)
     }
 }
 impl Drop for CaptureWatchdog {

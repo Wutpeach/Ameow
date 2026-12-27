@@ -1,6 +1,263 @@
 use super::*;
 
 #[test]
+fn capture_backlog_stops_only_after_sustained_writer_delay() {
+    let mut backlog = CaptureBacklog::default();
+    let secs = Duration::from_secs;
+    assert!(!backlog.is_sustained(secs(0), secs(2), 0, 60));
+    assert!(!backlog.is_sustained(secs(1), secs(3), 0, 60));
+    assert!(backlog.is_sustained(secs(2), secs(4), 0, 60));
+
+    assert!(!backlog.is_sustained(secs(3), secs(4), 240, 60));
+    assert!(!backlog.is_sustained(secs(4), secs(6), 240, 60));
+    assert!(!backlog.is_sustained(secs(5), secs(7), 420, 60));
+    assert!(!backlog.is_sustained(secs(6), secs(9), 420, 60));
+    assert!(!backlog.is_sustained(secs(7), secs(10), 420, 60));
+    assert!(backlog.is_sustained(secs(8), secs(11), 420, 60));
+}
+
+#[test]
+fn capture_backlog_allows_static_sources_and_a_frozen_pause_clock() {
+    let mut backlog = CaptureBacklog::default();
+    for second in 0..30 {
+        assert!(!backlog.is_sustained(
+            Duration::from_secs(second),
+            Duration::from_secs(second),
+            second * 30,
+            30,
+        ));
+    }
+    for second in 30..60 {
+        assert!(!backlog.is_sustained(
+            Duration::from_secs(second),
+            Duration::from_secs(30),
+            900,
+            30,
+        ));
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn capture_stop_deadline_leaves_time_to_seal_the_source_after_eof() {
+    use std::os::windows::process::CommandExt;
+    let root = tempfile::tempdir().unwrap();
+    let sink = Arc::new(
+        NativeSink::new(
+            &RecordingOptions {
+                target: RecordingTarget::Display(1),
+                destination: root.path().into(),
+                system_audio: false,
+                fps: 30,
+            },
+            root.path().into(),
+        )
+        .unwrap(),
+    );
+    let child = Command::new("powershell.exe")
+        .args([
+            "-NoProfile",
+            "-Command",
+            "[Console]::OpenStandardInput().CopyTo([IO.Stream]::Null); [IO.File]::WriteAllText('sealed.txt', 'sealed')",
+        ])
+        .current_dir(root.path())
+        .creation_flags(0x08000000)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let process = StreamingProcess::new(child).unwrap();
+    let input = lock(&process.child).stdin.take().unwrap();
+    let monitor = CaptureWatchdog::start(&process, sink.clone(), Duration::from_secs(3));
+    sink.request_stop();
+    let started = Instant::now();
+    while !monitor.drain.load(Ordering::Acquire) && started.elapsed() < Duration::from_secs(4) {
+        thread::sleep(Duration::from_millis(10));
+    }
+    drop(input);
+    let status = lock(&process.child).wait().unwrap();
+    drop(monitor);
+    process.verify_settled().unwrap();
+    assert!(
+        status.success(),
+        "the encoder must get EOF before forced termination"
+    );
+    assert_eq!(fs::read(root.path().join("sealed.txt")).unwrap(), b"sealed");
+    assert!(sink.snapshot().error.unwrap().contains("drain timed out"));
+}
+
+#[cfg(windows)]
+#[test]
+fn capture_completed_writer_keeps_the_full_finalization_budget() {
+    use std::os::windows::process::CommandExt;
+    let root = tempfile::tempdir().unwrap();
+    let sink = Arc::new(
+        NativeSink::new(
+            &RecordingOptions {
+                target: RecordingTarget::Display(1),
+                destination: root.path().into(),
+                system_audio: false,
+                fps: 30,
+            },
+            root.path().into(),
+        )
+        .unwrap(),
+    );
+    let child = Command::new("powershell.exe")
+        .args([
+            "-NoProfile",
+            "-Command",
+            "[Console]::OpenStandardInput().CopyTo([IO.Stream]::Null)",
+        ])
+        .creation_flags(0x08000000)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let process = StreamingProcess::new(child).unwrap();
+    let input = lock(&process.child).stdin.take().unwrap();
+    let monitor = CaptureWatchdog::start(&process, sink.clone(), Duration::from_secs(3));
+    sink.request_stop();
+    let frames = (sink.snapshot().elapsed.as_secs_f64() * f64::from(sink.fps)).ceil() as u64;
+    monitor.frames.store(frames, Ordering::Release);
+    thread::sleep(Duration::from_millis(2100));
+    drop(input);
+    let status = lock(&process.child).wait().unwrap();
+    drop(monitor);
+    process.verify_settled().unwrap();
+    assert!(status.success());
+    assert!(sink.snapshot().error.is_none());
+}
+
+fn decoded_capture_frame_count(runtime: &MediaRuntime, source: &RecordedSource) -> usize {
+    let output = runtime
+        .run(
+            "ffmpeg.exe",
+            vec![
+                "-v".into(),
+                "error".into(),
+                "-i".into(),
+                source.path.display().to_string(),
+                "-an".into(),
+                "-pix_fmt".into(),
+                "rgba".into(),
+                "-f".into(),
+                "rawvideo".into(),
+                "pipe:1".into(),
+            ],
+            &source.recovery_directory,
+            &Control::default(),
+            1024 * 1024,
+            Some(Duration::from_secs(30)),
+        )
+        .unwrap();
+    assert!(
+        output.stderr.is_empty(),
+        "the retained source must decode cleanly"
+    );
+    let frame_bytes = source.width as usize * source.height as usize * 4;
+    assert_eq!(output.stdout.len() % frame_bytes, 0);
+    output.stdout.len() / frame_bytes
+}
+
+#[test]
+#[ignore = "uses trusted FFmpeg and retained isolated media evidence"]
+fn capture_writer_failure_finalizes_the_recoverable_prefix() {
+    let root = super::super::tests::evidence_root("capture-writer-failure");
+    let runtime = super::super::tests::real_runtime();
+    let sink = Arc::new(
+        NativeSink::new(
+            &RecordingOptions {
+                target: RecordingTarget::Display(1),
+                destination: root.clone(),
+                system_audio: false,
+                fps: 20,
+            },
+            root.clone(),
+        )
+        .unwrap(),
+    );
+    sink.submit_video(32, 32, [0, 0, 255, 255].repeat(32 * 32))
+        .unwrap();
+    sink.set_frame_painter(Some(Box::new(|at, _, _, _| {
+        if at >= Duration::from_millis(200) {
+            return Err("synthetic painter failure".into());
+        }
+        Ok(())
+    })));
+    assert_eq!(
+        encode_capture(&runtime, &sink).unwrap_err(),
+        "synthetic painter failure"
+    );
+    let original = root.join("video.mkv");
+    let bytes = fs::read(&original).unwrap();
+    let source = settle_capture(&runtime, &sink).unwrap().unwrap();
+    assert_eq!(source.path, original);
+    assert!(source.duration.abs_diff(Duration::from_millis(200)) < Duration::from_millis(50));
+    assert_eq!(decoded_capture_frame_count(&runtime, &source), 4);
+    sink.finish(Some(source));
+    let snapshot = sink.snapshot();
+    assert_eq!(snapshot.phase, RecordingPhase::Failed);
+    assert!(snapshot.source.is_some());
+    assert_eq!(snapshot.error.as_deref(), Some("synthetic painter failure"));
+    let recovered = recover_capture(&runtime, &root).unwrap();
+    assert_eq!(recovered.path, original);
+    assert_eq!(fs::read(&original).unwrap(), bytes);
+}
+
+#[test]
+#[ignore = "uses trusted FFmpeg and retained isolated media evidence"]
+fn capture_sustained_backlog_stops_and_retains_a_readable_source() {
+    let root = super::super::tests::evidence_root("capture-backlog");
+    let runtime = super::super::tests::real_runtime();
+    let sink = Arc::new(
+        NativeSink::new(
+            &RecordingOptions {
+                target: RecordingTarget::Display(1),
+                destination: root.clone(),
+                system_audio: false,
+                fps: 20,
+            },
+            root.clone(),
+        )
+        .unwrap(),
+    );
+    sink.submit_video(32, 32, [0, 255, 0, 255].repeat(32 * 32))
+        .unwrap();
+    sink.set_frame_painter(Some(Box::new(|_, _, _, _| {
+        thread::sleep(Duration::from_millis(100));
+        Ok(())
+    })));
+    let worker_sink = sink.clone();
+    let worker_runtime = runtime.clone();
+    let owner = thread::spawn(move || encode_capture(&worker_runtime, &worker_sink));
+    let started = Instant::now();
+    while !sink.is_stopping() && started.elapsed() < Duration::from_secs(12) {
+        thread::sleep(Duration::from_millis(25));
+    }
+    let automatic = sink.is_stopping();
+    sink.request_stop();
+    let result = owner.join().unwrap();
+    assert!(
+        automatic,
+        "sustained overload must stop without user intervention"
+    );
+    assert!(result.unwrap_err().contains("cannot keep up"));
+    let source = settle_capture(&runtime, &sink).unwrap().unwrap();
+    assert!(source.duration >= Duration::from_secs(1));
+    assert!(source.duration < sink.snapshot().elapsed);
+    assert!(decoded_capture_frame_count(&runtime, &source) >= 20);
+    assert!(root.join("video.mkv").is_file());
+    sink.finish(Some(source));
+    let snapshot = sink.snapshot();
+    assert_eq!(snapshot.phase, RecordingPhase::Failed);
+    assert!(snapshot.source.is_some());
+    assert!(snapshot.error.unwrap().contains("cannot keep up"));
+}
+
+#[test]
 fn edit_validation_keeps_default_and_rejects_invalid_geometry_and_speed() {
     let source = RecordedSource {
         path: PathBuf::new(),
