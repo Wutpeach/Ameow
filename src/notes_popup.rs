@@ -42,6 +42,26 @@ impl Placement {
     }
 }
 
+fn query_placement(anchor: Bounds<Pixels>, desired: Size<Pixels>, available: Bounds<Pixels>, scale: f32) -> Option<Placement> {
+    let padding = size(px(2. * chrome::QUERY_SHADOW_X), px(chrome::QUERY_SHADOW_TOP + chrome::QUERY_SHADOW_BOTTOM));
+    let card_area = Bounds::new(available.origin + point(px(chrome::QUERY_SHADOW_X), px(chrome::QUERY_SHADOW_TOP)),
+        size((available.size.width - padding.width).max(px(1.)), (available.size.height - padding.height).max(px(1.))));
+    let width = desired.width.min(card_area.size.width);
+    let below = (anchor.bottom() + px(if cfg!(windows) { 10. } else { 6. })).max(card_area.top());
+    let above = (anchor.top() - px(if cfg!(windows) { 14. } else { 6. })).min(card_area.bottom());
+    let below_room = (card_area.bottom() - below).max(px(0.));
+    let above_room = (above - card_area.top()).max(px(0.));
+    let flipped = below_room < desired.height && above_room > below_room;
+    let height = desired.height.min(if flipped { above_room } else { below_room });
+    if height < px(48.) { return None; }
+    let card = Bounds::new(point((anchor.left() - width / 2.).clamp(card_area.left(), card_area.right() - width),
+        if flipped { above - height } else { below }), size(width, height));
+    let bounds = Bounds::new(card.origin - point(px(chrome::QUERY_SHADOW_X), px(chrome::QUERY_SHADOW_TOP)), card.size + padding);
+    let travel = if flipped { px(7.).min((available.bottom() - bounds.bottom()).max(px(0.))) }
+        else { -px(7.).min((bounds.top() - available.top()).max(px(0.))) };
+    Some(Placement { bounds, scale, travel })
+}
+
 #[derive(Clone, Copy)]
 struct OpenPopup {
     kind: Kind,
@@ -261,9 +281,16 @@ impl NotesWindow {
         );
         let (anchor, desired, prefer_above) = match kind {
             Kind::Query(panel) => {
+                let notice_lane = if matches!(panel, Panel::Browse | Panel::Deleted) {
+                    chrome::DELETED_NOTICE_LANE
+                } else { 0. };
+                if kind.slides() {
+                    return query_placement(Bounds::new(origin + point(client.width / 2., px(chrome::HEADER_HEIGHT + notice_lane)), Size::default()),
+                        size((client.width - px(32.)).min(px(352.)), self.query_height(panel)), available, scale);
+                }
                 (
                     Bounds::new(
-                        point(client.width / 2., px(chrome::HEADER_HEIGHT)),
+                        point(client.width / 2., px(chrome::HEADER_HEIGHT + notice_lane)),
                         size(px(0.), px(0.)),
                     ),
                     size(
@@ -290,7 +317,7 @@ impl NotesWindow {
                     .and_then(|layout| layout.caret(self.current.editor.state.selection.head))
                     .unwrap_or((at, line));
                 if caret.y < px(chrome::HEADER_HEIGHT)
-                    || caret.y >= client.height - px(chrome::FOOTER_HEIGHT)
+                    || caret.y >= chrome::editor_clear_bottom(client) + caret_height
                 {
                     return None;
                 }
@@ -547,4 +574,30 @@ fn remove_popup(handle: AnyWindowHandle, cx: &mut App) {
         native::hide(w);
         w.remove_window();
     });
+}
+
+#[cfg(test)]
+mod query_geometry_tests {
+    use super::*;
+    #[::core::prelude::v1::test]
+    fn query_visible_card_keeps_anchor_and_size() {
+        let anchor = Bounds::new(point(px(447.), px(228.)), Size::default());
+        let area = Bounds::new(point(px(8.), px(8.)), size(px(1904.), px(1056.)));
+        let placement = query_placement(anchor, size(px(352.), px(116.)), area, 1.).unwrap();
+        assert_eq!(placement.bounds.size - size(px(2.*chrome::QUERY_SHADOW_X),px(chrome::QUERY_SHADOW_TOP+chrome::QUERY_SHADOW_BOTTOM)),size(px(352.),px(116.)));
+        assert_eq!(placement.bounds.origin + point(px(chrome::QUERY_SHADOW_X),px(chrome::QUERY_SHADOW_TOP)),
+            point(px(271.),px(if cfg!(windows) {238.} else {234.})));
+    }
+    #[::core::prelude::v1::test]
+    fn query_shadow_and_motion_fit_work_area_when_flipped_or_clamped() {
+        let area = Bounds::new(point(px(8.),px(8.)),size(px(624.),px(284.)));
+        for (x,y) in [(10.,210.),(630.,210.),(320.,60.)] {
+            let p = query_placement(Bounds::new(point(px(x),px(y)),Size::default()),size(px(352.),px(116.)),area,1.).unwrap();
+            for progress in [0.,0.5,1.] {
+                let b=p.at_progress(progress).bounds;
+                assert!(b.left()>=area.left() && b.right()<=area.right());
+                assert!(b.top()>=area.top() && b.bottom()<=area.bottom());
+            }
+        }
+    }
 }

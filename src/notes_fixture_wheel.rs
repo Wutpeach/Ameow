@@ -50,7 +50,22 @@ pub(super) async fn run(
     case: &str,
 ) {
     if case == "edges" {
-        edges(view, cx, root);
+        edges(view, cx, root).await;
+        return;
+    }
+    if case == "edges-fit" {
+        cx.update(|w, cx| {
+            present(w, cx);
+            let clear = w.render_to_image().unwrap();
+            assert_eq!(view.read(cx).scroll.max_offset().y, px(0.));
+            scroll_pixels(w, cx, -54.);
+            present(w, cx);
+            let v = view.read(cx);
+            assert_eq!(v.scroll.offset().y, px(0.));
+            assert!(v.current_layout(w).unwrap().scroll_lines.is_empty());
+            assert!(!v.chrome_bounds.borrow().contains_key("body-more-below"));
+            assert_eq!(w.render_to_image().unwrap(), clear);
+        }).unwrap();
         return;
     }
     let raster = case == "raster";
@@ -267,8 +282,16 @@ pub(super) async fn run(
         .await;
 }
 
-fn edges(view: &Entity<NotesWindow>, cx: &mut AsyncWindowContext, root: &std::path::Path) {
-    cx.update(|w, cx| {
+fn scroll_pixels(w: &mut Window, cx: &mut App, dy: f32) {
+    w.dispatch_event(ScrollEvent {
+        position: point(px(120.), px(85.)),
+        delta: ScrollDelta::Pixels(point(px(0.), px(dy))),
+        ..Default::default()
+    }.to_platform_input(), cx);
+}
+
+async fn edges(view: &Entity<NotesWindow>, cx: &mut AsyncWindowContext, root: &std::path::Path) {
+    let (frames, during) = cx.update(|w, cx| {
         present(w, cx);
         let scroll = view.read(cx).scroll.clone();
         let max = scroll.max_offset().y;
@@ -278,6 +301,7 @@ fn edges(view: &Entity<NotesWindow>, cx: &mut AsyncWindowContext, root: &std::pa
             ("top", px(0.)),
             ("offset32", px(-32.)),
             ("offset54", px(-54.)),
+            ("offset64", px(-64.)),
             ("before-end", -max + px(24.)),
             ("end", -max),
             ("return54", px(-54.)),
@@ -292,6 +316,13 @@ fn edges(view: &Entity<NotesWindow>, cx: &mut AsyncWindowContext, root: &std::pa
             present(w, cx);
             let repeated_ms = start.elapsed().as_secs_f64() * 1000.;
             assert_eq!(view.read(cx).scroll_blur.counts(), counts);
+            if name == "offset54" && !view.read(cx).reduced {
+                let bounds = view.read(cx).chrome_bounds.borrow();
+                let edges = bounds.get("text-both-edges").expect("same leaf must render both softened edges in this frame");
+                let center = bounds.get("text-clear-center").expect("both-edge leaf must keep a clear center");
+                assert!(center.size.height > px(0.));
+                assert!(center.top() >= edges.top() && center.bottom() <= edges.bottom());
+            }
             let queued = w.simulate_next_frame(cx);
             assert_eq!(view.read(cx).scroll.offset().y, y);
             assert!(!view.read(cx).motion.moving());
@@ -301,20 +332,51 @@ fn edges(view: &Entity<NotesWindow>, cx: &mut AsyncWindowContext, root: &std::pa
                 name,
                 raster,
                 serde_json::json!({"frame":name,"offset":y.as_f32(),"cache":counts,
-                "firstDrawMs":cold_ms,"repeatedDrawMs":repeated_ms,"nextFrameCallbacks":queued}),
+                "firstDrawMs":cold_ms,"repeatedDrawMs":repeated_ms,"nextFrameCallbacks":queued,
+                "lineHeight":view.read(cx).reading.line_height(),
+                "edgeScales":view.read(cx).current_layout(w).unwrap().scroll_lines.iter().map(|line| line.scale).collect::<Vec<_>>()}),
             ));
         }
-        assert_eq!(frames[2].1, frames[5].1);
-        assert_eq!(frames[0].1, frames[6].1);
-        let timing = frames.iter().map(|(_, _, data)| data).collect::<Vec<_>>();
-        std::fs::write(
-            root.join("edges.json"),
-            serde_json::to_vec_pretty(&timing).unwrap(),
-        )
-        .unwrap();
-        for (name, raster, _) in frames {
-            raster.save(root.join(format!("{name}.png"))).unwrap();
+        assert_eq!(frames[2].1, frames[6].1);
+        assert_eq!(frames[0].1, frames[7].1);
+        let reduced = view.read(cx).reduced;
+        assert_eq!(frames[2].2["edgeScales"].as_array().unwrap().is_empty(), reduced);
+        if !reduced {
+            let scale = w.scale_factor();
+            let margin = (20. * scale).ceil() as u32;
+            let strip = (12. * scale).ceil() as u32;
+            let lower_text = |image: &image::RgbaImage| {
+                let bottom = image.height() - (crate::notes_window::chrome::FOOTER_HEIGHT * scale).ceil() as u32;
+                image::imageops::crop_imm(image, margin, bottom - strip, image.width() - 2 * margin, strip).to_image()
+            };
+            view.update(cx, |v, _| v.reduced = true);
+            scroll.set_offset(point(px(0.), px(-54.)));
+            present(w, cx);
+            assert_eq!(lower_text(&w.render_to_image().unwrap()), lower_text(&frames[2].1), "reduced motion preserves the lower material");
+            scroll.set_offset(point(px(0.), -max));
+            present(w, cx);
+            assert_eq!(lower_text(&w.render_to_image().unwrap()), lower_text(&frames[5].1), "bottom text is clear at the end");
+            view.update(cx, |v, _| v.reduced = false);
         }
-    })
-    .unwrap();
+        scroll.set_offset(point(px(0.), px(-46.)));
+        present(w, cx);
+        scroll_pixels(w, cx, -8.);
+        present(w, cx);
+        assert_eq!(view.read(cx).scroll.offset().y, px(-54.));
+        let during = w.render_to_image().unwrap();
+        assert_eq!(during, frames[2].1);
+        (frames, during)
+    }).unwrap();
+    cx.background_executor().timer(Duration::from_millis(300)).await;
+    cx.update(|w, cx| {
+        present(w, cx);
+        assert_eq!(view.read(cx).scroll.offset().y, px(-54.));
+        assert_eq!(w.render_to_image().unwrap(), during);
+        assert_eq!(w.simulate_next_frame(cx), 0);
+    }).unwrap();
+    let timing = frames.iter().map(|(_, _, data)| data).collect::<Vec<_>>();
+    std::fs::write(root.join("edges.json"), serde_json::to_vec_pretty(&timing).unwrap()).unwrap();
+    for (name, raster, _) in frames {
+        raster.save(root.join(format!("{name}.png"))).unwrap();
+    }
 }

@@ -39,11 +39,32 @@ pub(super) struct TextLeaf {
 }
 
 struct Row {
+    edge: Edge,
     line: Line,
     origin: Point<Pixels>,
     shaped: ShapedLine,
     selection: Option<(Pixels, Pixels)>,
     sigma: f32,
+}
+
+#[derive(Clone, Copy)]
+enum Edge { Top, Bottom }
+
+fn clear_center(
+    mask: Bounds<Pixels>,
+    rows: impl IntoIterator<Item = (Edge, Pixels, Pixels)>,
+) -> Bounds<Pixels> {
+    let mut top = mask.top();
+    let mut bottom = mask.bottom();
+    for (edge, y, height) in rows {
+        match edge {
+            Edge::Top => top = top.max(y + height),
+            Edge::Bottom => bottom = bottom.min(y),
+        }
+    }
+    top = top.clamp(mask.top(), mask.bottom());
+    bottom = bottom.clamp(top, mask.bottom());
+    Bounds::from_corners(point(mask.left(), top), point(mask.right(), bottom))
 }
 
 impl TextLeaf {
@@ -53,17 +74,17 @@ impl TextLeaf {
             return Vec::new();
         };
         let mask = window.content_mask().bounds;
-        let band = px(84.).min(mask.size.height * 0.36);
-        let strength = (-layout.scroll.y / px(16.)).clamp(0., 1.);
+        let strength = if view.reduced { 0. } else { (-layout.scroll.y / px(16.)).clamp(0., 1.) };
         let Some(geometry) = layout.geometry.get(&self.id) else {
             return Vec::new();
         };
         let bounds = geometry.bounds();
-        if strength == 0.
-            || band <= px(0.)
-            || bounds.bottom() <= mask.top()
-            || bounds.top() >= mask.top() + band
-        {
+        let height = geometry.line_height();
+        let band = (height * 1.6).min(mask.size.height * 0.29);
+        let limit = mask.top() + band;
+        let bottom_start = chrome::editor_clear_bottom(window.viewport_size());
+        let bottom_band = (mask.bottom() - bottom_start).max(px(1.));
+        if band <= px(0.) || bounds.bottom() <= mask.top() || bounds.top() >= mask.bottom() {
             return Vec::new();
         }
 
@@ -84,10 +105,6 @@ impl TextLeaf {
         .flatten()
         .filter(|(id, _, _)| *id == self.id)
         .map(|(_, position, _)| position.y);
-        let height = geometry.line_height();
-        if height <= px(0.) {
-            return Vec::new();
-        }
         let text: Cow<'_, str> = match block.content.as_slice() {
             [Inline::Text { text, .. }] => Cow::Borrowed(text),
             spans => Cow::Owned(
@@ -124,27 +141,29 @@ impl TextLeaf {
             font.weight = FontWeight::SEMIBOLD;
         }
         let mut rows = Vec::new();
-        while start < text.len() && top < mask.top() + band {
+        while start < text.len() && top < mask.bottom() {
             let end = end_of_row(top);
             if start >= end || !text.is_char_boundary(start) || !text.is_char_boundary(end) {
                 return Vec::new();
             }
             let distance = ((top + height / 2. - mask.top()) / band).clamp(0., 1.);
-            let progress =
+            let progress = if top + height / 2. >= limit { 0. } else {
                 if caret.is_some_and(|y| y >= top && y < top + height) && top >= mask.top() {
                     0.
                 } else {
-                    (1. - distance) * strength
-                };
-            let scale = 1. - 0.075 * progress;
-            let alpha = 1. - 0.93 * progress * progress;
-            let blur_band = px(42.).min(band);
-            let blur_progress = (1. - (top + height / 2. - mask.top()) / blur_band).clamp(0., 1.);
-            let sigma = if progress == 0. {
-                0.
-            } else {
-                2.15 * blur_progress * strength
+                    (1. - distance).powi(2) * strength
+                }
             };
+            let bottom = ((top + height / 2. - bottom_start) / bottom_band).clamp(0., 1.);
+            let top_edge = strength > 0. && top + height / 2. < limit;
+            if !top_edge && bottom == 0. {
+                top += height;
+                start = end;
+                continue;
+            }
+            let scale = 1. - 0.075 * progress;
+            let alpha = (1. - 0.93 * progress * progress) * (1. - 0.7 * bottom * bottom);
+            let sigma = (2.15 * progress).max(2.8 * bottom);
             let mut offset = 0;
             let runs: Vec<_> = block
                 .content
@@ -196,6 +215,7 @@ impl TextLeaf {
             let a = selection.start.max(self.base + start);
             let b = selection.end.min(self.base + end);
             rows.push(Row {
+                edge: if top_edge { Edge::Top } else { Edge::Bottom },
                 line,
                 origin: point(bounds.left(), top),
                 selection: (a < b).then(|| {
@@ -210,7 +230,7 @@ impl TextLeaf {
             top += height;
             start = end;
         }
-        if rows.iter().all(|row| row.line.scale == 1.) {
+        if rows.iter().all(|row| row.line.alpha == 1.) {
             Vec::new()
         } else {
             rows
@@ -272,19 +292,23 @@ impl Element for TextLeaf {
         cx: &mut App,
     ) {
         let rows = self.rows(window, cx);
-        let Some(last) = rows.last() else {
+        if rows.is_empty() {
             child.paint(window, cx);
             return;
-        };
-        // The GPUI paragraph keeps wrapping and hit geometry. Replace only the visible rows at the top edge.
+        }
+        // Keep GPUI's paragraph, selection and hit geometry between the softened edge rows.
         let mask = window.content_mask().bounds;
-        let below = Bounds::from_corners(
-            point(mask.left(), last.line.top + last.line.height),
-            mask.bottom_right(),
-        );
-        window.with_content_mask(Some(ContentMask { bounds: below }), |window| {
-            child.paint(window, cx)
-        });
+        let center = clear_center(mask, rows.iter().map(|row| (row.edge, row.line.top, row.line.height)));
+        window.with_content_mask(Some(ContentMask { bounds: center }), |window| child.paint(window, cx));
+        #[cfg(all(feature = "notes-fixture", debug_assertions))]
+        if rows.iter().any(|row| matches!(row.edge, Edge::Top))
+            && rows.iter().any(|row| matches!(row.edge, Edge::Bottom))
+        {
+            let view = self.owner.read(cx);
+            let mut bounds = view.chrome_bounds.borrow_mut();
+            bounds.insert("text-both-edges", mask);
+            bounds.insert("text-clear-center", center);
+        }
         let palette = self.owner.read(cx).palette();
         for row in &rows {
             let line = row.line;
@@ -352,75 +376,16 @@ impl Element for TextLeaf {
     }
 }
 
-pub(super) fn paint_bottom(
-    view: &NotesWindow,
-    caret: Option<(Point<Pixels>, Pixels)>,
-    window: &mut Window,
-) {
-    if view.selecting
-        || view.current.editor.composing()
-        || view.slash.is_some()
-        || !view.current.editor.state.selection.range().is_empty()
-    {
-        return;
-    }
-    let remaining = view.scroll.max_offset().y + view.scroll.offset().y;
-    let strength = (remaining / px(46.)).clamp(0., 1.);
-    if strength == 0. {
-        return;
-    }
+pub(super) fn paint_bottom(view: &NotesWindow, window: &mut Window) {
     let mask = window.content_mask().bounds;
-    let band = px(112.).min(mask.size.height * 0.29);
-    if band <= px(0.) {
-        return;
-    }
-
-    let start = mask.bottom() - band;
-    let mut protected = Vec::new();
-    if let Some((at, height)) = caret.filter(|(at, h)| {
-        view.focus.is_focused(window) && at.y + *h > start && at.y < mask.bottom()
-    }) {
-        protected.push((at.y - px(3.), at.y + height + px(4.)));
-    }
-    if let Some(layout) = view.current_layout(window) {
-        for (block, (id, _, _)) in view
-            .current
-            .editor
-            .state
-            .doc
-            .blocks
-            .iter()
-            .zip(&layout.leaves)
-        {
-            if block
-                .content
-                .iter()
-                .any(|inline| matches!(inline, Inline::Image { .. }))
-            {
-                if let Some(geometry) = layout.geometry.get(id) {
-                    let b = geometry.bounds();
-                    if b.bottom() > start && b.top() < mask.bottom() {
-                        protected.push((b.top(), b.bottom()));
-                    }
-                }
-            }
-        }
-    }
+    let start = chrome::editor_clear_bottom(window.viewport_size()).max(mask.top());
+    let band = mask.bottom() - start;
+    if band <= px(0.) { return; }
     let (top, bottom) = chrome::notes_film_colors(view.night);
     let (top, bottom) = (Rgba::from(top), Rgba::from(bottom));
-    let mut clear = vec![(start, mask.bottom())];
-    for (a, b) in protected {
-        clear = clear
-            .into_iter()
-            .flat_map(|(from, to)| {
-                [(from, a.min(to)), (b.max(from), to)]
-                    .into_iter()
-                    .filter(|(a, b)| a < b)
-            })
-            .collect();
-    }
+    let viewport_height = window.viewport_size().height;
     let blended = |y: Pixels, alpha: f32| {
-        let t = (y / window.viewport_size().height).clamp(0., 1.);
+        let t = (y / viewport_height).clamp(0., 1.);
         let tint = (1. - t / 0.55).max(0.) * if view.night { 0.0049 } else { 0.07 };
         let sheen = Rgba::from(rgb(0xedf2f9));
         let mix = |a, b, c| (a + (b - a) * t) * (1. - tint) + c * tint;
@@ -431,30 +396,59 @@ pub(super) fn paint_bottom(
             a: alpha,
         })
     };
-    let mut patches = Vec::new();
-    for n in 0..5 {
-        let a = n as f32 / 5.;
-        let b = (n + 1) as f32 / 5.;
+    // Each strip clips the same full-height quad so the entire 18px arc survives.
+    let bounds = Bounds::new(point(mask.left(), start), size(mask.size.width, band));
+    for n in 0..8 {
+        let a = n as f32 / 8.;
+        let b = (n + 1) as f32 / 8.;
         let range = (start + band * a, start + band * b);
-        let color = |y, t: f32| blended(y, t.powf(1.8) * 0.96 * strength);
-        let film = linear_gradient(
-            180.,
-            linear_color_stop(color(range.0, a), 0.),
-            linear_color_stop(color(range.1, b), 1.),
-        );
-        patches.push((range, film));
+        let color = |y, t: f32| blended(y, (t * 1.5).min(1.).powi(2) * 0.96);
+        let film = linear_gradient(180.,
+            linear_color_stop(color(range.0, a), a),
+            linear_color_stop(color(range.1, b), b));
+        let strip = Bounds::new(point(mask.left(), range.0),
+            size(mask.size.width, range.1 - range.0));
+        window.with_content_mask(Some(ContentMask { bounds: strip }), |window| {
+            window.paint_quad(fill(bounds, film).corner_radii(Corners {
+                top_left: px(0.),
+                top_right: px(0.),
+                bottom_right: px(chrome::NOTES_SURFACE_RADIUS),
+                bottom_left: px(chrome::NOTES_SURFACE_RADIUS),
+            }));
+        });
     }
-    for ((a, b), film) in patches {
-        let bounds = Bounds::new(point(mask.left(), a), size(mask.size.width, b - a));
-        for &(from, to) in &clear {
-            let (from, to) = (from.max(a), to.min(b));
-            if from >= to {
-                continue;
-            }
-            let clip = Bounds::new(point(mask.left(), from), size(mask.size.width, to - from));
-            window.with_content_mask(Some(ContentMask { bounds: clip }), |window| {
-                window.paint_quad(fill(bounds, film))
-            });
-        }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::prelude::v1::test;
+
+    #[test]
+    fn two_soft_edges_keep_a_single_clear_center() {
+        let mask = Bounds::new(point(px(20.), px(40.)), size(px(328.), px(400.)));
+        let center = clear_center(mask, [
+            (Edge::Top, px(35.), px(22.)),
+            (Edge::Top, px(57.), px(22.)),
+            (Edge::Bottom, px(365.), px(22.)),
+            (Edge::Bottom, px(387.), px(22.)),
+            (Edge::Bottom, px(409.), px(22.)),
+        ]);
+        assert_eq!(center, Bounds::new(point(px(20.), px(79.)), size(px(328.), px(286.))));
+    }
+
+    #[test]
+    fn bottom_only_softening_keeps_the_ordinary_top() {
+        let mask = Bounds::new(point(px(20.), px(40.)), size(px(328.), px(400.)));
+        assert_eq!(clear_center(mask, [(Edge::Bottom, px(365.), px(22.))]),
+            Bounds::new(point(px(20.), px(40.)), size(px(328.), px(325.))));
+    }
+
+    #[test]
+    fn touching_edge_bands_leave_an_empty_center() {
+        let mask = Bounds::new(point(px(20.), px(40.)), size(px(280.), px(80.)));
+        let center = clear_center(mask, [(Edge::Top, px(40.), px(50.)),
+            (Edge::Bottom, px(85.), px(22.))]);
+        assert_eq!(center, Bounds::new(point(px(20.), px(90.)), size(px(280.), px(0.))));
     }
 }

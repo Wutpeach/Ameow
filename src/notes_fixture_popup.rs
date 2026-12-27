@@ -3,6 +3,41 @@ use super::{
     *,
 };
 
+pub(super) async fn query_shadow(view: &Entity<NotesWindow>, cx: &mut AsyncWindowContext, output: &std::path::Path) {
+    draw_parent(cx).await;
+    for _ in 0..24 {
+        cx.update(|w,cx| {
+            super::pump_frame(w,cx);
+            draw(w,cx);
+            if let Some(handle)=view.read(cx).fixture_popup() {
+                handle.update(cx,|_,popup,cx| draw(popup,cx)).unwrap();
+            }
+        }).unwrap();
+        cx.background_executor().timer(Duration::from_millis(10)).await;
+    }
+    cx.update(|w, cx| {
+        let handle = view.read(cx).fixture_popup().expect("query shadow probe requires Browse/Deleted/Actions scene");
+        let parent = capture(w, cx, output, "query-parent");
+        let popup = handle.update(cx, |_, popup, cx| {
+            let mut frame = capture(popup, cx, output, "query-popup");
+            #[cfg(windows)] {
+                let x = super::super::chrome::QUERY_SHADOW_X as i32;
+                let y = super::super::chrome::QUERY_SHADOW_TOP as i32;
+                frame["hitSamples"] = serde_json::json!({
+                    "gutter":query_hit(popup,2,26),
+                    "corner":query_hit(popup,x,y),
+                    "inside":query_hit(popup,x+30,y+20),
+                    "cardInsets":[super::super::chrome::QUERY_SHADOW_X,super::super::chrome::QUERY_SHADOW_TOP,super::super::chrome::QUERY_SHADOW_BOTTOM]});
+            }
+            frame
+        }).unwrap();
+        std::fs::write(output.join("query-probe.json"),serde_json::to_vec_pretty(&serde_json::json!({
+            "parent":parent,"popup":popup,"query":view.read(cx).query,
+            "fieldFocused":handle.update(cx,|_,w,cx| view.read(cx).field.read(cx).focus_handle(cx).is_focused(w)).unwrap()
+        })).unwrap()).unwrap();
+    }).unwrap();
+}
+
 fn assert_centered(parent: &Window, popup: &Window, cx: &App) {
     let (at, _, _) = native::popup_space(parent, cx).unwrap();
     let (popup_at, _, _) = native::popup_space(popup, cx).unwrap();

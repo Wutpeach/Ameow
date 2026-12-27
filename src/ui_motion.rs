@@ -72,6 +72,11 @@ impl Motion {
         notices.get(id).map(|(text, danger)| (text.clone(), *danger, presence))
     }
     pub fn moving(&self) -> bool { self.tracks.borrow().values().any(|track| track.seen == self.frame.get() && track.value.moving(self.now.get())) }
+    pub fn clear_presence(&self, id: &str) {
+        if let Some(track) = self.tracks.borrow_mut().get_mut(id) {
+            track.value = Scalar::new(0.);
+        }
+    }
     pub fn sampled(&self, id: &str) -> Option<f32> { self.tracks.borrow().get(id).map(|track| track.value.sample(self.now.get())) }
     pub fn reveal(&self, id: &str, presence: Presence, child: impl IntoElement) -> Div {
         let height = self.heights.borrow_mut().entry(id.into()).or_insert_with(|| Rc::new(Cell::new(0.))).clone();
@@ -138,5 +143,19 @@ mod tests {
         motion.now.set(180); motion.notice("error", Some(("reason".into(), true)));
         assert_eq!(motion.notice("error", None).unwrap().0, "reason");
         motion.now.set(290); assert!(motion.notice("error", None).is_none());
+    }
+    #[test]
+    fn clearing_a_notice_while_hidden_cannot_replay_it_on_restore() {
+        let motion = Motion::default(); motion.begin(false);
+        motion.presence_for("deleted-notice", true, 150, 180, 0);
+        motion.now.set(75);
+        assert!(motion.presence_for("deleted-notice", true, 150, 180, 0).alpha > 0.);
+        motion.clear_presence("deleted-notice");
+        assert_eq!(motion.sampled("deleted-notice"), Some(0.));
+        assert!(!motion.moving());
+        motion.begin(false);
+        assert!(!motion.presence_for("deleted-notice", false, 150, 180, 0).visible());
+        motion.now.set(200);
+        assert!(!motion.presence_for("deleted-notice", false, 150, 180, 0).visible());
     }
 }

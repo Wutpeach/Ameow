@@ -450,6 +450,13 @@ impl Element for Surface {
         window: &mut Window,
         cx: &mut App,
     ) {
+        #[cfg(all(feature = "notes-fixture", debug_assertions))]
+        {
+            let view = self.owner.read(cx);
+            let mut bounds = view.chrome_bounds.borrow_mut();
+            bounds.remove("text-both-edges");
+            bounds.remove("text-clear-center");
+        }
         let (_, geometry) =
             editor_host::collect_leaf_geometry(std::mem::take(&mut self.decorations), || {
                 child.prepaint(window, cx)
@@ -513,16 +520,15 @@ impl Element for Surface {
             .and_then(|l| l.caret(view.current.editor.state.selection.head));
         let empty =
             view.current.editor.state.selection.anchor == view.current.editor.state.selection.head;
-        if !view.reduced {
-            scroll_lines::paint_bottom(view, caret, window);
-        }
+        scroll_lines::paint_bottom(view, window);
         if !view.panel.query() && view.panel != Panel::Link {
             window.handle_input(&focus, ElementInputHandler::new(bounds, self.owner.clone()), cx);
         }
         if empty && focus.is_focused(window) {
             if let Some((p, h)) = caret {
                 let mask = window.content_mask().bounds;
-                let alpha = if view.reduced { 1. } else { ((p.y + h - mask.top()) / h).clamp(0., 1.).powi(2) };
+                let top_alpha = if view.reduced { 1. } else { ((p.y + h - mask.top()) / h).clamp(0., 1.).powi(2) };
+                let alpha = top_alpha * ((chrome::editor_clear_bottom(window.viewport_size()) - p.y) / h).clamp(0., 1.);
                 window.paint_quad(fill(Bounds::new(p, size(px(1.5), h)), view.palette().blue.opacity(alpha)));
             }
         }

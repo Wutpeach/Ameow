@@ -804,7 +804,9 @@
         "src/notes_chrome.rs",
         "src/notes_editor.rs",
         "src/notes_native.rs",
+        "src/notes_native_shadow.rs",
         "src/notes_popup.rs",
+        "src/notes_notice.rs",
         "src/notes_window_preferences.rs",
         "src/notes/preferences.rs",
         "src/notes/model.rs",
@@ -819,6 +821,19 @@
         160
       ],
       "headerHeight": 40,
+      "headerTitle": {
+        "size": 12,
+        "weight": "medium",
+        "color": "Palette::neutral",
+        "restingMeasure": "52% of the window width, maximum 216px",
+        "transition": "one centered title, swaps truncation at low opacity before actions enter; short titles stay clear"
+      },
+      "headerReveal": {
+        "enterMs": 155,
+        "exitMs": 118,
+        "visualTravel": 3,
+        "hitTargets": "stationary"
+      },
       "bodyTypography": {
         "font": "tokens::DESKTOP_FONT",
         "size": 15,
@@ -836,14 +851,15 @@
       },
       "bodyPadding": {
         "horizontal": 20,
-        "vertical": 16
+        "top": 16,
+        "bottom": 72
       },
       "iconTarget": 28,
       "iconGlyph": 15,
       "material": "tokens::NeutralMaterial",
       "colors": "tokens::Palette",
       "controlRadius": "tokens::CONTROL_RADIUS",
-      "layout": "自绘紧凑顶栏＋正文＋固定高度T排版区域；查询原生浮层锚定顶栏，斜杠原生浮层锚定插入点",
+      "layout": "自绘紧凑顶栏＋延伸到底部的正文＋48px悬浮排版页脚；查询预留固定成功提示通道，斜杠锚定清晰区插入点",
       "lifecycle": "隐藏保留续写；停用成功flush后释放Notes资源；不依赖下载引擎",
       "blockGap": 8,
       "headingTypography": {
@@ -872,7 +888,16 @@
           "dark": ["#303236", "#282B32"],
           "finish": "continuous opaque vertical film with subtle NeutralMaterial reflection and inner rim; transparent corners"
         },
-        "windowsFrame": "DWM border color NONE and one physical pixel top frame extension",
+        "windowsFrame": "DWM nonclient rendering and rounding disabled, zero frame extension; original thickframe/client geometry and explicit eight-way resize hit testing",
+        "windowsShadow": {
+          "source": "src/notes_native_shadow.rs",
+          "clientRadius": 18,
+          "padding": 32,
+          "window": "one unowned passive layered HWND behind Notes; no activation, transparent hit testing, tool-window style",
+          "cache": "DPI-cached rounded-corner/edge kernel, transparent interior, nine-slice composition into capacity-reused DIB; prepare before resize and upload reconciled client geometry after commit; translations reuse bitmap; idle has no polling",
+          "lifecycle": "paired HDWP application show/hide/capture restore; event-driven move, resize, DPI, topmost, external visibility, minimize and destroy",
+          "nativeTransitions": "disabled before first show for Notes and its shadow only; GPUI motion unchanged"
+        },
         "dragRegion": "title and empty header; hidden action area passes through to native drag",
         "close": "trailing X reveals with client pointer or active interaction; save and hide",
         "resizable": true,
@@ -898,7 +923,7 @@
       "formatBar": {
         "initiallyExpanded": false,
         "sessionChoice": "retained across hide; fresh view/restart collapsed",
-        "viewport": "48px fixed footer, 8px below the surfaces; tool tray stays centered independently of the right toggle",
+        "viewport": "48px absolute overlay, 8px below surfaces; stable centered tray and trailing toggle; expanded footer owns non-scroll mouse hits including gaps while wheel passes to body; collapsed footer adds no blanket hit barrier",
         "state": "derived from editor Snapshot",
         "surface": {
           "lightFace": ["#FBFCFD", "#E9ECF0"],
@@ -910,26 +935,30 @@
           "radius": 14,
           "trailingInset": 16,
           "collapsedIcon": "type.svg",
-          "collapsedReveal": "whole Notes pointer presence or footer focus; accessibility action remains available",
+          "collapsedReveal": "whole Notes pointer presence enters in 120ms and exits in 90ms; keyboard focus reveals immediately and accessibility action remains available",
           "expandedIcon": "x.svg",
           "expandedLabel": "收起排版条 / Hide format bar",
           "expandedReveal": "client pointer, focused toggle or active panel",
           "surface": "same finish and diameter as tray height, centered behind the 28px hit and feedback circle"
         },
         "expandedTray": {
-          "compact": {"width": 212, "height": 32, "gap": 2, "radius": 16},
-          "roomy": {"minClientWidth": 360, "minClientHeight": 224, "width": 238, "height": 36, "gap": 6, "radius": 18},
+          "height": 36, "radius": 18, "target": 28,
+          "roomy": {"minClientWidth": 352, "width": 238, "padding": 3, "gap": 6},
+          "narrow": {"clientWidth": 320, "width": 206, "padding": 1.4, "gap": 1.2},
+          "resize": "continuous padding/gap compression only; no height threshold or delayed layout animation; painted toggle clearance >=8px; shared menu-anchor geometry",
           "placement": "centered across Notes client width",
           "surface": "shared footer finish beneath individual control states"
-        }
+        },
+        "transition": "same reversible 160/100ms presence: count fades in the first half, tool glyphs in the second half, with no overlap or added hold; tray face uses full progress; T/X and fixed hit targets unchanged"
       },
       "queryOverlay": {
         "width": "min(viewportWidth - 32, 352)",
         "height": "fits content up to 320px; flips or shrinks to the display work area",
-        "placement": "centered under the Notes header; clamped to work area",
+        "placement": "Browse and Recently Deleted reserve a permanent 28px notice lane after header plus 6px gap; toast never moves search; Actions and Link keep original header anchor; all clamp to work area",
         "headerHeight": 38,
         "fill": "Browse, Recently Deleted and Actions use opaque Palette::surface; other menus retain their material",
-        "windowsShadowInsets": {"horizontal": 6, "top": 4, "bottom": 8},
+        "windowsShadowInsets": {"horizontal": 24, "top": 20, "bottom": 24},
+        "queryShadow": {"contact": {"offsetY": 1, "blur": 3, "spread": -1, "lightAlpha": 0.08, "darkAlpha": 0.18}, "diffuse": {"offsetY": 3, "blur": 9, "spread": -1, "lightAlpha": 0.10, "darkAlpha": 0.20}, "geometry": "visible-card-first placement preserves normal card anchor/size; full shadow constrained to work area; gutters and rounded corners transparent to input; macOS uses system shadow only"},
         "commandRowHeight": 30,
         "commandGroupHeight": 20,
         "shortcutColumn": 82,
@@ -952,14 +981,14 @@
       "characterCount": "centered 11px localized count in the collapsed footer; committed Unicode graphemes including spaces, excluding line breaks, images, active slash text and placeholders",
       "windowsWheel": "145ms cubic ease-out for whole vertical pointer lines; merge same direction, reverse from visible offset, preserve pixel and fractional direct scroll and Reduced Motion",
       "scrollExit": {
-        "topBand": "min(84px, 36% of the body viewport height)",
+        "topBand": "min(1.6 visual row heights, 29% of the body viewport height)",
         "minimumScale": 0.925,
         "minimumOpacity": 0.07,
-        "blur": "up to 42px from the top; local glyph alpha filtered by a three-box Gaussian approximation",
-        "bottomFade": "up to 112px and 29% of body height; matching film, ramps out over the last 46px of scroll",
+        "blur": "quadratic falloff from the top edge; local glyph alpha filtered by a three-box Gaussian approximation",
+        "bottomFade": "body extends below absolute footer; clearance starts 72px above client bottom; actual full-size glyph rows use cached Gaussian sigma up to 2.8px plus continuous matching-film fade",
         "origin": "body center horizontally, each visual row center vertically",
-        "drive": "position in the body viewport, with strength ramping over the first 16px of scroll",
-        "fallback": "ordinary clipping for Reduced Motion, parked caret row, active IME or slash leaf, and leaves containing interactive links or images"
+        "drive": "viewport position during motion and at rest; top strength ramps over the first 16px of scroll",
+        "fallback": "top keeps ordinary drawing for parked caret, active IME/slash leaf, links and images; bottom matching-film fade always covers images, selections, IME/slash and Reduced Motion"
       },
       "continuousEditing": {
         "context": "document selection and per-note Session remain authoritative; focus and selection restore separately",
@@ -994,6 +1023,18 @@
         "submenuExitMs": 90,
         "reduced": "immediate terminal state",
         "hidden": "motion and tooltip cleared; focus blurred"
+      },
+      "deletedNotice": {
+        "label": "笔记已删除 / Note deleted",
+        "height": 22,
+        "top": 37,
+        "surface": "NeutralMaterial settings film, fine inner rim, success green dot and 8% light / 11% dark top wash; two restrained structural shadows plus small success glow; one opaque rounded face, no expanded neutral backing",
+        "placement": "fixed centered card y37..59 in native and fallback; 11px text / 16px line with 3px vertical room; opacity-only transition; Browse/Deleted search remains fixed; click-through window retains 10px shadow insets",
+        "trigger": "matching successful trash save receipt for current or noncurrent note; never request, failure, restore, pin or permanent delete",
+        "enterMs": 150,
+        "holdMs": 1750,
+        "exitMs": 180,
+        "interruption": "repeat success extends hold and reverses exit from current presence; hide and capture-hide clear pending notices"
       }
     }
   },

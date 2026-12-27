@@ -14,22 +14,55 @@ const NOTE_ROW_HEIGHT: f32 = 46.;
 const QUERY_EMPTY_HEIGHT: f32 = 36.;
 const QUERY_LIST_INSETS: f32 = 10.;
 const QUERY_MAX_HEIGHT: f32 = 320.;
-pub(super) const QUERY_SHADOW_X: f32 = if cfg!(windows) { 6. } else { 0. };
-pub(super) const QUERY_SHADOW_TOP: f32 = if cfg!(windows) { 4. } else { 0. };
-pub(super) const QUERY_SHADOW_BOTTOM: f32 = if cfg!(windows) { 8. } else { 0. };
+pub(super) const QUERY_SHADOW_X: f32 = if cfg!(windows) { 24. } else { 0. };
+pub(super) const QUERY_SHADOW_TOP: f32 = if cfg!(windows) { 20. } else { 0. };
+pub(super) const QUERY_SHADOW_BOTTOM: f32 = if cfg!(windows) { 24. } else { 0. };
+
+pub(super) fn query_card_contains(viewport: Size<Pixels>, at: Point<Pixels>) -> bool {
+    let x = at.x.as_f32() - QUERY_SHADOW_X;
+    let y = at.y.as_f32() - QUERY_SHADOW_TOP;
+    let width = viewport.width.as_f32() - 2. * QUERY_SHADOW_X;
+    let height = viewport.height.as_f32() - QUERY_SHADOW_TOP - QUERY_SHADOW_BOTTOM;
+    if x < 0. || y < 0. || x >= width || y >= height { return false; }
+    let radius = tokens::MENU_RADIUS.min(width / 2.).min(height / 2.);
+    let dx = x - x.clamp(radius, width - radius);
+    let dy = y - y.clamp(radius, height - radius);
+    dx * dx + dy * dy <= radius * radius
+}
+
+fn query_shadow(night: bool) -> Vec<BoxShadow> {
+    [(if night { 0.18 } else { 0.08 }, 1., 3.),
+     (if night { 0.20 } else { 0.10 }, 3., 9.)].into_iter()
+        .map(|(alpha, offset, blur)| BoxShadow {
+            inset: false, color: black().opacity(alpha), offset: point(px(0.), px(offset)),
+            blur_radius: px(blur), spread_radius: px(-1.),
+        }).collect()
+}
 const QUERY_HEADER_HEIGHT: f32 = 38.;
 const QUERY_FOOTER_HEIGHT: f32 = 28.;
 const CHROME_TARGET: f32 = 28.;
 const HEADER_INSET: f32 = 10.;
 pub(super) const HEADER_HEIGHT: f32 = 40.;
+pub(super) const DELETED_NOTICE_LANE: f32 = 28.;
 const HEADER_ACTIONS_WIDTH: f32 = 3. * CHROME_TARGET + 8.;
 const HEADER_ACTIONS_RIGHT: f32 = HEADER_INSET + CHROME_TARGET + 4.;
+const HEADER_TITLE_SIZE: f32 = 12.;
+const HEADER_REVEAL_MS: u64 = 155;
+const HEADER_HIDE_MS: u64 = 118;
+const HEADER_TITLE_HANDOFF: f32 = 0.42;
+const HEADER_TITLE_MIN_ALPHA: f32 = 0.16;
+const HEADER_TRAVEL: f32 = 3.;
 const CAPSULE_HEIGHT: f32 = 32.;
-const NOTES_SURFACE_RADIUS: f32 = 18.;
+pub(super) const NOTES_SURFACE_RADIUS: f32 = 18.;
 const FOOTER_INSET: f32 = 16.;
 const FOOTER_BOTTOM: f32 = 8.;
 pub(super) const FOOTER_HEIGHT: f32 = 48.;
-pub(super) const CONTENT_HEIGHT_INSETS: f32 = HEADER_HEIGHT + FOOTER_HEIGHT + 32. + 2.;
+pub(super) const FOOTER_CLEARANCE: f32 = FOOTER_HEIGHT + 24.;
+pub(super) const CONTENT_HEIGHT_INSETS: f32 = HEADER_HEIGHT + FOOTER_CLEARANCE + 16. + 2.;
+
+pub(super) fn editor_clear_bottom(viewport: Size<Pixels>) -> Pixels {
+    (viewport.height - px(FOOTER_CLEARANCE)).max(px(HEADER_HEIGHT + 24.))
+}
 const STYLE_MENU_WIDTH: f32 = 180.;
 
 struct FormatTray {
@@ -40,19 +73,13 @@ struct FormatTray {
 
 impl FormatTray {
     fn for_viewport(viewport: Size<Pixels>) -> Self {
-        if viewport.width >= px(360.) && viewport.height >= px(224.) {
-            Self {
-                height: 36.,
-                padding: 3.,
-                gap: 6.,
-            }
-        } else {
-            Self {
-                height: CAPSULE_HEIGHT,
-                padding: 2.,
-                gap: 2.,
-            }
-        }
+        let height = 36.;
+        let toggle_edge = 1. + FOOTER_INSET + CHROME_TARGET
+            + (height - CHROME_TARGET) / 2.;
+        let available = viewport.width.as_f32() - 2. * (toggle_edge + 8.);
+        let targets = TOOLS.len() as f32 * CHROME_TARGET;
+        let expansion = ((available - targets - 2.) / 40.).clamp(0., 1.);
+        Self { height, padding: 1. + 2. * expansion, gap: 6. * expansion }
     }
 
     fn width(&self) -> f32 {
@@ -544,7 +571,7 @@ impl NotesWindow {
             (f32::from(w.viewport_size().width) - width - 12.).max(12.),
         );
         let top = 44.;
-        let bottom = f32::from(w.viewport_size().height) - FOOTER_HEIGHT - 4.;
+        let bottom = f32::from(editor_clear_bottom(w.viewport_size())) + 20.;
         let below = f32::from(anchor.y + line).max(top) + 6.;
         let above = (f32::from(anchor.y) - 6.).min(bottom);
         let below_space = (bottom - below).max(0.);
@@ -945,13 +972,9 @@ impl NotesWindow {
             .border_1()
             .border_color(separator)
             .bg(if polished { p.surface } else { material.menu_fill() })
-            .shadow(if polished { vec![BoxShadow {
-                inset: false,
-                color: black().opacity(if p.night { 0.34 } else { 0.16 }),
-                offset: point(px(0.), px(3.)),
-                blur_radius: px(7.),
-                spread_radius: px(-1.),
-            }] } else { material.menu_shadow() })
+            .shadow(if polished {
+                if native && cfg!(target_os = "macos") { Vec::new() } else { query_shadow(p.night) }
+            } else { material.menu_shadow() })
             .when(open, |s| {
                 s.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             })
@@ -1754,7 +1777,7 @@ impl NotesWindow {
         selected: bool,
         disabled: bool,
         keyboard: bool,
-        header_focus: Option<&FocusHandle>,
+        header: Option<(&FocusHandle, Pixels)>,
         cx: &mut Context<Self>,
         action: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) -> AnyElement {
@@ -1786,6 +1809,7 @@ impl NotesWindow {
             p.neutral
         };
         let action = std::rc::Rc::new(action);
+        let glyph_y = header.map_or(px(0.), |(_, offset)| offset);
         let button = gpui_base::Button::new(id)
             .focusable(id.starts_with("notes-") && !format_toggle)
             .when(format_toggle && !disabled, |button| {
@@ -1797,7 +1821,7 @@ impl NotesWindow {
                     });
                 })
             })
-            .when_some(header_focus, |s, focus| {
+            .when_some(header, |s, (focus, _)| {
                 let action = action.clone();
                 let view = cx.weak_entity();
                 s.track_focus(focus).when(!disabled, |s| {
@@ -1843,10 +1867,23 @@ impl NotesWindow {
                 p.neutral
             })
             .when(!disabled, |s| s.cursor_pointer())
-            .child(if glyph.ends_with(".svg") {
+            .child(if format_toggle {
+                let mix = self.motion.presence_for("format-bar", self.format_bar, 160, 100, 0).alpha;
+                div().relative().size(px(15.))
+                    .child(svg().path("icons/type.svg").absolute().inset_0()
+                        .opacity(1. - mix).text_color(foreground)
+                        .with_transformation(Transformation::translate(point(px(0.), px(-3. * mix)))))
+                    .child(svg().path("icons/x.svg").absolute().inset_0()
+                        .opacity(mix).text_color(foreground)
+                        .with_transformation(Transformation::translate(point(px(0.), px(3. * (1. - mix))))))
+                    .into_any_element()
+            } else if glyph.ends_with(".svg") {
                 svg()
                     .path(glyph)
                     .size(px(15.))
+                    .when(glyph_y != px(0.), |icon| {
+                        icon.with_transformation(Transformation::translate(point(px(0.), glyph_y)))
+                    })
                     .text_color(foreground)
                     .into_any_element()
             } else {
@@ -1949,36 +1986,70 @@ impl NotesWindow {
         let presence = self.motion.presence_for(
             "header-actions",
             self.visible && (pointer_inside || in_use),
-            if in_use { 0 } else { 120 },
-            90,
+            if in_use { 0 } else { HEADER_REVEAL_MS },
+            HEADER_HIDE_MS,
             0,
         );
-        let action_inset = HEADER_ACTIONS_RIGHT + HEADER_ACTIONS_WIDTH + 4.;
         let close_focus = self.close_focus.is_focused(w);
-        let close = self.motion.presence_for("window-close", self.visible && (pointer_inside || in_use || close_focus),
-            if close_focus || in_use { 0 } else { 120 }, 90, 0);
-        let label_inset = if presence.open || presence.alpha > 0.001 {
-            action_inset
-        } else if close.open || close.alpha > 0.001 {
-            HEADER_ACTIONS_RIGHT + 4.
-        } else {
-            HEADER_INSET + 4.
+        let close = self.motion.presence_for(
+            "window-close",
+            self.visible && (pointer_inside || in_use || close_focus),
+            if close_focus || in_use { 0 } else { HEADER_REVEAL_MS },
+            HEADER_HIDE_MS,
+            0,
+        );
+        let reveal = |progress: f32| {
+            ((progress - HEADER_TITLE_HANDOFF) / (1. - HEADER_TITLE_HANDOFF)).clamp(0., 1.)
         };
-        let title: SharedString = if title.is_empty() { l.text("新笔记", "New note").into() } else { title.into() };
+        let actions_alpha = reveal(presence.alpha);
+        let close_alpha = reveal(close.alpha);
+        let actions_y = px(-HEADER_TRAVEL * (1. - actions_alpha));
+        let close_y = px(-HEADER_TRAVEL * (1. - close_alpha));
+        let action_inset = HEADER_ACTIONS_RIGHT + HEADER_ACTIONS_WIDTH + 4.;
+        let width = w.viewport_size().width;
+        let resting_width = (width * 0.52).min(px(216.));
+        let compact_width = (width - px(action_inset * 2.)).clamp(px(0.), resting_width);
+        let untitled = title.is_empty();
+        let title: SharedString = if untitled { l.text("新笔记", "New note").into() } else { title.into() };
+        let weight = FontWeight::MEDIUM;
+        let title_width = w.text_system().shape_line(title.clone(), px(HEADER_TITLE_SIZE), &[TextRun {
+            len: title.len(),
+            font: Font { weight, ..font(tokens::DESKTOP_FONT) },
+            color: p.neutral,
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        }], None).width;
+        // Only one truncation is painted. Switch its measure at the low point
+        // of the fade, before the entering controls occupy the title's space.
+        let brief_untitled = untitled && title_width > compact_width;
+        let (measure, label_alpha) = if brief_untitled || compact_width == resting_width || title_width <= compact_width {
+            (compact_width, 1.)
+        } else if presence.alpha < HEADER_TITLE_HANDOFF {
+            (resting_width, 1. - presence.alpha / HEADER_TITLE_HANDOFF)
+        } else {
+            (compact_width, (actions_alpha * 1.4).min(1.))
+        };
+        let label_inset = (width - measure) / 2.;
         let label = div()
             .id("notes-title-label")
             .absolute()
-            .left(px(label_inset))
-            .right(px(label_inset))
+            .left(label_inset)
+            .right(label_inset)
             .h_full()
             .flex()
             .items_center()
             .justify_center()
-            .text_size(px(13.))
-            .font_weight(FontWeight::MEDIUM)
+            .text_size(px(HEADER_TITLE_SIZE))
+            .font_weight(weight)
             .text_color(p.neutral)
+            .opacity(HEADER_TITLE_MIN_ALPHA + (1. - HEADER_TITLE_MIN_ALPHA) * label_alpha)
             .aria_label(title.clone())
-            .child(div().min_w_0().truncate().child(title));
+            .child(div().min_w_0().truncate().child(if brief_untitled {
+                l.text("新笔记", "Note").into()
+            } else {
+                title
+            }));
         #[cfg(all(feature = "notes-fixture", debug_assertions))]
         let label = {
             let bounds = self.chrome_bounds.clone();
@@ -1990,9 +2061,9 @@ impl NotesWindow {
             .id("notes-title-drag")
             .absolute()
             .left_0()
-            .right(px(if presence.open && presence.alpha > 0.001 {
+            .right(px(if presence.open && actions_alpha > 0.001 {
                 action_inset
-            } else if close.open && close.alpha > 0.001 {
+            } else if close.open && close_alpha > 0.001 {
                 HEADER_ACTIONS_RIGHT
             } else { 0. }))
             .h_full()
@@ -2036,8 +2107,9 @@ impl NotesWindow {
             .items_center()
             .justify_center()
             .gap(px(2.))
-            .opacity(presence.alpha)
-            .child(capsule_surface(p.night, CAPSULE_HEIGHT, CapsuleSurface::Header).inset_0())
+            .opacity(actions_alpha)
+            .child(capsule_surface(p.night, CAPSULE_HEIGHT, CapsuleSurface::Header)
+                .inset_0().top(actions_y).bottom(-actions_y))
             .child(self.control(
                 "notes-menu",
                 "icons/terminal.svg",
@@ -2045,7 +2117,7 @@ impl NotesWindow {
                 self.panel == Panel::Format,
                 disabled,
                 false,
-                Some(&self.header_focus[0]),
+                Some((&self.header_focus[0], actions_y)),
                 cx,
                 |v, w, cx| {
                     v.panel(
@@ -2066,7 +2138,7 @@ impl NotesWindow {
                 self.panel == Panel::Browse,
                 disabled,
                 false,
-                Some(&self.header_focus[1]),
+                Some((&self.header_focus[1], actions_y)),
                 cx,
                 |v, w, cx| v.panel(Panel::Browse, w, cx),
             ))
@@ -2081,13 +2153,13 @@ impl NotesWindow {
                 false,
                 disabled,
                 false,
-                Some(&self.header_focus[2]),
+                Some((&self.header_focus[2], actions_y)),
                 cx,
                 Self::new_note,
             ));
-        let close_button = div().absolute().right(px(HEADER_INSET)).opacity(close.alpha).child(self.control(
+        let close_button = div().absolute().right(px(HEADER_INSET)).opacity(close_alpha).child(self.control(
             "notes-close", "icons/x.svg", l.text("隐藏便笺", "Hide note").into(),
-            false, false, false, Some(&self.close_focus), cx, Self::hide,
+            false, false, false, Some((&self.close_focus, close_y)), cx, Self::hide,
         ));
         div()
             .relative()
@@ -2167,6 +2239,13 @@ impl NotesWindow {
         let presence = self
             .motion
             .presence_for("format-bar", self.format_bar, 160, 100, 0);
+        let count_alpha = (1. - 2. * presence.alpha).max(0.);
+        let tools_alpha = (2. * presence.alpha - 1.).max(0.);
+        #[cfg(all(feature = "notes-fixture", debug_assertions))]
+        {
+            self.motion.value_for("format-count", count_alpha, 0);
+            self.motion.value_for("format-tools", tools_alpha, 0);
+        }
         let disabled = self.current.editor.composing()
             || self.current.editor.is_locked()
             || self.panel.query();
@@ -2174,15 +2253,15 @@ impl NotesWindow {
         let mut row = div()
             .id("notes-format-toolbar")
             .h(px(FOOTER_HEIGHT))
-            .flex_none()
-            .relative()
+            .absolute().left(px(1.)).right(px(1.)).bottom(px(1.))
             .flex()
             .items_start()
             .justify_center()
             .track_focus(&self.footer_focus.clone().tab_index(0).tab_stop(true))
             .tab_index(0)
             .role(Role::Toolbar)
-            .aria_label(l.text("排版", "Formatting"));
+            .aria_label(l.text("排版", "Formatting"))
+            .when(self.format_bar, |row| row.block_mouse_except_scroll());
         if presence.visible() {
             let strip = div()
                 .w(px(tray.width()))
@@ -2194,8 +2273,8 @@ impl NotesWindow {
                 .flex()
                 .items_center()
                 .gap(px(tray.gap))
-                .opacity(presence.alpha)
-                .child(capsule_surface(p.night, tray.height, CapsuleSurface::Footer).inset_0())
+                .child(capsule_surface(p.night, tray.height, CapsuleSurface::Footer)
+                    .inset_0().opacity(presence.alpha))
                 .children(TOOLS.into_iter().enumerate().map(|(i, tool)| {
                     let unavailable = match tool {
                         Tool::Bold => !self.format_enabled(FormatAction::Bold),
@@ -2255,7 +2334,7 @@ impl NotesWindow {
                         _ => "",
                     };
                     let label = if shortcut.is_empty() { label.into() } else { format!("{label} {shortcut}").into() };
-                    self.control(
+                    div().size(px(CHROME_TARGET)).flex_none().opacity(tools_alpha).child(self.control(
                         id,
                         glyph,
                         label,
@@ -2265,7 +2344,7 @@ impl NotesWindow {
                         None,
                         cx,
                         move |v, w, cx| v.footer_action(i, w, cx),
-                    )
+                    ))
                 }));
             #[cfg(all(feature = "notes-fixture", debug_assertions))]
             let strip = {
@@ -2277,7 +2356,7 @@ impl NotesWindow {
             row = row.child(strip);
         }
         let focus = self.footer_focus.is_focused(w) && self.footer_cursor == if self.format_bar { TOOLS.len() } else { 0 };
-        if !self.format_bar && !presence.visible() {
+        if count_alpha > 0. {
             let count = self.character_count();
             let label = match l {
                 Language::Chinese => format!("{count} 个字符"),
@@ -2285,13 +2364,15 @@ impl NotesWindow {
                 Language::English => format!("{count} characters"),
             };
             row = row.child(div().id("notes-character-count")
-                .mt(px(tray.top())).h(px(tray.height)).flex().items_center()
+                .absolute().left_0().w_full().top(px(tray.top())).h(px(tray.height))
+                .flex().items_center().justify_center()
+                .opacity(count_alpha)
                 .text_size(px(11.)).text_color(p.neutral).child(label));
         }
         let retain_expanded = self.format_bar && (self.panel != Panel::Editor || self.slash.is_some());
         let reveal = self.motion.presence_for("format-toggle", self.visible && (
             self.pointer_inside(w) || focus || retain_expanded),
-            if focus || !self.format_bar { 0 } else { 120 }, 90, 0);
+            if focus { 0 } else { 120 }, 90, 0);
         let toggle = self.control(
             "notes-format-toggle",
             if self.format_bar { "icons/x.svg" } else { "icons/type.svg" },
@@ -2321,6 +2402,11 @@ impl NotesWindow {
             .when(!reveal.open || reveal.alpha <= 0.001, |s| {
                 s.child(div().absolute().inset_0().occlude())
             }));
+        #[cfg(all(feature = "notes-fixture", debug_assertions))]
+        let row = {
+            let bounds = self.chrome_bounds.clone();
+            row.on_prepaint(move |rect, _, _| { bounds.borrow_mut().insert("footer", rect); })
+        };
         row.text_color(p.neutral).into_any_element()
     }
 }
@@ -2353,6 +2439,8 @@ fn block_characters(block: &model::Block, omitted: Option<&Range<usize>>) -> usi
 impl Render for NotesWindow {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.motion.begin(self.reduced || !self.visible);
+        self.deletion_notice.presence = self.motion.presence_for("deleted-notice",
+            self.visible && self.deletion_notice.active, 150, 180, 0);
         let p = self.palette();
         let l = self.language;
         let material = tokens::NeutralMaterial::new(p.night);
@@ -2365,6 +2453,7 @@ impl Render for NotesWindow {
             && !locked;
         let native_menus = self.native_menus();
         if native_menus { self.reconcile_popup(w, cx); }
+        if native_menus { self.reconcile_deleted_notice(w, cx); }
         let slash_presence = self
             .motion
             .presence_for("slash-menu", slash_open, 110, 70, 0);
@@ -2632,6 +2721,11 @@ impl Render for NotesWindow {
                     .child(l.text("正在完成退出…", "Finishing exit…")),
             );
         }
+        if !native_menus && self.deletion_notice.presence.visible() {
+            root = root.child(div().absolute().top(px(notice::NOTICE_TOP))
+                .left_0().w_full().flex().justify_center()
+                .child(self.deleted_notice_surface()));
+        }
         if self.visible {
             self.motion.finish(w);
         }
@@ -2660,5 +2754,48 @@ impl NotesWindow {
         if was_inside != inside || cancelled {
             cx.notify();
         }
+    }
+}
+
+#[cfg(test)]
+mod tray_geometry_tests {
+    use super::*;
+    #[::core::prelude::v1::test]
+    fn query_shadow_and_rounded_corners_do_not_take_input() {
+        let viewport = size(px(352.+2.*QUERY_SHADOW_X), px(116.+QUERY_SHADOW_TOP+QUERY_SHADOW_BOTTOM));
+        let (left,top)=(QUERY_SHADOW_X,QUERY_SHADOW_TOP);
+        assert!(!query_card_contains(viewport,point(px(left+0.5),px(top+0.5))));
+        assert!(!query_card_contains(viewport,point(px(left+351.5),px(top+115.5))));
+        assert!(query_card_contains(viewport,point(px(left+14.),px(top+0.5))));
+        assert!(query_card_contains(viewport,point(px(left+0.5),px(top+14.))));
+        assert!(query_card_contains(viewport,point(px(left+176.),px(top+58.))));
+        assert!(!query_card_contains(viewport,point(px(left-0.5),px(top+58.))));
+    }
+    #[::core::prelude::v1::test]
+    fn format_tray_continuous_width_and_height_independent() {
+        let mut previous: Option<f32> = None;
+        for step in 0..=240 {
+            let width = 320. + step as f32 / 4.;
+            for height in [160., 223., 224., 225., 440.] {
+                let viewport = size(px(width), px(height));
+                let tray = FormatTray::for_viewport(viewport);
+                assert_eq!(tray.height, 36.);
+                assert_eq!(tray.top(), 4.);
+                assert!(tray.gap >= 0. && tray.width() <= 238.001);
+                let right = (width + tray.width()) / 2.;
+                assert!(width - 49. - right >= 7.999, "{width}: T/tray clearance");
+                assert!(tray.padding >= 1.);
+                for panel in [Panel::Headings, Panel::Lists] {
+                    let anchor = style_menu_anchor(panel, viewport);
+                    assert_eq!(anchor.size.height, px(36.));
+                    assert_eq!(anchor.top(), px(height - 45.));
+                }
+                if height == 160. {
+                    if let Some(old) = previous { assert!((tray.width() - old).abs() <= 0.251); }
+                    previous = Some(tray.width());
+                }
+            }
+        }
+        assert_eq!(FormatTray::for_viewport(size(px(380.), px(160.))).width(), 238.);
     }
 }
