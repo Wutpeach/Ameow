@@ -158,6 +158,7 @@ pub struct RecordingSnapshot {
     pub source: Option<RecordedSource>,
     pub recovery_directory: PathBuf,
     pub error: Option<String>,
+    pub recovery_warning: Option<String>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct RecordedSource {
@@ -296,7 +297,15 @@ impl RecordingSession {
 }
 impl Drop for RecordingSession {
     fn drop(&mut self) {
-        self.wait();
+        let snapshot = self.wait();
+        if snapshot.recovery_warning.is_some()
+            && let Err(error) = recovery::finish(
+                &self.sink.directory,
+                snapshot.phase == RecordingPhase::Failed,
+            )
+        {
+            eprintln!("Recording state retry failed: {error}");
+        }
         if let Err(error) = recovery::close_review(&self.sink.directory) {
             eprintln!("Recording review state could not be updated: {error}");
         }
@@ -328,7 +337,8 @@ fn record(options: &RecordingOptions, runtime: &MediaRuntime, sink: &Arc<sink::N
         .then(Instant::now);
     sink.request_stop();
     if let Err(error) = recovery::finalizing(&sink.directory) {
-        sink.fail(format!("Recovery state: {error}"));
+        // The terminal write below supersedes this intermediate state.
+        eprintln!("Recording finalization state could not be updated: {error}");
     }
     let result = encoder
         .join()

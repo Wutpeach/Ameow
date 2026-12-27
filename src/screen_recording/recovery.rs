@@ -381,10 +381,13 @@ mod tests {
         assert_eq!(snapshot.phase, RecordingPhase::Ready);
         assert_eq!(snapshot.source.unwrap().path, path);
         assert!(snapshot.error.is_none());
+        assert!(snapshot.recovery_warning.is_some());
         assert_eq!(read(&directory).unwrap().phase, Phase::Finalizing);
         drop(lock);
-        finish(&directory, false).unwrap();
-        close_review(&directory).unwrap();
+        drop(RecordingSession {
+            sink: Arc::new(sink),
+            owner: Mutex::new(None),
+        });
         assert_eq!(read(&directory).unwrap().phase, Phase::Ready);
         assert_eq!(fs::read(path).unwrap(), b"retained source");
     }

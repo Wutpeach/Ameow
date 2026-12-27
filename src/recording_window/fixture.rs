@@ -863,7 +863,7 @@ pub(crate) fn run(args: &[String]) {
                 raster(w,cx,&output,"configure");
             }).unwrap();
             cx.update(|w,cx| {
-                view.update(cx, |v,cx| {v.page=Page::Recording;v.snapshot=Some(RecordingSnapshot {phase:RecordingPhase::Recording,elapsed:Duration::from_secs(3723),system_audio:SystemAudioStatus::Capturing,source:None,recovery_directory:root.clone(),error:None});cx.notify();});
+                view.update(cx, |v,cx| {v.page=Page::Recording;v.snapshot=Some(RecordingSnapshot {phase:RecordingPhase::Recording,elapsed:Duration::from_secs(3723),system_audio:SystemAudioStatus::Capturing,source:None,recovery_directory:root.clone(),error:None,recovery_warning:None});cx.notify();});
                 w.resize(size(px(440.),px(132.)));
             }).unwrap();
             tick(cx).await;

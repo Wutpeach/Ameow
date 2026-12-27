@@ -829,6 +829,12 @@ impl RecordingWindow {
                         cx.emit(RecordingEvent::Active(false));
                         if let Some(source) = snapshot.source.clone() {
                             self.show_source(source, window.as_deref_mut(), cx);
+                            if snapshot.recovery_warning.is_some() {
+                                self.notice = Some(self.language.text(
+                                    "原片可用，找回状态暂未更新。请先保存。",
+                                    "Recording ready. Recovery status could not be updated. Save a copy now.",
+                                ).into());
+                            }
                             if self.quick && !self.exiting {
                                 self.page = Page::QuickSave;
                                 self.save_default(false, cx);

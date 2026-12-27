@@ -332,6 +332,7 @@ impl NativeSink {
                 source: None,
                 recovery_directory: directory,
                 error: None,
+                recovery_warning: None,
             })),
         })
     }
@@ -644,10 +645,7 @@ impl NativeSink {
         };
         let failed = state.phase == RecordingPhase::Failed;
         if let Err(error) = super::recovery::finish(&self.directory, failed) {
-            state
-                .error
-                .get_or_insert(format!("Recovery state: {error}"));
-            state.phase = RecordingPhase::Failed;
+            state.recovery_warning = Some(error);
         }
         *lock(&self.latest) = None;
     }
