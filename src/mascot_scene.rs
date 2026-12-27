@@ -30,8 +30,9 @@ impl Prepared {
     pub fn new(head: Arc<RenderImage>, perch: Arc<RenderImage>, paws: Arc<RenderImage>) -> Self {
         Self { head: Layer::new(head), perch: Layer::new(perch), paws: Layer::new(paws) }
     }
-    pub fn update_head(&mut self, head: Arc<RenderImage>) {
+    pub fn update(&mut self, head: Arc<RenderImage>, paws: Arc<RenderImage>) {
         self.head = Layer::new(head);
+        self.paws = Layer::new(paws);
     }
     pub fn paint(&self, target: &mut Pixmap, frame: SurfaceFrame, scene: Scene, alpha: f32, scale: f32) {
         if alpha == 1. { self.paint_layers(target, frame, scene, scale, 0.); return; }
@@ -85,5 +86,7 @@ pub fn idle_pose(mut pose: Pose, weight: f32) -> Pose {
     pose.head = pose.head.map(|v| v * weight);
     pose.head_tilt *= weight;
     pose.ears = pose.ears.map(|v| v * weight);
+    pose.grip = pose.grip.map(|v| v * weight);
+    pose.load = pose.load.map(|v| v * weight);
     pose
 }

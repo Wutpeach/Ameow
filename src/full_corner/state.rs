@@ -1,4 +1,5 @@
 pub const ORIGIN: [f32; 2] = [178., 178.];
+use ameow_next::cat_appearance::CatAppearance;
 pub const BUTTON: f32 = 34.;
 pub const CAT_SIZE: f32 = 28.;
 const DWELL_MS: u64 = 115;
@@ -29,7 +30,7 @@ impl EntryPose {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CatPose {
     pub gaze: [f32; 2],
     pub attention: f32,
@@ -37,6 +38,20 @@ pub struct CatPose {
     pub ear: f32,
     pub right_ear: bool,
     pub nod: f32,
+    pub entry_progress: f32,
+}
+impl Default for CatPose {
+    fn default() -> Self {
+        Self {
+            gaze: [0.; 2],
+            attention: 0.,
+            blink: 0.,
+            ear: 0.,
+            right_ear: false,
+            nod: 0.,
+            entry_progress: 1.,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -149,6 +164,8 @@ impl Expression {
 
 #[derive(Debug)]
 pub struct CornerPresentation {
+    appearance: CatAppearance,
+    entry_at: Option<u64>,
     count: usize,
     available: bool,
     reduced: bool,
@@ -168,6 +185,8 @@ pub struct CornerPresentation {
 impl CornerPresentation {
     pub fn new(count: usize) -> Self {
         Self {
+            appearance: CatAppearance::Classic,
+            entry_at: None,
             count: count.min(3),
             available: false,
             reduced: false,
@@ -185,6 +204,26 @@ impl CornerPresentation {
             locked: false,
         }
     }
+    pub fn set_appearance(&mut self, appearance: CatAppearance, now: u64, reduced: bool) {
+        if self.appearance == appearance {
+            return;
+        }
+        self.appearance = appearance;
+        self.gaze = Gaze::default();
+        self.expression = None;
+        self.entry_at = (self.visible() && !reduced).then_some(now);
+        self.idle =
+            (self.visible() && !reduced && !self.crayon()).then_some(now.saturating_add(1260));
+    }
+    fn crayon(&self) -> bool {
+        matches!(
+            self.appearance,
+            CatAppearance::Milk | CatAppearance::Ginger | CatAppearance::Soot
+        )
+    }
+    fn entry_duration(&self) -> u64 {
+        if self.crayon() { 344 } else { 438 }
+    }
     #[cfg(test)]
     pub fn set_count(&mut self, count: usize, now: u64, reduced: bool) {
         let count = count.min(3);
@@ -192,7 +231,7 @@ impl CornerPresentation {
             self.count = count;
             self.reset();
             self.locked = true;
-            if self.visible() && !reduced {
+            if self.visible() && !reduced && !self.crayon() {
                 self.idle = Some(now.saturating_add(1260));
             }
         }
@@ -208,13 +247,15 @@ impl CornerPresentation {
         if !self.available {
             self.available = true;
             self.locked = true;
-            if self.count > 0 && !reduced {
+            self.entry_at = (!reduced).then_some(now);
+            if self.count > 0 && !reduced && !self.crayon() {
                 self.idle = Some(now.saturating_add(1260));
             }
         }
         self.tick(now, reduced);
     }
     fn reset(&mut self) {
+        self.entry_at = None;
         self.fan = Fan::closed();
         self.gaze = Gaze::default();
         self.arm = None;
@@ -325,7 +366,7 @@ impl CornerPresentation {
                 smooth((113. - distance) / 93.).max(if self.fan.open { 0.82 } else { 0. }),
             ]
         });
-        self.gaze.set(aim, now, reduced);
+        self.gaze.set(aim, now, reduced || self.crayon());
         if (self.fan.open || aim[2] > 0.6) && self.expression.take().is_some() {
             self.next_idle(now);
         }
@@ -367,7 +408,7 @@ impl CornerPresentation {
     pub fn blur(&mut self, now: u64) {
         self.reset();
         self.locked = true;
-        if self.visible() && !self.reduced {
+        if self.visible() && !self.reduced && !self.crayon() {
             self.idle = Some(now.saturating_add(1260));
         }
     }
@@ -434,13 +475,21 @@ impl CornerPresentation {
             self.gaze = Gaze::default();
             self.expression = None;
             self.idle = None;
-            if !reduced && self.visible() {
+            self.entry_at = None;
+            if !reduced && self.visible() && !self.crayon() {
                 self.idle = Some(now.saturating_add(1260));
             }
             changed = true;
         }
         if !self.visible() {
             return changed;
+        }
+        if self
+            .entry_at
+            .is_some_and(|at| now.saturating_sub(at) >= self.entry_duration())
+        {
+            self.entry_at = None;
+            changed = true;
         }
         if self.arm.is_some_and(|at| now >= at) {
             self.set_open(true, now, reduced);
@@ -482,9 +531,19 @@ impl CornerPresentation {
             return CatPose::default();
         }
         let [x, y, attention] = self.gaze.sample(now);
+        let entry_progress = self.entry_at.map_or(1., |at| {
+            (now.saturating_sub(at) as f32 / self.entry_duration() as f32).clamp(0., 1.)
+        });
+        if self.crayon() {
+            return CatPose {
+                entry_progress,
+                ..Default::default()
+            };
+        }
         let mut pose = CatPose {
             gaze: [x, y],
             attention,
+            entry_progress,
             ..CatPose::default()
         };
         match self.expression {
@@ -512,7 +571,11 @@ impl CornerPresentation {
             .into_iter()
             .flatten()
             .min();
-        if self.fan.moving(now) || self.gaze.moving(now) || self.expression.is_some() {
+        if self.fan.moving(now)
+            || self.gaze.moving(now)
+            || self.expression.is_some()
+            || self.entry_at.is_some()
+        {
             next = Some(next.map_or(now.saturating_add(16), |at| at.min(now.saturating_add(16))));
         }
         next.map(|at| at.saturating_sub(now).max(1))
@@ -632,7 +695,9 @@ mod tests {
         zero.toggle(0, false);
         assert_eq!(zero.next_wake_ms(0), None);
         let mut p = visible(2);
-        assert_eq!(p.next_wake_ms(0), Some(1260));
+        assert_eq!(p.next_wake_ms(0), Some(16));
+        p.tick(438, false);
+        assert_eq!(p.next_wake_ms(438), Some(822));
         p.tick(1260, false);
         assert_eq!(p.next_wake_ms(1260), Some(16));
         assert!(p.pose(1342).blink > 0.9);
@@ -739,5 +804,43 @@ mod tests {
                 .all(|entry| !entry.operable && entry.alpha == 0.)
         );
         assert!(touch.entries(500).iter().all(|entry| entry.operable));
+    }
+    #[test]
+    fn crayon_settles_static_but_its_fan_still_responds() {
+        for appearance in [
+            CatAppearance::Milk,
+            CatAppearance::Ginger,
+            CatAppearance::Soot,
+        ] {
+            let mut p = visible(3);
+            p.set_appearance(appearance, 0, false);
+            assert_eq!(p.pose(0).entry_progress, 0.);
+            p.tick(344, false);
+            p.pointer(Some([170., 170.]), 500, false);
+            assert_eq!(p.pose(600), CatPose::default());
+            // Hover may arm the tool fan, but it never schedules a cat idle act.
+            p.pointer(None, 601, false);
+            p.tick(1000, false);
+            assert_eq!(p.pose(1000), CatPose::default());
+            assert_eq!(p.next_wake_ms(1000), None);
+            p.toggle(1100, false);
+            assert_eq!(p.next_wake_ms(1100), Some(16));
+            p.tick(1600, false);
+            assert!(p.entries(1600).iter().all(|e| e.operable));
+            assert_eq!(p.pose(1600), CatPose::default());
+        }
+    }
+    #[test]
+    fn full_repeek_has_a_local_clock_and_reduced_or_hidden_stops_it() {
+        let mut p = visible(2);
+        assert_eq!(p.pose(0).entry_progress, 0.);
+        assert!(p.pose(220).entry_progress > 0.4);
+        p.set_available(false, 230, false);
+        assert_eq!(p.next_wake_ms(230), None);
+        p.set_available(true, 900, false);
+        assert_eq!(p.pose(900).entry_progress, 0.);
+        p.tick(901, true);
+        assert_eq!(p.pose(901), CatPose::default());
+        assert_eq!(p.next_wake_ms(901), None);
     }
 }
