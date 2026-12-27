@@ -3,4 +3,4 @@ mod art;
 mod state;
 
 pub use art::{CatArt, cat_element, tool_element};
-pub use state::{BUTTON, CAT_SIZE, CatPose, CornerPresentation, EntryPose, ORIGIN, Target};
+pub use state::{CAT_SIZE, CatPose, CornerPresentation, Target};

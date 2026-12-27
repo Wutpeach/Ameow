@@ -6,9 +6,6 @@ use std::sync::{Arc, OnceLock};
 #[derive(Default)]
 pub struct CatArt;
 impl CatArt {
-    pub fn new() -> Self {
-        Self
-    }
     pub fn element(&self, cat: Cat, pose: CatPose, night: bool) -> impl IntoElement + use<> {
         cat_element(cat, pose, night)
     }

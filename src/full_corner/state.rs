@@ -185,6 +185,7 @@ impl CornerPresentation {
             locked: false,
         }
     }
+    #[cfg(test)]
     pub fn set_count(&mut self, count: usize, now: u64, reduced: bool) {
         let count = count.min(3);
         if self.count != count {
@@ -388,6 +389,7 @@ impl CornerPresentation {
             self.close(now, reduced);
         }
     }
+    #[cfg(test)]
     pub fn navigate(&mut self, delta: i32, now: u64, reduced: bool) -> Option<Target> {
         if !self.visible() {
             return None;
@@ -406,6 +408,7 @@ impl CornerPresentation {
         self.set_open(true, now, reduced);
         Some(target)
     }
+    #[cfg(test)]
     pub fn activate(&mut self, index: usize, now: u64, reduced: bool) -> bool {
         if !self
             .entries(now)
