@@ -105,6 +105,7 @@ def main():
     fixture = Fixture(exe, output / "first-run", preferences)
     results = []
     identity = dict(executable=str(exe), sha256=hashlib.sha256(exe.read_bytes()).hexdigest(),
+                    appearance_source="explicit legacy fixture seed, not the production default",
                     method="off-screen native fixture; no system input")
 
     def check(name, predicate):

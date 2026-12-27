@@ -1028,6 +1028,7 @@ impl Render for Prototype {
         let show_corner = self.corner_visible(g) && native.visible();
         let corner_available = show_corner && !self.window_dragging();
         self.corner.set_appearance(appearance, now, self.model.reduced);
+        self.corner.set_visible(show_corner, now, self.model.reduced);
         self.corner.set_available(corner_available, now, self.model.reduced);
         let corner_focus = corner_available.then(|| self.corner_focus.iter().position(|f| f.is_focused(window))).flatten()
             .map(|index| if index == 0 { full_corner::Target::Trigger } else { full_corner::Target::Action(index - 1) });
