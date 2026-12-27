@@ -524,7 +524,7 @@ impl CornerPresentation {
                 changed = true;
             }
         }
-        changed || self.fan.moving(now) || self.gaze.moving(now) || self.expression.is_some()
+        changed || self.fan.moving(now) || self.gaze.moving(now) || self.expression.is_some() || self.entry_at.is_some()
     }
     pub fn pose(&self, now: u64) -> CatPose {
         if !self.visible() || self.reduced {
