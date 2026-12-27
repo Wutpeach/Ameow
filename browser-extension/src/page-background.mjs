@@ -1,5 +1,6 @@
 import { HOST } from "./core.mjs";
 import { PAGE_ORIGINS, REQUIRED_PAGE_HOSTS, pageHost, canonicalTarget, clipRange } from "./page-core.mjs";
+import { QUALITY_PRESETS } from './appearance.mjs';
 
 // This function runs in the page world. Return only current work/time evidence.
 export function readPlayer() {
@@ -29,7 +30,11 @@ export function readPlayer() {
     duration: videos[0]?.duration, count: videos.length, bound: videos[0] === window.player?.mediaElement?.() };
 }
 export class PageTools {
-  constructor(api) { this.api = api; }
+  constructor(api) { this.api = api; this.tasks = new Map(); }
+  remember(task_id, target, sender) {
+    if (this.tasks.size >= 64) this.tasks.delete(this.tasks.keys().next().value);
+    this.tasks.set(task_id, {key:target.key,tab_id:sender.tab?.id});
+  }
   async state() { return (await this.api.storage.local.get("page_tools")).page_tools || {}; }
   async enabled(host) { return Boolean((await this.state())[host] !== false && PAGE_ORIGINS[host] && await this.api.permissions.contains({ origins: [PAGE_ORIGINS[host]] })); }
   async reconcile() {
@@ -90,8 +95,38 @@ export class PageTools {
     const ping = await this.api.runtime.sendNativeMessage(HOST, { version: 1, request_id: crypto.randomUUID(), operation: { operation: "ping" } });
     if (!ping?.ok || !ping.bridge?.capabilities?.includes("page_submit_v1") || clip && !ping.bridge.capabilities.includes("clip_v1")) throw Error("E_CLIP_UNSUPPORTED");
     if (clip?.precise && !ping.bridge.capabilities.includes("precise_clip_v1")) throw Error("E_CLIP_UNSUPPORTED");
-    const reply = await this.api.runtime.sendNativeMessage(HOST, { version: 1, request_id: message.request_id, operation: { operation: "submit", url: target.url, clip } });
+    if (message.quality !== undefined && (!QUALITY_PRESETS.includes(message.quality) || !ping.bridge.capabilities.includes('quality_submit_v1'))) throw Error('E_QUALITY_UNSUPPORTED');
+    const reply = await this.api.runtime.sendNativeMessage(HOST, { version: 1, request_id: message.request_id, operation: { operation: "submit", url: target.url, clip, ...(message.quality === undefined ? {} : {quality:message.quality}) } });
     if (reply?.version !== 1 || reply.request_id !== message.request_id || !reply.ok || typeof reply.accepted?.task_id !== "string") throw Error(reply?.error || "E_BRIDGE");
-    return reply.accepted;
+    this.remember(reply.accepted.task_id, target, sender); return reply.accepted;
+  }
+  async options(sender) {
+    if (!await this.binding(sender)) throw Error('E_PAGE_TARGET');
+    const ping = await this.api.runtime.sendNativeMessage(HOST, {version:1,request_id:crypto.randomUUID(),operation:{operation:'ping'}});
+    if (!ping?.ok) throw Error(ping?.error || 'E_BRIDGE');
+    const capabilities = ping.bridge?.capabilities || [];
+    return {quality:capabilities.includes('quality_submit_v1') ? QUALITY_PRESETS : [], cover:capabilities.includes('cover_submit_v1')};
+  }
+  async submitCover(message, sender) {
+    const target = await this.binding(sender);
+    if (!target || target.key !== message.key || target.url !== message.url) throw Error('E_PAGE_TARGET');
+    if (!/^[a-f0-9-]{36}$/.test(message.request_id || '')) throw Error('E_INVALID_REQUEST');
+    const options = await this.options(sender);
+    if (!options.cover) throw Error('E_COVER_UNSUPPORTED');
+    const reply = await this.api.runtime.sendNativeMessage(HOST, {version:1,request_id:message.request_id,operation:{operation:'submit_cover',url:target.url}});
+    if (reply?.version !== 1 || reply.request_id !== message.request_id || !reply.ok || typeof reply.accepted?.task_id !== 'string') throw Error(reply?.error || 'E_BRIDGE');
+    this.remember(reply.accepted.task_id, target, sender); return reply.accepted;
+  }
+  async taskStatus(message, sender) {
+    const owned = this.tasks.get(message.task_id);
+    if (!owned || owned.tab_id !== sender.tab?.id || owned.key !== message.key) throw Error('E_PAGE_TARGET');
+    const target = await this.binding(sender);
+    if (!target || target.key !== owned.key) throw Error('E_PAGE_TARGET');
+    const ping = await this.api.runtime.sendNativeMessage(HOST, {version:1,request_id:crypto.randomUUID(),operation:{operation:'ping'}});
+    if (!ping?.ok || !ping.bridge?.capabilities?.includes('task_status_v1')) throw Error('E_TASK_STATUS_UNSUPPORTED');
+    const request_id = crypto.randomUUID();
+    const reply = await this.api.runtime.sendNativeMessage(HOST, {version:1,request_id,operation:{operation:'task_status',task_id:message.task_id}});
+    if (reply?.version !== 1 || !reply.ok || reply.request_id !== request_id || reply.task?.task_id !== message.task_id) throw Error(reply?.error || 'E_BRIDGE');
+    return reply.task;
   }
 }

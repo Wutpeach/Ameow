@@ -79,3 +79,6 @@ button[aria-busy="true"] .icon-refresh { animation:spin 1s linear infinite; }
 @keyframes spin { to { transform:rotate(-360deg); } }
 @media (prefers-color-scheme:dark) { :root { color:#f0f1f3; background:#232427; --surface:#232427; --secondary:#a5a8ad; --control:#35373c; --hover:#464950; --focus:#3d9aff; --action-bg:#3d9aff; --action-hover:#75b5ff; --action-fg:#102338; --danger:#ff8c94; --notice:#2b2c2f; --success:#3cbb72; --border:#383a3e; } }
 @media (prefers-reduced-motion:reduce) { button,.toggle span::after { transition:none; } button[aria-busy="true"] .icon-refresh { animation:none; } }
+
+:root[data-theme=dark] { color-scheme:dark; color:#f0f1f3; background:#232427; --surface:#232427; --secondary:#a5a8ad; --control:#35373c; --hover:#464950; --focus:#3d9aff; --action-bg:#3d9aff; --action-hover:#75b5ff; --action-fg:#102338; --danger:#ff8c94; --notice:#2b2c2f; --success:#3cbb72; --border:#383a3e; }
+:root[data-theme=light] { color-scheme:light; font:13px/1.5 "Segoe UI",-apple-system,BlinkMacSystemFont,"Microsoft YaHei UI",sans-serif; color:#303238; background:#fff; --surface:#fff; --secondary:#62656b; --control:#f2f2f3; --hover:#e5e7eb; --focus:#0285ff; --action-bg:#006acb; --action-hover:#005bab; --action-fg:#fff; --danger:#b8323c; --notice:#f7f7f8; --success:#16733b; --border:#ecedef; }

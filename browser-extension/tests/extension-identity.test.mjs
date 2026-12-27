@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import vm from 'node:vm';
+const appearanceFixture = { Appearance:class { async current() { return {}; } async refresh() { return {}; } }, catAssetName:() => 'classic-light' };
 
 const source = (await readFile(new URL('../src/background.mjs', import.meta.url), 'utf8')).replace(/^import[^\n]+\n/gm, '');
 const identity = { version: '0.5.2', extensionId: 'icedkidcbbbijndplfofcbhikohlcool', sourceSha256: 'a'.repeat(64), capabilities: ['session_sync_v1'] };
@@ -19,7 +20,7 @@ function fixture({ compiled = identity, fail = false, deferred = false, cache = 
     permissions: { onAdded: event('added'), onRemoved: event('removed') }, cookies: { onChanged: event('cookies') } };
   class Sessions { async state() { return { source_id: '1'.repeat(32), grants: { private: 'must not leave storage' } }; } async sync() { return {}; } }
   class PageTools { async reconcile() {} }
-  vm.runInNewContext(source, { chrome, Sessions, PageTools, __AMEOW_EXTENSION_IDENTITY__: compiled,
+  vm.runInNewContext(source, { ...appearanceFixture, chrome, Sessions, PageTools, __AMEOW_EXTENSION_IDENTITY__: compiled,
     crypto: { randomUUID: () => 'identity-report-0001' }, setTimeout, clearTimeout });
   return { listeners, reports, finish: () => finish?.() };
 }

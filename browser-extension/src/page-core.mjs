@@ -7,6 +7,16 @@ export const PAGE_ORIGINS = {
 export function pageHost(value) {
   try { const u = new URL(value); return u.protocol === "https:" && !u.username && !u.password && Object.hasOwn(PAGE_ORIGINS, u.hostname) ? u.hostname : null; } catch { return null; }
 }
+export function coverDelivery(task) {
+  if (!task?.resources_released) return 'running';
+  if (task.phase === 'Cancelled') return 'cancelled';
+  if (['Failure','Partial'].includes(task.phase)) return task.failure?.code === 'E_COVER_MISSING' ? 'missing' : 'failed';
+  if (task.phase !== 'Success') return 'running';
+  if (task.accepted?.artifact !== 'cover') return 'unverified';
+  const images = task.files?.length === 1 && task.files.every(file => typeof file.path === 'string'
+    && /[.](jpe?g|png|webp|avif|gif|bmp|tiff?)$/i.test(file.path) && Number.isSafeInteger(file.bytes) && file.bytes > 0 && /^[a-f0-9]{64}$/i.test(file.sha256 || ''));
+  return images ? 'saved' : 'unverified';
+}
 export function clipRange(value, duration) {
   if (!value || Object.keys(value).some(k => !["start_ms", "end_ms", "precise"].includes(k))
     || Object.hasOwn(value, "precise") && typeof value.precise !== "boolean"

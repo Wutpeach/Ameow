@@ -1,9 +1,11 @@
-import { clipRange, formatTime } from "./page-core.mjs";
+import { clipRange, formatTime, coverDelivery } from "./page-core.mjs";
 import styles from "./page-ui.css";
 import cat from "../../assets/brand/tray/macos/ameow-menu-bar-white.svg";
 import scissors from "./icons/scissors.svg";
 import markerIn from "./icons/marker-range-in.svg";
 import markerOut from "./icons/marker-range-out.svg";
+import { normalizeAppearance, QUALITY_PRESETS } from './appearance.mjs';
+import { catArt } from './cat-art.mjs';
 
 const english = (navigator.language || "").toLowerCase().startsWith("en");
 const t = (zh, en) => english ? en : zh;
@@ -29,6 +31,9 @@ const errors = {
   E_NOT_RUNNING: "未连接到 Ameow，请启动桌面应用后重试。",
   E_REQUEST_REJECTED: "Ameow 未受理，请在桌面查看是否已有相同任务或正在退出。",
   E_APP_UPDATE_BUSY: "Ameow 正在更新或退出，请稍后重试。",
+  E_QUALITY_UNSUPPORTED: "当前浏览器连接不支持选择画质，请更新桌面应用后重试。",
+  E_COVER_UNSUPPORTED: "当前浏览器连接不支持下载封面，请更新桌面应用后重试。",
+  E_COVER_MISSING: "当前视频没有可下载的封面。",
 };
 async function request(action, data = {}) {
   const reply = await chrome.runtime.sendMessage({ action, ...data });
@@ -60,6 +65,10 @@ class PageVideoTools {
   constructor() {
     this.binding = null; this.draft = { start_ms: null, end_ms: null }; this.precise = false; this.pending = false; this.stopped = false;
     this.motion = matchMedia("(prefers-reduced-motion: reduce)");
+    this.appearance = normalizeAppearance({theme:matchMedia('(prefers-color-scheme:dark)').matches ? 'dark' : 'light'});
+    this.onAppearance = (changes, area) => { if (area === 'local' && changes.appearance) this.applyAppearance(changes.appearance.newValue); };
+    chrome.storage?.onChanged?.addListener(this.onAppearance);
+    void chrome.storage?.local?.get('appearance').then(value => { if (value.appearance) this.applyAppearance(value.appearance); }).catch(() => {});
     this.onVisibility = () => { this.syncNativeFeedback(); if (!document.hidden) void this.refresh(); };
     document.addEventListener("visibilitychange", this.onVisibility);
     this.onResize = () => { if (this.dialog && !this.closing) this.fitPeek(); };
@@ -94,7 +103,7 @@ class PageVideoTools {
   }
   mount() {
     this.host = document.createElement("ameow-page-tools");
-    this.host.style.cssText = "position:absolute;top:10px;right:10px;z-index:2147483646;display:block;width:156px;height:32px;pointer-events:none";
+    this.host.style.cssText = "position:absolute;top:10px;right:10px;z-index:2147483646;display:block;width:177px;height:36px;pointer-events:none";
     this.position = this.player.style.getPropertyValue("position");
     this.positionPriority = this.player.style.getPropertyPriority("position");
     this.positionChanged = getComputedStyle(this.player).position === "static";
@@ -106,8 +115,24 @@ class PageVideoTools {
     this.select = iconButton(this.toolbar, "peek", "切片", icons.select + '<span>切片</span>', "select");
     this.select.tabIndex = -1; this.select.inert = true;
     this.download = iconButton(this.toolbar, "download", "下载", '<span class="download-icon">' + cat + '</span><span class="download-label">下载</span>', "download");
-    this.select.onclick = () => this.openPeek();
-    this.download.onclick = () => void this.submit(null);
+    this.applyAppearance(this.appearance);
+    this.select.onclick = () => { this.closeQuality(); this.openPeek(); };
+    this.download.onclick = () => { this.closeQuality(); void this.submit(null); };
+    this.quality = iconButton(this.toolbar, "quality", t("选择画质或封面", "Choose quality or cover"), '<span>' + t("画质", "Quality") + '</span><svg viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg>', "quality");
+    this.quality.setAttribute("aria-expanded", "false");
+    this.quality.setAttribute("aria-haspopup", "menu");
+    this.quality.inert = true; this.quality.tabIndex = -1;
+    this.quality.onclick = () => this.qualityMenu?.hidden === false ? this.closeQuality() : this.openQuality();
+    this.onQualityOutside = event => { if (!event.composedPath().includes(this.host)) this.closeQuality(); };
+    document.addEventListener("pointerdown", this.onQualityOutside, true);
+    this.root.addEventListener("keydown", event => {
+      if (event.key === "Escape" && this.qualityMenu?.hidden === false) { event.preventDefault(); this.closeQuality(); this.quality.focus(); }
+      if (event.key === "ArrowLeft" && event.target === this.download) { event.preventDefault(); this.quality.focus(); }
+      if (event.key === "ArrowLeft" && event.target === this.quality) { event.preventDefault(); this.select.focus(); }
+      if (event.key === "ArrowRight" && event.target === this.select) { event.preventDefault(); this.quality.focus(); }
+      if (event.key === "ArrowRight" && event.target === this.quality) { event.preventDefault(); this.download.focus(); }
+      if (event.key === "ArrowDown" && event.target === this.quality) { event.preventDefault(); this.openQuality(); this.qualityMenu.querySelector("button")?.focus(); }
+    });
     this.toolbar.addEventListener("mouseenter", () => this.wake());
     this.toolbar.addEventListener("mouseleave", () => this.rest());
     this.toolbar.addEventListener("focusin", () => this.wake());
@@ -145,11 +170,12 @@ class PageVideoTools {
       button.style.setProperty("visibility", "hidden", "important");
     }
   }
-  held() { return this.toolbar?.matches(":hover") || Boolean(this.root?.activeElement); }
+  held() { return this.toolbar?.matches(":hover") || this.qualityMenu?.hidden === false || Boolean(this.root?.activeElement); }
   wake() {
     clearTimeout(this.collapseTimer); clearTimeout(this.dimTimer);
     this.toolbar.removeAttribute("data-dim"); this.toolbar.setAttribute("data-expanded", "");
     this.select.inert = false; this.select.tabIndex = 0;
+    if (this.quality) { this.quality.inert = false; this.quality.tabIndex = 0; }
   }
   rest() {
     if (this.held()) return;
@@ -158,11 +184,108 @@ class PageVideoTools {
       if (this.held()) return;
       this.toolbar?.removeAttribute("data-expanded");
       if (this.select) { this.select.inert = true; this.select.tabIndex = -1; }
+      if (this.quality) { this.quality.inert = true; this.quality.tabIndex = -1; }
       clearTimeout(this.dimTimer);
-      this.dimTimer = setTimeout(() => { if (!this.held() && !this.pending) this.toolbar?.setAttribute("data-dim", ""); }, 2000);
-    }, 400);
+      this.dimTimer = setTimeout(() => { if (!this.held() && !this.pending) this.toolbar?.setAttribute("data-dim", ""); }, 2850);
+    }, 150);
   }
-  async submit(clip) {
+  applyAppearance(value) {
+    this.appearance = normalizeAppearance(value, this.appearance);
+    if (this.host) this.host.dataset.theme = this.appearance.theme;
+    if (this.controls) this.controls.host.dataset.theme = this.appearance.theme;
+    if (this.download && this.toolbar.dataset.status !== 'accepted') this.renderCat();
+  }
+  renderCat() {
+    const image = document.createElement('img'); image.src = catArt(this.appearance); image.alt = '';
+    this.download.querySelector('.download-icon').replaceChildren(image);
+  }
+  async openQuality() {
+    if (!this.binding) return;
+    this.wake();
+    if (!this.qualityMenu) {
+      this.qualityMenu = document.createElement("div");
+      this.qualityMenu.className = "quality-menu"; this.qualityMenu.setAttribute("role", "menu");
+      const download = document.createElement("button");
+      download.type = "button"; download.setAttribute("role", "menuitem");
+      download.textContent = t("按默认画质下载", "Download with default quality");
+      download.onclick = () => { this.closeQuality(); this.download.focus(); void this.submit(null); };
+      const status = document.createElement("p"); status.setAttribute("role", "status");
+      this.qualityMenu.append(download, status); this.root.append(this.qualityMenu);
+      this.qualityMenu.addEventListener("click", event => event.stopPropagation());
+      this.qualityMenu.addEventListener("pointerdown", event => event.stopPropagation());
+      this.qualityMenu.addEventListener("mouseenter", () => this.wake());
+      this.qualityMenu.addEventListener("mouseleave", () => this.rest());
+    }
+    this.qualityMenu.hidden = false; this.quality.setAttribute("aria-expanded", "true");
+    const menu = this.qualityMenu, key = this.binding.key, generation = this.optionsGeneration = (this.optionsGeneration || 0) + 1;
+    menu.querySelectorAll('[data-preset], [data-cover]').forEach(node => node.remove());
+    const output = menu.querySelector('p'); output.textContent = t('正在读取可用选项…', 'Checking available options…');
+    let timeout;
+    try {
+      const options = await Promise.race([request('page-options'), new Promise((_, reject) => { timeout = setTimeout(() => reject(Error('E_BRIDGE')), 5000); })]);
+      if (generation !== this.optionsGeneration || menu !== this.qualityMenu || key !== this.binding?.key || menu.hidden) return;
+      for (const preset of QUALITY_PRESETS.filter(value => options.quality?.includes(value))) {
+        const button = document.createElement('button'); button.type = 'button'; button.dataset.preset = preset; button.setAttribute('role', 'menuitem');
+        button.textContent = {Highest:t('最高画质', 'Highest quality'),Balanced:t('均衡画质', 'Balanced quality'),Saver:t('省流画质', 'Data saver')}[preset];
+        button.onclick = () => { this.closeQuality(); this.download.focus(); void this.submit(null, preset); }; menu.insertBefore(button, output);
+      }
+      const cover = document.createElement('button'); cover.type = 'button'; cover.dataset.cover = ''; cover.setAttribute('role', 'menuitem'); cover.textContent = t('下载封面', 'Download cover'); cover.disabled = !options.cover;
+      cover.onclick = () => void this.submitCover(); menu.insertBefore(cover, output);
+      output.textContent = !options.cover ? t('当前版本暂不支持下载封面。', 'This version does not support cover downloads.') : '';
+      if (!options.quality?.length) output.textContent += t(' 画质选项暂不可用，可按默认画质下载。', ' Quality choices are unavailable. Default download is ready.');
+      if (this.coverTask?.key === key) void this.pollCover(this.coverTask);
+    } catch {
+      if (generation === this.optionsGeneration && menu === this.qualityMenu && key === this.binding?.key && !menu.hidden) output.textContent = t('未能读取画质或封面信息，可按默认画质下载。', 'Could not read quality or cover options. Default download is ready.');
+    } finally { clearTimeout(timeout); }
+  }
+  async submitCover() {
+    if (this.pending || !this.binding) return;
+    const bound = this.binding, menu = this.qualityMenu; this.pending = true;
+    menu?.querySelectorAll('button').forEach(button => { button.disabled = true; });
+    const output = menu?.querySelector('p'); if (output) output.textContent = t('正在提交封面…', 'Submitting cover…');
+    try {
+      const accepted = await request('page-cover', {key:bound.key,url:bound.url,request_id:crypto.randomUUID()});
+      if (this.binding?.key === bound.key && output?.isConnected) {
+        output.textContent = t('封面已加入队列', 'Cover added to queue');
+        this.coverTask = {key:bound.key,task_id:accepted.task_id,checks:0};
+        this.coverTimer = setTimeout(() => void this.pollCover(this.coverTask), 1200);
+      }
+    } catch (error) {
+      if (this.binding?.key === bound.key && output?.isConnected) output.textContent = errors[error.message] || t('封面未确认受理，请检查桌面队列后重试。', 'Cover was not confirmed. Check the desktop queue and retry.');
+    } finally {
+      this.pending = false;
+      if (menu === this.qualityMenu) menu?.querySelectorAll('button').forEach(button => { button.disabled = false; });
+    }
+  }
+  async pollCover(task) {
+    if (!task || task !== this.coverTask || task.key !== this.binding?.key || this.qualityMenu?.hidden !== false) return;
+    clearTimeout(this.coverTimer);
+    const output = this.qualityMenu.querySelector('p');
+    try {
+      const result = await request('page-task-status', {task_id:task.task_id,key:task.key});
+      if (task !== this.coverTask || task.key !== this.binding?.key || this.qualityMenu?.hidden !== false) return;
+      const state = coverDelivery(result);
+      const messages = {
+        running:t('正在下载封面…', 'Downloading cover…'), saved:t('封面已保存', 'Cover saved'),
+        failed:t('封面下载失败，请在桌面查看原因后重试。', 'Cover download failed. Check the desktop queue and retry.'),
+        missing:t('当前视频没有可下载的封面。', 'This video has no downloadable cover.'),
+        cancelled:t('封面下载已取消', 'Cover download cancelled'),
+        unverified:t('封面结果待确认，请查看桌面队列。', 'Cover output is unconfirmed. Check the desktop queue.'),
+      };
+      output.textContent = messages[state];
+      output.title = state === 'saved' ? result.files.map(file => file.path).join(', ') : result.failure?.reason || result.message || '';
+      if (state === 'running' && ++task.checks < 120) this.coverTimer = setTimeout(() => void this.pollCover(task), 1500);
+      else if (state === 'running') output.textContent = t('封面任务仍在处理中，请在桌面查看进度。', 'The cover task is still running. Check the desktop queue.');
+    } catch {
+      if (task === this.coverTask && output.isConnected) output.textContent = t('封面已加入队列，暂时无法读取进度，请查看桌面队列。', 'Cover added to queue. Progress is unavailable; check the desktop queue.');
+    }
+  }
+  closeQuality() {
+    clearTimeout(this.coverTimer);
+    if (this.qualityMenu) this.qualityMenu.hidden = true;
+    this.quality?.setAttribute("aria-expanded", "false"); this.rest();
+  }
+  async submit(clip, quality) {
     if (this.pending || !this.binding) return;
     let range = null;
     try { if (clip !== null) range = clipRange(clip, this.video.duration); }
@@ -173,13 +296,13 @@ class PageVideoTools {
     if (this.precisionButton) this.precisionButton.disabled = true;
     this.status(""); this.updateFields();
     try {
-      await request("page-submit", { key: bound.key, url: bound.url, clip: range, request_id: crypto.randomUUID() });
+      await request("page-submit", { key: bound.key, url: bound.url, clip: range, ...(quality === undefined ? {} : {quality}), request_id: crypto.randomUUID() });
       if (this.binding?.key !== bound.key || this.stopped) return;
       this.toolbar.dataset.status = "accepted"; this.download.querySelector(".download-icon").innerHTML = icons.check;
       this.download.setAttribute("aria-label", "已加入队列");
       if (this.submitButton) this.setSubmitStatus("accepted");
       clearTimeout(this.ackTimer); this.ackTimer = setTimeout(() => {
-        if (this.download) { this.download.querySelector(".download-icon").innerHTML = cat; this.download.setAttribute("aria-label", "下载"); }
+        if (this.download) { this.renderCat(); this.download.setAttribute("aria-label", "下载"); }
         if (this.toolbar) delete this.toolbar.dataset.status;
         if (this.submitButton) this.setSubmitStatus();
         this.updateFields(); this.rest();
@@ -221,6 +344,7 @@ class PageVideoTools {
     const playing = !this.video.paused;
     this.stage.append(this.player); this.player.classList.add("ameow-peek-player"); this.video.controls = false;
     const host = document.createElement("ameow-peek-controls"); this.dialog.append(host);
+    host.dataset.theme = this.appearance.theme;
     this.controls = shadow(host, '<div class="controls"><div class="timeline"><div class="track"><div class="ticks" aria-hidden="true"></div><div class="rail"></div><div class="buffered" aria-hidden="true"></div><div class="band"></div><input type="range" min="0" step="0.001" aria-label="播放位置"><button type="button" class="handle in" role="slider" aria-label="拖动入点" aria-valuemin="0"></button><button type="button" class="handle out" role="slider" aria-label="拖动出点" aria-valuemin="0"></button><div class="playhead" aria-hidden="true"></div><button type="button" class="range-body" role="slider" aria-label="平移选区" aria-valuemin="0" hidden></button><output class="time-bubble" id="marker-time" role="tooltip" hidden></output></div><div class="track-times"><span class="time"></span><span class="buffering" role="status"></span><span class="duration" aria-live="polite"></span></div></div><div class="control-row"><div class="tools"></div><div class="actions"></div></div><p class="status" role="status" aria-live="polite"></p></div>');
     for (const event of ["click", "pointerdown"]) this.controls.addEventListener(event, e => e.stopPropagation());
     const tools = this.controls.querySelector(".tools"), actions = this.controls.querySelector(".actions");
@@ -653,6 +777,9 @@ class PageVideoTools {
   }
   unbind() {
     this.closePeek(true);
+    clearTimeout(this.coverTimer); this.coverTask = null;
+    document.removeEventListener("pointerdown", this.onQualityOutside, true);
+    this.qualityMenu = null; this.quality = null;
     this.feedbackObserver?.disconnect(); this.visibilityObserver?.disconnect(); this.restoreNativeFeedback();
     this.intersection?.disconnect(); this.host?.remove();
     if (this.positionChanged && this.player) this.player.style.setProperty("position", this.position, this.positionPriority);
@@ -663,6 +790,7 @@ class PageVideoTools {
   stop() {
     this.stopped = true; clearTimeout(this.timer); this.unbind();
     document.removeEventListener("visibilitychange", this.onVisibility); chrome.runtime.onMessage.removeListener(this.onStop);
+    chrome.storage?.onChanged?.removeListener(this.onAppearance);
     window.removeEventListener("resize", this.onResize);
     delete globalThis.ameowPageTools;
   }

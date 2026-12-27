@@ -15,6 +15,11 @@ await copyFile(new URL(import.meta.url), join(root, 'executed-script.mjs'));
 const media = await readFile(resolve(process.argv[4]));
 const extension = join(root, 'extension'), fixtureHost = 'org.ameow.browser_sessions.fixture.ui_' + randomUUID().replaceAll('-', '');
 const fixtureBuild = await prepareIsolatedExtension(resolve('browser-extension/dist'), extension, fixtureHost);
+const workerPath = join(extension, 'background.js');
+await writeFile(workerPath, '(' + installFixtureResponses.toString() + ')(' + JSON.stringify(fixtureHost) + ');' + await readFile(workerPath, 'utf8'));
+fixtureBuild.files.find(file => file.path === 'background.js').sha256 = createHash('sha256').update(await readFile(workerPath)).digest('hex');
+fixtureBuild.testResponses = 'appearance/ping/submit/submit_cover/task_status only; production hosts rejected before any API call';
+await writeFile(join(extension,'fixture-build.json'),JSON.stringify(fixtureBuild,null,2));
 // Programmatic openPopup does not grant activeTab; give only this intercepted fixture an origin.
 const fixtureManifest = JSON.parse(await readFile(join(extension, 'manifest.json'), 'utf8'));
 fixtureManifest.host_permissions.push('https://' + longDomain + '/*');
@@ -28,6 +33,26 @@ const report = { scope: 'real extension/action host; synthetic intercepted playe
 const worker = context.serviceWorkers()[0] || await context.waitForEvent('serviceworker');
 const cdp = await context.browser().newBrowserCDPSession();
 const pause = ms => new Promise(r => setTimeout(r, ms));
+function installFixtureResponses(allowedHost) {
+  const setIcon = chrome.action.setIcon.bind(chrome.action);
+  chrome.action.setIcon = async value => { await setIcon(value); await chrome.storage.local.set({fixture_action_icon:value.path}); };
+  chrome.runtime.sendNativeMessage = async (host, message) => {
+    if (host !== allowedHost) throw Error('TEST_NATIVE_HOST_FORBIDDEN');
+    const fixture = await chrome.storage.local.get(['fixture_desktop_appearance','fixture_disconnected','fixture_submits']);
+    if (fixture.fixture_disconnected) throw Error('E_BRIDGE');
+    const operation = message.operation.operation;
+    const reply = {version:1,ok:true,request_id:message.request_id,sites:[]};
+    if (operation === 'appearance') return {...reply,appearance:fixture.fixture_desktop_appearance || {cat_appearance:'classic',theme:'light'}};
+    if (operation === 'ping') return {...reply,bridge:{capabilities:['page_submit_v1','clip_v1','precise_clip_v1','cat_appearance_v1','quality_submit_v1','cover_submit_v1','task_status_v1']}};
+    if (operation === 'task_status') return {...reply,task:{task_id:message.operation.task_id,phase:'Success',resources_released:true,accepted:{artifact:'cover'},files:[{path:'owned-fixture-cover.jpg',bytes:120,sha256:'a'.repeat(64)}]}};
+    if (['submit','submit_cover'].includes(operation)) {
+      await chrome.storage.local.set({fixture_submits:[...(fixture.fixture_submits || []),message.operation]});
+      return {...reply,accepted:{task_id:'fixture:' + crypto.randomUUID()}};
+    }
+    if (operation === 'report_extension_identity') return reply;
+    throw Error('Unexpected fixture operation');
+  };
+}
 async function contentState(page) {
   const tab = await worker.evaluate(async url => (await chrome.tabs.query({})).find(t => t.url === url), page.url());
   return worker.evaluate(async tabId => (await chrome.scripting.executeScript({ target: { tabId }, func: () => ({
@@ -95,10 +120,18 @@ function playerHtml(site) {
 }
 try {
   report.browserVersion = context.browser().version();
+  report.nativeResponses = 'test-only appearance/ping/submit/submit_cover responses, real browser messages; no desktop or filesystem download';
   report.isolation = await assertRuntimeIsolation(worker, fixtureHost);
   await context.route('https://**/*', async route => {
     const url = new URL(route.request().url());
-    if (url.pathname === '/ameow-owned.mp4') return route.fulfill({ status: 200, contentType: 'video/mp4', body: media });
+    if (url.pathname === '/ameow-owned.mp4') {
+      const range = route.request().headers().range?.match(/^bytes=([0-9]+)-([0-9]*)$/);
+      if (range) {
+        const start = Number(range[1]), end = range[2] ? Math.min(Number(range[2]),media.length - 1) : media.length - 1;
+        return route.fulfill({status:206,contentType:'video/mp4',headers:{'Accept-Ranges':'bytes','Content-Range':'bytes ' + start + '-' + end + '/' + media.length},body:media.subarray(start,end+1)});
+      }
+      return route.fulfill({ status:200,contentType:'video/mp4',headers:{'Accept-Ranges':'bytes'},body:media });
+    }
     if (url.hostname === 'www.youtube.com') return route.fulfill({ contentType: 'text/html', body: playerHtml('youtube') });
     if (url.hostname === 'www.bilibili.com') return route.fulfill({ contentType: 'text/html', body: playerHtml('bilibili') });
     if (url.hostname.endsWith('.example')) return route.fulfill({ contentType: 'text/html', body: '<!doctype html><title>Owned long domain</title>Owned long domain fixture' });
@@ -110,6 +143,34 @@ try {
     await page.locator('ameow-page-tools').waitFor();
     await page.evaluate(() => { const v = document.querySelector('video'); v.pause(); v.currentTime = 1.25; });
     const host = page.locator('ameow-page-tools'), controls = page.locator('ameow-peek-controls');
+    for (const theme of ['light','dark']) for (const cat_appearance of ['classic','ameow_blue','apricot','milk','ginger','soot']) {
+      await worker.evaluate(value => chrome.storage.local.set({fixture_desktop_appearance:value}),{cat_appearance,theme});
+      const popup = await actionPopup();
+      assert.equal(await popup.evaluate('document.documentElement.dataset.theme'),theme);
+      assert.equal(await popup.evaluate('!!document.querySelector(".cat").style.backgroundImage'),true);
+      await popup.screenshot(site + '-' + theme + '-' + cat_appearance + '-popup.png');
+      await popup.close(); await page.bringToFront();
+      await page.waitForFunction(theme => document.querySelector('ameow-page-tools')?.dataset.theme === theme,theme);
+      await host.locator('.download-icon img').evaluate(image=>image.decode());
+      await host.locator('.download').hover(); await pause(260);
+      await host.locator('.toolbar').screenshot({path:join(root,site + '-' + theme + '-' + cat_appearance + '-capsule.png')});
+      const appearance = await worker.evaluate(() => chrome.storage.local.get(['appearance','fixture_action_icon']));
+      assert.deepEqual(appearance.appearance,{cat_appearance,theme});
+      assert(appearance.fixture_action_icon['16'].includes(cat_appearance === 'classic' ? 'classic-' + theme : cat_appearance));
+      report.checks.push({site,theme,cat_appearance,appearanceSynced:true,toolbarIcon:appearance.fixture_action_icon});
+    }
+    await host.locator('.download').hover(); await host.locator('.quality').click(); await host.locator('[data-preset=Balanced]').waitFor();
+    await host.locator('[data-preset=Balanced]').click(); await pause(100);
+    let submissions = await worker.evaluate(() => chrome.storage.local.get('fixture_submits'));
+    assert.equal(submissions.fixture_submits.at(-1).quality,'Balanced');
+    await host.locator('.download').hover(); await host.locator('.quality').click(); await host.locator('[data-cover]').click();
+    await host.locator('.quality-menu').getByText('封面已加入队列',{exact:true}).waitFor();
+    await host.locator('.quality-menu').screenshot({path:join(root,site + '-cover-accepted.png')});
+    await host.locator('.quality-menu').getByText('封面已保存',{exact:true}).waitFor();
+    await host.locator('.quality-menu').screenshot({path:join(root,site + '-cover-saved-fixture.png')});
+    submissions = await worker.evaluate(() => chrome.storage.local.get('fixture_submits'));
+    assert.deepEqual(submissions.fixture_submits.at(-1),{operation:'submit_cover',url:site === 'bilibili' ? page.url() + '?p=1' : page.url()});
+    await page.keyboard.press('Escape');
     const open = async () => {
       const button = host.getByRole('button', { name: '下载', exact: true }), b = await button.boundingBox();
       await page.mouse.move(b.x + b.width - 14, b.y + 14);
@@ -120,6 +181,7 @@ try {
       await page.emulateMedia({ reducedMotion: reduced ? 'reduce' : 'no-preference', colorScheme: reduced ? 'dark' : 'light' });
       for (const exit of ['escape', 'backdrop']) {
         await open();
+        await page.locator('.ameow-peek').screenshot({path:join(root,site + '-' + (reduced ? 'dark' : 'light') + '-peek-open.png')});
         await pause(900); // Let the original capsule idle while the modal holds focus.
         const submit = controls.getByRole('button', { name: '下载片段', exact: true });
         assert(await submit.isDisabled());
@@ -132,7 +194,8 @@ try {
         assert.equal(logo.fill, logo.color);
         assert.equal(logo.opacity, '0.45');
         await markRange(page);
-        assert(await submit.isEnabled());
+        const marked = await contentState(page);
+        assert(await submit.isEnabled(),JSON.stringify(marked));
         await page.locator('.ameow-peek').screenshot({ path: join(root, site + '-' + (reduced ? 'dark' : 'light') + '-peek.png') });
         if (exit === 'escape') await page.keyboard.press('Escape');
         else await page.mouse.click(4, 4);

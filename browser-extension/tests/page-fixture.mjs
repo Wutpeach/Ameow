@@ -5,6 +5,10 @@ export async function markRange(page, start = 1.25, end = 4.75) {
   await page.locator("ameow-peek-controls [data-action=marker]").focus();
   for (const [key, value] of [["KeyI", start], ["KeyO", end]]) {
     await video.evaluate((video, value) => { video.currentTime = value; }, value);
+    await page.waitForFunction(value => {
+      const video = document.querySelector('.ameow-peek video, .ameow-peek bwp-video');
+      return video && !video.seeking && Math.abs(video.currentTime - value) < .002;
+    }, value);
     await page.keyboard.press(key);
   }
   await video.evaluate((video, time) => { video.currentTime = time; video.dispatchEvent(new Event("timeupdate")); }, time);

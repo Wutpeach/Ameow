@@ -28,11 +28,11 @@ async function capture() {
     input(resolve(extension,'package-lock.json')),
   ]);
   const result=await build({entryPoints:[resolve(extension,'src/popup.mjs')],absWorkingDir:extension,
-    bundle:true,write:false,format:'esm',target:'chrome120',minify:false,loader:{'.svg':'text'},
+    bundle:true,write:false,format:'esm',target:'chrome120',minify:false,loader:{'.svg':'text','.png':'dataurl'},
     plugins:[{name:'preview-source-capture',setup(builder){
-      builder.onLoad({filter:/\.(mjs|svg)$/},async args=>{
+      builder.onLoad({filter:/\.(mjs|svg|png)$/},async args=>{
         if(args.path.split(/[\\/]/).includes('node_modules'))return;
-        return {contents:(await input(args.path)).toString(),loader:extname(args.path)==='.svg'?'text':'js',resolveDir:dirname(args.path)};
+        const bytes=await input(args.path),kind=extname(args.path); return {contents:kind==='.png'?bytes:bytes.toString(),loader:kind==='.png'?'dataurl':kind==='.svg'?'text':'js',resolveDir:dirname(args.path)};
       });
     }}],
   });
@@ -59,7 +59,7 @@ export async function createPreviewServer({port=4322}={}) {
     const url=new URL(request.url,origin);
     response.setHeader('Cache-Control','no-store');
     response.setHeader('X-Content-Type-Options','nosniff');
-    response.setHeader('Content-Security-Policy',"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; frame-src 'self'; object-src 'none'; base-uri 'none'");
+    response.setHeader('Content-Security-Policy',"default-src 'self'; img-src 'self' data:; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; frame-src 'self'; object-src 'none'; base-uri 'none'");
     try {
       if(url.pathname==='/api/refresh') {
         if(request.method!=='POST'){response.writeHead(405).end();return;}
