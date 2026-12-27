@@ -1,4 +1,4 @@
-"""Exercise the owned, off-screen Full corner fixture without system input.
+"""Exercise the owned Full corner fixture without system input.
 
 Build ameow with app-update-fixture,screen-tools-fixture,notes-fixture first.
 This proves synthetic native rendering and host state, not physical pointer or touch.
@@ -106,7 +106,7 @@ def main():
     results = []
     identity = dict(executable=str(exe), sha256=hashlib.sha256(exe.read_bytes()).hexdigest(),
                     appearance_source="explicit legacy fixture seed, not the production default",
-                    method="off-screen native fixture; no system input")
+                    method="owned native fixture; no system input; actual position in snapshots")
 
     def check(name, predicate):
         state = fixture.wait(predicate)

@@ -186,7 +186,7 @@ fn render_image(mut pixels: image::RgbaImage) -> Arc<RenderImage> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{CatAppearance, CatPose, classic_rig, entry_transform};
     #[test]
     fn crayon_entry_is_one_whole_elastic_reveal_then_exactly_static() {
         assert!(entry_transform(0.4, true)[0] > 1.);

@@ -1,7 +1,7 @@
 """Save, restart and capture six cats through the owned native settings transport.
 
 Requires the app-update-fixture,screen-tools-fixture,notes-fixture debug build.
-All rendering is GPUI on an off-screen owned window. No system input or network.
+All rendering is GPUI on an owned, unfocused window. No system input or network.
 """
 import argparse
 import hashlib
@@ -31,7 +31,7 @@ def main():
     os.environ["AMEOW_CAT_APPEARANCE_TRAY"] = "1"
     report = {
         "exe": str(exe), "exe_sha256": hashlib.sha256(exe.read_bytes()).hexdigest(),
-        "method": "off-screen GPUI native rendering and real isolated settings owner",
+        "method": "owned unfocused GPUI window and real isolated settings owner; actual position in captures",
         "limits": "Synthetic native input and empty queue. No physical input, real browser bridge, macOS or user experience acceptance.",
         "checks": [], "captures": [], "status": "running",
     }

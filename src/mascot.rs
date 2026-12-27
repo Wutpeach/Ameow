@@ -553,8 +553,10 @@ mod tests {
                     }
                 }
             }
-            let foreground = |s: &str| s[s.find("id=\"perch-a\"").unwrap()..].to_owned();
-            assert_eq!(foreground(&rest), foreground(&closed));
+            let resting_parts = crate::mascot_layers::Parts::new(&rest);
+            let closed_parts = crate::mascot_layers::Parts::new(&closed);
+            assert_eq!(resting_parts.perch, closed_parts.perch);
+            assert_eq!(resting_parts.paws, closed_parts.paws);
             assert!(closed.contains("rx=\"30\""));
         }
     }
