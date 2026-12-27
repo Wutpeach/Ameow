@@ -167,6 +167,7 @@ pub struct CornerPresentation {
     appearance: CatAppearance,
     entry_at: Option<u64>,
     count: usize,
+    presented: bool,
     available: bool,
     reduced: bool,
     fan: Fan,
@@ -188,6 +189,7 @@ impl CornerPresentation {
             appearance: CatAppearance::Classic,
             entry_at: None,
             count: count.min(3),
+            presented: false,
             available: false,
             reduced: false,
             fan: Fan::closed(),
@@ -237,7 +239,19 @@ impl CornerPresentation {
         }
         self.tick(now, reduced);
     }
+    pub fn set_visible(&mut self, presented: bool, now: u64, reduced: bool) {
+        self.tick(now, reduced);
+        if self.presented == presented {
+            return;
+        }
+        self.presented = presented;
+        self.available = false;
+        self.reset();
+        self.locked = true;
+        self.entry_at = (presented && self.count > 0 && !reduced).then_some(now);
+    }
     pub fn set_available(&mut self, available: bool, now: u64, reduced: bool) {
+        let available = available && self.presented;
         if !available {
             self.available = false;
             self.reset();
@@ -247,7 +261,6 @@ impl CornerPresentation {
         if !self.available {
             self.available = true;
             self.locked = true;
-            self.entry_at = (!reduced).then_some(now);
             if self.count > 0 && !reduced && !self.crayon() {
                 self.idle = Some(now.saturating_add(1260));
             }
@@ -269,7 +282,7 @@ impl CornerPresentation {
         self.acts = 0;
     }
     pub fn visible(&self) -> bool {
-        self.available && self.count > 0
+        self.presented && self.available && self.count > 0
     }
     pub fn is_open(&self) -> bool {
         self.visible() && self.fan.open
@@ -524,7 +537,11 @@ impl CornerPresentation {
                 changed = true;
             }
         }
-        changed || self.fan.moving(now) || self.gaze.moving(now) || self.expression.is_some() || self.entry_at.is_some()
+        changed
+            || self.fan.moving(now)
+            || self.gaze.moving(now)
+            || self.expression.is_some()
+            || self.entry_at.is_some()
     }
     pub fn pose(&self, now: u64) -> CatPose {
         if !self.visible() || self.reduced {
@@ -601,6 +618,7 @@ mod tests {
     use super::*;
     fn visible(count: usize) -> CornerPresentation {
         let mut p = CornerPresentation::new(count);
+        p.set_visible(true, 0, false);
         p.set_available(true, 0, false);
         p.pointer(Some([0., 0.]), 0, false);
         p
@@ -835,12 +853,70 @@ mod tests {
         let mut p = visible(2);
         assert_eq!(p.pose(0).entry_progress, 0.);
         assert!(p.pose(220).entry_progress > 0.4);
-        p.set_available(false, 230, false);
+        p.set_visible(false, 230, false);
         assert_eq!(p.next_wake_ms(230), None);
+        p.set_visible(true, 900, false);
         p.set_available(true, 900, false);
         assert_eq!(p.pose(900).entry_progress, 0.);
         p.tick(901, true);
         assert_eq!(p.pose(901), CatPose::default());
         assert_eq!(p.next_wake_ms(901), None);
+    }
+    #[test]
+    fn visible_cat_does_not_reenter_when_drag_interaction_recovers() {
+        for appearance in [
+            CatAppearance::Classic,
+            CatAppearance::AmeowBlue,
+            CatAppearance::Apricot,
+            CatAppearance::Milk,
+            CatAppearance::Ginger,
+            CatAppearance::Soot,
+        ] {
+            for drag_at in [100, 900] {
+                let mut p = CornerPresentation::new(2);
+                p.set_appearance(appearance, 0, false);
+                p.set_visible(true, 0, false);
+                p.set_available(true, 0, false);
+                assert_eq!(p.pose(0).entry_progress, 0.);
+                p.tick(drag_at, false);
+                p.set_visible(true, drag_at, false);
+                p.set_available(false, drag_at, false);
+                assert_eq!(p.pose(drag_at), CatPose::default());
+                assert_eq!(p.next_wake_ms(drag_at), None);
+                p.set_visible(true, drag_at + 30, false);
+                p.set_available(true, drag_at + 30, false);
+                assert_eq!(p.pose(drag_at + 30), CatPose::default());
+                assert_ne!(p.next_wake_ms(drag_at + 30), Some(16));
+                p.set_visible(false, 2000, false);
+                assert_eq!(p.next_wake_ms(2000), None);
+                p.set_visible(true, 3000, false);
+                p.set_available(true, 3000, false);
+                assert_eq!(p.pose(3000).entry_progress, 0.);
+                let duration = if p.crayon() { 344 } else { 438 };
+                assert!((p.pose(3000 + duration / 2).entry_progress - 0.5).abs() < 0.001);
+                p.tick(3000 + duration, false);
+                assert_eq!(p.pose(3000 + duration), CatPose::default());
+            }
+        }
+    }
+    #[test]
+    fn hidden_and_reduced_presentation_have_no_entry_timer() {
+        for appearance in [CatAppearance::Classic, CatAppearance::Milk] {
+            let mut p = CornerPresentation::new(2);
+            p.set_appearance(appearance, 0, false);
+            p.set_available(true, 0, false);
+            assert!(!p.visible());
+            assert_eq!(p.next_wake_ms(0), None);
+            p.set_visible(true, 10, true);
+            p.set_available(true, 10, true);
+            assert_eq!(p.pose(10), CatPose::default());
+            assert_eq!(p.next_wake_ms(10), None);
+            p.set_visible(false, 20, true);
+            assert_eq!(p.next_wake_ms(20), None);
+            p.set_visible(true, 30, false);
+            p.set_available(true, 30, false);
+            assert_eq!(p.pose(30).entry_progress, 0.);
+            assert_eq!(p.next_wake_ms(30), Some(16));
+        }
     }
 }
