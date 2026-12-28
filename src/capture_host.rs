@@ -271,11 +271,10 @@ impl ScreenTools {
         }
         self.sync_editor_options(main_for_options, cx);
         if restore && !self.pins_restored {
-            let radial = self.preferences.as_ref().is_some_and(|p| p.radial_menu);
             self.editor
                 .as_mut()
                 .unwrap()
-                .restore(output, language, night, reduced, radial, cx)?;
+                .restore(output, language, night, reduced, cx)?;
             self.pins_restored = true;
         }
         Ok(self.editor.as_mut().unwrap())
@@ -284,8 +283,6 @@ impl ScreenTools {
     fn sync_editor_options(&mut self, main: WeakEntity<Prototype>, cx: &mut App) {
         if let (Some(editor), Some(preferences)) = (&mut self.editor, &self.preferences) {
             editor.sync_recording_preferences(preferences.recording, cx);
-            editor.set_radial(preferences.radial_menu, cx);
-            editor.set_radial_layout(preferences.radial_layout, cx);
             editor.set_selection_options(
                 preferences.selection_options(),
                 move |options, cx| {
@@ -912,7 +909,6 @@ impl Prototype {
                             screen_capture::CandidateSnapshot::default()
                         }
                     };
-                    let radial = s.preferences.as_ref().is_some_and(|p| p.radial_menu);
                     let editor = s.ensure_editor(
                         output.clone(),
                         m.language,
@@ -957,7 +953,6 @@ impl Prototype {
                             m.language,
                             m.night,
                             m.model.reduced,
-                            radial,
                             cx,
                         )?;
                         if let Some(session) = recording_session {

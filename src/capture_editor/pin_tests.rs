@@ -86,7 +86,6 @@ fn pin_editor<'a>(
                 Language::English,
                 false,
                 true,
-                true,
                 None,
                 None,
                 Rect {

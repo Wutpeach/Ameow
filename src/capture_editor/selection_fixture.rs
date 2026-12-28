@@ -855,7 +855,6 @@ fn open_group_fixture(
                     Language::Chinese,
                     night,
                     true,
-                    true,
                     None,
                     complete,
                     Rect {
@@ -926,7 +925,7 @@ pub(super) fn run(output: PathBuf, night: bool) {
         }, |w, cx| {
             let entity = cx.new(|cx| CaptureEditor::new(
                 Document::new(source).unwrap(), PixelRect { x: -900, y: 0, width: 900, height: 640 },
-                output.clone(), store, Language::Chinese, night, false, true, None, None,
+                output.clone(), store, Language::Chinese, night, false, None, None,
                 Rect { x: 0., y: 0., width: 900., height: 640. }, Rc::default(), Arc::new(targets()), w, cx,
             ));
             view = Some(entity.clone());
@@ -1127,12 +1126,12 @@ pub(super) fn run(output: PathBuf, night: bool) {
                     up(v, [230., 200.], w, cx);
                     assert_selection(v, Rect { x: 110., y: 120., width: 240., height: 160. });
                 })).unwrap();
-                frames.push(cx.update(|w, cx| frame(w, cx, &output, started, "saved-radial", &view, Crop::Window)).unwrap());
+                frames.push(cx.update(|w, cx| frame(w, cx, &output, started, "saved-toolbar", &view, Crop::Window)).unwrap());
                 cx.update(|w,cx| {
                     let selection = view.read(cx).doc.selection;
-                    click(w,cx,MouseButton::Middle,[208.,605.]);
+                    click(w,cx,MouseButton::Middle,[80.,605.]);
                     assert!(view.read(cx).pin.is_none());
-                    click(w,cx,MouseButton::Left,[208.,605.]);
+                    click(w,cx,MouseButton::Left,[80.,605.]);
                     assert!(view.read(cx).help_open);
                     click(w,cx,MouseButton::Middle,[66.,401.]);
                     assert!(view.read(cx).help_open && view.read(cx).pin.is_none());
@@ -1140,16 +1139,13 @@ pub(super) fn run(output: PathBuf, night: bool) {
                     assert!(view.read(cx).help_open && view.read(cx).drag.is_none());
                     click(w,cx,MouseButton::Right,[66.,401.]);
                     assert!(!view.read(cx).help_open && !view.read(cx).closed);
-                    click(w,cx,MouseButton::Left,[208.,605.]);
+                    click(w,cx,MouseButton::Left,[80.,605.]);
                     click(w,cx,MouseButton::Left,[450.,480.]);
                     assert!(!view.read(cx).help_open && view.read(cx).drag.is_none());
                     assert_selection(view.read(cx),selection);
-                    click(w,cx,MouseButton::Left,[110.,605.]);
-                    assert!(view.read(cx).menu.as_ref().is_some_and(|m| !m.held));
-                    view.update(cx,|v,cx| {v.menu = None;cx.notify();});
                 }).unwrap();
                 cx.update(|w,cx| view.update(cx,|v,cx| {
-                    assert!(v.radial && !v.selection_controls.assist && v.selection_controls.help && !v.help_open);
+                    assert!(!v.selection_controls.assist && v.selection_controls.help && !v.help_open);
                     key(v,"f",w,cx);
                     assert!(v.message.is_none() && !v.candidates.warnings.is_empty());
                 })).unwrap();
@@ -1162,7 +1158,6 @@ pub(super) fn run(output: PathBuf, night: bool) {
                 cx.update(|w,cx| view.update(cx,|v,cx| {
                     key(v,"f1",w,cx);
                     assert!(!v.help_open && v.selection_controls.help);
-                    v.radial = false;
                     v.selection_controls.help = false;
                     cx.notify();
                 })).unwrap();
@@ -1179,7 +1174,6 @@ pub(super) fn run(output: PathBuf, night: bool) {
                 }).unwrap());
                 cx.update(|_,cx| view.update(cx,|v,cx| {
                     v.message=None;
-                    v.radial=true;
                     cx.notify();
                 })).unwrap();
                 cx.update(|_, cx| {
@@ -1253,12 +1247,10 @@ pub(super) fn run(output: PathBuf, night: bool) {
                     v.tool = None;
                     v.begin_text(None, ImagePoint::new(180., 190.), w, cx);
                     v.input.update(cx, |i, cx| i.replace_and_mark_text_in_range(None, "zhong", Some(5..5), w, cx));
-                    v.radial=false;
                     key(v, "p", w, cx);
                     key(v, "q", w, cx);
                     key(v, "s", w, cx);
                     assert!(v.tool.is_none());
-                    v.radial=true;
                     key(v, "f1", w, cx);
                     assert!(!v.help_open);
                     assert!(v.parameters.is_none());
@@ -1418,7 +1410,6 @@ pub(super) fn run(output: PathBuf, night: bool) {
                             w.focus(&focus, cx);
                             let _ = w.draw(cx);
                             edge.update(cx,|v,cx| {
-                                v.radial=false;
                                 v.selected_area=true;
                                 v.doc.selection=Rect{x:0.,y:470.,width:216.,height:170.};
                                 cx.notify();
@@ -1441,7 +1432,6 @@ pub(super) fn run(output: PathBuf, night: bool) {
                             native::place(w,Bounds::new(position([-20000.,-20000.]),size(px(900.),px(640.))),cx).unwrap();
                             edge.update(cx,|v,cx| {
                                 assert!(!v.closed && !v.help_open);
-                                v.radial=true;
                                 v.selected_area=false;
                                 v.doc=Document::new(v.doc.source.clone()).unwrap();
                                 cx.notify();
@@ -1491,19 +1481,6 @@ pub(super) fn run(output: PathBuf, night: bool) {
                             );
                             assert!(edge.read(cx).selected_area);
                             assert_selection(edge.read(cx), narrow);
-                            frames.push(frame(
-                                w,
-                                cx,
-                                &output,
-                                started,
-                                "edge-short-toolbar",
-                                &edge,
-                                Crop::Source(edge_roi),
-                            ));
-                            edge.update(cx, |v, cx| {
-                                v.radial = false;
-                                cx.notify();
-                            });
                             frames.push(frame(
                                 w,
                                 cx,
@@ -1662,7 +1639,6 @@ pub(super) fn run(output: PathBuf, night: bool) {
                     assert_eq!(image.dimensions(), (bounds.width, bounds.height));
                     assert_eq!(image.as_raw(), &v.doc.render().unwrap().rgba);
                     let export = serde_json::json!({"name":path.file_name().unwrap(),"size":image.dimensions()});
-                    edge.update(cx, |v, cx| { v.radial = true; cx.notify(); });
                     let _ = w.draw(cx);
                     let [x, y, width, _] = edge.read(cx).screen_rect(narrow, w);
                     let close = position([x + width - 24., y - 28.]);

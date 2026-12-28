@@ -37,6 +37,8 @@ mod browser_sessions_ui;
 mod components;
 #[path = "settings_notices.rs"]
 mod notices;
+#[path = "settings_scroll.rs"]
+mod scroll_motion;
 #[path = "settings_shortcut.rs"]
 mod shortcut_ui;
 use shortcut_ui::{ShortcutTarget, ShortcutNotice};
@@ -51,12 +53,6 @@ mod preference_pages;
 use preference_pages::PreferenceKind;
 #[path = "settings_capture.rs"]
 mod capture_page_ui;
-#[cfg(all(feature="screen-tools-fixture",debug_assertions))]
-pub(crate) fn fixture_capture_example(night:bool)->Div {
-    capture_page_ui::capture_toolbar_example(Palette::new(night))
-}
-#[path = "settings_radial.rs"]
-mod radial_ui;
 #[cfg(any(test, all(feature = "app-update-fixture", debug_assertions)))]
 #[path = "settings_fixture.rs"]
 mod fixture;
@@ -220,39 +216,39 @@ struct Projection {
 impl Projection {
     fn from_main(main: &Prototype) -> Self {
         let ui = main.downloads.as_ref();
+        let settings = ui.and_then(|ui| ui.settings());
         Self {
             desktop: main.desktop_preferences.clone(),
             desktop_error: main.desktop_preferences_error.clone(),
             desktop_writable: main.desktop_preferences_root.is_some(),
             notes_root: main.notes_store.as_ref().and_then(|store| store.root.parent()).map(Path::to_path_buf),
             notes: None, notes_error: None,
-            download: ui.and_then(|ui| ui.settings()).map(|s| s.download),
+            download: settings.as_ref().map(|s| s.download),
             screen: main.screens.as_ref().and_then(|s| s.preferences.clone()),
             screen_notice: main.screen_shortcut_error().map(str::to_owned),
             app_update: ui.map(|u| u.updates.snapshot()).unwrap_or_default(),
             preview: main.preview.is_some(),
-            path: ui.and_then(|ui| ui.settings()).map(|s| s.output_dir),
+            path: settings.as_ref().map(|s| s.output_dir.clone()),
             pending: ui.is_some_and(|ui| ui.settings_pending),
             status: ui.map_or(SettingsStatus::Idle, |ui| ui.settings_status.clone()),
             error: ui.and_then(|ui| ui.startup_error.clone()),
             night: main.night,
             reduced: main.model.reduced,
             language: main.language,
-            shortcut: ui.and_then(|ui| ui.settings()).map(|settings| settings.shortcut),
-            notes_shortcut: ui.and_then(|ui| ui.settings()).map(|settings| settings.notes_shortcut),
+            shortcut: settings.as_ref().map(|settings| settings.shortcut.clone()),
+            notes_shortcut: settings.as_ref().map(|settings| settings.notes_shortcut.clone()),
             notes_shortcut_error: main.notes_shortcut.error.clone(),
             notes_shortcut_pending: main.notes_shortcut.is_pending(),
             notes_enabled: main.notes_enabled,
             notes_notice:main.notes_notice.clone(),
-            encoding: ui.and_then(|ui| ui.settings()).map(|settings| settings.encoding),
-            quality: ui.and_then(|ui| ui.settings()).map(|settings| settings.quality),
+            encoding: settings.as_ref().map(|settings| settings.encoding),
+            quality: settings.as_ref().map(|settings| settings.quality),
             shortcut_error: main.shortcut.error.clone(),
             shortcut_pending: main.shortcut.is_pending(),
             shortcut_failed_save: ui.is_some_and(|ui| ui.shortcut_save_failed()),
-            preferences: ui
-                .and_then(|ui| ui.settings())
+            preferences: settings.as_ref()
                 .map(|s| (s.theme, s.language, s.tray_icon)),
-            cat_appearance: ui.and_then(|ui| ui.settings()).map(|s| s.appearance()),
+            cat_appearance: settings.as_ref().map(|s| s.appearance()),
             queue: ui.and_then(|ui| ui.snapshot.clone()),
             preparation_retry_available: ui.is_some_and(|ui| ui.preparation_retry_available()),
             preparation_copy_pending: ui.is_some_and(|ui| ui.preparation_copy_pending),
@@ -316,9 +312,12 @@ pub struct SettingsWindow {
     page: Page,
     scroll: ScrollHandle,
     overlay_scroll: ScrollHandle,
+    wheel: scroll_motion::WheelState,
     control_focus: RefCell<HashMap<String, FocusHandle>>,
     #[cfg(any(test, all(feature = "app-update-fixture", debug_assertions)))]
     acceptance_bounds: Rc<RefCell<HashMap<String, Bounds<Pixels>>>>,
+    #[cfg(any(test, all(feature = "app-update-fixture", debug_assertions)))]
+    acceptance_renders: u64,
     reveal_focus: Rc<Cell<bool>>,
     picker_pending: bool,
     open_pending: bool,
@@ -360,7 +359,6 @@ pub struct SettingsWindow {
     rate_error: Option<String>,
     notes_data_pending: bool,
     notes_data_notice: Option<(String,bool)>,
-    radial_editor: Option<Entity<radial_ui::RadialSettings>>,
     #[cfg(target_os="macos")]
     capture_permissions: (bool,bool),
     #[cfg(target_os="macos")]
@@ -397,8 +395,10 @@ impl SettingsWindow {
             })).collect::<Vec<_>>(),
             "appearance": { "theme": PreferenceKind::Theme.selected(&self.projection), "tray": PreferenceKind::TrayIcon.selected(&self.projection) },
             "scale_factor": window.scale_factor(),
+            "scroll": self.wheel_snapshot(),
+            "render_count": self.acceptance_renders,
             "modal_scroll": {"offset_y":f32::from(self.overlay_scroll.offset().y),"viewport":[f32::from(self.overlay_scroll.bounds().origin.x),f32::from(self.overlay_scroll.bounds().origin.y),f32::from(self.overlay_scroll.bounds().size.width),f32::from(self.overlay_scroll.bounds().size.height)]},
-            "window_visible": window.is_visible(), "window_active":window.is_window_active(), "refresh_running": self.refresh_task.is_some(), "radial_mounted": self.radial_editor.is_some(),
+            "window_visible": window.is_visible(), "window_active":window.is_window_active(), "refresh_running": self.refresh_task.is_some(),
         })
     }
     fn new(
@@ -433,7 +433,7 @@ impl SettingsWindow {
             fixture::close_trace(if visibility.is_visible() {"visibility-visible"} else {"visibility-hidden"},_window);
             this.components_visible = visibility.is_visible();
             if this.components_visible { this.start_refresh_timer(cx); }
-            else { this.refresh_task = None; }
+            else { this.refresh_task = None; this.wheel.clear(); }
             this.mark_components_seen(cx);
             cx.notify();
         });
@@ -450,7 +450,6 @@ impl SettingsWindow {
                 && (this.projection.shortcut_pending || (next.shortcut != this.projection.shortcut && matches!(next.status, SettingsStatus::Saved)));
             let notes_shortcut_saved = !next.notes_shortcut_pending && next.notes_shortcut_error.is_none() && this.projection.notes_shortcut_pending;
             this.projection = next;
-            this.sync_radial_editor(cx);
             this.advance_shortcut_defaults(cx);
             this.mark_components_seen(cx);
             if shortcut_saved { this.reset_copy_feedback_later("shortcut", cx); }
@@ -503,11 +502,6 @@ impl SettingsWindow {
             }));
             control_focus.insert(id.to_owned(), focus);
         }
-        #[cfg(all(windows, feature="app-update-fixture", debug_assertions))]
-        latency::mark("radial-create-begin");
-        let radial_editor=capture_page_ui::radial_editor(main.downgrade(),&projection,cx);
-        #[cfg(all(windows, feature="app-update-fixture", debug_assertions))]
-        latency::mark("radial-create-end");
         let mut this = Self {
             shortcut_target: ShortcutTarget::Summon,
             shortcut_reset_queue: Vec::new(),
@@ -525,9 +519,12 @@ impl SettingsWindow {
             page: Page::General,
             scroll: ScrollHandle::new(),
             overlay_scroll: ScrollHandle::new(),
+            wheel: scroll_motion::WheelState::default(),
             control_focus: RefCell::new(control_focus),
             #[cfg(any(test, all(feature = "app-update-fixture", debug_assertions)))]
             acceptance_bounds: Rc::new(RefCell::new(HashMap::new())),
+            #[cfg(any(test, all(feature = "app-update-fixture", debug_assertions)))]
+            acceptance_renders: 0,
             reveal_focus: Rc::new(Cell::new(false)),
             picker_pending: false,
             open_pending: false,
@@ -566,7 +563,6 @@ impl SettingsWindow {
             rate_error: None,
             notes_data_pending: false,
             notes_data_notice: None,
-            radial_editor,
             #[cfg(target_os="macos")]
             capture_permissions: ameow_next::screen_capture::permissions(),
             #[cfg(target_os="macos")]
@@ -616,6 +612,7 @@ impl SettingsWindow {
         }));
     }
     fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.wheel.clear();
         #[cfg(any(test, all(feature = "app-update-fixture", debug_assertions)))]
         fixture::close_trace("close-enter",window);
         self.finish_shortcut(cx);
@@ -629,7 +626,6 @@ impl SettingsWindow {
             self.show_page(Page::General, cx);
             #[cfg(any(test, all(feature = "app-update-fixture", debug_assertions)))]
             fixture::close_trace("page-reset",window);
-            self.radial_editor = None;
             self.refresh_task = None;
             #[cfg(any(test, all(feature = "app-update-fixture", debug_assertions)))]
             fixture::close_trace("resources-released",window);
@@ -882,7 +878,7 @@ impl SettingsWindow {
             .child(self.reduced_motion_row(cx))
             .child(self.group_separator())
             .child(self.group_heading(l.text("外观", "Appearance")))
-            .child(self.appearance_choices(PreferenceKind::Theme, enabled, cx))
+            .child(row(l.text("主题", "Theme"), self.appearance_choices(PreferenceKind::Theme, enabled, cx)))
             .child(self.appearance_choices(PreferenceKind::TrayIcon, enabled, cx))
             .child(self.group_separator())
             .child(row(l.text("语言", "Language"), self.preference_select(1, l.text("语言", "Language"), enabled, cx)));
@@ -1830,6 +1826,8 @@ impl Render for ValueTooltip {
 impl Render for SettingsWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         #[cfg(any(test, all(feature = "app-update-fixture", debug_assertions)))]
+        { self.acceptance_renders += 1; }
+        #[cfg(any(test, all(feature = "app-update-fixture", debug_assertions)))]
         self.acceptance_bounds.borrow_mut().clear();
         if self.title_language != self.projection.language {
             self.title_language = self.projection.language;
@@ -1837,7 +1835,7 @@ impl Render for SettingsWindow {
         }
         #[cfg(all(windows, feature="app-update-fixture", debug_assertions))]
         latency::mark("first-render-enter");
-        self.sync_radial_editor(cx);
+        self.advance_settings_wheel(window);
         tokens::sync_kit_theme(self.projection.night, cx);
         self.motion.begin(self.projection.reduced);
         let p = Palette::new(self.projection.night);
@@ -1931,6 +1929,7 @@ impl Render for SettingsWindow {
                 fixture::close_trace("root-mouse-up",_window);
             }))
             .capture_any_mouse_down(cx.listener(|this, _, _window, cx| {
+                this.wheel.clear();
                 #[cfg(any(test, all(feature = "app-update-fixture", debug_assertions)))]
                 fixture::close_trace("root-mouse-down",_window);
                 this.update_interaction(cx);
@@ -1940,6 +1939,7 @@ impl Render for SettingsWindow {
                 }
             }))
             .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                this.wheel.clear();
                 this.update_interaction(cx);
                 if this.overlay.is_some() {
                     this.extension_take_over();
@@ -2096,6 +2096,7 @@ impl Render for SettingsWindow {
             )),
         ));
         let root = root.when_some(self.overlay, |root, _| root.child(self.settings_overlay(cx)));
+        let root = root.child(self.settings_wheel_capture(cx));
         self.extension_tick(window);
         self.motion.finish(window);
         #[cfg(all(windows, feature="app-update-fixture", debug_assertions))]

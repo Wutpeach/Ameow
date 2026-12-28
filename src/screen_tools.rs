@@ -1,5 +1,3 @@
-#[path = "capture_editor/layout.rs"]
-pub mod radial_layout;
 use crate::shortcut::{ShortcutChord, ShortcutPlatform, ShortcutPreference};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -29,8 +27,6 @@ impl Default for SelectionOptions {
 pub struct Preferences {
     pub screenshot_enabled: bool,
     pub recording_enabled: bool,
-    pub radial_menu: bool,
-    pub radial_layout: radial_layout::RadialLayout,
     pub recording: crate::screen_recording::RecordingPreferences,
     pub recording_output: Option<PathBuf>,
     pub selection_pointer: bool,
@@ -65,8 +61,6 @@ impl Default for Preferences {
         Self {
             screenshot_enabled: true,
             recording_enabled: true,
-            radial_menu: false,
-            radial_layout: Default::default(),
             recording: crate::screen_recording::RecordingPreferences::default(),
             recording_output: None,
             selection_pointer: selection.pointer,
@@ -102,7 +96,10 @@ impl Preferences {
         let path = root.join("screen-tools.json");
         match std::fs::read(&path) {
             Ok(bytes) if bytes.len() <= 16384 => {
-                let value: Self = serde_json::from_slice(&bytes)
+                let mut document = serde_json::from_slice(&bytes)
+                    .map_err(|e| format!("E_SCREEN_SETTINGS_READ: {e}"))?;
+                remove_retired_preferences(&mut document);
+                let value: Self = serde_json::from_value(document)
                     .map_err(|e| format!("E_SCREEN_SETTINGS_READ: {e}"))?;
                 value.validate(&[])?;
                 Ok(value)
@@ -150,6 +147,7 @@ impl Preferences {
             &mut document,
             serde_json::to_value(&persisted).map_err(|e| e.to_string())?,
         );
+        remove_retired_preferences(&mut document);
         let bytes = serde_json::to_vec_pretty(&document).map_err(|e| e.to_string())?;
         if bytes.len() > 16384 {
             return Err("E_SCREEN_SETTINGS_SAVE: preferences exceed 16 KiB".into());
@@ -163,6 +161,13 @@ impl Preferences {
         file.persist(path)
             .map_err(|e| format!("E_SCREEN_SETTINGS_SAVE: {e}"))?;
         Ok(())
+    }
+}
+
+fn remove_retired_preferences(document: &mut serde_json::Value) {
+    if let Some(fields) = document.as_object_mut() {
+        fields.remove("radial_menu");
+        fields.remove("radial_layout");
     }
 }
 
@@ -220,28 +225,51 @@ pub fn saved_output_directory(root: &Path, args: &[String]) -> Result<Option<Pat
 mod tests {
     use super::*;
     #[test]
-    fn full_toolbar_is_the_default_and_explicit_modes_survive_reload() {
+    fn retired_editor_preferences_fall_back_without_changing_other_settings() {
         let root = tempfile::tempdir().unwrap();
-        assert!(!Preferences::load(root.path()).unwrap().radial_menu);
-        let legacy: Preferences = serde_json::from_str(r#"{"screenshot_enabled":true}"#).unwrap();
-        assert!(!legacy.radial_menu);
-        for radial_menu in [true, false] {
-            let saved = Preferences {
-                radial_menu,
-                ..Default::default()
-            };
-            saved.persist(root.path()).unwrap();
-            assert_eq!(
-                Preferences::load(root.path()).unwrap().radial_menu,
-                radial_menu
-            );
+        for (mode, layout) in [
+            (
+                serde_json::json!(true),
+                serde_json::json!(["close", "save_as"]),
+            ),
+            (serde_json::json!(false), serde_json::json!(null)),
+            (
+                serde_json::json!("unknown"),
+                serde_json::json!({"future": 9}),
+            ),
+        ] {
+            let mut expected = Preferences::default();
+            expected.selection_pointer = true;
+            expected.selection_assist = false;
+            expected.selection_help = true;
+            expected.recording.fps = 60;
+            expected.screenshot_shortcut.chord = None;
+            expected
+                .extra
+                .insert("future".into(), serde_json::json!({"keep": true}));
+            let mut raw = serde_json::to_value(&expected).unwrap();
+            raw["radial_menu"] = mode;
+            raw["radial_layout"] = layout;
+            let path = root.path().join("screen-tools.json");
+            let original = serde_json::to_vec(&raw).unwrap();
+            std::fs::write(&path, &original).unwrap();
+            let mut loaded = Preferences::load(root.path()).unwrap();
+            assert_eq!(loaded, expected);
+            assert_eq!(std::fs::read(&path).unwrap(), original);
+            loaded.recording.countdown = 5;
+            loaded.persist(root.path()).unwrap();
+            let saved: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            assert!(saved.get("radial_menu").is_none());
+            assert!(saved.get("radial_layout").is_none());
+            assert_eq!(Preferences::load(root.path()).unwrap(), loaded);
         }
     }
 
     #[test]
     fn legacy_enablement_and_unknown_fields_survive_recording_preferences() {
         let root = tempfile::tempdir().unwrap();
-        std::fs::write(root.path().join("screen-tools.json"), r#"{"screenshot_enabled":false,"recording_enabled":true,"future_radial":{"future":"kept"},"unknown":[1,2]}"#).unwrap();
+        std::fs::write(root.path().join("screen-tools.json"), r#"{"screenshot_enabled":false,"recording_enabled":true,"future_capture":{"future":"kept"},"unknown":[1,2]}"#).unwrap();
         let mut preferences = Preferences::load(root.path()).unwrap();
         assert!(preferences.capture_enabled());
         preferences.recording.fps = 60;
@@ -251,7 +279,7 @@ mod tests {
         let restored = Preferences::load(root.path()).unwrap();
         assert!(!restored.capture_enabled());
         assert_eq!(restored.recording.fps, 60);
-        assert_eq!(restored.extra["future_radial"]["future"], "kept");
+        assert_eq!(restored.extra["future_capture"]["future"], "kept");
         assert_eq!(restored.extra["unknown"], serde_json::json!([1, 2]));
     }
     #[test]
@@ -268,7 +296,6 @@ mod tests {
                 help: true,
             };
             preferences.set_selection_options(selection);
-            preferences.radial_menu = false;
             preferences.persist(root.path()).unwrap();
             let restored = Preferences::load(root.path()).unwrap();
             assert!(
@@ -281,7 +308,6 @@ mod tests {
             );
             assert_eq!(restored.screenshot_shortcut, shortcut);
             assert_eq!(restored.selection_options(), selection);
-            assert!(!restored.radial_menu);
         }
     }
     #[test]
@@ -367,10 +393,9 @@ mod tests {
         assert!(!Preferences::load(root.path()).unwrap().selection_assist);
     }
     #[test]
-    fn disabled_shortcut_and_layout_survive_restart() {
+    fn disabled_shortcut_survives_restart() {
         let root = tempfile::tempdir().unwrap();
         let p = Preferences {
-            radial_menu: false,
             screenshot_shortcut: ShortcutPreference { chord: None },
             ..Default::default()
         };

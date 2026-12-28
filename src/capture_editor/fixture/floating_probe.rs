@@ -41,7 +41,6 @@ fn drag(w: &mut Window, cx: &mut App, a: [f32; 2], b: [f32; 2]) {
 }
 fn setup(view: &Entity<CaptureEditor>, w: &mut Window, cx: &mut App, selection: Rect) {
     view.update(cx, |v, cx| {
-        v.radial = false;
         v.reduced = true;
         v.tool = None;
         v.parameters = None;

@@ -73,11 +73,13 @@ def behavior_check(paths, core):
             'notes_window::export_tests::notes_export_rejected_quit_keeps_the_pending_disable_locked',
             'notes_window::export_tests::notes_export_cancel_after_duplicate_keeps_unrelated_error',
         ])
+    if affected('src/screen_tools.rs'):
+        library.append('screen_tools::tests::retired_editor_preferences_fall_back_without_changing_other_settings')
     if affected('src/capture_editor', 'src/capture_annotation', 'src/capture_host'):
         desktop.extend([
             'capture_editor::gesture_tests::slider_active_drag_cannot_retarget_another_parameter_panel',
             'capture_editor::gesture_tests::slider_switch_tool_settles_the_original_target_before_release_or_deactivation',
-            'capture_editor::gesture_tests::menu_missing_release_does_not_select_on_plain_tab',
+            'capture_editor::gesture_tests::parameter_panel_survives_deactivation',
             'capture_editor::gesture_tests::slider_missing_release_settles_and_ignores_buttonless_move',
             'capture_editor::gesture_tests::slider_late_release_does_not_settle_twice_and_can_undo_redo',
         ])

@@ -39,7 +39,7 @@ class PullRequestChecks(unittest.TestCase):
             ('src/app_update/service.rs', 'control::maintenance::receipt_tests::'),
             ('src/notes/export.rs', 'notes_window::export_tests::'),
             ('src/notes_window.rs', 'notes_window::export_tests::'),
-            ('src/capture_editor/radial.rs', 'capture_editor::gesture_tests::'),
+            ('src/capture_editor/tools.rs', 'capture_editor::gesture_tests::'),
         ]
         with patch.object(sys, 'platform', 'win32'):
             for path, prefix in cases:

@@ -1,80 +1,6 @@
 use super::*;
 use ameow_next::screen_recording::{RecordingPreferences, RecordingQuality};
 
-pub(super) fn capture_toolbar_example(p: Palette) -> Div {
-    let material = tokens::NeutralMaterial::new(p.night);
-    let icons = [
-        "icons/arrow-up-right.svg",
-        "icons/square.svg",
-        "icons/pencil.svg",
-        "icons/layout-grid.svg",
-        "icons/type.svg",
-        "",
-        "icons/video.svg",
-        "icons/copy.svg",
-        "icons/pin.svg",
-        "icons/save.svg",
-        "icons/chevron-down.svg",
-        "icons/x.svg",
-    ];
-    div()
-        .h(px(190.))
-        .mt(px(8.))
-        .rounded(px(12.))
-        .bg(material.well())
-        .flex()
-        .items_center()
-        .justify_center()
-        .child(
-            div()
-                .max_w_full()
-                .px(px(7.))
-                .py(px(7.))
-                .rounded(px(12.))
-                .border_1()
-                .border_color(material.control_edge())
-                .bg(material.control_fill())
-                .flex()
-                .flex_wrap()
-                .justify_center()
-                .gap(px(4.))
-                .children(icons.into_iter().enumerate().map(|(index, icon)| {
-                    div()
-                        .when(matches!(index, 6 | 7 | 11), |s| {
-                            s.border_l_1().border_color(p.border).ml(px(2.)).pl(px(5.))
-                        })
-                        .w(px(27.))
-                        .h(px(27.))
-                        .flex_none()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(if index == 5 {
-                            div()
-                                .size(px(16.))
-                                .rounded_full()
-                                .border_2()
-                                .border_color(p.neutral)
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .text_size(px(11.))
-                                .line_height(px(12.))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(p.neutral)
-                                .child("1")
-                                .into_any_element()
-                        } else {
-                            svg()
-                                .path(icon)
-                                .size(px(if index == 10 { 12. } else { 16. }))
-                                .text_color(p.neutral)
-                                .into_any_element()
-                        })
-                })),
-        )
-}
-
 #[derive(Clone, Copy)]
 pub(super) enum RecordingChange {
     SystemAudio,
@@ -126,7 +52,6 @@ mod recording_tests {
     fn recording_defaults_save_and_reload_without_changing_capture_settings() {
         let root = tempfile::tempdir().unwrap();
         let mut preferences = ameow_next::screen_tools::Preferences::default();
-        preferences.radial_menu = true;
         preferences.selection_help = true;
         let shortcut = preferences.screenshot_shortcut.clone();
         for change in [
@@ -152,7 +77,7 @@ mod recording_tests {
                 countdown: 5,
             }
         );
-        assert!(saved.radial_menu && saved.selection_help);
+        assert!(saved.selection_help);
         assert_eq!(saved.screenshot_shortcut, shortcut);
     }
 
@@ -170,39 +95,6 @@ mod recording_tests {
         assert!(recording_choice(PreferenceKind::RecordingFps, 3).is_none());
         assert!(recording_choice(PreferenceKind::RecordingCountdown, 3).is_none());
     }
-}
-
-pub(super) fn radial_editor(
-    main: WeakEntity<Prototype>,
-    projection: &Projection,
-    cx: &mut Context<SettingsWindow>,
-) -> Option<Entity<radial_ui::RadialSettings>> {
-    projection.screen.as_ref().map(|preferences| {
-        let preview = projection.preview;
-        cx.new(|cx| {
-            radial_ui::RadialSettings::new(
-                preferences.radial_layout,
-                projection.language,
-                projection.night,
-                move |layout, cx| {
-                    if preview {
-                        return Err("Preview does not save settings".into());
-                    }
-                    main.update(cx, |main, cx| {
-                        let mut next = main
-                            .screens
-                            .as_ref()
-                            .and_then(|screens| screens.preferences.clone())
-                            .ok_or("Screen settings unavailable")?;
-                        next.radial_layout = layout;
-                        main.save_screen_preferences(next, cx)
-                    })
-                    .unwrap_or_else(|error| Err(error.to_string()))
-                },
-                cx,
-            )
-        })
-    })
 }
 
 impl SettingsWindow {
@@ -250,26 +142,8 @@ impl SettingsWindow {
         cx.notify();
     }
 
-    pub(super) fn sync_radial_editor(&mut self, cx: &mut Context<Self>) {
-        if self.projection.screen.is_none() {
-            self.radial_editor = None;
-            return;
-        }
-        if self.radial_editor.is_none() && self.page == Page::Capture && self.components_visible {
-            self.radial_editor = radial_editor(self.main.clone(), &self.projection, cx);
-        }
-        if let (Some(editor), Some(preferences)) = (&self.radial_editor, &self.projection.screen) {
-            editor.update(cx, |editor, cx| {
-                editor.sync(
-                    preferences.radial_layout,
-                    self.projection.language,
-                    self.projection.night,
-                    cx,
-                )
-            });
-        }
-    }
     pub(super) fn show_page(&mut self, page: Page, cx: &mut Context<Self>) {
+        self.wheel.clear();
         self.page = page;
         self.notices_open = false;
         self.overlay = None;
@@ -354,7 +228,6 @@ impl SettingsWindow {
     }
     pub(super) fn capture_page(&self, cx: &mut Context<Self>) -> AnyElement {
         let l = self.projection.language;
-        let p = Palette::new(self.projection.night);
         let Some(preferences) = &self.projection.screen else {
             let page = div()
                 .child(self.group_heading(l.text("截图与录屏", "Screen tools")))
@@ -383,38 +256,38 @@ impl SettingsWindow {
             #[cfg(not(target_os = "macos"))]
             return page.into_any_element();
         };
-        let radial = preferences.radial_menu;
+        let recording = preferences.recording;
+        let enabled = !self.projection.preview;
         let mut page = div()
             .flex()
             .flex_col()
-            .child(self.group_heading(l.text("截图与贴图", "Screenshots & PIN")))
-            .child(self.settings_row(
-                l.text("编辑器操作方式", "Editor controls"),
-                self.preference_select(12, l.text("编辑器操作方式", "Editor controls"), true, cx),
-            ));
-        if radial {
-            if let Some(editor) = &self.radial_editor {
-                page = page.child(div().mt(px(12.)).child(editor.clone()));
-            }
-        } else {
-            page = page.child(capture_toolbar_example(p));
-        }
-        let recording = preferences.recording;
-        let enabled = !self.projection.preview;
-        page = page
-            .child(self.group_separator())
             .child(self.group_heading(l.text("录屏默认设置", "Recording defaults")))
             .child(self.settings_row(
                 l.text("帧率", "Frame rate"),
-                self.preference_select(13, l.text("帧率", "Frame rate"), enabled, cx),
+                self.preference_select(
+                    PreferenceKind::RecordingFps as usize,
+                    l.text("帧率", "Frame rate"),
+                    enabled,
+                    cx,
+                ),
             ))
             .child(self.settings_row(
                 l.text("画质", "Quality"),
-                self.preference_select(14, l.text("画质", "Quality"), enabled, cx),
+                self.preference_select(
+                    PreferenceKind::RecordingQuality as usize,
+                    l.text("画质", "Quality"),
+                    enabled,
+                    cx,
+                ),
             ))
             .child(self.settings_row(
                 l.text("倒计时", "Countdown"),
-                self.preference_select(15, l.text("倒计时", "Countdown"), enabled, cx),
+                self.preference_select(
+                    PreferenceKind::RecordingCountdown as usize,
+                    l.text("倒计时", "Countdown"),
+                    enabled,
+                    cx,
+                ),
             ))
             .child(self.settings_row(
                 l.text("系统声音", "System audio"),

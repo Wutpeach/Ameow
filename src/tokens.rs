@@ -24,7 +24,6 @@ pub const MENU_RADIUS: f32 = 14.;
 pub const MENU_ITEM_RADIUS: f32 = 10.;
 pub const SETTINGS_RADIUS: f32 = 20.;
 pub const THEME_CARD_RADIUS: f32 = 12.;
-pub const THEME_PREVIEW_RADIUS: f32 = 8.;
 pub const ICON_SIZE: f32 = 16.;
 pub const SMALL_ICON_BUTTON_SIZE: f32 = 24.;
 pub const FULL_ACTION_SIZE: f32 = 16.;

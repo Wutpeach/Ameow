@@ -46,15 +46,14 @@ mod pin_tests;
 mod pin_view;
 mod pointer;
 mod properties;
-pub(crate) mod radial;
 pub(crate) mod recording;
 mod selection;
 #[cfg(test)]
 mod toolbar_layout_tests;
+mod tools;
 mod wheel;
 use ameow_next::screen_tools::SelectionOptions;
-pub(crate) use ameow_next::screen_tools::radial_layout::{RadialItem, RadialLayout};
-use radial::{Group, Menu};
+use tools::Group;
 const HISTORY_WIDTH: f32 = 56.;
 const OUTPUT_WIDTHS: [f32; 5] = [56., 44., 56., 68., 56.];
 
@@ -143,7 +142,6 @@ pub(crate) struct EditorOwner {
     windows: Vec<WeakEntity<CaptureEditor>>,
     active_peers: OverlayPeers,
     restored: bool,
-    radial_layout: RadialLayout,
     defaults: Rc<RefCell<defaults::DefaultsStore>>,
     recording_setup_handler: Option<RecordingSetupHandler>,
     selection_controls: SelectionOptions,
@@ -163,7 +161,6 @@ impl EditorOwner {
     pub fn new(root: PathBuf) -> Result<Self, String> {
         Ok(Self {
             store: PinStore::open(root.join("pins"))?,
-            radial_layout: RadialLayout::default(),
             defaults: Rc::new(RefCell::new(defaults::DefaultsStore::open(&root)?)),
             recording_setup_handler: None,
             selection_controls: SelectionOptions::default(),
@@ -191,7 +188,6 @@ impl EditorOwner {
         language: Language,
         night: bool,
         reduced: bool,
-        radial: bool,
         cx: &mut App,
     ) -> Result<(), String> {
         if self.reactivate_screenshot(cx)? {
@@ -204,7 +200,7 @@ impl EditorOwner {
             rgba: snapshot.image.rgba,
         })?;
         self.open_document(
-            doc, bounds, candidates, output_dir, language, night, reduced, radial, None, None, cx,
+            doc, bounds, candidates, output_dir, language, night, reduced, None, None, cx,
         )
     }
     pub fn restore(
@@ -213,7 +209,6 @@ impl EditorOwner {
         language: Language,
         night: bool,
         reduced: bool,
-        radial: bool,
         cx: &mut App,
     ) -> Result<(), String> {
         if self.restored {
@@ -244,7 +239,6 @@ impl EditorOwner {
                 language,
                 night,
                 reduced,
-                radial,
                 Some((pin.id, pin.placement)),
                 None,
                 cx,
@@ -282,7 +276,6 @@ impl EditorOwner {
             language,
             night,
             true,
-            false,
             None,
             Some(complete),
             cx,
@@ -297,7 +290,6 @@ impl EditorOwner {
         language: Language,
         night: bool,
         reduced: bool,
-        radial: bool,
         pin: Option<(String, PinPlacement)>,
         complete: Option<SelectionComplete>,
         cx: &mut App,
@@ -404,7 +396,6 @@ impl EditorOwner {
                 let peers_for_view = peers.clone();
                 let candidates = candidates.clone();
                 let defaults = self.defaults.clone();
-                let radial_layout = self.radial_layout;
                 let recording_setup_handler = self.recording_setup_handler.clone();
                 let selection_controls = self.selection_controls;
                 let selection_handler = self.selection_handler.clone();
@@ -496,7 +487,6 @@ impl EditorOwner {
                                     language,
                                     night,
                                     reduced,
-                                    radial,
                                     pin,
                                     complete,
                                     view_rect,
@@ -514,7 +504,6 @@ impl EditorOwner {
                                     editor.entry_trace = Some(started);
                                 }
                                 editor.cursor = cursor;
-                                editor.radial_layout = radial_layout;
                                 editor.styles = defaults.borrow().value.styles.clone();
                                 editor.region = defaults.borrow().value.region;
                                 editor.pen = defaults.borrow().value.pen;
@@ -662,20 +651,6 @@ impl EditorOwner {
         }
         Ok(())
     }
-    pub fn set_radial(&mut self, radial: bool, cx: &mut App) {
-        for v in self.windows.iter().filter_map(|v| v.upgrade()) {
-            v.update(cx, |v, cx| {
-                if v.radial != radial {
-                    v.compact = Default::default();
-                }
-                v.radial = radial;
-                if !radial {
-                    v.menu = None;
-                }
-                cx.notify();
-            });
-        }
-    }
     fn begin_overlay(&mut self, region_only: bool) -> (OverlayPeers, Option<OverlayClosed>) {
         let peers: OverlayPeers = Rc::default();
         self.active_peers = peers.clone();
@@ -707,17 +682,6 @@ impl EditorOwner {
                 }
                 v.candidates = candidates.clone();
                 v.refresh_candidate();
-                cx.notify();
-            });
-        }
-    }
-    pub fn set_radial_layout(&mut self, layout: RadialLayout, cx: &mut App) {
-        self.radial_layout = layout;
-        for view in self.windows.iter().filter_map(|v| v.upgrade()) {
-            view.update(cx, |v, cx| {
-                v.radial_layout = layout;
-                v.menu = None;
-                v.ring_cache = None;
                 cx.notify();
             });
         }
@@ -933,7 +897,6 @@ enum Action {
     PinOriginal,
     PinRetry,
     Confirm,
-    Radial,
     Back,
 }
 struct CaptureEditor {
@@ -968,8 +931,6 @@ struct CaptureEditor {
     language: Language,
     night: bool,
     reduced: bool,
-    radial: bool,
-    radial_layout: RadialLayout,
     defaults: Option<Rc<RefCell<defaults::DefaultsStore>>>,
     #[cfg(all(feature = "screen-tools-fixture", debug_assertions))]
     recording_handler: Option<RecordingHandler>,
@@ -999,9 +960,7 @@ struct CaptureEditor {
     pen: Tool,
     selected: Option<u64>,
     drag: Option<Drag>,
-    menu: Option<Menu>,
     parameters: Option<Group>,
-    parameter_from_menu: bool,
     parameter_anchor: [f32; 2],
     sheet: floating::Sheet,
     measure: properties::adjust::Measure,
@@ -1017,8 +976,7 @@ struct CaptureEditor {
     image: Option<Arc<RenderImage>>,
     draft_image: Option<Arc<RenderImage>>,
     image_dirty: bool,
-    icons: [[Arc<RenderImage>; 2]; 11],
-    ring_cache: Option<(Option<RadialItem>, u8, Arc<RenderImage>)>,
+    icons: [[Arc<RenderImage>; 2]; 5],
     input: Entity<InputState>,
     text_target: Option<(Option<u64>, ImagePoint)>,
     message: Option<String>,
@@ -1048,7 +1006,6 @@ impl CaptureEditor {
         language: Language,
         night: bool,
         reduced: bool,
-        radial: bool,
         pin: Option<(String, PinPlacement)>,
         complete: Option<SharedSelection>,
         view_rect: Rect,
@@ -1084,9 +1041,6 @@ impl CaptureEditor {
                     v.help_open = false;
                     v.compact = Default::default();
                     v.cancel_drag(w, cx);
-                    if v.menu.as_ref().is_some_and(|menu| menu.held) {
-                        v.menu = None;
-                    }
                     v.finish_parameter_drag(w, cx);
                     v.shift_color_pending = false;
                     v.shift_color_down = false;
@@ -1129,8 +1083,6 @@ impl CaptureEditor {
             language,
             night,
             reduced,
-            radial,
-            radial_layout: RadialLayout::default(),
             defaults: None,
             #[cfg(all(feature = "screen-tools-fixture", debug_assertions))]
             recording_handler: None,
@@ -1167,9 +1119,7 @@ impl CaptureEditor {
             pen: Tool::Pen,
             selected: None,
             drag: None,
-            menu: None,
             parameters: None,
-            parameter_from_menu: false,
             parameter_anchor: [12., 12.],
             sheet: Default::default(),
             measure: Default::default(),
@@ -1186,11 +1136,8 @@ impl CaptureEditor {
             draft_image: None,
             image_dirty: true,
             icons: std::array::from_fn(|index| {
-                std::array::from_fn(|active| {
-                    radial::item_icon(RadialItem::ALL[index], active == 1, night)
-                })
+                std::array::from_fn(|active| tools::icon(Group::ALL[index], active == 1, night))
             }),
-            ring_cache: None,
             input,
             text_target: None,
             saved: None,
@@ -1574,36 +1521,10 @@ impl CaptureEditor {
         self.style = self.styles[self.tool.unwrap() as usize].clone();
         self.selected = None;
         self.parameters = follow.then_some(g);
-        if let Some(menu) = &mut self.menu {
-            menu.close_from = menu.progress(self.reduced);
-            menu.closing = Some(Instant::now());
-        }
         w.focus(&self.focus, cx);
         cx.notify();
     }
-    fn run_item(&mut self, item: RadialItem, w: &mut Window, cx: &mut Context<Self>) {
-        if let Some(group) = Group::from_item(item) {
-            self.choose(group, w, cx);
-            return;
-        }
-        self.menu = None;
-        match item {
-            RadialItem::Copy => self.action(Action::Copy, w, cx),
-            RadialItem::Pin => self.action(Action::Pin, w, cx),
-            RadialItem::PinCopy => {
-                self.handled = false;
-                self.action(Action::CopyKeep, w, cx);
-                if self.handled {
-                    self.action(Action::Pin, w, cx);
-                }
-            }
-            RadialItem::Save => self.action(Action::Save, w, cx),
-            RadialItem::SaveAs => self.action(Action::SaveAs, w, cx),
-            RadialItem::Close => self.action(Action::Close, w, cx),
-            _ => unreachable!(),
-        }
-    }
-    fn parameters(&mut self, g: Group, from_menu: bool, cx: &mut Context<Self>) {
+    fn parameters(&mut self, g: Group, cx: &mut Context<Self>) {
         if self.scrub.is_some() {
             return;
         }
@@ -1618,7 +1539,6 @@ impl CaptureEditor {
         self.help_open = false;
         self.compact = Default::default();
         self.parameters = Some(g);
-        self.parameter_from_menu = from_menu;
         self.parameter_anchor = self.pointer;
         cx.notify();
     }
@@ -1643,17 +1563,7 @@ impl CaptureEditor {
             self.cancel_drag(w, cx);
         } else if self.parameters.take().is_some() {
             self.compact.fonts = false;
-            if !self.parameter_from_menu {
-                self.menu = None;
-            }
             w.focus(&self.focus, cx);
-        } else if let Some(menu) = &mut self.menu {
-            if menu.closing.is_some() {
-                self.menu = None;
-            } else {
-                menu.close_from = menu.progress(self.reduced);
-                menu.closing = Some(Instant::now());
-            }
         } else if self.text_target.take().is_some() {
             w.focus(&self.focus, cx);
         } else if self.tool.is_some() || self.selected.is_some() {
@@ -1724,19 +1634,6 @@ impl CaptureEditor {
         self.shift_color_pending = false;
         if self.help_open || self.parameters.is_some() || self.compact.popup.is_some() {
             self.dismiss_layer(w, cx);
-            cx.stop_propagation();
-            return;
-        }
-        if let Some(m) = &self.menu {
-            if let Some(g) = m.hit(self.pointer, false) {
-                self.run_item(g, w, cx);
-            } else {
-                if let Some(menu) = &mut self.menu {
-                    menu.close_from = menu.progress(self.reduced);
-                    menu.closing = Some(Instant::now());
-                }
-                cx.notify();
-            }
             cx.stop_propagation();
             return;
         }
@@ -1983,16 +1880,6 @@ impl CaptureEditor {
         if self.help_open || self.parameters.is_some() {
             return;
         }
-        if let Some(menu) = &mut self.menu {
-            if menu.closing.is_none() {
-                let active = menu.hit(self.pointer, menu.held);
-                if active != menu.active {
-                    menu.active = active;
-                    cx.notify();
-                }
-            }
-            return;
-        }
         let p = self.image_point(e.position, w);
         match &mut self.drag {
             Some(Drag::Select { start }) => {
@@ -2198,32 +2085,6 @@ impl CaptureEditor {
         self.image_dirty |= edits_pixels;
         self.edit_changed(w, cx);
     }
-    fn open_radial(&mut self, held: bool, w: &Window) {
-        self.help_open = false;
-        self.parameters = None;
-        let resume = self
-            .menu
-            .as_ref()
-            .filter(|m| m.closing.is_some())
-            .map(|m| m.progress(self.reduced));
-        let mut menu = Menu::new(self.pointer, self.viewport(w));
-        menu.held = held;
-        menu.layout = self.radial_layout;
-        menu.chinese = self.language == Language::Chinese;
-        if let Some(progress) = resume {
-            menu.opened = Instant::now()
-                - Duration::from_secs_f32(
-                    progress
-                        * (if self.reduced {
-                            radial::REDUCED_MS
-                        } else {
-                            radial::ENTER_MS
-                        }) as f32
-                        / 1000.,
-                );
-        }
-        self.menu = Some(menu);
-    }
     fn key_down(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
         self.finish_wheel(cx);
         self.trace_input();
@@ -2274,7 +2135,7 @@ impl CaptureEditor {
             return;
         }
         self.settle_measure_key(w, cx);
-        if self.scrub.is_some() && key != "escape" && !(self.radial && key.parse::<u8>().is_ok()) {
+        if self.scrub.is_some() && key != "escape" {
             cx.stop_propagation();
             return;
         }
@@ -2348,21 +2209,6 @@ impl CaptureEditor {
             cx.stop_propagation();
             return;
         }
-        if key == "tab"
-            && mods.control
-            && self.radial
-            && self.selected_area
-            && self.pin.is_none()
-            && self.selection_complete.is_none()
-        {
-            if e.is_held {
-                return;
-            }
-            self.open_radial(true, w);
-            cx.stop_propagation();
-            cx.notify();
-            return;
-        }
         if !primary && !mods.alt && !mods.shift && self.pin.is_none() {
             if key == "f" {
                 self.action(Action::Assist, w, cx);
@@ -2381,19 +2227,6 @@ impl CaptureEditor {
                 cx.stop_propagation();
                 return;
             }
-        }
-        if self.menu.is_some() {
-            if key == "escape" {
-                self.dismiss_layer(w, cx);
-            } else if let Ok(index) = key.parse::<usize>() {
-                if (1..=8).contains(&index) {
-                    if let Some(item) = self.radial_layout.0[index - 1] {
-                        self.run_item(item, w, cx);
-                    }
-                }
-            }
-            cx.stop_propagation();
-            return;
         }
         if key == "escape" {
             self.dismiss_layer(w, cx);
@@ -2434,31 +2267,10 @@ impl CaptureEditor {
             && let Ok(index) = key.parse::<usize>()
             && let Some(slot) = index.checked_sub(1)
         {
-            if self.radial && self.pin.is_none() {
-                if let Some(&Some(item)) = self.radial_layout.0.get(slot) {
-                    self.run_item(item, w, cx);
-                    cx.stop_propagation();
-                }
-            } else if let Some(&group) = Group::ALL.get(slot) {
+            if let Some(&group) = Group::ALL.get(slot) {
                 self.choose(group, w, cx);
                 cx.stop_propagation();
             }
-        }
-    }
-    fn key_up(&mut self, e: &KeyUpEvent, w: &mut Window, cx: &mut Context<Self>) {
-        if e.keystroke.key == "tab" {
-            let choice = self
-                .menu
-                .as_ref()
-                .filter(|m| m.held)
-                .and_then(|m| m.hit(self.pointer, true));
-            if let Some(g) = choice {
-                self.run_item(g, w, cx);
-            } else if let Some(m) = &mut self.menu {
-                m.held = false;
-            }
-            cx.stop_propagation();
-            cx.notify();
         }
     }
     fn modifiers_changed(
@@ -2544,15 +2356,10 @@ impl CaptureEditor {
             self.commit_text(w, cx);
         }
         match a {
-            Action::Radial => {
-                self.open_radial(false, w);
-                cx.notify();
-            }
             Action::Help => {
                 if self.pin.is_some()
                     || !self.has_controls()
                     || self.drag.is_some()
-                    || self.menu.is_some()
                     || self.parameters.is_some()
                     || self.text_target.is_some()
                 {
@@ -2632,7 +2439,6 @@ impl CaptureEditor {
                 if let Some(handler) = self.recording_handler.clone() {
                     match handler(self.selected_area.then(|| self.physical_selection()), cx) {
                         Ok(()) => {
-                            self.menu = None;
                             self.parameters = None;
                             self.close_peers(cx);
                             if w.is_visible() {
@@ -2665,7 +2471,7 @@ impl CaptureEditor {
             Action::Close => {
                 self.close(w, cx);
             }
-            Action::Parameters => self.parameters(self.group(), false, cx),
+            Action::Parameters => self.parameters(self.group(), cx),
             Action::Undo => {
                 self.doc.undo();
                 self.sync_selected_style();
@@ -2772,7 +2578,6 @@ impl CaptureEditor {
                         self.doc = document;
                         self.pin = Some(id);
                         self.message = None;
-                        self.menu = None;
                         self.parameters = None;
                         self.selected = None;
                         self.tool = None;
@@ -2978,7 +2783,6 @@ impl CaptureEditor {
             && !self.help_open
             && self.selection_controls.assist
             && self.shows_size_badge()
-            && self.menu.is_none()
             && self.parameters.is_none()
             && self.text_target.is_none()
             && self.tool.is_none()
@@ -3269,7 +3073,7 @@ impl CaptureEditor {
                 MouseButton::Right,
                 cx.listener(move |v, e: &MouseDownEvent, _, cx| {
                     v.pointer = [e.position.x.as_f32(), e.position.y.as_f32()];
-                    v.parameters(g, false, cx);
+                    v.parameters(g, cx);
                     cx.stop_propagation();
                 }),
             )
@@ -3315,7 +3119,7 @@ impl CaptureEditor {
                         MouseButton::Left,
                         cx.listener(move |v, e: &MouseDownEvent, _, cx| {
                             v.pointer = [e.position.x.as_f32(), e.position.y.as_f32()];
-                            v.parameters(g, false, cx);
+                            v.parameters(g, cx);
                             cx.stop_propagation();
                         }),
                     )
@@ -3515,134 +3319,6 @@ impl CaptureEditor {
             (false, height - 8., bar_height)
         }
     }
-    fn radial_view(&mut self, w: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let menu = self.menu.as_ref().unwrap();
-        let p = Palette::new(self.night);
-        let m = NeutralMaterial::new(self.night);
-        let progress = menu.progress(self.reduced);
-        let step = (progress * 255.).round() as u8;
-        if self
-            .ring_cache
-            .as_ref()
-            .is_none_or(|(active, s, _)| *active != menu.active || *s != step)
-        {
-            if let Some((_, _, old)) = self.ring_cache.take() {
-                let _ = w.drop_image(old);
-            }
-            self.ring_cache = Some((
-                menu.active,
-                step,
-                radial::ring(
-                    menu.active.and_then(|item| menu.layout.slot(item)),
-                    progress,
-                    self.night,
-                    self.reduced,
-                ),
-            ));
-        }
-        let c = menu.center;
-        let mut layer = div()
-            .id("capture-radial-layer")
-            .occlude()
-            .absolute()
-            .inset_0()
-            .child(
-                img(self.ring_cache.as_ref().unwrap().2.clone())
-                    .absolute()
-                    .left(px(c[0] - 108.))
-                    .top(px(c[1] - 108.))
-                    .size(px(radial::DIAMETER)),
-            );
-        for (i, item) in menu.layout.0.into_iter().enumerate() {
-            let Some(item) = item else { continue };
-            let active = menu.active == Some(item);
-            let delay = if self.reduced { 0. } else { i as f32 * 10. };
-            let t = if menu.closing.is_some() {
-                progress
-            } else if self.reduced {
-                1.
-            } else {
-                ((menu.opened.elapsed().as_secs_f32() * 1000. - delay) / 160.).clamp(0., 1.)
-            };
-            let a = RadialLayout::angle(i)
-                - if self.reduced {
-                    0.
-                } else {
-                    10f32.to_radians() * (1. - t).powi(3)
-                };
-            let x = c[0] + a.cos() * 106.;
-            let y = c[1] + a.sin() * 106.;
-            let name = item.label(self.language == Language::Chinese);
-            let [lx, ly, label_width, _] =
-                radial::label_bounds(i, self.language == Language::Chinese);
-            let base = RadialLayout::angle(i);
-            let (lx, ly) = (
-                c[0] + lx + x - (c[0] + base.cos() * 106.),
-                c[1] + ly + y - (c[1] + base.sin() * 106.),
-            );
-            let icon = div()
-                .absolute()
-                .left(px(x - 22.))
-                .top(px(y - 22.))
-                .size(px(44.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(px(12.))
-                .bg(m.settings_film())
-                .border_1()
-                .when(active, |s| s.border_2())
-                .border_color(if active { p.blue } else { m.control_edge() })
-                .opacity(if self.reduced { progress } else { t })
-                .child(img(self.icons[item.index()][usize::from(active)].clone()).size(px(24.)));
-            let name = div()
-                .absolute()
-                .left(px(lx))
-                .top(px(ly))
-                .w(px(label_width))
-                .h(px(30.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .gap(px(6.))
-                .rounded(px(14.))
-                .border_1()
-                .border_color(m.control_edge())
-                .bg(if active {
-                    rgb(0x0b71f2).into()
-                } else {
-                    m.settings_film()
-                })
-                .text_color(if active { white() } else { p.primary_text() })
-                .text_size(px(14.))
-                .opacity(if self.reduced { progress } else { t })
-                .child(name)
-                .child(
-                    div()
-                        .h(px(18.))
-                        .min_w(px(18.))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .rounded(px(4.))
-                        .bg(if active {
-                            white().opacity(0.12)
-                        } else {
-                            m.well()
-                        })
-                        .border_1()
-                        .border_color(m.control_edge())
-                        .text_size(px(11.))
-                        .child((i + 1).to_string()),
-                );
-            layer = layer.child(icon).child(name);
-        }
-        if menu.animating(self.reduced) {
-            w.request_animation_frame();
-        }
-        let _ = cx;
-        layer.into_any_element()
-    }
     fn property_view(&self, g: Group, w: &Window, cx: &mut Context<Self>) -> AnyElement {
         self.style_row(g, w, cx)
     }
@@ -3751,13 +3427,6 @@ impl Render for CaptureEditor {
         let p = Palette::new(self.night);
         let m = NeutralMaterial::new(self.night);
         let [width, height] = self.viewport(w);
-        if self
-            .menu
-            .as_ref()
-            .is_some_and(|menu| menu.closing.is_some() && !menu.animating(self.reduced))
-        {
-            self.menu = None;
-        }
         self.refresh_wheel_patch(w);
         if self.image_dirty {
             let image_started = Instant::now();
@@ -3842,7 +3511,6 @@ impl Render for CaptureEditor {
                 }
             }))
             .on_key_down(cx.listener(Self::key_down))
-            .on_key_up(cx.listener(Self::key_up))
             .on_modifiers_changed(cx.listener(Self::modifiers_changed))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::pointer_down))
             .on_mouse_up(MouseButton::Right, cx.listener(Self::pin_release))
@@ -3863,12 +3531,6 @@ impl Render for CaptureEditor {
                         && v.text_target.is_none()
                     {
                         v.open_pin_menu(e.position, w, cx);
-                    } else if let Some(menu) = &v.menu {
-                        if let Some(g) = menu.hit(v.pointer, false).and_then(Group::from_item) {
-                            v.parameters(g, true, cx);
-                        } else {
-                            v.dismiss_layer(w, cx);
-                        }
                     } else {
                         v.dismiss_layer(w, cx);
                     }
@@ -4124,9 +3786,6 @@ impl Render for CaptureEditor {
         }
         if self.has_controls() && self.recording.is_some() {
             root = root.children(self.recording_controls(w, cx));
-        }
-        if self.menu.is_some() {
-            root = root.child(self.radial_view(w, cx));
         }
         if let Some(g) = self.parameters.filter(|_| self.uses_compact()) {
             root = root.children(self.floating_sheet(g, w, cx));

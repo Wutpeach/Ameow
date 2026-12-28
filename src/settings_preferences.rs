@@ -19,13 +19,12 @@ pub(super) enum PreferenceKind {
     NoteFont,
     NoteLine,
     NoteRetention,
-    CaptureMode,
     RecordingFps,
     RecordingQuality,
     RecordingCountdown,
 }
 impl PreferenceKind {
-    pub const ALL: [Self; 16] = [
+    pub const ALL: [Self; 15] = [
         Self::Theme,
         Self::Language,
         Self::TrayIcon,
@@ -38,7 +37,6 @@ impl PreferenceKind {
         Self::NoteFont,
         Self::NoteLine,
         Self::NoteRetention,
-        Self::CaptureMode,
         Self::RecordingFps,
         Self::RecordingQuality,
         Self::RecordingCountdown,
@@ -57,7 +55,6 @@ impl PreferenceKind {
             Self::NoteFont => "notes-font-menu",
             Self::NoteLine => "notes-line-menu",
             Self::NoteRetention => "notes-retention-menu",
-            Self::CaptureMode => "capture-mode-menu",
             Self::RecordingFps => "recording-fps-menu",
             Self::RecordingQuality => "recording-quality-menu",
             Self::RecordingCountdown => "recording-countdown-menu",
@@ -81,10 +78,6 @@ impl PreferenceKind {
                 l.text("3 秒", "3 seconds"),
                 l.text("5 秒", "5 seconds"),
                 l.text("当前其他值", "Current other value"),
-            ],
-            Self::CaptureMode => vec![
-                l.text("圆盘", "Radial"),
-                l.text("完整工具条", "Full toolbar"),
             ],
             Self::Theme => vec![
                 l.text("跟随系统", "System"),
@@ -143,7 +136,6 @@ impl PreferenceKind {
             | Self::NoteFont
             | Self::NoteLine
             | Self::NoteRetention
-            | Self::CaptureMode
             | Self::RecordingFps
             | Self::RecordingQuality
             | Self::RecordingCountdown => false,
@@ -172,7 +164,6 @@ impl PreferenceKind {
                 ameow_next::screen_recording::RecordingQuality::Standard => 1,
                 ameow_next::screen_recording::RecordingQuality::High => 2,
             },
-            Self::CaptureMode => usize::from(!p.screen.as_ref()?.radial_menu),
             Self::Encoding => match p.encoding? {
                 EncodingPreference::Auto => 0,
                 EncodingPreference::Hardware => 1,
@@ -402,17 +393,6 @@ impl SettingsWindow {
                     self.save_recording_change(change, cx);
                 }
             }
-            PreferenceKind::CaptureMode => {
-                if let Some(mut next) = self.projection.screen.clone() {
-                    next.radial_menu = index == 0;
-                    let result = self
-                        .main
-                        .update(cx, |main, cx| main.save_screen_preferences(next, cx))
-                        .unwrap_or_else(|error| Err(error.to_string()));
-                    self.notice = result.err().map(|error| (error, true));
-                    cx.notify();
-                }
-            }
             PreferenceKind::Concurrent
             | PreferenceKind::Connections
             | PreferenceKind::RateLimit => {
@@ -632,7 +612,6 @@ mod tests {
                     | PreferenceKind::NoteFont
                     | PreferenceKind::NoteLine
                     | PreferenceKind::NoteRetention
-                    | PreferenceKind::CaptureMode
                     | PreferenceKind::RecordingFps
                     | PreferenceKind::RecordingQuality
                     | PreferenceKind::RecordingCountdown

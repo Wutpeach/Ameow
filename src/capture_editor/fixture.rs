@@ -23,7 +23,6 @@ impl EditorOwner {
                 Language::Chinese,
                 false,
                 true,
-                false,
                 cx,
             )
             .unwrap();
@@ -398,7 +397,7 @@ pub(crate) fn run(output: PathBuf) {
             inactive_frame_interval: if transition || floating {None} else {WindowOptions::default().inactive_frame_interval},
             ..Default::default()
         },|w,cx|{
-            let editor=cx.new(|cx|CaptureEditor::new(doc,desktop,output.clone(),store,Language::Chinese,night,true,true,None,None,
+            let editor=cx.new(|cx|CaptureEditor::new(doc,desktop,output.clone(),store,Language::Chinese,night,true,None,None,
                 Rect{x:0.,y:0.,width:desktop.width as f32,height:desktop.height as f32},Rc::default(),Arc::new(CandidateSnapshot::default()),w,cx));
             view=Some(editor.clone());cx.new(|cx|gpui_component::Root::new(editor,w,cx))
         }).unwrap();
@@ -453,13 +452,11 @@ pub(crate) fn run(output: PathBuf) {
                 if extended{extended_example(v,w,cx);}
                 let before=v.doc.render().unwrap();v.doc.undo();v.doc.redo();assert_eq!(v.doc.render().unwrap(),before);
                 let source=v.doc.source.clone();let arrow=v.doc.objects[0].id;v.doc.move_object(arrow,20.,10.);assert_eq!(v.doc.source,source);
-                v.changed(w,cx);v.tool=None;v.selected=None;v.menu=Some(Menu::new([430.,310.],v.viewport(w)));
-                let menu=v.menu.as_mut().unwrap();menu.held=false;menu.active=Some(RadialItem::Region);menu.opened=Instant::now()-Duration::from_secs(1);
+                v.changed(w,cx);v.tool=None;v.selected=None;
             })).unwrap();frame(cx).await;
-            cx.update(|w,_|screenshot(w,&output.join("02-radial.png"))).unwrap();
             cx.update(|_,cx|view.update(cx,|v,cx|{v.parameters=Some(Group::Region);v.parameter_anchor=[660.,320.];cx.notify();})).unwrap();frame(cx).await;
             cx.update(|w,_|screenshot(w,&output.join("03-properties.png"))).unwrap();
-            cx.update(|w,cx|view.update(cx,|v,cx|{v.parameters=None;v.menu=None;v.radial=false;
+            cx.update(|w,cx|view.update(cx,|v,cx|{v.parameters=None;
                 let image=v.doc.render().unwrap();write_png(&image,&output.join("export.png")).unwrap();
                 assert!(write_png(&image,&output.join("export.png")).is_err());
                 v.changed(w,cx);
@@ -472,15 +469,11 @@ pub(crate) fn run(output: PathBuf) {
                 v.choose(Group::Arrow,w,cx);v.style.width=9.;v.update_selected_style(w,cx);
                 assert_eq!(v.doc.objects,previous);
                 assert_eq!(defaults::DefaultsStore::open(&output).unwrap().value.styles[Tool::Arrow as usize].width,9.);
-                let mut layout=RadialLayout([None;8]);layout=layout.placed(RadialItem::SaveAs,7);v.radial_layout=layout;
-                v.menu=Some(Menu::new([430.,310.],v.viewport(w)));v.menu.as_mut().unwrap().layout=layout;
-                v.key_down(&KeyDownEvent{keystroke:Keystroke{key:"1".into(),..Default::default()},is_held:false,prefer_character_input:false},w,cx);
-                assert!(v.menu.is_some());assert_eq!(v.doc.objects,previous);
                 let source=v.doc.source.clone();
                 v.recording_handler=Some(Rc::new(|region,_|{assert!(region.is_some());Err("fixture refused recording request".into())}));
                 v.action(Action::Record,w,cx);assert_eq!(v.doc.objects,previous);assert_eq!(v.doc.source,source);
                 assert_eq!(v.message.as_deref(),Some("fixture refused recording request"));
-                v.menu=None;v.recording_handler=None;v.message=None;
+                v.recording_handler=None;v.message=None;
             })).unwrap();
             let option_root=output.clone();
             cx.update(|w,cx|view.update(cx,|v,cx|{
@@ -561,7 +554,7 @@ fn run_restore(output: PathBuf, source: PathBuf, night: bool) {
         gpui_component::init(cx);tokens::sync_kit_theme(night,cx);
         cx.on_window_closed(|cx,_|{if cx.windows().is_empty(){cx.quit();}}).detach();
         let mut owner=EditorOwner::new(source).unwrap();owner.fixture_hidden=true;
-        owner.restore(output.clone(),Language::Chinese,night,true,true,cx).unwrap();
+        owner.restore(output.clone(),Language::Chinese,night,true,cx).unwrap();
         let restored=owner.windows.iter().filter_map(|v|v.upgrade()).collect::<Vec<_>>();
         if restored.is_empty(){
             std::fs::write(output.join("receipt.json"),serde_json::to_vec_pretty(&serde_json::json!({"restoreAPI":"EditorOwner::restore","restoredWindows":0,"closedPinExcluded":true,"physicalInput":false})).unwrap()).unwrap();

@@ -65,7 +65,6 @@ fn with_window(
                 Language::English,
                 false,
                 true,
-                false,
                 None,
                 None,
                 Rect {

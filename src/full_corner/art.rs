@@ -2,29 +2,35 @@ use super::{CAT_SIZE, CatPose};
 use ameow_next::{cat_appearance::CatAppearance, desktop_preferences::Tool};
 use gpui::{prelude::*, *};
 use std::sync::{Arc, OnceLock};
+use std::{cell::RefCell, rc::Rc};
+
+struct ClassicImage {
+    choice: CatAppearance,
+    pose: CatPose,
+    night: bool,
+    side: u32,
+    image: Arc<RenderImage>,
+}
 
 #[derive(Default)]
 pub struct CatArt {
     cache: Option<(CatAppearance, CatPose, bool, Arc<RenderImage>)>,
+    classic: Rc<RefCell<Option<ClassicImage>>>,
 }
 impl CatArt {
     pub fn element(&mut self, choice: CatAppearance, pose: CatPose, night: bool) -> AnyElement {
         let crayon = crate::mascot_layers::is_crayon(choice);
-        let cache_pose = if crayon { CatPose::default() } else { pose };
+        if !crayon {
+            return self.classic_element(choice, pose, night);
+        }
+        let cache_pose = CatPose::default();
         let mut retired = None;
         if !self
             .cache
             .as_ref()
             .is_some_and(|(c, p, n, _)| *c == choice && *p == cache_pose && *n == night)
         {
-            let image = if crayon {
-                render_image(crate::mascot::crayon_pixels(choice, night))
-            } else {
-                let svg = classic_rig(choice, pose, night);
-                SvgRenderer::new(Arc::new(()))
-                    .render_single_frame(svg.as_bytes(), 2.)
-                    .expect("approved corner rig")
-            };
+            let image = render_image(crate::mascot::crayon_pixels(choice, night));
             retired = self
                 .cache
                 .replace((choice, cache_pose, night, image))
@@ -39,7 +45,7 @@ impl CatArt {
                     let _ = window.drop_image(old.clone());
                 }
                 let width = bounds.size.width * entry[0];
-                let height = bounds.size.height * if crayon { entry[1] } else { 29. / 52. };
+                let height = bounds.size.height * entry[1];
                 let destination = Bounds::new(
                     bounds.origin
                         + point(
@@ -64,11 +70,46 @@ impl CatArt {
         .opacity(entry[3])
         .into_any_element()
     }
-}
 
-/// Settings display the resting artwork without starting a performance.
-pub fn cat_element(choice: CatAppearance, pose: CatPose, night: bool) -> AnyElement {
-    CatArt::default().element(choice, pose, night)
+    fn classic_element(&self, choice: CatAppearance, pose: CatPose, night: bool) -> AnyElement {
+        let cache = self.classic.clone();
+        canvas(
+            |_, _, _| (),
+            move |bounds, _, window, cx| {
+                if pose.entry_progress <= 0. {
+                    return;
+                }
+                let scale = window.scale_factor();
+                let side = (f32::from(bounds.size.width) * scale).round().max(1.) as u32;
+                let mut cache = cache.borrow_mut();
+                if !cache.as_ref().is_some_and(|c| {
+                    c.choice == choice && c.pose == pose && c.night == night && c.side == side
+                }) {
+                    // Nest the original 52x29 viewport inside the 28px carrier.
+                    // Its crop, aspect ratio and animated lower clip stay intact.
+                    let rig = classic_rig(choice, pose, night);
+                    let nested = rig.replacen("<svg ", "<svg x=\"0\" y=\"11.5\" ", 1);
+                    let source = format!(
+                        r#"<svg xmlns="http://www.w3.org/2000/svg" width="52" height="52" viewBox="0 0 52 52">{nested}</svg>"#
+                    );
+                    let image = crate::cat_raster::svg(&cx.svg_renderer(), &source, side);
+                    let previous = cache.replace(ClassicImage { choice, pose, night, side, image });
+                    if let Some(previous) = previous {
+                        let _ = window.drop_image(previous.image);
+                    }
+                }
+                let destination = Bounds::new(
+                    window.pixel_snap_point(bounds.origin),
+                    size(px(side as f32 / scale), px(side as f32 / scale)),
+                );
+                let _ = window.paint_image(
+                    destination, destination, Corners::default(), cache.as_ref().unwrap().image.clone(), 0, false,
+                );
+            },
+        )
+        .size(px(CAT_SIZE))
+        .into_any_element()
+    }
 }
 
 fn classic_rig(choice: CatAppearance, pose: CatPose, night: bool) -> String {
