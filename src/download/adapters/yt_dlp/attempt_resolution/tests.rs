@@ -110,10 +110,12 @@ fn settled_diagnostics_keep_typed_facts_and_drop_owned_native_input() {
     for prefix in ["", "primary-"] {
         for name in transient { assert!(!archive.join(format!("{prefix}{name}")).exists()); }
         for name in ["resolve-media.json", "transfer-media.json"] {
-            assert_eq!(fs::read(archive.join(format!("{prefix}{name}"))).unwrap(), media);
+            if prefix.is_empty() { assert_eq!(fs::read(archive.join(name)).unwrap(), media); }
+            else { assert!(!archive.join(format!("{prefix}{name}")).exists()); }
         }
         for name in ["resolve-settlement.txt", "transfer-settlement.txt"] {
-            assert_eq!(fs::read(archive.join(format!("{prefix}{name}"))).unwrap(), settlement);
+            if prefix.is_empty() { assert_eq!(fs::read(archive.join(name)).unwrap(), settlement); }
+            else { assert!(!archive.join(format!("{prefix}{name}")).exists()); }
         }
     }
     drop(input);

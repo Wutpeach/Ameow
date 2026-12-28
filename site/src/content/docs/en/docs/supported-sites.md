@@ -1,6 +1,6 @@
 ---
 title: Supported links and quality
-description: Supported video, image, and gallery entries, and download quality choices.
+description: Supported video links, and download quality choices.
 ---
 
 ## Links you can paste
@@ -10,8 +10,7 @@ description: Supported video, image, and gallery entries, and download quality c
 | YouTube | Public single videos: watch, youtu.be, shorts, embed, live. |
 | Bilibili | Public single videos: BV, av, b23.tv, including one specified part. |
 | Xiaohongshu | Single-video notes; keep the full sharing URL and its parameters. |
-| Imgur | Image or album entries. |
-| Bluesky | Images in a single post. |
+| Douyin and Weibo | Try a single video post. Access and available formats vary. |
 | Other public HTTP(S) links | Can be attempted. The downloader must identify and deliver a single video or image; arbitrary web pages are not guaranteed. |
 
 YouTube and Bilibili playlist or series parameters are rejected; copy the specific video address. Unauthorized sites use anonymous attempts; you can also [authorize a site's session](../extension/). Login, membership, region, and site changes can affect downloads; see [download problems](../troubleshooting/#downloads).

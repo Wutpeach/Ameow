@@ -33,7 +33,7 @@ complete shared terms follow.
 
 ## Separately acquired tools
 
-yt-dlp, FFmpeg, Deno and gallery-dl are acquired from upstream on demand; they are
+yt-dlp, FFmpeg and Deno are acquired from upstream on demand; they are
 not members of the Windows portable ZIP. Their own licenses and source obligations
 remain separate. The matching source commit records acquisition versions, hashes
 and license references in assets/runtime-manifest.json and

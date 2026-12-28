@@ -1,4 +1,4 @@
-//! Independent settings presentation. All writes go through the main command owner.
+//! Independent settings presentation. Writes go through the relevant command owner.
 use crate::{
     Prototype,
     download_ui::SettingsStatus,
@@ -204,12 +204,12 @@ struct Projection {
     preparation_status: Option<(String, bool)>,
     upstream: ameow_next::download::upstream::UpstreamChecker,
     preview_upstream: Option<ameow_next::download::upstream::UpstreamSnapshot>,
-    preview_gallery_upstream: Option<ameow_next::download::upstream::UpstreamSnapshot>,
     upstream_available: bool,
     engine_command_pending: bool,
     engine_notice: Option<bool>,
     extension: ameow_next::browser_sessions::extension::Snapshot,
     extension_location: Option<(PathBuf, PathBuf)>,
+    component_root: Option<PathBuf>,
     bridge_config_pending: bool,
     bridge_config_result: Option<Result<(), String>>,
 }
@@ -255,12 +255,13 @@ impl Projection {
             preparation_status: ui.and_then(|ui| ui.preparation_status_at(main.now())),
             upstream: ui.map(|ui| ui.upstream.clone()).unwrap_or_default(),
             preview_upstream: None,
-            preview_gallery_upstream: None,
+
             upstream_available: ui.is_some_and(|ui| ui.upstream_check_available()),
             engine_command_pending: ui.is_some_and(|ui| ui.engine_command_pending),
             engine_notice: ui.and_then(|ui| ui.engine_notice),
             extension: ui.map(|ui| ui.extension.clone()).unwrap_or_default(),
             extension_location: ui.and_then(|ui| ui.component_locations()),
+            component_root: ui.and_then(|ui| ui.component_root()),
             bridge_config_pending: ui.is_some_and(|ui| ui.bridge_config_pending),
             bridge_config_result: ui.and_then(|ui| ui.bridge_config_result.clone()),
         }
@@ -270,7 +271,7 @@ impl Projection {
     }
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Page {
+pub(super) enum Page {
     General,
     Shortcuts,
     Features,
@@ -341,6 +342,7 @@ pub struct SettingsWindow {
     component_downloader: ameow_next::download::contract::Downloader,
     components_seen: Vec<String>,
     components_visible: bool,
+    extractor: components::ExtractorPanel,
     closed_for_reuse: bool,
     refresh_task: Option<Task<()>>,
     help_open: Option<&'static str>,
@@ -432,6 +434,7 @@ impl SettingsWindow {
             #[cfg(any(test, all(feature = "app-update-fixture", debug_assertions)))]
             fixture::close_trace(if visibility.is_visible() {"visibility-visible"} else {"visibility-hidden"},_window);
             this.components_visible = visibility.is_visible();
+            this.extractor.refresh = true;
             if this.components_visible { this.start_refresh_timer(cx); }
             else { this.refresh_task = None; this.wheel.clear(); }
             this.mark_components_seen(cx);
@@ -546,6 +549,7 @@ impl SettingsWindow {
             component_downloader: Default::default(),
             components_seen: Vec::new(),
             components_visible: false,
+            extractor: Default::default(),
             closed_for_reuse: false,
             refresh_task: None,
             help_open: None,
@@ -1005,11 +1009,15 @@ impl SettingsWindow {
                 .child(div().absolute().left(px(4.)).right(px(4.)).top(px(4. + cursor_y)).h(px(31.)).rounded(px(tokens::MENU_ITEM_RADIUS)).bg(material.control_hover()));
             for (option, text) in labels.into_iter().enumerate() {
                 let text = if option == 3 && matches!(select.kind, PreferenceKind::RecordingFps | PreferenceKind::RecordingCountdown) { value_label.clone() } else { text.to_owned() };
+                let detail = select.kind.option_detail(option, self.projection.language);
+                let accessible = detail.map_or_else(|| text.clone(), |detail| format!("{text}, {detail}"));
                 menu = menu.child(div().id(("preference-option", option)).relative().h(px(31.)).px(px(9.)).rounded(px(tokens::MENU_ITEM_RADIUS))
                     .flex().items_center().justify_between().text_size(px(12.)).text_color(p.primary_text())
-                    .role(Role::ListBoxOption).aria_label(text.clone()).aria_selected(selected == Some(option))
+                    .role(Role::ListBoxOption).aria_label(accessible).aria_selected(selected == Some(option))
                     .when(open && select.cursor == option, |s| s.aria_active_descendant())
-                    .child(text).when(selected == Some(option), |s| s.child(svg().path("icons/check.svg").size(px(12.)).text_color(p.neutral)))
+                    .child(text).child(div().flex().items_center().gap(px(6.))
+                        .when_some(detail, |s, detail| s.child(div().text_size(px(10.)).text_color(p.neutral).child(detail)))
+                        .child(div().size(px(12.)).when(selected == Some(option), |s| s.child(svg().path("icons/check.svg").size(px(12.)).text_color(p.neutral)))))
                     .when(open, |s| s.cursor_pointer().on_hover(cx.listener(move |this, inside, _, cx| {
                         if *inside { this.selects[index].cursor = option; cx.notify(); }
                     })).on_click(cx.listener(move |this, _, window, cx| {
@@ -1399,6 +1407,7 @@ impl SettingsWindow {
                 };
                 if let Some(page) = target {
                     for select in &mut this.selects { select.open = false; }
+                    this.extractor.refresh = true;
                     this.page = page;
                     if page==Page::Notes {this.reload_notes_preferences();}
                     if let Some(focus) = this.control_focus.borrow().get(page.id()) { window.focus(focus, cx); }
@@ -1415,6 +1424,7 @@ impl SettingsWindow {
             }))
             .on_click(cx.listener(move |this, _, _, cx| {
                 for select in &mut this.selects { select.open = false; }
+                this.extractor.refresh = true;
                 this.page = page;
                 if page==Page::Notes {this.reload_notes_preferences();}
                 if page == Page::UpdatesMaintenance { this.components_seen.clear(); this.mark_components_seen(cx); }
@@ -2427,10 +2437,21 @@ fn show(handle: WindowHandle<Root>, _first: Option<Anchor>, cx: &mut App) {
     });
 }
 
+pub(super) enum OpenIntent {
+    Page(Page),
+    Components,
+    Update,
+    Preview(crate::preview::Scene),
+}
+
 impl Prototype {
     pub(crate) fn open_capture_settings(&mut self,cx:&mut Context<Self>){self.open_settings_page(Page::Capture,cx);}
     fn open_settings_page(&mut self,page:Page,cx:&mut Context<Self>){
         self.open_or_focus_settings(cx);
+        if self.settings_window.is_none() {
+            self.settings_open_intent = Some(OpenIntent::Page(page));
+            return;
+        }
         if let Some(handle)=self.settings_window {
             let _=handle.update(cx,|root,window,cx|{
                 if let Ok(view)=root.view().clone().downcast::<SettingsWindow>(){
@@ -2443,11 +2464,16 @@ impl Prototype {
     }
     pub(super) fn open_component_settings(&mut self, cx: &mut Context<Self>) {
         self.open_or_focus_settings(cx);
+        if self.settings_window.is_none() {
+            self.settings_open_intent = Some(OpenIntent::Components);
+            return;
+        }
         if let Some(handle) = self.settings_window {
             let _ = handle.update(cx, |root, _, cx| {
                 let view = root.view().clone().downcast::<SettingsWindow>().expect("settings content");
                 view.update(cx, |view, cx| {
                     view.page = Page::UpdatesMaintenance;
+                    view.extractor.refresh = true;
                     view.mark_components_seen(cx);
                     view.notices_open = false;
                     view.help_open = None;
@@ -2459,11 +2485,17 @@ impl Prototype {
     }
     pub(super) fn open_update_settings(&mut self, cx: &mut Context<Self>) {
         self.open_or_focus_settings(cx);
+        if self.settings_window.is_none() {
+            self.settings_open_intent = Some(OpenIntent::Update);
+            return;
+        }
         if let Some(handle) = self.settings_window {
             let _ = handle.update(cx, |root, _, cx| {
                 let view = root.view().clone().downcast::<SettingsWindow>().expect("settings content");
                 view.update(cx, |view, cx| {
                     view.page = Page::UpdatesMaintenance;
+                    view.extractor.refresh = true;
+                    view.mark_components_seen(cx);
                     view.notices_open = false;
                     view.scroll.set_offset(point(px(0.), px(0.)));
                     if view.projection.app_update.update.phase == ameow_next::app_update::Phase::WaitingForTasks {
@@ -2476,6 +2508,10 @@ impl Prototype {
     }
     pub(super) fn apply_preview_settings_scene(&mut self, scene: &crate::preview::Scene, cx: &mut Context<Self>) {
         self.open_or_focus_settings(cx);
+        if self.settings_window.is_none() {
+            self.settings_open_intent = Some(OpenIntent::Preview(scene.clone()));
+            return;
+        }
         let mut projection = Projection::from_main(self);
         projection.preview = true;
         projection.path = Some(PathBuf::from(r"C:\Users\Ameow\Downloads"));
@@ -2530,7 +2566,7 @@ impl Prototype {
                 snapshot.browser_sessions.error = Some("E_SESSION_STORAGE".into());
             }
             snapshot.preparation.phase = PreparationPhase::Ready;
-            snapshot.verified_runtime_versions = vec![("yt-dlp".into(), "2026.10.01".into()), ("gallery-dl".into(), "1.32.19".into()), ("deno".into(), "2.5.0".into()), ("ffmpeg".into(), "8.0".into())];
+            snapshot.verified_runtime_versions = vec![("yt-dlp".into(), "2026.10.01".into()), ("deno".into(), "2.5.0".into()), ("ffmpeg".into(), "8.0".into())];
             match scene.state.as_str() {
                 "missing" => { snapshot.preparation.phase = PreparationPhase::Idle; snapshot.verified_runtime_versions.clear(); },
                 "preparing" => { snapshot.preparing = true; snapshot.preparation.phase = PreparationPhase::Preparing; },
@@ -2549,7 +2585,7 @@ impl Prototype {
             }
         }
         match scene.state.as_str() {
-            "checking" | "mixed-checks" => upstream.pending = true,
+            "checking" => upstream.pending = true,
             "check-failed" => { upstream.checked_at_ms = Some(ameow_next::download::progress::now_ms()); upstream.result = Some(Err(ameow_next::download::upstream::UpstreamError::Network)); },
             "update-available" | "updates-available" => { upstream.checked_at_ms = Some(ameow_next::download::progress::now_ms()); upstream.result = Some(Ok("2026.11.01".into())); upstream.installability = ameow_next::download::upstream::Installability::Installable; },
             _ => {},
@@ -2559,17 +2595,8 @@ impl Prototype {
             upstream.result = Some(Ok("2026.11.01".into()));
             upstream.installability = ameow_next::download::upstream::Installability::RequiresAmeow;
         }
-        if matches!(scene.state.as_str(), "gallery-update" | "updates-available") {
-            projection.preview_gallery_upstream = Some(ameow_next::download::upstream::UpstreamSnapshot {
-                checked_at_ms: Some(ameow_next::download::progress::now_ms()), result: Some(Ok("1.33.0".into())),
-                installability: ameow_next::download::upstream::Installability::Installable, ..Default::default()
-            });
-        }
-        if scene.state == "mixed-checks" {
-            projection.preview_gallery_upstream = Some(ameow_next::download::upstream::UpstreamSnapshot {
-                result: Some(Err(ameow_next::download::upstream::UpstreamError::Network)), cooldown_remaining_ms: 5000, ..Default::default()
-            });
-        }
+
+
         if scene.state == "extension-reload" {
             projection.extension = ameow_next::browser_sessions::extension::Snapshot {
                 available: Some(ameow_next::browser_sessions::extension::Identity { version: "0.5.2".into(),
@@ -2622,7 +2649,7 @@ impl Prototype {
                     "third-party-licenses-copy-failed" => Some(false),
                     _ => None,
                 };
-                view.component_downloader = if scene.state == "gallery-update" { ameow_next::download::contract::Downloader::GalleryDl } else { Default::default() };
+                view.component_downloader = Default::default();
                 view.component_menu_open = matches!(scene.state.as_str(), "version-menu" | "restore-menu");
                 view.page = match scene.surface.as_str() {
                     _ if scene.state.starts_with("browser-connect") => Page::UpdatesMaintenance,
@@ -2675,6 +2702,7 @@ impl Prototype {
             }
             self.settings_window = None;
         }
+        if self.settings_open.is_some() { return; }
         let Some(native) = &self.native else {
             return;
         };
@@ -2698,7 +2726,7 @@ impl Prototype {
         let title = projection.language.text("Ameow · 设置", "Ameow · Settings");
         #[cfg(all(windows, feature="app-update-fixture", debug_assertions))]
         latency::mark("create-window-begin");
-        match cx.open_window(
+        let opening = cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds::new(
                     point(
@@ -2729,15 +2757,32 @@ impl Prototype {
                 let view = cx.new(|cx| SettingsWindow::new(main, projection, window, cx));
                 cx.new(|cx| Root::new(view, window, cx).bg(transparent_black()))
             },
-        ) {
-            Ok(handle) => {
-                #[cfg(all(windows, feature="app-update-fixture", debug_assertions))]
-                latency::mark("create-window-end");
-                self.settings_window = Some(handle);
-                show(handle, Some(a), cx);
-            }
-            Err(error) => eprintln!("Open settings window: {error}"),
-        }
+        );
+        self.settings_open = Some(cx.spawn(async move |owner, cx| {
+            let result = opening.await;
+            let _ = owner.update(cx, |this, cx| {
+                this.settings_open = None;
+                match result {
+                    Ok(handle) => {
+                        #[cfg(all(windows, feature="app-update-fixture", debug_assertions))]
+                        latency::mark("create-window-end");
+                        this.settings_window = Some(handle);
+                        show(handle, Some(a), cx);
+                        match this.settings_open_intent.take() {
+                            Some(OpenIntent::Page(page)) => this.open_settings_page(page, cx),
+                            Some(OpenIntent::Components) => this.open_component_settings(cx),
+                            Some(OpenIntent::Update) => this.open_update_settings(cx),
+                            Some(OpenIntent::Preview(scene)) => this.apply_preview_settings_scene(&scene, cx),
+                            None => {}
+                        }
+                    }
+                    Err(error) => {
+                        this.settings_open_intent = None;
+                        eprintln!("Open settings window: {error}");
+                    }
+                }
+            });
+        }));
     }
 }
 

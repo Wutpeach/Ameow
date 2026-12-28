@@ -33,7 +33,7 @@ fn source(root: &Path) -> Build {
         dirty: true,
         source_sha256: hash(b"unit source"),
         cargo_lock_sha256: hash(b"unit lock"),
-        toolchain: "1.98.1".into(),
+        toolchain: "1.100.1".into(),
         trust: PublicRoots {
             schema: 1,
             keys: vec![FIXTURE_PUBLIC.into()],
@@ -48,7 +48,7 @@ fn source(root: &Path) -> Build {
             FileRecord::of("licenses/license-inputs.json", &inventory),
         ],
     };
-    for name in ["ameow-browser-host.exe", "browser-extension/manifest.json", "browser-extension/background.js", "browser-extension/popup.js", "browser-extension/popup.html", "browser-extension/popup.css", "browser-extension/build.json", "browser-extension/LICENSES.txt", "browser-extension/page.js", "browser-extension/page.css", "browser-extension/ameow-cat.svg", "browser-extension/icons/16.png", "browser-extension/icons/24.png", "browser-extension/icons/32.png", "browser-extension/icons/48.png", "browser-extension/icons/128.png"] {
+    for &name in BROWSER_FILES {
         let bytes = format!("synthetic package member {name}").into_bytes();
         let path = root.join(name);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -111,7 +111,7 @@ fn wrong_version_platform_commit_and_tag_are_rejected() {
     let tmp = tempfile::tempdir().unwrap();
     let input = tmp.path().join("input");
     let build = source(&input);
-    for case in 0..6 {
+    for case in 0..7 {
         let mut candidate = build.clone();
         match case {
             0 => candidate.version = "01.0.0".into(),
@@ -119,6 +119,7 @@ fn wrong_version_platform_commit_and_tag_are_rejected() {
             2 => candidate.commit = "wrong".into(),
             3 => candidate.tag = Some("v9.9.9".into()),
             4 => candidate.tag = Some("v0.1.0".into()),
+            5 => candidate.toolchain = "1.98.1".into(),
             _ => candidate.toolchain = "wrong".into(),
         };
         save_build(&input, &candidate);
@@ -387,6 +388,9 @@ fn missing_or_modified_extension_is_rejected_before_preparation() {
     let asset = input.join("browser-extension/background.js");
     fs::write(&asset, b"substituted").unwrap();
     assert!(prepare(&input, &tmp.path().join("modified")).is_err());
+    let mut missing_icon = build.clone();
+    missing_icon.browser.retain(|item| item.path != "browser-extension/cats/icon-classic-light.png");
+    assert_eq!(missing_icon.validate().unwrap_err(), "E_RELEASE_BROWSER_ASSETS");
     let mut incomplete = build;
     incomplete.browser.retain(|item| item.path != "browser-extension/background.js");
     save_build(&input, &incomplete);

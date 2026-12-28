@@ -5,6 +5,7 @@ use gpui_component::input::{Input, InputState};
 #[derive(Default)]
 pub(in crate::recording_window) struct Overlay {
     window: Option<WindowHandle<Ink>>,
+    opening: Option<Rc<()>>,
     rect: Option<CaptureRect>,
     interactive: bool,
 }
@@ -86,47 +87,107 @@ fn update(
     let moved = overlay.rect != Some(anchor);
     let new = overlay.window.is_none();
     if new {
+        if overlay.opening.is_some() {
+            return Ok(());
+        }
+        let opening = Rc::new(());
+        overlay.opening = Some(opening.clone());
         let owner = cx.entity().downgrade();
         let l = v.language;
         let (bounds, _) = placement::overlay_bounds(anchor)?;
-        let handle = cx
-            .open_window(
-                WindowOptions {
-                    titlebar: None,
-                    focus: false,
-                    show: false,
-                    window_bounds: Some(WindowBounds::Windowed(bounds)),
-                    window_background: WindowBackgroundAppearance::Transparent,
-                    kind: WindowKind::PopUp,
-                    is_movable: false,
-                    is_resizable: false,
-                    is_minimizable: false,
-                    window_min_size: Some(size(px(1.), px(1.))),
-                    ..Default::default()
-                },
-                |w, cx| {
-                    cx.new(|cx| {
-                        let focus = cx.focus_handle();
-                        w.focus(&focus, cx);
-                        let input = cx.new(|cx| {
-                            InputState::new(w, cx)
-                                .placeholder(l.text("输入标注文字", "Annotation text"))
-                        });
-                        Ink {
-                            owner,
-                            focus,
-                            input,
-                            text: None,
-                            patches: Vec::new(),
-                            rendered: Vec::new(),
-                            basis: (anchor.width, anchor.height),
-                            interactive: active,
+        let opened = cx.open_window(
+            WindowOptions {
+                titlebar: None,
+                focus: false,
+                show: false,
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                window_background: WindowBackgroundAppearance::Transparent,
+                kind: WindowKind::PopUp,
+                is_movable: false,
+                is_resizable: false,
+                is_minimizable: false,
+                window_min_size: Some(size(px(1.), px(1.))),
+                ..Default::default()
+            },
+            move |w, cx| {
+                cx.new(|cx| {
+                    let focus = cx.focus_handle();
+                    w.focus(&focus, cx);
+                    let input = cx.new(|cx| {
+                        InputState::new(w, cx)
+                            .placeholder(l.text("输入标注文字", "Annotation text"))
+                    });
+                    Ink {
+                        owner,
+                        focus,
+                        input,
+                        text: None,
+                        patches: Vec::new(),
+                        rendered: Vec::new(),
+                        basis: (anchor.width, anchor.height),
+                        interactive: active,
+                    }
+                })
+            },
+        );
+        cx.spawn_in(bar, async move |this, cx| {
+            let result = opened.await;
+            let handle = result.as_ref().ok().copied();
+            let accepted = this
+                .update_in(cx, |v, bar, cx| {
+                    if !v
+                        .live
+                        .overlay
+                        .opening
+                        .as_ref()
+                        .is_some_and(|pending| Rc::ptr_eq(pending, &opening))
+                    {
+                        return false;
+                    }
+                    v.live.overlay.opening = None;
+                    match result {
+                        Ok(handle) => {
+                            if let Err(error) = handle
+                                .update(cx, |_, w, _| exclude_control_from_capture(w))
+                                .map_err(|error| error.to_string())
+                                .and_then(|result| result)
+                            {
+                                v.live.drawing = false;
+                                v.notice = Some(error);
+                                cx.notify();
+                                return false;
+                            }
+                            v.live.overlay.window = Some(handle);
+                            v.live.overlay.interactive = !v.live.drawing;
+                            sync(v, bar, cx);
+                            if v.live.overlay.window == Some(handle) && visible {
+                                if let Err(error) = handle
+                                    .update(cx, |_, w, _| selection_visibility(w, true))
+                                    .map_err(|error| error.to_string())
+                                    .and_then(|result| result)
+                                {
+                                    v.notice = Some(error);
+                                    close(&mut v.live.overlay, cx);
+                                }
+                            }
+                            cx.notify();
+                            true
                         }
-                    })
-                },
-            )
-            .map_err(|e| e.to_string())?;
-        overlay.window = Some(handle);
+                        Err(error) => {
+                            v.live.drawing = false;
+                            v.notice = Some(error.to_string());
+                            cx.notify();
+                            false
+                        }
+                    }
+                })
+                .unwrap_or(false);
+            if !accepted && let Some(handle) = handle {
+                let _ = handle.update(cx, |_, w, _| w.remove_window());
+            }
+        })
+        .detach();
+        return Ok(());
     }
     let change = overlay.interactive != active;
     let handle = overlay.window.unwrap();

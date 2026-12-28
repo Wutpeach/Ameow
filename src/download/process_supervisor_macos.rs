@@ -2,7 +2,7 @@ use super::adapters::yt_dlp::settlement_macos::ManagedCompletion;
 use std::{
     collections::BTreeSet,
     ffi::{CString, c_char, c_int, c_short, c_void},
-    io::{self, PipeReader, Read},
+    io::{self, PipeReader, Read, Write},
     os::{
         fd::{AsRawFd, FromRawFd, OwnedFd},
         unix::ffi::OsStrExt,
@@ -304,6 +304,9 @@ struct Owner {
     queue: Option<OwnedFd>,
     stdout_pipe: Option<PipeReader>,
     stderr_pipe: Option<PipeReader>,
+    stdin_data: Option<super::sensitive::SensitiveBytes>,
+    stdin_writer: Option<JoinHandle<Result<(), String>>>,
+    hidden_output: bool,
     stdout_reader: Option<JoinHandle<Result<(), String>>>,
     stderr_reader: Option<JoinHandle<Result<(), String>>>,
     consumer: Option<JoinHandle<()>>,
@@ -344,6 +347,9 @@ impl Owner {
             queue: None,
             stdout_pipe: None,
             stderr_pipe: None,
+            stdin_data: None,
+            stdin_writer: None,
+            hidden_output: false,
             stdout_reader: None,
             stderr_reader: None,
             consumer: None,
@@ -452,6 +458,7 @@ impl Owner {
         self.stderr_pipe = Some(stderr_read);
         let stdout_write = duplicate_writer(stdout_write.as_raw_fd())?;
         let stderr_write = duplicate_writer(stderr_write.as_raw_fd())?;
+        let (stdin_read, mut stdin_write) = io::pipe().map_err(|_| "Sensitive stdin pipe creation failed")?;
         let mut raw_attributes = ptr::null_mut();
         checked(
             unsafe { posix_spawnattr_init(&mut raw_attributes) },
@@ -480,7 +487,7 @@ impl Owner {
         let mut actions = SpawnActions(raw_actions);
         checked(
             unsafe {
-                posix_spawn_file_actions_addopen(&mut actions.0, 0, c"/dev/null".as_ptr(), 0, 0)
+                posix_spawn_file_actions_adddup2(&mut actions.0, stdin_read.as_raw_fd(), 0)
             },
             "spawn stdin",
         )?;
@@ -527,6 +534,12 @@ impl Owner {
             self.pid = Some(pid);
         }
         checked(result, "posix_spawn suspended")?;
+        drop(stdin_read);
+        if let Some(data) = self.stdin_data.take() {
+            self.stdin_writer = Some(thread::Builder::new().name("download-stdin".into()).spawn(move || {
+                stdin_write.write_all(&data.0).map_err(|_| "Sensitive stdin write failed".into())
+            }).map_err(|_| "Sensitive stdin writer creation failed")?);
+        } else { drop(stdin_write); }
         self.facts.root_pid = Some(pid as u32);
         self.facts.total_processes = 1;
         self.facts.total_processes_exact = true;
@@ -591,7 +604,7 @@ impl Owner {
                     }
                     .into(),
                 )
-                .spawn(move || read_pipe(pipe, capture, limit, sender, stderr))
+                .spawn({ let hidden = self.hidden_output; move || read_pipe(pipe, capture, limit, sender, stderr, hidden) })
                 .map_err(|error| format!("pipe reader creation: {error}"))?;
             if stderr {
                 self.stderr_reader = Some(reader);
@@ -971,6 +984,11 @@ impl Owner {
         } else {
             return Ok(None);
         }
+        if self.stdin_writer.as_ref().is_some_and(|writer| !writer.is_finished()) { return Ok(None); }
+        if let Some(writer) = self.stdin_writer.take() {
+            if !matches!(writer.join(), Ok(Ok(()))) { self.failure.get_or_insert("Sensitive stdin write failed".into()); }
+        }
+        self.stdin_data.take();
         self.stdout_pipe.take();
         self.stderr_pipe.take();
         if !self.facts.stdout_reader_joined || !self.facts.stderr_reader_joined {
@@ -1047,6 +1065,7 @@ fn read_pipe(
     limit: usize,
     sender: SyncSender<ProcessObservation>,
     stderr: bool,
+    hidden: bool,
 ) -> Result<(), String> {
     let mut sequence = 0u64;
     loop {
@@ -1063,6 +1082,7 @@ fn read_pipe(
             let retained = count.min(limit.saturating_sub(capture.bytes.len()));
             capture.bytes.extend_from_slice(&buffer[..retained]);
         }
+        if hidden { continue; }
         sequence = sequence.saturating_add(1);
         let _ = sender.try_send(ProcessObservation::Output {
             stderr,
@@ -1141,13 +1161,26 @@ fn run_internal(
     completion: Option<ManagedCompletion>,
     #[cfg(test)] query_failure: Arc<AtomicBool>,
 ) -> Result<ProcessOutcome, String> {
+    run_internal_input(spec, control, callback, completion, None, false, #[cfg(test)] query_failure)
+}
+pub(crate) fn run_sensitive(spec: ProcessSpec, input: super::sensitive::SensitiveBytes, control: &Control, callback: Callback) -> Result<ProcessOutcome, String> {
+    if input.0.len() > 384 * 1024 { return Err("Sensitive input exceeds bound".into()); }
+    run_internal_input(spec, control, callback, None, Some(input), true, #[cfg(test)] Arc::new(AtomicBool::new(false)))
+}
+// Only the managed engine adapter receives progress. Its observer forwards no raw output.
+pub(crate) fn run_engine_input(spec: ProcessSpec, input: super::sensitive::SensitiveBytes, control: &Control, callback: Callback, completion: Option<ManagedCompletion>) -> Result<ProcessOutcome, String> {
+    if input.0.len() > MAX_STDOUT_CAPTURE { return Err("E_METADATA_TOO_LARGE".into()); }
+    if completion.as_ref().is_some_and(|contract| !contract.matches_invocation(&spec)) { return Err("E_RUNTIME".into()); }
+    run_internal_input(spec, control, callback, completion, Some(input), false, #[cfg(test)] Arc::new(AtomicBool::new(false)))
+}
+fn run_internal_input(spec: ProcessSpec, control: &Control, callback: Callback, completion: Option<ManagedCompletion>, sensitive: Option<super::sensitive::SensitiveBytes>, hide: bool, #[cfg(test)] query_failure: Arc<AtomicBool>) -> Result<ProcessOutcome, String> {
     let launch = Arc::new(Launch::new(&spec)?);
     let owner = Arc::new(Mutex::new(Owner::new(
         callback,
         #[cfg(test)]
         query_failure,
     )));
-    lock(&owner).trusted_contract = completion;
+    { let mut state = lock(&owner); state.trusted_contract = completion; state.hidden_output = hide; state.stdin_data = sensitive; }
     loop {
         let worker_owner = owner.clone();
         let worker_launch = launch.clone();

@@ -20,7 +20,7 @@ pub(super) fn run(root: PathBuf) {
         cx.text_system().add_fonts(tokens::LATIN_FONT_BYTES.into_iter().map(Cow::Borrowed).collect()).unwrap();
         let view_root=root.clone();
         let view_preferences_root=preferences_root.clone();
-        let handle = cx.open_window(WindowOptions {
+        let opening = cx.open_window(WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds::new(point(px(-3200.), px(200.)), size(px(228.), px(228.))))),
             kind: WindowKind::PopUp, show: false, focus: false,
             window_background: WindowBackgroundAppearance::Transparent,
@@ -51,13 +51,16 @@ pub(super) fn run(root: PathBuf) {
             let scale=view.native.as_ref().unwrap().scale();
             native::fixture_pointer(Some([view.anchor[0]+10.*scale, view.anchor[1]+10.*scale]));
             view
-        })).unwrap();
+        }));
         cx.spawn(async move |cx| {
+            let handle = opening.await.unwrap();
             let mut step = 0_u64;
+            let mut command_ms = 0_u64;
+            let mut interval = Duration::from_millis(25);
             let mut performance: Option<(String, u64)> = None;
             let mut states = std::fs::File::create(root.join("states.jsonl")).unwrap();
             loop {
-                cx.background_executor().timer(Duration::from_millis(25)).await;
+                cx.background_executor().timer(interval).await;
                 let stop = handle.update(cx, |view, window, cx| {
                     if appearance_fixture { view.poll_downloads(window, cx); }
                     if let Ok(bytes) = std::fs::read(root.join("command.json"))
@@ -66,6 +69,7 @@ pub(super) fn run(root: PathBuf) {
                     {
                         step = next;
                         let now = view.now();
+                        command_ms = now;
                         match command["action"].as_str() {
                             Some("full") => { view.model.keyboard(true, now); view.clamped_target = true; }
                             Some("compact") => { view.model.request_compact(now); view.clamped_target = false; }
@@ -114,6 +118,38 @@ pub(super) fn run(root: PathBuf) {
                                 std::fs::write(root.join("preferences-result.json"),serde_json::to_vec(&result).unwrap()).unwrap();
                                 view.production_preferences=production;
                             }
+                            Some("download") if !appearance_fixture => {
+                                interval = Duration::from_millis(10);
+                                use ameow_next::download::{progress::TransferPhase, queue::JobPhase};
+                                let name = command["phase"].as_str().unwrap();
+                                let phase = match name {
+                                    "validate" => JobPhase::Validating,
+                                    "save" => JobPhase::Publishing,
+                                    "held" => JobPhase::Held,
+                                    "success" => JobPhase::Success,
+                                    "failure" => JobPhase::Failure,
+                                    "cancel" => JobPhase::Cancelled,
+                                    _ => JobPhase::Downloading,
+                                };
+                                let id = command["job"].as_u64().unwrap_or(1);
+                                let mut job = crate::queue_fixture::job(id, phase, Some(id),
+                                    command["fraction"].as_f64().map(|v| v as f32));
+                                if let Some(sample) = &mut job.transfer_progress {
+                                    sample.merging = name == "merge";
+                                    sample.phase = match name {
+                                        "audio" => TransferPhase::Audio,
+                                        "process" => TransferPhase::Processing,
+                                        "encode" => TransferPhase::Transcoding,
+                                        "clip" => TransferPhase::Clip,
+                                        _ => TransferPhase::Primary,
+                                    };
+                                }
+                                let ui = view.downloads.as_mut().unwrap();
+                                ui.language = if command["english"] == true { crate::ui_text::Language::English }
+                                    else { crate::ui_text::Language::Chinese };
+                                ui.snapshot = Some(crate::queue_fixture::snapshot(vec![job]).into());
+                                ui.present(&mut view.model, &mut view.indicator, now);
+                            }
                             Some("scene") => {
                                 let name=command["name"].as_str().unwrap_or("full.idle");
                                 let scene=crate::preview::find(name).unwrap();
@@ -144,6 +180,12 @@ pub(super) fn run(root: PathBuf) {
                                     else { crate::tray::Tray::hide(native.hwnd); }
                                 }
                             }
+                            // Defer PNG compression to the replay script for short transitions.
+                            #[cfg(any(feature="notes-fixture",feature="screen-tools-fixture"))]
+                            Some("download-frame") if !appearance_fixture => {
+                                let image = window.render_to_image().unwrap();
+                                std::fs::write(root.join(format!("frame-{step}.rgba")), image.as_raw()).unwrap();
+                            }
                             Some("capture") => {
                                 #[cfg(any(feature="notes-fixture",feature="screen-tools-fixture"))]
                                 window.render_to_image().unwrap().save(root.join(format!("frame-{step}.png"))).unwrap();
@@ -169,6 +211,7 @@ pub(super) fn run(root: PathBuf) {
                         cx.notify();
                     }
                     let state=serde_json::json!({"step":step,"pid":std::process::id(),"ms":view.now(),
+                        "command_ms":command_ms, "download_label":view.live_label(), "stage":format!("{:?}",view.model.stage),
                         "settings":view.downloads.as_ref().and_then(|ui|ui.settings()),
                         "settings_pending":view.downloads.as_ref().is_some_and(|ui|ui.settings_pending),
                         "mascot_pose":format!("{:?}",view.mascot.pose),

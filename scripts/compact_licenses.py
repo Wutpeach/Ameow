@@ -214,7 +214,7 @@ def generate(root=ROOT):
             lines.append(f"  {text['name']}: {refs[text['sha256']]}")
     lines += ['', 'Original dependency source SHA256 → text:', '']
     lines += [f'{digest}: {ref}' for digest, ref in refs.items()]
-    lines += ['', 'Rust 1.98.1 standard library:', '']
+    lines += ['', 'Rust 1.100.1 standard library:', '']
     for name in ['rust-standard-library-MIT.txt', 'rust-standard-library-Apache-2.0.txt']:
         data = checked['distribution/notices/' + name]
         lines.append(f'{name}: {texts.add(data.decode("utf-8"))}')

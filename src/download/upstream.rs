@@ -72,6 +72,7 @@ struct ComponentState {
 
 #[derive(Default)]
 struct State {
+    // Slot two preserves old cache records. Only yt-dlp can start an operation.
     components: [ComponentState; 2],
 }
 
@@ -286,6 +287,7 @@ impl UpstreamChecker {
         manual: bool,
         query: impl FnOnce(&mut RuntimeUpdateFailure) -> Result<CachedRelease, UpstreamError> + Send + 'static,
     ) -> bool {
+        if downloader != Downloader::YtDlp { return false; }
         self.request_component_operation(downloader, manual, query).is_some_and(|(_, started)| started)
     }
 
@@ -295,6 +297,7 @@ impl UpstreamChecker {
         manual: bool,
         query: impl FnOnce(&mut RuntimeUpdateFailure) -> Result<CachedRelease, UpstreamError> + Send + 'static,
     ) -> Option<(super::runtime_update::ComponentOperation, bool)> {
+        if downloader != Downloader::YtDlp { return None; }
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let component = &mut state.components[index(downloader)];
         let now = now_ms();
@@ -401,7 +404,7 @@ fn load_cache(root: &Path) -> Result<Option<Stored>, ()> {
     for (component, downloader) in stored
         .components
         .iter_mut()
-        .zip([Downloader::YtDlp, Downloader::GalleryDl])
+        .zip([Downloader::YtDlp])
     {
         if component.failure.as_ref().is_some_and(|failure| failure.downloader != downloader) {
             component.failure = None;
@@ -434,7 +437,7 @@ fn runtime_identity() -> String {
     let mut hash = sha2::Sha256::new();
     hash.update(b"component-compatibility-v1");
     if let Ok(manifest) = super::runtime::manifest() { hash.update(serde_json::to_vec(&manifest).unwrap_or_default()); }
-    hash.update(include_bytes!("macos_gallery.rs"));
+    hash.update(include_bytes!("runtime_archive_macos.rs"));
     format!("{:x}", hash.finalize())
 }
 
@@ -618,17 +621,7 @@ struct ProjectInfo {
     requires_dist: Option<Vec<String>>,
 }
 #[derive(Deserialize)]
-struct Distribution {
-    yanked: bool,
-    #[serde(default)]
-    filename: String,
-    #[serde(default)]
-    url: String,
-    #[serde(default)]
-    size: u64,
-    #[serde(default)]
-    digests: std::collections::HashMap<String, String>,
-}
+struct Distribution { yanked: bool }
 #[derive(Deserialize)]
 struct Release {
     tag_name: String,
@@ -688,6 +681,7 @@ pub fn query_release(downloader: Downloader) -> Result<CachedRelease, UpstreamEr
 }
 
 fn query_release_with_failure(downloader: Downloader, failure: &mut RuntimeUpdateFailure) -> Result<CachedRelease, UpstreamError> {
+    if downloader != Downloader::YtDlp { return Err(UpstreamError::InvalidResponse); }
     let started = Instant::now();
     let project: Project = fetch_json(
         &format!("https://pypi.org/pypi/{}/json", downloader.label()),
@@ -767,31 +761,14 @@ fn inspect_release(downloader: Downloader, project: Project, version: String, st
             .is_some_and(|(required, current)| satisfies(current, required));
         supported &= fixed_dependencies_supported(project.info.requires_dist.as_deref().unwrap_or_default());
     }
-    let assets_available = if downloader == Downloader::GalleryDl && cfg!(target_os = "macos") {
-        project
-            .releases
-            .get(&project.info.version)
-            .is_some_and(|files| {
-                files.iter().any(|f| {
-                    !f.yanked
-                        && f.filename.ends_with("-py3-none-any.whl")
-                        && f.size > 0
-                        && f.size <= 128 * 1024 * 1024
-                        && f.url
-                            .starts_with("https://files.pythonhosted.org/packages/")
-                        && f.digests.get("sha256").is_some_and(|h| {
-                            h.len() == 64 && h.bytes().all(|b| b.is_ascii_hexdigit())
-                        })
-                })
-            })
-    } else {
+    let assets_available = {
         let (url, base, names): (String, String, Vec<&str>) = match downloader {
             Downloader::YtDlp => (
                 format!("https://api.github.com/repos/yt-dlp/yt-dlp/releases/tags/{version}"),
                 format!("https://github.com/yt-dlp/yt-dlp/releases/download/{version}/"),
                 vec![
                     if cfg!(windows) {
-                        "yt-dlp.exe"
+                        "yt-dlp_win.zip"
                     } else {
                         "yt-dlp"
                     },
@@ -799,18 +776,12 @@ fn inspect_release(downloader: Downloader, project: Project, version: String, st
                     "SHA2-256SUMS.sig",
                 ],
             ),
-            Downloader::GalleryDl => (
-                format!(
-                    "https://codeberg.org/api/v1/repos/mikf/gallery-dl/releases/tags/v{version}"
-                ),
-                format!("https://codeberg.org/mikf/gallery-dl/releases/download/v{version}/"),
-                vec!["gallery-dl.exe", "SHA256SUMS", "SHA256SUMS.sig"],
-            ),
+            Downloader::GalleryDl => return Err(UpstreamError::InvalidResponse),
         };
         let release: Release = fetch_json(&url, started, failure, UpdateStage::FetchMetadata)?;
         let tag = match downloader {
             Downloader::YtDlp => version.clone(),
-            Downloader::GalleryDl => format!("v{version}"),
+            Downloader::GalleryDl => return Err(UpstreamError::InvalidResponse),
         };
         if release.tag_name != tag || release.draft || release.prerelease {
             return Err(UpstreamError::InvalidResponse);
@@ -857,24 +828,7 @@ fn fixed_dependencies_supported(requirements: &[String]) -> bool {
 pub fn normalize_version(downloader: Downloader, version: &str) -> Option<String> {
     match downloader {
         Downloader::YtDlp => normalize_stable_version(version),
-        Downloader::GalleryDl => {
-            let parts: Vec<_> = version.split('.').collect();
-            if parts.len() != 3
-                || parts
-                    .iter()
-                    .any(|p| p.is_empty() || p.len() > 6 || !p.bytes().all(|b| b.is_ascii_digit()))
-            {
-                return None;
-            }
-            let parts: Option<Vec<u32>> = parts.iter().map(|p| p.parse().ok()).collect();
-            Some(
-                parts?
-                    .iter()
-                    .map(u32::to_string)
-                    .collect::<Vec<_>>()
-                    .join("."),
-            )
-        }
+        Downloader::GalleryDl => None,
     }
 }
 
@@ -1000,33 +954,6 @@ pub fn compare_stable_versions(left: &str, right: &str) -> Option<std::cmp::Orde
 mod tests {
     use super::*;
 
-    #[test]
-    fn check_receipts_join_one_generation_and_do_not_relabel_an_old_result() {
-        let root = tempfile::tempdir().unwrap();
-        let checker = UpstreamChecker::with_root(root.path().to_owned());
-        let (release, wait) = std::sync::mpsc::channel();
-        let first = checker.request_component_operation(Downloader::YtDlp, true, move |_| {
-            wait.recv().unwrap();
-            Ok(CachedRelease { version: "2026.11.23".into(), installability: Installability::Installable })
-        }).unwrap().0;
-        assert_eq!(checker.request_operation_for(Downloader::YtDlp, true), Some(first));
-        assert_eq!(checker.snapshot().result_generation, 0);
-        release.send(()).unwrap();
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while checker.snapshot().worker_running { assert!(Instant::now() < deadline); std::thread::yield_now(); }
-        assert_eq!(checker.snapshot().result_generation, first.operation_generation);
-        checker.state.lock().unwrap().components[0].last_started = None;
-        let (release, wait) = std::sync::mpsc::channel();
-        let second = checker.request_component_operation(Downloader::YtDlp, true, move |_| { wait.recv().unwrap(); Err(UpstreamError::Http(403)) }).unwrap().0;
-        assert!(second.operation_generation > first.operation_generation);
-        assert_eq!(checker.snapshot().result_generation, first.operation_generation);
-        release.send(()).unwrap();
-        while checker.snapshot().worker_running { assert!(Instant::now() < deadline); std::thread::yield_now(); }
-        let loaded = UpstreamChecker::with_root(root.path().to_owned()).snapshot();
-        assert_eq!(loaded.operation_generation, second.operation_generation);
-        assert_eq!(loaded.result_generation, second.operation_generation);
-        assert_eq!(checker.snapshot_for(Downloader::GalleryDl).operation_generation, 0);
-    }
     use std::{io::Write, net::TcpListener, sync::mpsc};
 
     fn local_response(status: &str, headers: &str, body: &str) -> Result<String, UpstreamError> {
@@ -1069,51 +996,6 @@ mod tests {
             ),
             Err(UpstreamError::TooLarge)
         );
-    }
-
-    #[test]
-    fn failed_checks_keep_bounded_http_details_and_component_identity() {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let address = listener.local_addr().unwrap();
-        let server = std::thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
-            let mut request = [0; 2048];
-            let _ = stream.read(&mut request);
-            stream.write_all(b"HTTP/1.1 429 Too Many Requests\r\nRetry-After: 45\r\nX-RateLimit-Reset: 1700000000\r\nAuthorization: secret\r\nContent-Length: 0\r\n\r\n").unwrap();
-        });
-        let mut failure = RuntimeUpdateFailure::new(Downloader::GalleryDl, UpdateStage::FetchMetadata, UpdateService::Codeberg);
-        let error = get_diagnosed(&format!("http://{address}/private?token=secret"), Route::Direct, Duration::from_secs(5), &mut failure).unwrap_err();
-        server.join().unwrap();
-        classify_failure(&mut failure, &error);
-        assert_eq!(failure.downloader, Downloader::GalleryDl);
-        assert_eq!(failure.stage, UpdateStage::FetchMetadata);
-        assert_eq!(failure.service, UpdateService::Unknown);
-        assert_eq!(failure.category, UpdateErrorCategory::Http);
-        assert_eq!(failure.http_status, Some(429));
-        assert_eq!(failure.retry_after_seconds, Some(45));
-        assert_eq!(failure.retry_at_unix_seconds, Some(1700000000));
-        assert!(!serde_json::to_string(&failure).unwrap().contains("secret"));
-    }
-
-    #[test]
-    fn old_cache_and_independent_failure_records_are_compatible() {
-        let old = r#"{"checked_at_ms":null,"last_attempt_ms":null,"result":null,"last_success":null,"last_seen_version":null}"#;
-        assert!(serde_json::from_str::<StoredComponent>(old).unwrap().failure.is_none());
-        let checker = UpstreamChecker::default();
-        assert!(checker.request_component_diagnosed(Downloader::GalleryDl, true, |failure| {
-            failure.stage = UpdateStage::CheckVersion;
-            failure.service = UpdateService::PyPi;
-            Err(UpstreamError::Http(403))
-        }));
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while checker.snapshot_for(Downloader::GalleryDl).worker_running {
-            assert!(Instant::now() < deadline);
-            std::thread::yield_now();
-        }
-        assert!(checker.snapshot_for(Downloader::YtDlp).failure.is_none());
-        let failure = checker.snapshot_for(Downloader::GalleryDl).failure.unwrap();
-        assert_eq!((failure.downloader, failure.stage, failure.service, failure.http_status),
-            (Downloader::GalleryDl, UpdateStage::CheckVersion, UpdateService::PyPi, Some(403)));
     }
 
     #[test]
@@ -1348,38 +1230,6 @@ mod tests {
     }
 
     #[test]
-    fn incompatible_release_has_no_unread_and_refresh_failure_is_not_cached_success() {
-        let checker = UpstreamChecker::default();
-        assert!(
-            checker.request_component_with(Downloader::GalleryDl, false, || Ok(CachedRelease {
-                version: "1.33.0".into(),
-                installability: Installability::RequiresAmeow,
-            }))
-        );
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while checker.snapshot_for(Downloader::GalleryDl).worker_running {
-            assert!(Instant::now() < deadline);
-            std::thread::yield_now();
-        }
-        assert!(!checker.has_unread(Downloader::GalleryDl, Some("1.32.20")));
-        assert!(!checker.mark_seen(Downloader::GalleryDl, "1.33.0"));
-        checker.state.lock().unwrap().components[1].last_started = Some(Instant::now() - COOLDOWN);
-        assert!(
-            checker.request_component_with(Downloader::GalleryDl, true, || Err(
-                UpstreamError::Timeout
-            ))
-        );
-        while checker.snapshot_for(Downloader::GalleryDl).worker_running {
-            assert!(Instant::now() < deadline);
-            std::thread::yield_now();
-        }
-        let snapshot = checker.snapshot_for(Downloader::GalleryDl);
-        assert_eq!(snapshot.result, Some(Err(UpstreamError::Timeout)));
-        assert_eq!(snapshot.installability, Installability::Unknown);
-        assert_eq!(snapshot.last_success.unwrap().version, "1.33.0");
-    }
-
-    #[test]
     fn failed_seen_persistence_keeps_the_update_unread() {
         let root = tempfile::tempdir().unwrap();
         let checker = UpstreamChecker::with_root(root.path().into());
@@ -1409,24 +1259,4 @@ mod tests {
         assert!(!fixed_dependencies_supported(&["new-library>=1".into()]));
     }
 
-    #[test]
-    fn downloader_versions_and_runtime_requirements_are_numeric_and_fail_closed() {
-        assert_eq!(
-            normalize_version(Downloader::GalleryDl, "1.032.20"),
-            Some("1.32.20".into())
-        );
-        assert_eq!(
-            compare_versions(Downloader::GalleryDl, "1.33.0", "1.9.99"),
-            Some(std::cmp::Ordering::Greater)
-        );
-        for invalid in ["1.33.0rc1", "v1.33.0", "1.33", "1.33.0.1", "1.33.-1"] {
-            assert!(normalize_version(Downloader::GalleryDl, invalid).is_none());
-        }
-        assert!(satisfies("3.13.18", ">=3.11,<3.14"));
-        assert!(satisfies("2.9.8", ">=2.9.8"));
-        assert!(!satisfies("2.9.8", ">=2.10"));
-        assert!(!satisfies("3.13.18", ">=3.14"));
-        assert!(!satisfies("3.13.18", "~=3.13"));
-        assert!(!satisfies("3.13.18", ">=3.13,!=3.13.18"));
-    }
 }

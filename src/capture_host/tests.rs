@@ -29,10 +29,12 @@ impl Host {
             Empty
         });
         let main = main.unwrap();
+        let path = root.path().to_path_buf();
+        let window = app
+            .add_window(|window, cx| fixture::exit_build(path.clone(), path.clone(), window, cx));
         app.update(|cx| {
             cx.set_global(Restore(restore));
-            let path = root.path().to_path_buf();
-            let (window, view) = fixture::exit_open(path.clone(), path.clone(), cx);
+            let view = window.entity(cx).unwrap();
             main.update(cx, |host, cx| {
                 host.notes_store = Some(Store::new(&path));
                 let mut tools = ScreenTools::load(path.clone());
@@ -229,5 +231,20 @@ fn reenabling_does_not_revive_a_missing_window() {
     host.inspect(|tools, _| {
         assert!(tools.recorder.is_none() && tools.settlement.is_none());
         assert!(tools.preferences.as_ref().unwrap().capture_enabled());
+    });
+}
+
+#[test]
+fn finished_snapshot_releases_notes_summon_guard() {
+    let host = Host::new(Ok(()));
+    host.app.update(|cx| {
+        host.main.update(cx, |main, cx| {
+            main.screens.as_mut().unwrap().capture = Some(gpui::Task::ready(()));
+            main.refresh_notes_capture_visibility(cx);
+            assert!(main.notes_capture_blocks_summon(cx));
+            main.finish_screen_snapshot(cx);
+            assert!(!main.notes_capture_blocks_summon(cx));
+            assert!(main.screens.as_ref().unwrap().capture.is_none());
+        });
     });
 }

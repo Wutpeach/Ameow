@@ -1,5 +1,8 @@
-//! Components page consumes Coordinator snapshots; it never opens or owns runtime files.
+//! Components page consumes coordinator and extractor snapshots without owning runtime files.
 use super::*;
+#[path = "settings_extractor.rs"]
+mod extractor;
+pub(super) use extractor::ExtractorPanel;
 use ameow_next::download::{
     contract::Downloader,
     preparation::{ErrorCategory, PreparationPhase},
@@ -205,13 +208,14 @@ fn component_check_status(query: &ameow_next::download::upstream::UpstreamSnapsh
 
 impl SettingsWindow {
     pub(super) fn components_unread(&self) -> bool {
-        self.projection.extension.unread || [Downloader::YtDlp, Downloader::GalleryDl].into_iter().any(|downloader|
+        self.projection.extension.unread || [Downloader::YtDlp].into_iter().any(|downloader|
             self.projection.upstream.has_unread(downloader, verified_version(self.projection.queue.as_deref(), downloader.label())))
     }
 
     pub(super) fn mark_components_seen(&mut self, cx: &mut Context<Self>) {
         if self.projection.preview || !self.components_visible || self.page != Page::UpdatesMaintenance { return; }
-        for downloader in [Downloader::YtDlp, Downloader::GalleryDl] {
+        self.refresh_extractor(cx);
+        for downloader in [Downloader::YtDlp] {
             let snapshot = self.projection.upstream.snapshot_for(downloader);
             if let Some(version) = upgrade_for(downloader, &snapshot, verified_version(self.projection.queue.as_deref(), downloader.label())) {
                 let key = format!("{}:{version}", downloader.label());
@@ -256,14 +260,14 @@ impl SettingsWindow {
     }
 
     fn component_upstream_for(&self, downloader: Downloader) -> ameow_next::download::upstream::UpstreamSnapshot {
-        if downloader == Downloader::YtDlp { self.projection.upstream_snapshot() }
-        else { self.projection.preview_gallery_upstream.clone().unwrap_or_else(|| self.projection.upstream.snapshot_for(downloader)) }
+        let _ = downloader;
+        self.projection.upstream_snapshot()
     }
     fn component_upstream(&self) -> ameow_next::download::upstream::UpstreamSnapshot {
         self.component_upstream_for(self.component_downloader)
     }
     pub(super) fn component_trigger_id(&self) -> &'static str {
-        if self.component_downloader == Downloader::YtDlp { "component-details" } else { "gallery-component-details" }
+        "component-details"
     }
     fn component_has_restore(&self, downloader: Downloader) -> bool {
         self.projection.queue.as_deref().is_some_and(|snapshot| {
@@ -326,11 +330,11 @@ impl SettingsWindow {
             upstream.worker_running, upstream.cooldown_remaining_ms)
     }
     pub(super) fn can_check_upstream(&self) -> bool {
-        [Downloader::YtDlp, Downloader::GalleryDl].into_iter().any(|downloader| self.can_check_downloader(downloader))
+        [Downloader::YtDlp].into_iter().any(|downloader| self.can_check_downloader(downloader))
     }
     pub(super) fn check_upstream(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.projection.preview { return; }
-        for downloader in [Downloader::YtDlp, Downloader::GalleryDl] {
+        for downloader in [Downloader::YtDlp] {
             if !self.can_check_downloader(downloader) { continue; }
             let accepted = self.main.update(cx, |main, _| main.downloads.as_ref()
                 .is_some_and(|ui| ui.request_downloader_check(downloader, true))).unwrap_or(false);
@@ -346,7 +350,7 @@ impl SettingsWindow {
     pub(super) fn components_page(&self, cx: &mut Context<Self>) -> AnyElement {
         let l = self.projection.language; let p = Palette::new(self.projection.night);
         let snapshot = self.projection.queue.as_deref();
-        let actions_width = if [Downloader::YtDlp, Downloader::GalleryDl].into_iter().any(|downloader| self.component_has_restore(downloader)) {
+        let actions_width = if [Downloader::YtDlp].into_iter().any(|downloader| self.component_has_restore(downloader)) {
             tokens::CONTROL_HEIGHT * 2. + 8.
         } else { tokens::CONTROL_HEIGHT };
         let mut content = div().flex().flex_col()
@@ -357,21 +361,21 @@ impl SettingsWindow {
                     l.text("检查更新", "Check updates"), self.can_check_upstream(), cx,
                     |this, window, cx| this.check_upstream(window, cx))))
             .child(self.extension_component(actions_width, cx));
-        let components = [("yt-dlp", "yt-dlp"), ("gallery-dl", "gallery-dl")];
+        let components = [("yt-dlp", "yt-dlp")];
         for (index, (name, label)) in components.into_iter().enumerate() {
             let version = verified_version(snapshot, name).unwrap_or(l.text("不可用", "Unavailable"));
             let version_value = div().id(("component-version", index)).text_size(px(12.)).text_color(p.neutral)
                 .when(version_preview(version) != version, |s| s.tooltip_above(&self.tooltips, {
                     let full = version.to_owned(); move |_, cx| cx.new(|_| ValueTooltip { path: full.clone(), night: p.night }).into()
                 })).child(version_preview(version));
-            let downloader = if name == "gallery-dl" { Downloader::GalleryDl } else { Downloader::YtDlp };
-            let updatable = matches!(name, "yt-dlp" | "gallery-dl");
+            let downloader = Downloader::YtDlp;
+            let updatable = name == "yt-dlp";
             let upstream = self.component_upstream_for(downloader);
             let candidate = updatable.then(|| upgrade_for(downloader, &upstream, verified_version(snapshot, name))).flatten();
             let mut actions = div().w(px(actions_width)).flex_none().flex().items_center().justify_end().gap(px(8.));
             if let Some(version) = &candidate {
                 let version = version.clone();
-                actions = actions.child(self.icon_button(if downloader == Downloader::YtDlp { "update-video-downloader" } else { "update-gallery-downloader" },
+                actions = actions.child(self.icon_button("update-video-downloader",
                     "icons/circle-arrow-up.svg", format!("{label} · {} {version}", l.text("更新至", "Update to")),
                     self.engine_update_available() && !upstream.pending && !upstream.worker_running,
                     cx, move |this, _, cx| {
@@ -381,7 +385,7 @@ impl SettingsWindow {
             if updatable && self.component_has_restore(downloader) {
                 let was_open = self.component_menu_open && self.component_downloader == downloader;
                 let bounds = Rc::new(Cell::new(None::<Bounds<Pixels>>)); let measured = bounds.clone();
-                let id = if downloader == Downloader::YtDlp { "component-details" } else { "gallery-component-details" };
+                let id = "component-details";
                 let trigger = self.icon_button(id, "icons/ellipsis.svg", format!("{} · {}", label, l.text("更多", "More")),
                     self.engine_update_available(), cx, move |this, window, cx| {
                         this.component_downloader = downloader; this.component_menu_open = !was_open;
@@ -392,7 +396,7 @@ impl SettingsWindow {
                     .id(("component-anchor", index))
                     .when(!self.passive.get() && self.component_downloader == downloader, |s| s.track_focus(&self.component_menu_focus))
                     .child(trigger);
-                let presence = self.motion.presence(if downloader == Downloader::YtDlp { "component-version-menu" } else { "gallery-component-menu" }, was_open && !self.passive.get());
+                let presence = self.motion.presence("component-version-menu", was_open && !self.passive.get());
                 if presence.visible() && self.component_downloader == downloader {
                     let passive = self.passive.replace(!was_open || self.passive.get());
                     let menu = self.component_restore_menu(bounds, cx); self.passive.set(passive);
@@ -407,7 +411,7 @@ impl SettingsWindow {
                 .child(div().min_h(px(tokens::SETTINGS_ROW_HEIGHT)).flex().items_center().justify_between().gap(px(12.))
                     .child(div().flex().items_center().gap(px(6.)).text_size(px(13.)).child(label)
                         .when(candidate.is_some(), |s| s.child(component_dot(p, l.text("有可用更新", "Update available"),
-                            if downloader == Downloader::YtDlp { "video-update-dot" } else { "gallery-update-dot" }))))
+                            "video-update-dot"))))
                     .child(controls));
             if updatable {
                 let feedback = self.upstream_feedback[downloader_index(downloader)];
@@ -425,7 +429,7 @@ impl SettingsWindow {
             }
             content = content.child(section);
         }
-        content.into_any_element()
+        content.children(self.extractor_row(cx)).into_any_element()
     }
 
     pub(super) fn component_diagnostics(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -450,7 +454,7 @@ impl SettingsWindow {
             runtime_status(snapshot, l)
         };
         let show_status = danger || update_visible || self.projection.engine_command_pending
-            || snapshot.is_some() && ["yt-dlp", "gallery-dl", "deno", "ffmpeg"].iter()
+            || snapshot.is_some() && ["yt-dlp", "deno", "ffmpeg"].iter()
             .any(|name| verified_version(snapshot, name).is_none());
         let copied = self.projection.preparation_status.as_ref()
             .is_some_and(|(message, danger)| !danger && message == "已复制组件诊断");
@@ -667,15 +671,15 @@ mod independent_check_feedback_tests {
     #[::core::prelude::v1::test]
     fn each_downloader_keeps_its_own_busy_failure_and_cooldown_feedback() {
         let video=ameow_next::download::upstream::UpstreamSnapshot { pending:true, ..Default::default() };
-        let gallery=ameow_next::download::upstream::UpstreamSnapshot { result:Some(Err(UpstreamError::Network)),cooldown_remaining_ms:5000,..Default::default() };
+        let failed=ameow_next::download::upstream::UpstreamSnapshot { result:Some(Err(UpstreamError::Network)),cooldown_remaining_ms:5000,..Default::default() };
         for language in [Language::Chinese,Language::English] {
             let feedback=[Some((std::time::Instant::now(),true)),None];
             assert_eq!(component_check_status(&video,feedback[downloader_index(Downloader::YtDlp)],language).unwrap().0,language.text("正在检查…","Checking…"));
-            let(message,danger)=component_check_status(&gallery,feedback[downloader_index(Downloader::GalleryDl)],language).unwrap();
+            let(message,danger)=component_check_status(&failed,None,language).unwrap();
             assert!(danger && message.contains("5s"));assert!(message.contains(language.text("网络","network")));
             assert!(!check_enabled(true,video.pending,video.worker_running,0));
             assert!(check_enabled(true,false,false,0));
-            assert!(!check_enabled(true,false,false,gallery.cooldown_remaining_ms));
+            assert!(!check_enabled(true,false,false,failed.cooldown_remaining_ms));
         }
     }
 }

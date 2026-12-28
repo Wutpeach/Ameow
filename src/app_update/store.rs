@@ -115,6 +115,10 @@ pub(crate) fn exclusive(path: &Path) -> Result<File, String> {
     }
     Ok(file)
 }
+#[cfg(windows)]
+#[path = "extension_reload.rs"]
+mod extension_reload;
+
 fn tree_files(root: &Path) -> Result<std::collections::BTreeSet<String>, String> {
     fn visit(root: &Path, dir: &Path, files: &mut std::collections::BTreeSet<String>) -> Result<(), String> {
         plain(dir)?;
@@ -161,7 +165,7 @@ fn verified_windows_member(dir: &Path, record: &super::BundleFile) -> Result<Fil
     Ok(guard)
 }
 
-fn extract_windows(mut file: File, archive: &Path, stage: &Path, manifest: &Manifest, trust: &Trust) -> Result<(), String> {
+fn extract_windows(mut file: File, stage: &Path, manifest: &Manifest, trust: &Trust) -> Result<(), String> {
     use std::collections::BTreeSet;
     file.seek(SeekFrom::Start(0)).map_err(|e| e.to_string())?;
     let mut zip = zip::ZipArchive::new(file).map_err(|_| "E_APP_UPDATE_ZIP")?;
@@ -229,7 +233,7 @@ fn extract_windows(mut file: File, archive: &Path, stage: &Path, manifest: &Mani
     if !required.iter().all(|n| seen.contains(&n.to_ascii_lowercase())) { return Err("E_APP_UPDATE_ZIP_MEMBERS".into()); }
     fs::write(stage.join("bundle.json"), receipt).map_err(|e| e.to_string())?;
     drop(zip);
-    fs::remove_file(archive).map_err(|e| e.to_string())
+    Ok(())
 }
 impl Install {
     pub fn trust(&self) -> &Trust {
@@ -523,10 +527,10 @@ impl Install {
             |_, _| {},
         )
         .map_err(|e| format!("E_APP_UPDATE_NETWORK: {e}"))?;
-        self.prepare_body(
+        self.prepare_download(
             signed,
             manifest,
-            &mut File::open(path).map_err(|e| e.to_string())?,
+            &path,
             progress,
             None,
         )
@@ -594,13 +598,37 @@ impl Install {
         if cancel.load(std::sync::atomic::Ordering::Acquire) {
             return Err("E_APP_UPDATE_CANCELLED".into());
         }
-        self.prepare_body(
+        self.prepare_download(
             signed,
             manifest,
-            &mut File::open(path).map_err(|e| e.to_string())?,
+            &path,
             |phase, version| progress(phase, version, 0, None),
             Some((cancel, publish_gate)),
         )
+    }
+    fn prepare_download(
+        &self, signed: SignedManifest, manifest: Manifest, path: &Path,
+        progress: impl Fn(Phase, String),
+        cancel: Option<(&std::sync::atomic::AtomicBool, &std::sync::Mutex<()>)>,
+    ) -> Result<(), String> {
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            plain(path)?;
+            // The download TempDir owns this ZIP. Keep one non-writable, non-replaceable
+            // handle from the length check through hashing and the last extracted member.
+            let file = OpenOptions::new().read(true).share_mode(1).custom_flags(0x00200000)
+                .open(path).map_err(|e| e.to_string())?;
+            let meta = file.metadata().map_err(|e| e.to_string())?;
+            if !crate::download::is_plain_file(&meta) || meta.len() != manifest.package_bytes {
+                return Err("E_APP_UPDATE_PACKAGE_HASH".into());
+            }
+            let stage = tempfile::Builder::new().prefix("update-").tempdir_in(self.root.join("staging"))
+                .map_err(|e| e.to_string())?;
+            self.verify_and_publish(signed, manifest, stage, file, None, progress, cancel)
+        }
+        #[cfg(not(windows))]
+        self.prepare_body(signed, manifest, &mut File::open(path).map_err(|e| e.to_string())?, progress, cancel)
     }
     #[cfg(any(test, all(feature = "app-update-fixture", debug_assertions)))]
     pub fn prepare_fixture(&self, envelope: &[u8], reader: &mut impl Read) -> Result<(), String> {
@@ -608,6 +636,7 @@ impl Install {
         let (signed, manifest) = self.authorize(envelope)?;
         self.prepare_body(signed, manifest, reader, |_, _| {}, None)
     }
+    #[cfg(any(not(windows), test, all(feature = "app-update-fixture", debug_assertions)))]
     fn prepare_body(
         &self,
         signed: SignedManifest,
@@ -630,9 +659,18 @@ impl Install {
         let copied = std::io::copy(&mut reader.take(manifest.package_bytes + 1), &mut file)
             .map_err(|e| format!("E_APP_UPDATE_INTERRUPTED: {e}"))?;
         file.sync_all().map_err(|e| e.to_string())?;
+        if copied != manifest.package_bytes { return Err("E_APP_UPDATE_PACKAGE_HASH".into()); }
+        self.verify_and_publish(signed, manifest, stage, file, Some(archive), progress, cancel)
+    }
+    fn verify_and_publish(
+        &self, signed: SignedManifest, manifest: Manifest, stage: tempfile::TempDir, mut file: File,
+        staged_archive: Option<PathBuf>,
+        progress: impl Fn(Phase, String),
+        cancel: Option<(&std::sync::atomic::AtomicBool, &std::sync::Mutex<()>)>,
+    ) -> Result<(), String> {
         progress(Phase::Verifying, manifest.version.clone());
         file.seek(SeekFrom::Start(0)).map_err(|e| e.to_string())?;
-        if copied != manifest.package_bytes || hash_reader(&mut file)?.1 != manifest.package_sha256
+        if hash_reader(&mut file)? != (manifest.package_bytes, manifest.package_sha256.clone())
         {
             return Err("E_APP_UPDATE_PACKAGE_HASH".into());
         }
@@ -642,10 +680,13 @@ impl Install {
             super::macos::verify_codesign(&stage.path().join("Ameow.app"), &manifest)?;
             drop(file);
         } else {
-            extract_windows(file, &archive, stage.path(), &manifest, &self.trust)?;
+            extract_windows(file, stage.path(), &manifest, &self.trust)?;
         }
         #[cfg(not(target_os = "macos"))]
-        extract_windows(file, &archive, stage.path(), &manifest, &self.trust)?;
+        extract_windows(file, stage.path(), &manifest, &self.trust)?;
+        if manifest.target == super::package::WINDOWS_TARGET && let Some(archive) = staged_archive {
+            fs::remove_file(archive).map_err(|e| e.to_string())?;
+        }
         atomic_json(&stage.path().join("manifest.json"), &signed)?;
         let release = Release {
             version: manifest.version.clone(),

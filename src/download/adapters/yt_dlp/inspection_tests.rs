@@ -154,7 +154,7 @@ fn supervised_inspection_runs_only_resolve_and_retains_no_raw_output() -> Result
     );
     let admitted = Arc::new(Mutex::new(Vec::new()));
     let captured = admitted.clone();
-    let context = ExecutionContext { bandwidth: None, connections_per_task: 4,
+    let context = ExecutionContext { extractor: None, current_page: None, bandwidth: None, connections_per_task: 4,
         media_observations: &Default::default(),
         authentication: None,
         workspace: work.path(),
@@ -207,7 +207,9 @@ fn supervised_inspection_runs_only_resolve_and_retains_no_raw_output() -> Result
             "unexpected evidence {name}"
         );
     }
-    fs::write(work.path().join("bad-json"), b"").map_err(|e| e.to_string())?;
+    let next_work=tempfile::tempdir().map_err(|e|e.to_string())?;
+    fs::write(next_work.path().join("bad-json"), b"").map_err(|e| e.to_string())?;
+    let context=context.with_workspace(next_work.path());
     let mut engine = None;
     let error = inspect_resolve(&accepted, &context, &network::Route::Direct, &mut engine).unwrap_err();
     let mut failure = diagnostics::classify(&Phase::Resolving, &error);
@@ -272,7 +274,7 @@ fn authenticated_identity_and_recipe_do_not_expose_cookie_values() -> Result<(),
     );
     let admitted = Arc::new(Mutex::new(Vec::new()));
     let captured = admitted.clone();
-    let context = ExecutionContext { bandwidth: None, connections_per_task: 4,
+    let context = ExecutionContext { extractor: None, current_page: None, bandwidth: None, connections_per_task: 4,
         media_observations: &Default::default(),
         authentication: Some(&auth),
         workspace: work.path(),

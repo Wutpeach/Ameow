@@ -111,7 +111,7 @@ fn managed_aria_transfer_progress_merge_cancel_and_failure() -> Result<(), Strin
             .tempdir_in(&fixture).map_err(|e| e.to_string())?.keep();
         eprintln!("Managed aria {mode} workspace: {}", workspace.display());
         let control = Control::default();
-        let context = ExecutionContext { bandwidth: None, connections_per_task: 4, media_observations:&Default::default(), authentication:None,
+        let context = ExecutionContext { extractor: None, current_page: None, bandwidth: None, connections_per_task: 4, media_observations:&Default::default(), authentication:None,
             workspace:&workspace, lease:&lease, requirements:&requirements, control:&control,
             observer:Arc::new({
                 let path = workspace.join("process-observations.log");

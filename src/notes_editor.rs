@@ -416,12 +416,6 @@ pub(super) struct Surface {
     pub(super) leaves: Vec<(u64, usize, usize)>,
     pub(super) generation: u64,
 }
-impl IntoElement for Surface {
-    type Element = Self;
-    fn into_element(self) -> Self {
-        self
-    }
-}
 impl Element for Surface {
     type RequestLayoutState = AnyElement;
     type PrepaintState = ();

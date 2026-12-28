@@ -1,6 +1,7 @@
 //! Verification is selected by declared media kind; publication remains shared.
 pub mod video;
 mod image;
+pub(crate) use image::image_extension;
 use super::{
     contract::{MediaKind, ProducedArtifact, VerificationRequirements},
     output::{self, VerifiedMedia},
@@ -59,6 +60,10 @@ impl VerifierRegistry {
         let path = workspace.join(&artifact.relative_path);
         match (&artifact.kind, &artifact.verification) {
             (MediaKind::Video, VerificationRequirements::Clip { video: expected, range, source_duration }) => video::verify_clip(&path, workspace, expected, *range, *source_duration, lease, control, observer, self.video_probe.ok_or("No declared video verifier")?),
+            #[cfg(windows)]
+            (MediaKind::Video, VerificationRequirements::ProbedVideo(expected, probe)) if self.video_probe.is_some() => {
+                probe.verify(&path, workspace, expected)
+            }
             (MediaKind::Video, VerificationRequirements::Video(expected)) => video::verify(&path, workspace, expected, lease, control, observer, self.video_probe.ok_or("No declared video verifier")?),
             (_, VerificationRequirements::Media { height_cap }) if self.images => video::verify_media(&path, workspace, *height_cap, lease, control, observer, self.video_probe.ok_or("No declared media verifier")?),
             (MediaKind::Data, VerificationRequirements::Data) if self.images => image::verify(&path, workspace, lease, control, observer),

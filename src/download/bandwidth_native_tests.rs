@@ -59,7 +59,7 @@ fn genuine_aria_fragments_and_ffmpeg_sections_keep_the_managed_proxy() -> Result
         let info = workspace.join("info.json");
         fs::write(&info, serde_json::to_vec(&metadata).unwrap()).map_err(|e| e.to_string())?;
         let control = Control::default();
-        let context = ExecutionContext {
+        let context = ExecutionContext { extractor: None, current_page: None,
             bandwidth: Some((&bandwidth, 1)),
             connections_per_task: connections,
             media_observations: &Default::default(),
@@ -166,7 +166,7 @@ fn genuine_aria_fragments_and_ffmpeg_sections_keep_the_managed_proxy() -> Result
 
 #[test]
 #[ignore = "Requires isolated pinned runtime via AMEOW_NETWORK_PROBE_ROOT"]
-fn genuine_ytdlp_and_gallery_transfers_use_the_same_aggregate_budget() -> Result<(), String> {
+fn genuine_concurrent_ytdlp_transfers_use_the_same_aggregate_budget() -> Result<(), String> {
     let root = PathBuf::from(std::env::var("AMEOW_NETWORK_PROBE_ROOT").map_err(|e| e.to_string())?);
     let requirements = TrustedRuntimeRequirements::compiled(
         &[
@@ -174,7 +174,6 @@ fn genuine_ytdlp_and_gallery_transfers_use_the_same_aggregate_budget() -> Result
                 "yt-dlp.exe",
                 &["--ignore-config", "--no-plugin-dirs", "--version"],
             ),
-            ("gallery-dl.exe", &["--config-ignore", "--version"]),
         ],
         &[],
     );
@@ -187,7 +186,7 @@ fn genuine_ytdlp_and_gallery_transfers_use_the_same_aggregate_budget() -> Result
     let server = Server::start(300_000);
     let bandwidth = Bandwidth::new(Some(200_000));
     let mut owners = Vec::new();
-    for (job, tool) in [(1, "yt-dlp.exe"), (2, "gallery-dl.exe")] {
+    for (job, tool) in [(1, "yt-dlp.exe"), (2, "yt-dlp.exe")] {
         let workspace = tempfile::Builder::new()
             .prefix("native-transfer-")
             .tempdir_in(&root)
@@ -233,7 +232,7 @@ fn genuine_ytdlp_and_gallery_transfers_use_the_same_aggregate_budget() -> Result
         owners.push(thread::spawn(move || -> Result<serde_json::Value, String> {
             let observations = Default::default();
             let control = Control::default();
-            let context = ExecutionContext { bandwidth:Some((&bandwidth,job)), connections_per_task:4,
+            let context = ExecutionContext { extractor: None, current_page: None, bandwidth:Some((&bandwidth,job)), connections_per_task:4,
                 media_observations:&observations, authentication:None, workspace:&workspace, lease:&lease, requirements:&requirements,
                 control:&control, observer:Arc::new(|_| {}), admission:Arc::new(|_| Ok(())), events:Arc::new(|_| {}) };
             let outcome = context.run(ManagedCommand { tool, args, stdout_limit:65536, stderr_limit:65536, timeout:Some(Duration::from_secs(30)) }, None)?;

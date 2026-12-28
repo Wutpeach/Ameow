@@ -12,12 +12,10 @@ use std::path::PathBuf;
 pub enum Downloader {
     #[default]
     YtDlp,
+    /// Retired wire value, retained only to read historical records.
     GalleryDl,
 }
 impl Downloader {
-    pub fn other(self) -> Self {
-        match self { Self::YtDlp => Self::GalleryDl, Self::GalleryDl => Self::YtDlp }
-    }
     pub fn label(self) -> &'static str {
         match self { Self::YtDlp => "yt-dlp", Self::GalleryDl => "gallery-dl" }
     }
@@ -97,13 +95,18 @@ pub struct VideoOutputExpectation {
 #[derive(Clone, Debug)]
 pub enum VerificationRequirements {
     Video(VideoExpectation),
+    #[cfg(windows)]
+    ProbedVideo(VideoExpectation, std::sync::Arc<super::verification::video::LockedProbe>),
     Clip { video: VideoExpectation, range: super::request::ClipRange, source_duration: Option<f64> },
     Media { height_cap: u64 },
     Data,
 }
 impl VerificationRequirements {
     pub fn height_cap(&self) -> Option<u64> {
-        match self { Self::Video(video) | Self::Clip { video, .. } => Some(video.height_cap), Self::Media { height_cap } => Some(*height_cap), Self::Data => None }
+        match self {
+            #[cfg(windows)]
+            Self::ProbedVideo(video, _) => Some(video.height_cap),
+            Self::Video(video) | Self::Clip { video, .. } => Some(video.height_cap), Self::Media { height_cap } => Some(*height_cap), Self::Data => None }
     }
 }
 #[derive(Clone, Debug)]

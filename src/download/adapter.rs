@@ -25,9 +25,6 @@ pub trait DownloaderAdapter: Send + Sync {
             artifacts: vec![artifact], failure: None, total: Some(1), collection: false, expected_paths: Vec::new(),
         })
     }
-    fn execute_backend(&self, request: &ExecutionRequest, context: &ExecutionContext<'_>, _backend: super::contract::Downloader) -> Result<ProducedBatch, Failure> {
-        self.execute_batch(request, context)
-    }
     fn evidence_files(&self) -> &[(&str, u64)];
 }
 #[derive(Clone)]
@@ -44,6 +41,8 @@ pub struct ManagedCommand {
     pub timeout: Option<Duration>,
 }
 pub struct ExecutionContext<'a> {
+    pub(crate) extractor: Option<&'a RuntimeManager>,
+    pub(crate) current_page: Option<&'a super::current_page::CurrentPageContext>,
     pub(crate) bandwidth: Option<(&'a Arc<super::bandwidth::Bandwidth>, u64)>,
     pub(crate) connections_per_task: u8,
     pub(crate) media_observations: &'a super::media_observation::Observations,
@@ -57,6 +56,10 @@ pub struct ExecutionContext<'a> {
     pub(crate) events: EventSink,
 }
 impl ExecutionContext<'_> {
+    pub(crate) fn with_workspace<'b>(&'b self,workspace:&'b Path)->ExecutionContext<'b>{
+        ExecutionContext{extractor: self.extractor, current_page:self.current_page,bandwidth:self.bandwidth,connections_per_task:self.connections_per_task,media_observations:self.media_observations,authentication:self.authentication,workspace,lease:self.lease,requirements:self.requirements,control:self.control,observer:self.observer.clone(),admission:self.admission.clone(),events:self.events.clone()}
+    }
+
     /// Authenticated wire output stays in memory; no engine-supplied headers reach evidence.
     pub fn write_evidence(&self, name: &str, bytes: &[u8]) -> Result<(), String> {
         std::fs::write(self.workspace.join(name), if self.authentication.is_some() {
@@ -109,7 +112,7 @@ impl ExecutionContext<'_> {
         command: ManagedCommand,
         output: Option<Arc<dyn Fn(ProcessObservation) + Send + Sync>>,
     ) -> Result<ProcessOutcome, String> {
-        self.run_command(command, output, #[cfg(target_os = "macos")] None, #[cfg(target_os = "macos")] None)
+        self.run_command(command, output, None, #[cfg(target_os = "macos")] None, #[cfg(target_os = "macos")] None)
     }
     #[cfg(target_os = "macos")]
     pub(crate) fn run_ytdlp(
@@ -122,12 +125,22 @@ impl ExecutionContext<'_> {
         if !matches!(command.tool, "yt-dlp.exe" | "yt-dlp") {
             return Err("Managed yt-dlp invocation requires its declared tool".into());
         }
-        self.run_command(command, output, Some(phase), resolution)
+        self.run_command(command, output, None, Some(phase), resolution)
+    }
+    pub(crate) fn run_engine(
+        &self, command: ManagedCommand, input: Option<super::sensitive::SensitiveBytes>,
+        output: Option<Arc<dyn Fn(ProcessObservation) + Send + Sync>>,
+        #[cfg(target_os = "macos")] phase: super::adapters::yt_dlp::InvocationPhase,
+        #[cfg(target_os = "macos")] resolution: Option<&serde_json::Value>,
+    ) -> Result<ProcessOutcome, String> {
+        if command.tool != "yt-dlp.exe" { return Err("E_RUNTIME".into()); }
+        self.run_command(command, output, input, #[cfg(target_os = "macos")] Some(phase), #[cfg(target_os = "macos")] resolution)
     }
     fn run_command(
         &self,
         command: ManagedCommand,
         output: Option<Arc<dyn Fn(ProcessObservation) + Send + Sync>>,
+        input: Option<super::sensitive::SensitiveBytes>,
         #[cfg(target_os = "macos")] phase: Option<super::adapters::yt_dlp::InvocationPhase>,
         #[cfg(target_os = "macos")] resolution: Option<&serde_json::Value>,
     ) -> Result<ProcessOutcome, String> {
@@ -178,7 +191,14 @@ impl ExecutionContext<'_> {
             let completion = super::adapters::yt_dlp::settlement_macos::ManagedCompletion::for_invocation(
                 &spec, self.lease, phase, resolution, self.authentication.is_some(), cancellation,
             )?;
+            if let Some(input) = input {
+                return process_supervisor::run_engine_input(spec, input, self.control, combined, completion);
+            }
             return process_supervisor::run_managed(spec, completion, self.control, combined);
+        }
+        #[cfg(not(target_os = "macos"))]
+        if let Some(input) = input {
+            return process_supervisor::run_engine_input(spec, input, self.control, combined);
         }
         process_supervisor::run(spec, self.control, combined)
     }

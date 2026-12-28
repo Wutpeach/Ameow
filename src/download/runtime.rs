@@ -3,7 +3,6 @@ use super::{
     process_supervisor::{self, Control, ProcessObservation, ProcessSpec},
 };
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
     fs::{self, File, OpenOptions},
@@ -20,6 +19,10 @@ use std::os::unix::{fs::{MetadataExt, OpenOptionsExt, PermissionsExt}, io::AsRaw
 #[cfg(target_os = "macos")]
 #[path = "runtime_identity_macos.rs"]
 pub(super) mod identity;
+
+#[cfg(windows)]
+#[path = "runtime_archive_windows.rs"]
+pub(crate) mod onedir;
 
 #[cfg(test)]
 thread_local! { static FILE_HASHES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
@@ -70,32 +73,45 @@ pub struct Component {
     pub source: String,
     pub files: Vec<RuntimeFile>,
 }
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub struct RuntimeFile {
+    #[cfg(windows)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bytes: Option<u64>,
     pub archive_path: Option<String>,
     pub name: String,
     pub sha256: String,
     pub probe: String,
     pub version_contains: String,
 }
+// Only the desktop entry point links the archive. CLI and browser host share this library.
+#[cfg(windows)]
+static WINDOWS_ARIA2: std::sync::OnceLock<&'static [u8]> = std::sync::OnceLock::new();
+
+#[cfg(windows)]
+pub fn supply_windows_aria2(archive: &'static [u8]) {
+    let _ = WINDOWS_ARIA2.set(archive);
+}
+
 pub fn manifest() -> Result<Manifest, String> {
     #[cfg(all(target_os = "macos", not(target_arch = "aarch64")))]
     return Err("Managed macOS runtime requires Apple Silicon".into());
     serde_json::from_str(MANIFEST).map_err(|e| format!("Embedded runtime manifest: {e}"))
 }
-pub fn hash(mut input: impl Read) -> Result<String, String> {
-    let mut hasher = Sha256::new();
+pub fn hash(input: impl Read) -> Result<String, String> {
+    hash_stream(input).map_err(|e| format!("Hash read: {e}"))
+}
+fn hash_stream(mut input: impl Read) -> std::io::Result<String> {
+    let mut hasher = ring::digest::Context::new(&ring::digest::SHA256);
     let mut buffer = [0_u8; 65536];
     loop {
-        let n = input
-            .read(&mut buffer)
-            .map_err(|e| format!("Hash read: {e}"))?;
+        let n = input.read(&mut buffer)?;
         if n == 0 {
             break;
         }
         hasher.update(&buffer[..n]);
     }
-    Ok(format!("{:X}", hasher.finalize()))
+    Ok(hasher.finish().as_ref().iter().map(|b| format!("{b:02X}")).collect())
 }
 pub fn check_file(path: &Path, expected: &str) -> Result<File, String> {
     #[cfg(target_os = "macos")]
@@ -127,10 +143,14 @@ pub(crate) fn open_identity_file(path: &Path) -> std::io::Result<File> {
     let mut options = OpenOptions::new();
     options.read(true);
     #[cfg(windows)]
-    options.share_mode(1);
+    options.share_mode(1).custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT);
     #[cfg(target_os = "macos")]
     options.custom_flags(libc::O_NOFOLLOW);
     let file = options.open(path)?;
+    #[cfg(windows)]
+    if !super::is_plain_file(&file.metadata()?) {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "runtime file is not regular"));
+    }
     #[cfg(target_os = "macos")]
     {
         let path_metadata = fs::symlink_metadata(path)?;
@@ -154,7 +174,12 @@ fn is_link(metadata: &fs::Metadata) -> bool {
     { metadata.file_type().is_symlink() }
 }
 
+#[cfg(windows)]
+pub(crate) static PREPARATION_GATE: Mutex<()> = Mutex::new(());
+
 fn lock_preparation(root: &Path) -> std::io::Result<File> {
+    #[cfg(windows)]
+    let _gate = PREPARATION_GATE.lock().map_err(|_| std::io::Error::other("preparation gate"))?;
     let mut options = OpenOptions::new();
     options.write(true).create(true).truncate(false);
     #[cfg(windows)]
@@ -328,7 +353,7 @@ impl TrustedRuntimeRequirements {
             .map(|(name, args)| (native_tool_name(name).into(), args.iter().map(|s| (*s).into()).collect()))
             .collect();
         #[cfg(target_os = "macos")]
-        if probes.contains_key("yt-dlp") || probes.contains_key("gallery-dl") {
+        if probes.contains_key("yt-dlp") {
             probes.entry(PYTHON_TOOL.into()).or_insert_with(|| vec!["--version".into()]);
         }
         Self {
@@ -353,7 +378,7 @@ impl TrustedRuntimeRequirements {
         let mut probes = self.probes.clone();
         probes.retain(|name, _| names.iter().any(|wanted| native_tool_name(wanted) == name));
         #[cfg(target_os = "macos")]
-        if probes.contains_key("yt-dlp") || probes.contains_key("gallery-dl") {
+        if probes.contains_key("yt-dlp") {
             if let Some(args) = self.probes.get(PYTHON_TOOL) { probes.insert(PYTHON_TOOL.into(), args.clone()); }
         }
         Self { probes, additions: self.additions.clone(), empty: false }
@@ -450,18 +475,24 @@ impl TrustedRuntimeRequirements {
         environment.sort_by_key(|(key, _)| key.to_uppercase());
         Ok(environment)
     }
+    fn select_files(&self, component: &mut Component) {
+        #[cfg(windows)]
+        if onedir::bundled(component) {
+            if !self.contains(onedir::ENTRY) { component.files.clear(); }
+            return;
+        }
+        component.files.retain(|file| self.contains(&file.name));
+    }
     fn selected_manifest(&self) -> Result<(Manifest, Vec<u8>), String> {
         let mut selected = manifest()?;
-        let all = selected
-            .components
-            .iter()
-            .flat_map(|component| &component.files)
-            .all(|file| self.contains(&file.name));
+        let mut all = true;
+        for component in &mut selected.components {
+            let before = component.files.len();
+            self.select_files(component);
+            all &= component.files.len() == before;
+        }
         if all {
             return Ok((selected, MANIFEST.as_bytes().to_vec()));
-        }
-        for component in &mut selected.components {
-            component.files.retain(|file| self.contains(&file.name));
         }
         selected
             .components
@@ -473,6 +504,8 @@ impl TrustedRuntimeRequirements {
 
 #[derive(Default)]
 struct VerifiedRuntime {
+    #[cfg(windows)]
+    tree: Option<onedir::Tree>,
     guards: Vec<File>,
     #[cfg(target_os = "macos")]
     identities: Vec<identity::PathIdentity>,
@@ -491,6 +524,10 @@ impl VerifiedRuntime {
             identity.validate_handle(&guard).map_err(|_| super::preparation::PreparationFailure::new(
                 component, stage, super::preparation::ErrorCategory::Hash))?;
             self.identities.push(identity);
+        }
+        #[cfg(windows)]
+        if self.tree.is_some() && !onedir::single_link(&guard) {
+            return Err(super::preparation::PreparationFailure::new(component, stage, super::preparation::ErrorCategory::Hash));
         }
         self.guards.push(guard);
         Ok(())
@@ -517,6 +554,22 @@ impl VerifiedRuntime {
 #[path = "runtime_installation.rs"]
 mod installation;
 
+#[path = "runtime_offline.rs"]
+mod offline;
+pub(crate) use offline::offline_directory;
+#[cfg(windows)]
+pub(crate) use installation::matches_receipt;
+
+#[cfg(windows)]
+pub(crate) fn recorded_cache(dir: &Path, manifest: &Manifest, id: &str) -> bool {
+    installation::load(dir, manifest, id).is_ok_and(|record| record.is_some())
+}
+
+#[cfg(all(windows, test))]
+pub(crate) fn record_test_cache(dir: &Path, manifest: &Manifest, id: &str) {
+    installation::save(dir, manifest, id, &VerifiedRuntime::default()).unwrap();
+}
+
 pub struct RuntimeLease {
     pub directory: PathBuf,
     requirement_id: String,
@@ -526,6 +579,8 @@ pub struct RuntimeLease {
     identities: Vec<identity::PathIdentity>,
     pub versions: Vec<(String, String)>,
     pub digest: String,
+    #[cfg(windows)]
+    tree: Option<onedir::Tree>,
     _guards: Vec<File>,
     sources: Vec<Arc<RuntimeLease>>,
     #[cfg(test)]
@@ -551,6 +606,8 @@ impl RuntimeLease {
             marker_bytes: base.marker_bytes, files, versions, digest: base.digest.clone(),
             #[cfg(target_os = "macos")]
             identities: Vec::new(),
+            #[cfg(windows)]
+            tree: None,
             _guards: Vec::new(), sources,
             #[cfg(test)]
             test_identity_revoked: Default::default(),
@@ -571,6 +628,8 @@ impl RuntimeLease {
         #[cfg(test)]
         if self.test_identity_revoked.load(std::sync::atomic::Ordering::Acquire) { return Err("Synthetic lease identity revoked".into()); }
         for source in &self.sources { source.validate_identity()?; }
+        #[cfg(windows)]
+        if let Some(tree) = &self.tree { tree.validate()?; }
         #[cfg(target_os = "macos")]
         for identity in &self.identities { identity.validate()?; }
         Ok(())
@@ -610,6 +669,7 @@ pub struct RuntimeManager {
     cache: Mutex<Vec<Weak<RuntimeLease>>>,
     candidate: Option<Candidate>,
     retries: Mutex<BTreeMap<String, AssetRetry>>,
+    extractor: Mutex<Option<Arc<OptionalToolLease>>>,
     #[cfg(test)]
     test_catalog: Mutex<Option<Manifest>>,
     #[cfg(test)]
@@ -646,7 +706,7 @@ impl CandidateDiscovery {
     }
 }
 
-fn managed_candidate_name(name: &std::ffi::OsStr) -> bool {
+pub(crate) fn managed_candidate_name(name: &std::ffi::OsStr) -> bool {
     let Some(name) = name.to_str().and_then(|name| name.strip_prefix("runtime-")) else { return false; };
     let Some(digest) = name.get(..64) else { return false; };
     if !digest.bytes().all(|byte| byte.is_ascii_hexdigit()) { return false; }
@@ -691,6 +751,7 @@ impl RuntimeManager {
             cache: Mutex::new(Vec::new()),
             candidate: None,
             retries: Mutex::new(BTreeMap::new()),
+            extractor: Mutex::new(None),
             #[cfg(test)]
             test_catalog: Mutex::new(None),
             #[cfg(test)]
@@ -726,7 +787,8 @@ impl RuntimeManager {
         let (manifest, _) = requirements.selected_manifest().ok()?;
         let retries = self.retries.lock().ok()?;
         manifest.components.iter().filter_map(|component| retries.get(&component.sha256).and_then(|retry| retry.next))
-            .chain(retries.values().filter(|retry| requirements.contains("gallery-dl.exe") && retry.failure.as_ref().is_some_and(|failure| failure.component == super::preparation::RuntimeComponent::GalleryDl)).filter_map(|retry| retry.next)).min()
+
+            .min()
     }
     pub(crate) fn reset_retries(&self) {
         if let Ok(mut retries) = self.retries.lock() { retries.clear(); }
@@ -812,7 +874,24 @@ impl RuntimeManager {
         observer: Arc<dyn Fn(ProcessObservation) + Send + Sync>,
         observed: impl FnMut(super::preparation::PreparationSnapshot),
     ) -> Result<Arc<RuntimeLease>, super::preparation::PreparationFailure> {
-        self.prepare_inner(requirements, control, observer, observed, true)?.ok_or_else(||
+        let result = self.prepare_inner(requirements, control, observer.clone(), observed, true);
+        #[cfg(windows)]
+        if result.is_err() && self.candidate.is_none() && !control.is_cancelled() && requirements.contains(onedir::ENTRY)
+            && let Ok(catalog) = manifest()
+            && let Some(component) = catalog.components.iter().find(|c| onedir::bundled(c))
+        {
+            let selection = super::runtime_update::Selection::load(&self.root).ok();
+            let selected = selection.as_ref().and_then(|s| s.version_for(super::contract::Downloader::YtDlp));
+            for version in [component.version.as_str(), "2026.11.23"] {
+                if selected.is_some_and(|current| current != version) { continue; }
+                if let Some(expected) = onedir::previous_pin(version)
+                    && let Some(lease) = onedir::legacy_cached(&self.root, &catalog, version, expected, requirements, control, observer.clone()) {
+                    if let Ok(mut cache) = self.cache.lock() { cache.push(Arc::downgrade(&lease)); }
+                    return Ok(lease);
+                }
+            }
+        }
+        result?.ok_or_else(||
             super::preparation::PreparationFailure::new(super::preparation::RuntimeComponent::Runtime,
                 super::preparation::PreparationStage::Cache, super::preparation::ErrorCategory::Hash))
     }
@@ -854,21 +933,29 @@ impl RuntimeManager {
                 versions: Vec::new(),
                 digest: hash(b"empty-trusted-set".as_slice())
                     .map_err(|_| fail(S::Cache, E::Unknown))?,
+                #[cfg(windows)]
+                tree: None,
                 _guards: Vec::new(), sources: Vec::new(),
                 #[cfg(test)]
                 test_identity_revoked: Default::default(),
             })));
         }
         if let Some(lease) = self.ready(requirements) { return Ok(Some(lease)); }
+        #[cfg(windows)]
+        if self.candidate.is_none() && requirements.contains(onedir::ENTRY) && requirements.probes.len() > 1
+            && let Some(base) = self.ready(&requirements.subset(&[onedir::ENTRY]))
+            && base.tree.is_some() {
+            let missing = requirements.names().into_iter().filter(|name| !base.files.contains_key(*name)).collect::<Vec<_>>();
+            let extra = self.prepare_inner(&requirements.subset(&missing), control, observer, observed, allow_acquisition)?;
+            return Ok(extra.map(|extra| RuntimeLease::with_optional(base, vec![extra])));
+        }
         let (manifest, marker_content) = requirements
             .selected_manifest()
             .map_err(|_| fail(S::Cache, E::Unknown))?;
         let (manifest, marker_content) = if let Some(candidate) = &self.candidate {
             let mut selected = candidate.manifest.clone();
             for component in &mut selected.components {
-                component
-                    .files
-                    .retain(|file| requirements.contains(&file.name));
+                requirements.select_files(component);
             }
             selected
                 .components
@@ -881,7 +968,7 @@ impl RuntimeManager {
         #[cfg(test)]
         let (manifest, marker_content) = match self.test_catalog.lock().unwrap().clone() {
             Some(mut catalog) => {
-                for component in &mut catalog.components { component.files.retain(|file| requirements.contains(&file.name)); }
+                for component in &mut catalog.components { requirements.select_files(component); }
                 catalog.components.retain(|component| !component.files.is_empty());
                 let content = serde_json::to_vec(&catalog).unwrap();
                 (catalog, content)
@@ -901,6 +988,10 @@ impl RuntimeManager {
             if !target.exists() {
                 return Ok(None);
             }
+            #[cfg(windows)]
+            if typed_safe_existing_dir(&target).is_err() || !fs::symlink_metadata(target.join("complete.json")).is_ok_and(|m| super::is_plain_file(&m)) {
+                return Ok(None);
+            }
             let installed = File::open(target.join("complete.json")).ok().and_then(|file| {
                 if file.metadata().ok()?.len() > 1024 * 1024 { return None; }
                 let mut bytes = Vec::new(); file.take(1024 * 1024 + 1).read_to_end(&mut bytes).ok()?;
@@ -910,17 +1001,23 @@ impl RuntimeManager {
             let Ok(installed_manifest) = serde_json::from_slice::<Manifest>(&installed) else { return Ok(None); };
             if !manifest.components.iter().all(|component| installed_manifest.components.iter().any(|old|
                 old.name == component.name && old.version == component.version
+                    && (component.name != "yt-dlp" || !cfg!(windows) || (old.sha256 == component.sha256
+                        && old.bytes == component.bytes && old.files == component.files))
                     && component.files.iter().all(|file| old.files.iter().any(|old_file|
                         old_file.name == file.name && old_file.sha256 == file.sha256)))) { return Ok(None); }
             let installed_digest = hash(installed.as_slice()).map_err(|_| fail(S::Cache, E::Unknown))?;
             let candidate = (|| {
                 typed_safe_existing_dir(&target)?;
-                if let Some(verified) = installation::load(&target, &manifest, &digest)? {
+                if let Some(mut verified) = installation::load(&target, &manifest, &digest)? {
+                    #[cfg(windows)]
+                    if verified.tree.is_some() { verified.marker(&target, &installed_digest, installed.len() as u64)?; }
                     return Ok(verified);
                 }
                 let revalidate = installation::has_record(&target, &digest);
                 let mut verified = VerifiedRuntime::default();
                 verified.marker(&target, &installed_digest, installed.len() as u64)?;
+                #[cfg(windows)]
+                onedir::hold(&target, &manifest, &mut verified)?;
                 for component in &manifest.components {
                     for file in &component.files {
                         verified.file(&target.join(&file.name), &file.sha256,
@@ -928,7 +1025,13 @@ impl RuntimeManager {
                     }
                 }
                 verify_bundles(&target, &manifest, S::Cache, &mut verified)?;
-                if revalidate { self.probe(&target, &manifest, requirements, control, observer.clone(), &mut state, &mut observed)?; }
+                #[cfg(windows)]
+                if let Some(tree) = &verified.tree { tree.validate().map_err(|_| fail(S::Cache, E::Hash))?; }
+                if revalidate { self.probe(&target, &manifest, requirements, control, observer.clone(), &mut state, &mut observed, &verified)?; }
+                #[cfg(windows)]
+                if verified.tree.is_some() { installation::save(&target, &manifest, &digest, &verified)?; }
+                else { let _ = installation::save(&target, &manifest, &digest, &verified); }
+                #[cfg(target_os = "macos")]
                 let _ = installation::save(&target, &manifest, &digest, &verified);
                 Ok::<_, F>(verified)
             })();
@@ -1004,7 +1107,7 @@ impl RuntimeManager {
                 let mut reused = false;
                 // Windows can salvage individual tools from an incomplete shared archive.
                 #[cfg(windows)]
-                let reused = {
+                let reused = if onedir::bundled(component) { false } else {
                     for file in &component.files {
                         for previous in reuse_candidates {
                             if control.is_cancelled() { return Err(fail(S::Cache, E::Cancelled)); }
@@ -1034,19 +1137,10 @@ impl RuntimeManager {
                         .collect();
                     if let Ok(_guards) = guards {
                         #[cfg(target_os = "macos")]
-                        if matches!(component.name.as_str(), "python" | "gallery-dl") {
-                            let verified = if component.name == "python" {
-                                super::macos_gallery::verify_python(previous)
-                            } else {
-                                super::macos_gallery::verify_gallery_selected(previous, &component.sha256, component.bytes)
-                            };
-                            if verified.is_err() { continue; }
-                            let copied = if component.name == "python" {
-                                super::macos_gallery::copy_python(previous, stage)
-                            } else {
-                                super::macos_gallery::copy_gallery_selected(previous, stage, &component.sha256, component.bytes)
-                            };
-                            copied.map_err(|_| F::new(component_id, S::Extract, E::Hash))?;
+                        if component.name == "python" {
+                            if super::runtime_archive_macos::verify_python(previous).is_err() { continue; }
+                            super::runtime_archive_macos::copy_python(previous, stage)
+                                .map_err(|_| F::new(component_id, S::Extract, E::Hash))?;
                             reused = true; break;
                         }
                         for file in &component.files {
@@ -1064,6 +1158,8 @@ impl RuntimeManager {
             if control.is_cancelled() { return Err(fail(S::Acquire, E::Cancelled)); }
             let archive_name = format!("{}.artifact", component.name);
             let local_candidate = self.candidate.as_ref().is_some_and(|candidate| candidate.artifacts.iter().any(|(name, _, _)| component.name == *name));
+            let local_candidate = local_candidate || (cfg!(windows) && component.name == "aria2"
+                && component.url == "bundle://aria2c.zip");
             let reusable_archive = if local_candidate { None } else {
                 reuse_candidates.iter().filter(|previous| typed_safe_existing_dir(previous).is_ok())
                     .find_map(|previous| {
@@ -1071,7 +1167,21 @@ impl RuntimeManager {
                         checked_artifact(&path, component).ok().map(|guard| (path, guard))
                     })
             };
-            let (archive, _archive_guard) = if let Some(cached) = reusable_archive { cached } else {
+            // A user-selected downloader still owns its input. Only unchanged
+            // dependencies can be supplied by this version's Offline package.
+            let local_input;
+            let (archive, _archive_guard) = if let Some(cached) = reusable_archive { cached }
+            else if !local_candidate && component.name != "aria2"
+                && let Some(directory) = offline_directory()
+                && (self.candidate.is_none() || super::runtime::manifest().is_ok_and(|pins|
+                    pins.components.iter().any(|pin| pin.name == component.name
+                        && pin.bytes == component.bytes && pin.sha256 == component.sha256))) {
+                state.observe(P::Verifying, Some(component_id), S::Verify, 0, Some(component.bytes), None);
+                observed(state.clone());
+                let (input, guard) = offline::verified_input(&directory, component, stage, control)?;
+                local_input = input;
+                (local_input.to_path_buf(), guard)
+            } else {
                 if self.candidate.as_ref().is_some_and(|candidate| !candidate.allow_acquisition) && !local_candidate {
                     return Err(F::new(component_id, S::Cache, E::Hash));
                 }
@@ -1102,25 +1212,30 @@ impl RuntimeManager {
             state.observe(P::Verifying, Some(component_id), S::Extract, 0, None, None);
             observed(state.clone());
             #[cfg(target_os = "macos")]
-            let bundled_gallery = match component.name.as_str() {
-                "python" => { super::macos_gallery::extract_python(&archive, stage, control)?; true }
-                "gallery-dl" => { super::macos_gallery::extract_gallery_managed(&archive, stage, control, &component.sha256, component.bytes, self.candidate.as_ref().is_none_or(|candidate| candidate.allow_acquisition), &reuse_candidates, Some(self))?; true }
+            let bundled_python = match component.name.as_str() {
+                "python" => { super::runtime_archive_macos::extract_python(&archive, stage, control)?; true }
+
                 _ => false,
             };
             #[cfg(not(target_os = "macos"))]
-            let bundled_gallery = false;
+            let bundled_python = false;
             #[cfg(target_os = "macos")]
-            let tar_file = if !bundled_gallery && component.url.ends_with(".tgz") {
+            let tar_file = if !bundled_python && component.url.ends_with(".tgz") {
                 for file in &component.files {
                     let member = file.archive_path.as_deref().ok_or_else(|| F::new(component_id, S::Extract, E::Extract))?;
-                    super::macos_gallery::extract_tar_file(&archive, member, &stage.join(&file.name))
+                    super::runtime_archive_macos::extract_tar_file(&archive, member, &stage.join(&file.name))
                         .map_err(|_| F::new(component_id, S::Extract, E::Extract))?;
                 }
                 true
             } else { false };
             #[cfg(not(target_os = "macos"))]
             let tar_file = false;
-            if bundled_gallery || tar_file {
+            #[cfg(windows)]
+            if onedir::bundled(component) {
+                onedir::extract(&archive, stage, component, control)?;
+                continue;
+            }
+            if bundled_python || tar_file {
             } else if component.files.iter().all(|f| f.archive_path.is_none()) {
                 let mut input = open_identity_file(&archive)
                     .map_err(|e| F::io_operation(component_id, S::Extract, O::FileOpen, e))?;
@@ -1147,17 +1262,29 @@ impl RuntimeManager {
                         || item.unix_mode().is_some_and(|mode| mode & 0o170000 == 0o120000) {
                         return Err(F::new(component_id, S::Extract, E::Extract));
                     }
+                    #[cfg(windows)]
+                    if entry.bytes.is_some_and(|bytes| bytes != item.size()) {
+                        return Err(F::new(component_id, S::Extract, E::Size));
+                    }
                     let mut out = OpenOptions::new()
                         .create_new(true)
                         .write(true)
                         .open(stage.join(&entry.name))
                         .map_err(|e| F::io_operation(component_id, S::Extract, O::FileCreate, e))?;
                     copy_cancelled(&mut item, &mut out, control, component_id)?;
+                    // Only directory bundles authenticate every member again on reopen.
+                    #[cfg(windows)]
+                    if manifest.components.iter().any(onedir::bundled) { continue; }
                     out.sync_all()
                         .map_err(|e| F::io_operation(component_id, S::Extract, O::FileSync, e))?;
                 }
             }
-            // Keep the pinned artifact for an explicit retry if a later component or publish fails.
+            // Network artifacts support retry. The desktop already owns this compressed copy.
+            #[cfg(windows)]
+            if component.name == "aria2" && component.url == "bundle://aria2c.zip" {
+                drop(_archive_guard);
+                fs::remove_file(&archive).map_err(|e| F::io(component_id, S::Extract, e))?;
+            }
         }
         #[cfg(target_os = "macos")]
         for component in &manifest.components {
@@ -1168,6 +1295,17 @@ impl RuntimeManager {
         }
         let mut verified = VerifiedRuntime::default();
         verify_bundles(stage, &manifest, S::Verify, &mut verified)?;
+        #[cfg(windows)]
+        {
+            onedir::hold(stage, &manifest, &mut verified)?;
+            if verified.tree.is_some() {
+                for component in &manifest.components {
+                    for file in &component.files {
+                        verified.file(&stage.join(&file.name), &file.sha256, C::from_name(&component.name), S::Verify)?;
+                    }
+                }
+            }
+        }
         self.probe(
             stage,
             &manifest,
@@ -1176,11 +1314,14 @@ impl RuntimeManager {
             observer,
             &mut state,
             &mut observed,
+            &verified,
         )?;
         if control.is_cancelled() {
             return Err(fail(S::Publish, E::Cancelled));
         }
         for component in &manifest.components {
+            #[cfg(windows)]
+            if verified.tree.is_some() { continue; }
             for file in &component.files {
                 verified.file(
                     &target.join(&file.name),
@@ -1193,6 +1334,8 @@ impl RuntimeManager {
         state.observe(P::Verifying, None, S::Publish, 0, None, None);
         observed(state.clone());
         if control.is_cancelled() { return Err(fail(S::Publish, E::Cancelled)); }
+        #[cfg(windows)]
+        if let Some(tree) = &verified.tree { tree.validate().map_err(|_| fail(S::Verify, E::Hash))?; }
         let mut marker = OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -1209,6 +1352,10 @@ impl RuntimeManager {
         super::output::move_no_replace(&stage.join("complete.pending"), &stage.join("complete.json"))
             .map_err(|e| F::io_operation(C::Runtime, S::Publish, O::MarkerPublish, e))?;
         verified.marker(&target, &digest, marker_content.len() as u64)?;
+        #[cfg(windows)]
+        if verified.tree.is_some() { installation::save(&target, &manifest, &digest, &verified)?; }
+        else { let _ = installation::save(&target, &manifest, &digest, &verified); }
+        #[cfg(target_os = "macos")]
         let _ = installation::save(&target, &manifest, &digest, &verified);
         let lease = runtime_lease(
             target,
@@ -1221,17 +1368,6 @@ impl RuntimeManager {
         lease.validate_identity().map_err(|_| fail(S::Verify, E::Hash))?;
         self.cache.lock().map_err(|_| fail(S::Cache, E::Unknown))?.push(Arc::downgrade(&lease));
         Ok(Some(lease))
-    }
-    #[cfg(target_os = "macos")]
-    pub(super) fn acquire_gallery_dependency(&self, url: &str, path: &Path, bytes: u64, sha256: &str, control: &Control) -> Result<(), network::AcquisitionError> {
-        let component = Component { name: "gallery-dl".into(), version: String::new(), url: url.into(), bytes,
-            sha256: sha256.into(), license: String::new(), source: String::new(), files: Vec::new() };
-        self.acquire_component(&component, path, control, |_, _| {})?;
-        checked_artifact(path, &component).map(|_| ()).map_err(|failure| {
-            self.acquisition_result(&component, Some(failure.clone()));
-            network::AcquisitionError { category: failure.category, http_status: failure.http_status,
-                operation: failure.operation.unwrap_or(super::preparation::PreparationOperation::ArtifactLength), raw_os_error: failure.raw_os_error }
-        })
     }
     fn acquire_component(
         &self,
@@ -1254,6 +1390,24 @@ impl RuntimeManager {
             if !candidate.allow_acquisition {
                 return Err(super::preparation::ErrorCategory::Hash.into());
             }
+        }
+        #[cfg(windows)]
+        if component.name == "aria2" {
+            use super::preparation::{ErrorCategory as E, PreparationOperation as O};
+            #[cfg(test)]
+            supply_windows_aria2(include_bytes!(concat!(env!("OUT_DIR"), "/aria2c.zip")));
+            let bytes = WINDOWS_ARIA2.get().copied().unwrap_or_default();
+            if control.is_cancelled() { return Err(E::Cancelled.into()); }
+            if component.url != "bundle://aria2c.zip" || bytes.is_empty() {
+                return Err(E::Storage.into());
+            }
+            // checked_artifact and the normal extraction/probe path verify this copy again.
+            return OpenOptions::new().write(true).create_new(true).open(archive)
+                .and_then(|mut f| f.write_all(bytes))
+                .map_err(|error| network::AcquisitionError {
+                    category: E::io(&error), http_status: None, operation: O::FileCopy,
+                    raw_os_error: error.raw_os_error(),
+                });
         }
         #[cfg(target_os = "macos")]
         if component.name == "aria2" && component.url == "bundle://aria2c.tgz" {
@@ -1309,6 +1463,7 @@ impl RuntimeManager {
         observer: Arc<dyn Fn(ProcessObservation) + Send + Sync>,
         state: &mut super::preparation::PreparationSnapshot,
         observed: &mut impl FnMut(super::preparation::PreparationSnapshot),
+        _verified: &VerifiedRuntime,
     ) -> Result<(), super::preparation::PreparationFailure> {
         use super::preparation::{
             ErrorCategory as E, PreparationFailure as F, PreparationPhase as P,
@@ -1322,7 +1477,16 @@ impl RuntimeManager {
                 if control.is_cancelled() {
                     return Err(F::new(component_id, S::Probe, E::Cancelled));
                 }
+                #[cfg(windows)]
+                if onedir::bundled(component) && file.name != onedir::ENTRY { continue; }
                 let executable = path.join(&file.name);
+                // The Windows directory lease already holds every verified member and
+                // parent against writes/replacement; validate its watch before spawning.
+                #[cfg(windows)]
+                let _guard = if _verified.tree.is_some() { None } else {
+                    Some(typed_check_file(&executable, &file.sha256, component_id, S::Verify)?)
+                };
+                #[cfg(target_os = "macos")]
                 let _guard = typed_check_file(&executable, &file.sha256, component_id, S::Verify)?;
                 let args = requirements.probes.get(&file.name)
                     .ok_or_else(|| F::new(component_id, S::Probe, E::Probe))?.clone();
@@ -1331,10 +1495,16 @@ impl RuntimeManager {
                     python_zipapp(path.join(PYTHON_TOOL), &executable, args)
                         .map_err(|_| F::new(component_id, S::Probe, E::Probe))?
                 } else { (executable, args) };
+                #[cfg(windows)]
+                let args = if onedir::bundled(component) {
+                    vec!["--ignore-config".into(), "--no-plugin-dirs".into(), "--version".into()]
+                } else { args };
                 let probe = tempfile::Builder::new()
                     .prefix("probe-")
                     .tempdir_in(&self.root)
                     .map_err(|e| F::io(component_id, S::Probe, e))?;
+                #[cfg(windows)]
+                if let Some(tree) = &_verified.tree { tree.validate().map_err(|_| F::new(component_id, S::Verify, E::Hash))?; }
                 let outcome = process_supervisor::run(
                     ProcessSpec {
                         executable,
@@ -1361,7 +1531,8 @@ impl RuntimeManager {
                     || outcome.facts.stderr_truncated
                     || !outcome.facts.resources_releasable()
                     || !probe_matches(
-                        self.candidate
+                        (cfg!(windows) && component.name == "yt-dlp" && component.url.ends_with("/yt-dlp_win.zip"))
+                            || self.candidate
                             .as_ref()
                             .is_some_and(|candidate| candidate.artifacts.iter().any(|(_, _, name)| file.name == *name)),
                         &file.version_contains,
@@ -1396,16 +1567,8 @@ fn verify_bundles(
 ) -> Result<(), super::preparation::PreparationFailure> {
     #[cfg(target_os = "macos")]
     if manifest.components.iter().any(|component| component.name == "python") {
-        verified.identities.extend(super::macos_gallery::verified_python(directory).map_err(|_| super::preparation::PreparationFailure::new(
+        verified.identities.extend(super::runtime_archive_macos::verified_python(directory).map_err(|_| super::preparation::PreparationFailure::new(
             super::preparation::RuntimeComponent::Runtime, stage, super::preparation::ErrorCategory::Hash))?);
-    }
-    #[cfg(target_os = "macos")]
-    if let Some(component) = manifest.components.iter().find(|component| component.name == "gallery-dl") {
-        let directories = super::macos_gallery::verify_gallery_dependencies_selected(directory, &component.sha256, component.bytes, |path, expected| {
-            verified.file(path, expected, super::preparation::RuntimeComponent::GalleryDl, stage).map_err(|error| error.to_string())
-        }).map_err(|_| super::preparation::PreparationFailure::new(
-            super::preparation::RuntimeComponent::GalleryDl, stage, super::preparation::ErrorCategory::Hash))?;
-        verified.identities.extend(directories);
     }
     let _ = (directory, manifest, stage, verified);
     Ok(())
@@ -1467,6 +1630,7 @@ fn runtime_lease(
             .flat_map(|c| {
                 c.files
                     .iter()
+                    .filter(|f| !cfg!(windows) || !f.name.starts_with("_internal/"))
                     .map(|f| (f.name.clone(), target.join(&f.name)))
             })
             .collect(),
@@ -1478,6 +1642,8 @@ fn runtime_lease(
             .map(|c| (c.name.clone(), c.version.clone()))
             .collect(),
         digest,
+        #[cfg(windows)]
+        tree: verified.tree,
         _guards: verified.guards, sources: Vec::new(),
         #[cfg(test)]
         test_identity_revoked: Default::default(),
@@ -1535,18 +1701,9 @@ pub(super) fn typed_check_file(
         .map_err(|e| F::io_operation(component, stage, O::FileOpen, e))?;
     #[cfg(test)]
     FILE_HASHES.with(|count| count.set(count.get() + 1));
-    let mut hasher = Sha256::new();
-    let mut buffer = [0u8; 65536];
-    loop {
-        let n = file
-            .read(&mut buffer)
-            .map_err(|e| F::io_operation(component, stage, O::FileRead, e))?;
-        if n == 0 {
-            break;
-        }
-        hasher.update(&buffer[..n]);
-    }
-    if format!("{:X}", hasher.finalize()) != expected {
+    let actual = hash_stream(&mut file)
+        .map_err(|e| F::io_operation(component, stage, O::FileRead, e))?;
+    if actual != expected {
         return Err(F::new(component, stage, E::Hash));
     }
     #[cfg(target_os = "macos")]
@@ -1583,6 +1740,10 @@ mod runtime_fixture;
 #[cfg(all(test, windows))]
 #[path = "runtime_readiness_tests.rs"]
 mod readiness_tests;
+
+#[cfg(all(test, windows))]
+#[path = "runtime_onedir_tests.rs"]
+mod onedir_tests;
 
 #[cfg(test)]
 mod candidate_discovery_tests {
@@ -1636,7 +1797,7 @@ mod candidate_discovery_tests {
     fn cache_only_search_exhaustion_and_creation_capacity_are_distinct() {
         let root = tempfile::tempdir().unwrap();
         for index in 0..145 { fs::create_dir(root.path().join(format!("runtime-{index:064X}"))).unwrap(); }
-        let requirements = TrustedRuntimeRequirements::compiled(&[(native_tool_name("ffprobe.exe"), &["-version"])], &[]);
+        let requirements = crate::download::composition::requirements();
         let manager = RuntimeManager::new(root.path().into());
         let search = manager.prepare_cached_observed(&requirements, &Control::default(), Arc::new(|_| {}), |_| {}).err().unwrap();
         assert_eq!(search.operation, Some(O::CandidateDiscoveryBudget));
@@ -1705,6 +1866,7 @@ mod requirement_tests {
                 license: "fixture".into(),
                 source: "fixture".into(),
                 files: vec![RuntimeFile {
+                    bytes: None,
                     archive_path: None,
                     name: "ffprobe.exe".into(),
                     sha256: file_hash,
@@ -2120,3 +2282,60 @@ mod requirement_tests {
         }
     }
 }
+
+/// A separately trusted optional executable. Its bytes never enter the source tree.
+pub(crate) struct OptionalToolLease {
+    path: PathBuf,
+    expected: String,
+    _guard: File,
+    #[cfg(windows)]
+    _offline_dirs: Vec<File>,
+    #[cfg(target_os="macos")]
+    identity: identity::PathIdentity,
+}
+impl OptionalToolLease {
+    pub(crate) fn sha256(&self)->&str{&self.expected}
+    pub(crate) fn file(&self) -> Result<(PathBuf, File), String> {
+        #[cfg(target_os="macos")]
+        self.identity.validate_handle(&self._guard).map_err(|_| "E_EXTRACTOR_IDENTITY")?;
+        let guard=check_file(&self.path,&self.expected).map_err(|_| "E_EXTRACTOR_IDENTITY")?;
+        Ok((self.path.clone(),guard))
+    }
+}
+impl RuntimeManager {
+    /// Never install or probe from a catalogue, readiness or status request.
+    pub(crate) fn extractor(&self) -> Result<Arc<OptionalToolLease>, String> {
+        if let Some(local) = self.extractor.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+            return Ok(local);
+        }
+        extractor::cached(&self.root)
+    }
+
+    pub(crate) fn require_extractor(&self, control: &Control) -> Result<Arc<OptionalToolLease>, String> {
+        match self.extractor() {
+            Err(code) if code == "E_EXTRACTOR_MISSING" => extractor::bootstrap(&self.root, control),
+            result => result,
+        }
+    }
+
+    /// Only explicit isolated development input may provision a local component.
+    #[cfg(any(test, all(feature = "dev-tools", debug_assertions)))]
+    pub fn provision_local_extractor(&self,path:&Path,expected:&str,control:&Control)->Result<(),String>{
+        if !path.is_absolute() || expected.len()!=64 || !expected.bytes().all(|b|b.is_ascii_hexdigit()) { return Err("E_EXTRACTOR_INPUT".into()); }
+        safe_dir(&self.root)?;
+        let lease = extractor::lease(path, expected)?;
+        extractor::probe(&lease, None, control)?;
+        *self.extractor.lock().unwrap_or_else(|e|e.into_inner())=Some(lease);
+        Ok(())
+    }
+}
+
+#[path = "extractor/mod.rs"]
+mod extractor;
+pub use extractor::{ExtractorAction, ExtractorStatus, manage_extractor};
+#[cfg(debug_assertions)]
+pub use extractor::stage_local_extractor;
+
+#[cfg(all(test, windows))]
+#[path = "runtime_aria2_windows_tests.rs"]
+mod aria2_windows_tests;

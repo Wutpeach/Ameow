@@ -1,6 +1,8 @@
+import { captureCurrentWork, captureForSubmit, currentWork } from "./current-page.mjs";
 import { HOST } from "./core.mjs";
-import { PAGE_ORIGINS, REQUIRED_PAGE_HOSTS, pageHost, canonicalTarget, clipRange } from "./page-core.mjs";
+import { PAGE_ORIGINS, pageHost, canonicalTarget, clipRange } from "./page-core.mjs";
 import { QUALITY_PRESETS } from './appearance.mjs';
+import { xHost } from './x-player.mjs';
 
 // This function runs in the page world. Return only current work/time evidence.
 export function readPlayer() {
@@ -18,7 +20,13 @@ export function readPlayer() {
     const roots = [...document.querySelectorAll("#noteContainer .player-el.xhsplayer-skin-default, .ameow-peek .player-el.xhsplayer-skin-default")].filter(visible);
     const videos = roots.length === 1 ? [...roots[0].querySelectorAll("video")].filter(visible) : [];
     const durations = Object.values(note?.video?.media?.stream || {}).flatMap(rows => Array.isArray(rows) ? rows.map(row => row.duration / 1000) : []).filter(value => Number.isFinite(value) && value > 0);
-    return { page_url: location.href, id: note?.noteId, currentId, noteType: note?.type, live:false, ad:false,
+    const indicated = value => ![undefined,null,false,0,'','0','false'].includes(value);
+    const sources = [note,note?.video].filter(Boolean);
+    const live = Boolean(videos[0]?.srcObject) || sources.some(value => ['isLive','is_live','isLiving','is_living','live','liveRoom','live_room','roomId','room_id'].some(key => indicated(value[key]))
+      || ['liveStatus','live_status'].some(key => indicated(value[key]) && !['not_live','was_live'].includes(value[key])));
+    const ad = sources.some(value => ['isAd','is_ad','isAds','is_ads','adPlaying','isAdPlaying','is_ad_playing','isPromoted','is_promoted','isAdvertisement','is_advertisement'].some(key => indicated(value[key])))
+      || Boolean(videos[0]?.closest?.('[data-is-ad="true"], [data-ad-playing="true"], .ad-showing'));
+    return { page_url: location.href, id: note?.noteId, currentId, noteType: note?.type, live, ad,
       duration:videos[0]?.duration, count:videos.length,
       bound:visible(document.querySelector("#noteContainer")) && Boolean(videos[0]?.currentSrc) && durations.some(value => Math.abs(value - videos[0]?.duration) <= .25) };
   }
@@ -29,14 +37,84 @@ export function readPlayer() {
   return { page_url: location.href, id, cid, aid: Number(params?.aid), part, live: false, ad: Boolean(window.player?.hasValidAdv?.()),
     duration: videos[0]?.duration, count: videos.length, bound: videos[0] === window.player?.mediaElement?.() };
 }
+// Keep only the native connection warm, never the page body, cookies or rows.
+// The host checks the current owner, grants, component and source on every read.
+function cataloguePort(runtime, dispose) {
+  const port=runtime.connectNative(HOST), pending=new Map();
+  let idle=setTimeout(close,20000), closed=false;
+  function close() {
+    if (closed) return;
+    closed=true; clearTimeout(idle); dispose();
+    for (const waiter of pending.values()) {
+      clearTimeout(waiter.timer); waiter.reject(Error('E_BRIDGE'));
+    }
+    pending.clear(); port.disconnect();
+  }
+  port.onDisconnect.addListener(()=>{void runtime.lastError; close()});
+  port.onMessage.addListener(reply=>{
+    const waiter=pending.get(reply?.request_id);
+    if (!waiter) return close();
+    pending.delete(reply.request_id); clearTimeout(waiter.timer); waiter.resolve(reply);
+    if (!pending.size) idle=setTimeout(close,20000);
+  });
+  function read(message) {
+    if (closed) throw Error('E_BRIDGE');
+    clearTimeout(idle);
+    return new Promise((resolve,reject)=>{
+      const timer=setTimeout(()=>{reject(Error('E_TIMEOUT'));close()},50000);
+      pending.set(message.request_id,{resolve,reject,timer});
+      try { port.postMessage(message); } catch { close(); }
+    });
+  }
+  return {read,close};
+}
 export class PageTools {
-  constructor(api) { this.api = api; this.tasks = new Map(); }
+  constructor(api) { this.api = api; this.tasks = new Map(); this.contexts = new Map(); this.catalogues = new Map(); }
   remember(task_id, target, sender) {
     if (this.tasks.size >= 64) this.tasks.delete(this.tasks.keys().next().value);
     this.tasks.set(task_id, {key:target.key,tab_id:sender.tab?.id});
   }
+  invalidateQuality(domain) {
+    for (const entry of this.catalogues.values()) {
+      if (domain && entry.host!==domain && !entry.host.endsWith('.'+domain)) continue;
+      entry.port.close();
+      this.api.tabs.sendMessage(entry.tab,{action:'quality-invalidated'}, {documentId:entry.documentId}).catch(()=>{});
+    }
+    if (!domain) return this.contexts.clear();
+    for (const host of this.contexts.keys()) {
+      if (host===domain || host.endsWith('.'+domain)) this.contexts.delete(host);
+    }
+  }
+  async qualityContext(sender,target,message,capabilities) {
+    if (!capabilities.includes('quality_context_v1') || !sender.documentId || !Number.isSafeInteger(message.epoch)) return null;
+    const host=pageHost(target.url);
+    if (!this.contexts.has(host)) this.contexts.set(host,crypto.randomUUID());
+    const salt=this.contexts.get(host);
+    const bytes=new TextEncoder().encode(JSON.stringify([salt,sender.tab.id,sender.documentId,target.key,target.url,message.epoch]));
+    const digest=await crypto.subtle.digest('SHA-256',bytes);
+    const cache_context=Array.from(new Uint8Array(digest),b=>b.toString(16).padStart(2,'0')).join('');
+    return {current:()=>this.contexts.get(host)===salt,cache_context};
+  }
+  catalogue(sender,target,capabilities) {
+    const runtime=this.api.runtime;
+    if (!sender.documentId || !capabilities.includes('quality_port_v1') || !runtime.connectNative) return null;
+    const id=sender.documentId;
+    let entry=this.catalogues.get(id);
+    if (!entry) {
+      if (this.catalogues.size>=8) return null;
+      const port=cataloguePort(runtime,()=>this.catalogues.delete(id));
+      entry={tab:sender.tab.id,documentId:id,host:pageHost(target.url),port,capabilities};
+      this.catalogues.set(id,entry);
+    }
+    return entry.port;
+  }
   async state() { return (await this.api.storage.local.get("page_tools")).page_tools || {}; }
-  async enabled(host) { return Boolean((await this.state())[host] !== false && PAGE_ORIGINS[host] && await this.api.permissions.contains({ origins: [PAGE_ORIGINS[host]] })); }
+  async status(host) {
+    if (!Object.hasOwn(PAGE_ORIGINS,host)) throw Error('E_PAGE_TARGET');
+    const access=await this.api.permissions.contains({origins:[PAGE_ORIGINS[host]]});
+    return {access, enabled:access && (await this.state())[host]!==false};
+  }
+  async enabled(host) { return (await this.status(host)).enabled; }
   async reconcile() {
     const state = await this.state();
     const registered = await this.api.scripting.getRegisteredContentScripts();
@@ -54,10 +132,13 @@ export class PageTools {
         const tabs = await this.api.tabs.query({ url: [origin] });
         for (const tab of tabs) if (tab.id != null) {
           try {
-            const [probe] = await this.api.scripting.executeScript({ target: { tabId: tab.id }, func: () => Boolean(globalThis.ameowPageTools) });
-            if (!probe?.result) {
-              await this.api.scripting.insertCSS({ target: { tabId: tab.id }, files: ["page.css"] });
-              await this.api.scripting.executeScript({ target: { tabId: tab.id }, files: ["page.js"] });
+            const [probe] = await this.api.scripting.executeScript({ target: { tabId: tab.id }, args: [host],
+              func: expected => location.protocol === 'https:' && location.hostname === expected && !globalThis.ameowPageTools });
+            // A tab can navigate to an unrelated site while the extension wakes up.
+            if (probe?.result && probe.documentId) {
+              const target = { tabId: tab.id, documentIds: [probe.documentId] };
+              await this.api.scripting.insertCSS({ target, files: ["page.css"] });
+              await this.api.scripting.executeScript({ target, files: ["page.js"] });
             }
           } catch { /* A tab may have closed or navigated during reconciliation. */ }
         }
@@ -67,21 +148,34 @@ export class PageTools {
   async set(host, enabled) {
     if (!Object.hasOwn(PAGE_ORIGINS, host)) throw Error("E_PAGE_TARGET");
     if (enabled && !await this.api.permissions.contains({ origins: [PAGE_ORIGINS[host]] })) throw Error("E_PERMISSION");
+    this.invalidateQuality(host);
     const state = await this.state(); state[host] = enabled;
     await this.api.storage.local.set({ page_tools: state });
     await this.reconcile();
     if (!enabled) {
       const tabs = await this.api.tabs.query({ url: [PAGE_ORIGINS[host]] });
       for (const tab of tabs) if (tab.id != null) await this.api.tabs.sendMessage(tab.id, { action: "page-stop" }).catch(() => {});
-      const grants = (await this.api.storage.local.get("grants")).grants || {};
-      if (!REQUIRED_PAGE_HOSTS.includes(host) && !grants[host.replace(/^www\./, "")]) await this.api.permissions.remove({ origins:[PAGE_ORIGINS[host]] });
     }
     return { enabled };
   }
   async binding(sender) {
     const host = pageHost(sender.url);
     if (!host || sender.frameId !== 0 || !sender.tab?.id || !await this.enabled(host)) throw Error("E_PAGE_DISABLED");
-    const [result] = await this.api.scripting.executeScript({ target: { tabId: sender.tab.id, frameIds: [0] }, world: "MAIN", func: readPlayer });
+    if (xHost(host)) {
+      if (!sender.documentId) return null;
+      const [result]=await this.api.scripting.executeScript({target:{tabId:sender.tab.id,documentIds:[sender.documentId]},world:'ISOLATED',func:()=>{
+        const tools=globalThis.ameowPageTools;
+        if (!tools?.xPlayers || tools.stopped || document.hidden) return null;
+        const media=tools.xPlayers.select(tools);
+        if (!media) return null;
+        return {...media.evidence,page_url:location.origin+'/'};
+      }});
+      if (result?.documentId!==sender.documentId || pageHost(result.result?.page_url)!==host) return null;
+      return canonicalTarget(result.result.page_url,result.result);
+    }
+    const currentHost = ['www.douyin.com','www.xiaohongshu.com','weibo.com','www.weibo.com'].includes(host);
+    const [result] = await this.api.scripting.executeScript({ target: { tabId: sender.tab.id, ...(sender.documentId ? {documentIds:[sender.documentId]} : {frameIds:[0]}) }, world: "MAIN", func: currentHost ? captureCurrentWork : readPlayer, ...(currentHost ? {args:[null,false]} : {}) });
+    if (sender.documentId && result?.documentId && sender.documentId !== result.documentId) return null;
     if (host === "www.bilibili.com" && !result?.result?.bound) return null;
     // A content script's sender URL can retain its document URL after SPA navigation.
     if (pageHost(result?.result?.page_url) !== host) return null;
@@ -94,18 +188,97 @@ export class PageTools {
     if (!/^[a-f0-9-]{36}$/.test(message.request_id || "")) throw Error("E_INVALID_REQUEST");
     const ping = await this.api.runtime.sendNativeMessage(HOST, { version: 1, request_id: crypto.randomUUID(), operation: { operation: "ping" } });
     if (!ping?.ok || !ping.bridge?.capabilities?.includes("page_submit_v1") || clip && !ping.bridge.capabilities.includes("clip_v1")) throw Error("E_CLIP_UNSUPPORTED");
+    if (target.key.startsWith('x:') && !ping.bridge.capabilities.includes('indexed_x_video_v1')) throw Error('E_PAGE_UNSUPPORTED');
     if (clip?.precise && !ping.bridge.capabilities.includes("precise_clip_v1")) throw Error("E_CLIP_UNSUPPORTED");
     if (message.quality !== undefined && (!QUALITY_PRESETS.includes(message.quality) || !ping.bridge.capabilities.includes('quality_submit_v1'))) throw Error('E_QUALITY_UNSUPPORTED');
-    const reply = await this.api.runtime.sendNativeMessage(HOST, { version: 1, request_id: message.request_id, operation: { operation: "submit", url: target.url, clip, ...(message.quality === undefined ? {} : {quality:message.quality}) } });
+    let operation;
+    const work=clip===null && currentWork(target);
+    const exact=message.exact_short_edge;
+    if (exact!==undefined && (clip || message.quality!==undefined || !Number.isSafeInteger(exact) || exact<=0 || !ping.bridge.capabilities.includes('exact_quality_v1'))) throw Error('E_QUALITY_UNSUPPORTED');
+    const context=(work || message.catalogue) && await this.qualityContext(sender,target,message,ping.bridge.capabilities);
+    const capture=work && await this.currentCapture(sender,target,work,ping.bridge.capabilities);
+    if (exact!==undefined && work?.site==='xiaohongshu' && !capture && new URL(target.url).search) throw Error('E_QUALITY_UNAVAILABLE');
+    if (exact!==undefined && message.catalogue && (!context?.current() || message.catalogue!==context.cache_context)) throw Error('E_QUALITY_UNAVAILABLE');
+    const choice=exact===undefined ? {} : {exact_short_edge:exact};
+    if (capture) {
+      const reuse=context?.current() && capture.page_epoch===message.epoch ? {cache_context:context.cache_context} : {};
+      operation={operation:'submit_current_page',submission:{capture,quality:message.quality ?? null,...choice,...reuse}};
+      if (new TextEncoder().encode(JSON.stringify(operation)).length>380*1024) throw Error('E_PAGE_TOO_LARGE');
+    } else {
+      if (exact!==undefined || currentWork(target) || target.key.startsWith('x:')) await this.confirmBinding(sender,target);
+      if (message.catalogue && !context?.current()) throw Error('E_QUALITY_UNAVAILABLE');
+      operation={operation:'submit',url:target.url,clip,...(message.quality===undefined?{}:{quality:message.quality}),...choice};
+    }
+    const reply = await this.api.runtime.sendNativeMessage(HOST, {version:1,request_id:message.request_id,operation});
     if (reply?.version !== 1 || reply.request_id !== message.request_id || !reply.ok || typeof reply.accepted?.task_id !== "string") throw Error(reply?.error || "E_BRIDGE");
     this.remember(reply.accepted.task_id, target, sender); return reply.accepted;
   }
-  async options(sender) {
-    if (!await this.binding(sender)) throw Error('E_PAGE_TARGET');
-    const ping = await this.api.runtime.sendNativeMessage(HOST, {version:1,request_id:crypto.randomUUID(),operation:{operation:'ping'}});
-    if (!ping?.ok) throw Error(ping?.error || 'E_BRIDGE');
-    const capabilities = ping.bridge?.capabilities || [];
-    return {quality:capabilities.includes('quality_submit_v1') ? QUALITY_PRESETS : [], cover:capabilities.includes('cover_submit_v1')};
+  async confirmBinding(sender,target) {
+    const after=await this.binding(sender);
+    if (!after || after.key!==target.key || after.url!==target.url) throw Error('E_PAGE_TARGET');
+  }
+  async currentCapture(sender,target,work,capabilities,intent,port) {
+    const official=capabilities.includes('official_page_v1');
+    // The host decides whether the bound document or a verified permalink is usable.
+    let pageReady=!!work && capabilities.includes('current_page_video_v1') &&
+      (official || work.site==='xiaohongshu' && capabilities.includes('xhs_official_v1'));
+    if (!pageReady && work && capabilities.includes('current_page_video_v1') && capabilities.includes('current_page_ready_v1')) {
+      const request_id=crypto.randomUUID();
+      const message={version:1,request_id,operation:{operation:'current_page_ready'}};
+      const state=await (port ? port.read(message) : this.api.runtime.sendNativeMessage(HOST,message));
+      if (state?.version!==1 || state.request_id!==request_id || !state.ok || typeof state.current_page?.ready!=='boolean') throw Error(state?.error || 'E_BRIDGE');
+      pageReady=state.current_page.ready;
+    }
+    if (work && !pageReady && work.site!=='xiaohongshu') throw Error('E_CURRENT_PAGE_UNAVAILABLE');
+    if (work && pageReady) {
+      const capture=await captureForSubmit(this.api,sender,target,intent,official);
+      if (!await this.enabled(pageHost(capture.url))) throw Error('E_PAGE_DISABLED');
+      await this.confirmBinding(sender,target);
+      return capture;
+    }
+    return null;
+  }
+  async options(sender, message) {
+    const target=await this.binding(sender);
+    if (!target || message && (message.key!==target.key || message.url!==target.url)) throw Error('E_PAGE_TARGET');
+    let capabilities=message && this.catalogues.get(sender.documentId)?.capabilities;
+    if (!capabilities) {
+      const ping=await this.api.runtime.sendNativeMessage(HOST, {version:1,request_id:crypto.randomUUID(),operation:{operation:'ping'}});
+      if (!ping?.ok) throw Error(ping?.error || 'E_BRIDGE');
+      capabilities=ping.bridge?.capabilities || [];
+    }
+    if (target.key.startsWith('x:') && !capabilities.includes('indexed_x_video_v1')) throw Error('E_PAGE_UNSUPPORTED');
+    const fallback={quality:capabilities.includes('quality_submit_v1') ? QUALITY_PRESETS : [], cover:capabilities.includes('cover_submit_v1')};
+    // Cover only needs capability discovery. A catalogue lookup requires a live menu.
+    if (!message || !capabilities.includes('quality_options_v1')) return fallback;
+    try {
+      const context=await this.qualityContext(sender,target,message,capabilities);
+      if (context && !context.current()) throw Error('E_PAGE_TARGET');
+      const port=this.catalogue(sender,target,capabilities);
+      const work=currentWork(target);
+      const capture=work && await this.currentCapture(sender,target,work,capabilities,message.generation,port);
+      if (!capture) {
+        await this.confirmBinding(sender,target);
+        // A share query belongs only to the user's explicit URL download, never a catalogue probe.
+        if (work?.site==='xiaohongshu' && new URL(target.url).search) return {...fallback,reason:'policy'};
+      }
+      if (context && !context.current()) throw Error('E_PAGE_TARGET');
+      if (capture && Number.isSafeInteger(message.epoch) && capture.page_epoch!==message.epoch) throw Error('E_PAGE_TARGET');
+      const reuse=context?.current() && (!capture || capture.page_epoch===message.epoch) ? {cache_context:context.cache_context} : {};
+      const operation={operation:'quality_options',url:target.url,...(capture?{capture}:{}),...reuse};
+      if (new TextEncoder().encode(JSON.stringify(operation)).length>380*1024) throw Error('E_PAGE_TOO_LARGE');
+      const request_id=crypto.randomUUID();
+      const frame={version:1,request_id,operation};
+      const reply=await (port ? port.read(frame) : this.api.runtime.sendNativeMessage(HOST,frame));
+      if (reply?.version!==1 || reply.request_id!==request_id || !reply.ok || !reply.quality_options) throw Error('E_BRIDGE');
+      await this.confirmBinding(sender,target);
+      if (context && !context.current()) return {...fallback,reason:'failed'};
+      const {levels,default_quality,reason}=reply.quality_options;
+      return {...fallback,catalogue:reuse.cache_context,levels:capabilities.includes('exact_quality_v1') ? levels : [],default_quality,reason};
+    } catch (error) {
+      if (error.message==='E_PAGE_TARGET' || error.message==='E_PAGE_DISABLED') throw error;
+      return {...fallback,reason:error.message==='E_TIMEOUT'?'timeout':error.message==='E_CURRENT_PAGE_UNAVAILABLE'?'unavailable':'failed'};
+    }
   }
   async submitCover(message, sender) {
     const target = await this.binding(sender);
@@ -113,6 +286,7 @@ export class PageTools {
     if (!/^[a-f0-9-]{36}$/.test(message.request_id || '')) throw Error('E_INVALID_REQUEST');
     const options = await this.options(sender);
     if (!options.cover) throw Error('E_COVER_UNSUPPORTED');
+    if (target.key.startsWith('x:')) await this.confirmBinding(sender,target);
     const reply = await this.api.runtime.sendNativeMessage(HOST, {version:1,request_id:message.request_id,operation:{operation:'submit_cover',url:target.url}});
     if (reply?.version !== 1 || reply.request_id !== message.request_id || !reply.ok || typeof reply.accepted?.task_id !== 'string') throw Error(reply?.error || 'E_BRIDGE');
     this.remember(reply.accepted.task_id, target, sender); return reply.accepted;
@@ -127,6 +301,7 @@ export class PageTools {
     const request_id = crypto.randomUUID();
     const reply = await this.api.runtime.sendNativeMessage(HOST, {version:1,request_id,operation:{operation:'task_status',task_id:message.task_id}});
     if (reply?.version !== 1 || !reply.ok || reply.request_id !== request_id || reply.task?.task_id !== message.task_id) throw Error(reply?.error || 'E_BRIDGE');
+    if (['Failure','Partial','Cancelled'].includes(reply.task.phase)) this.invalidateQuality(pageHost(target.url));
     return reply.task;
   }
 }

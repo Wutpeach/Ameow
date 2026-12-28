@@ -264,47 +264,47 @@ pub fn open(
     night: bool,
     stop_label: String,
     cx: &mut App,
-) -> Result<(WindowHandle<RecordingWindow>, Entity<RecordingWindow>), String> {
-    let handle = cx
-        .open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
-                    None,
-                    size(px(540.), px(560.)),
-                    cx,
-                ))),
-                titlebar: None,
-                show: false,
-                focus: false,
-                kind: WindowKind::PopUp,
-                window_background: WindowBackgroundAppearance::Transparent,
-                app_owns_titlebar_drag: true,
-                is_resizable: false,
-                is_minimizable: false,
-                window_min_size: Some(size(px(1.), px(1.))),
-                ..Default::default()
-            },
-            |window, cx| {
-                cx.new(|cx| {
-                    RecordingWindow::new(
-                        root, output, language, night, stop_label, false, window, cx,
-                    )
-                })
-            },
-        )
-        .map_err(|e| e.to_string())?;
-    let view = handle.entity(cx).map_err(|e| e.to_string())?;
-    handle
-        .update(cx, |v, window, _| {
-            if let Err(error) = exclude_control_from_capture(window) {
-                v.notice = Some(error.clone());
-                window.remove_window();
-                return Err(error);
-            }
-            Ok(())
-        })
-        .map_err(|e| e.to_string())??;
-    Ok((handle, view))
+) -> Task<Result<(WindowHandle<RecordingWindow>, Entity<RecordingWindow>), String>> {
+    let bounds = Bounds::centered(None, size(px(540.), px(560.)), cx);
+    cx.spawn(async move |cx| {
+        let handle = cx
+            .open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(bounds)),
+                    titlebar: None,
+                    show: false,
+                    focus: false,
+                    kind: WindowKind::PopUp,
+                    window_background: WindowBackgroundAppearance::Transparent,
+                    app_owns_titlebar_drag: true,
+                    is_resizable: false,
+                    is_minimizable: false,
+                    window_min_size: Some(size(px(1.), px(1.))),
+                    ..Default::default()
+                },
+                move |window, cx| {
+                    cx.new(|cx| {
+                        RecordingWindow::new(
+                            root, output, language, night, stop_label, false, window, cx,
+                        )
+                    })
+                },
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+        let view = handle.entity(cx).map_err(|e| e.to_string())?;
+        handle
+            .update(cx, |v, window, _| {
+                if let Err(error) = exclude_control_from_capture(window) {
+                    v.notice = Some(error.clone());
+                    window.remove_window();
+                    return Err(error);
+                }
+                Ok(())
+            })
+            .map_err(|e| e.to_string())??;
+        Ok((handle, view))
+    })
 }
 impl RecordingWindow {
     fn new(

@@ -33,6 +33,7 @@ impl Server {
             while !stopped.load(Ordering::Acquire) {
                 match listener.accept() {
                     Ok((mut stream, _)) => {
+                        stream.set_nonblocking(false).unwrap();
                         let first_observed = first_observed.clone();
                         let (gate, stopped) = (gate.clone(), stopped.clone());
                         let (payload, active, peak) =
@@ -370,6 +371,166 @@ fn loopback_proxy_requires_its_own_invocation_credential() {
     }
 }
 
+fn media_client(proxy: &Proxy, line: &str, host: &str, extra: &str) -> TcpStream {
+    let address = url::Url::parse(proxy.url()).unwrap();
+    let mut client =
+        TcpStream::connect((address.host_str().unwrap(), address.port().unwrap())).unwrap();
+    client
+        .set_read_timeout(Some(Duration::from_secs(3)))
+        .unwrap();
+    let auth = base64(format!("{}:{}", address.username(), address.password().unwrap()).as_bytes());
+    write!(
+        client,
+        "{line} HTTP/1.1\r\nHost: {host}\r\nProxy-Authorization: Basic {auth}\r\n{extra}\r\n"
+    )
+    .unwrap();
+    client
+}
+
+#[test]
+fn media_proxy_routes_each_target_and_rejects_credentials_foreign_hosts_and_downgrades() {
+    let first = Server::with_payload(b"first".to_vec(), None);
+    let second = Server::with_payload(b"second".to_vec(), None);
+    let blocked = Server::start(1);
+    let denied = format!("http://{}", blocked.address);
+    let _fixture = network::test_support::managed_routes(vec![
+        (
+            "http://a.douyinvod.com/file".into(),
+            format!("http://{}", first.address),
+        ),
+        (
+            "https://b.douyinvod.com/".into(),
+            format!("http://{}", second.address),
+        ),
+        ("http://a.douyinvod.com/denied".into(), denied.clone()),
+        ("http://a.xhscdn.com/file".into(), denied.clone()),
+        ("https://a.xhscdn.com/".into(), denied),
+    ]);
+    let proxy = Proxy::start_media(
+        Bandwidth::new(None),
+        1,
+        WorkSite::Douyin,
+        false,
+        Control::default(),
+    )
+    .unwrap();
+    let receive = |line, host, extra| {
+        let mut response = String::new();
+        let result = media_client(&proxy, line, host, extra).read_to_string(&mut response);
+        if let Err(error) = result {
+            assert_eq!(error.kind(), io::ErrorKind::ConnectionReset);
+        }
+        response
+    };
+    let denied = "GET http://a.douyinvod.com/denied";
+    let secure = Proxy::start_media(
+        Bandwidth::new(None),
+        2,
+        WorkSite::Douyin,
+        true,
+        Control::default(),
+    )
+    .unwrap();
+    let mut downgrade = media_client(&secure, denied, "a.douyinvod.com", "");
+    assert_eq!(
+        downgrade.read(&mut [0u8; 1]).unwrap_or_else(|e| {
+            assert_eq!(e.kind(), io::ErrorKind::ConnectionReset);
+            0
+        }),
+        0
+    );
+    for extra in [
+        "cOokIe: private\r\n",
+        "Authorization: bearer private\r\n",
+        "Host: alias.com\r\n",
+        "Transfer-Encoding: chunked\r\n",
+    ] {
+        assert!(receive(denied, "a.douyinvod.com", extra).is_empty());
+    }
+    assert!(receive("GET http://a.xhscdn.com/file", "a.xhscdn.com", "").is_empty());
+    assert!(
+        receive(
+            "CONNECT a.xhscdn.com:443",
+            "a.xhscdn.com",
+            "Authorization: private\r\n"
+        )
+        .is_empty()
+    );
+    assert!(receive("GET http://a.douyinvod.com/file", "a.douyinvod.com", "").ends_with("first"));
+    assert!(receive("CONNECT b.douyinvod.com:443", "b.douyinvod.com:443", "").ends_with("second"));
+    assert!(receive("CONNECT a.xhscdn.com:443", "a.xhscdn.com", "").is_empty());
+    assert!(receive(denied, "a.douyinvod.com", "").is_empty());
+    assert!(lock(&blocked.first_request).is_none());
+}
+
+#[test]
+fn media_proxy_does_not_relay_pipelined_http_or_invocation_credentials() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let _fixture = network::test_support::managed_fixture(
+        vec!["http://a.douyinvod.com/file".into()],
+        format!("http://{}", listener.local_addr().unwrap()),
+    );
+    let proxy = Proxy::start_media(
+        Bandwidth::new(None),
+        1,
+        WorkSite::Douyin,
+        false,
+        Control::default(),
+    )
+    .unwrap();
+    let _client = media_client(
+        &proxy,
+        "GET http://a.douyinvod.com/file",
+        "a.douyinvod.com",
+        "Range: bytes=1-3\r\n\r\nGET http://example.com/other HTTP/1.1\r\nHost: example.com\r\n",
+    );
+    listener.set_nonblocking(true).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let mut remote = loop {
+        match listener.accept() {
+            Ok((socket, _)) => break socket,
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock && Instant::now() < deadline => {
+                thread::sleep(POLL)
+            }
+            Err(e) => panic!("missing upstream request: {e}"),
+        }
+    };
+    remote.set_nonblocking(false).unwrap();
+    remote
+        .set_read_timeout(Some(Duration::from_secs(3)))
+        .unwrap();
+    let head = read_head(&mut remote, &AtomicBool::new(false), &Control::default()).unwrap();
+    let head = std::str::from_utf8(&head).unwrap();
+    assert!(head.contains("Range: bytes=1-3\r\n"));
+    assert!(!head.to_ascii_lowercase().contains("proxy-authorization"));
+    remote
+        .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+        .unwrap();
+    remote.shutdown(Shutdown::Write).unwrap();
+    let mut extra = Vec::new();
+    remote.read_to_end(&mut extra).unwrap();
+    assert!(extra.is_empty());
+}
+
+#[test]
+fn media_direct_rejects_nonpublic_answers_before_connecting() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let error = connect(
+        "127.0.0.1",
+        listener.local_addr().unwrap().port(),
+        true,
+        &AtomicBool::new(false),
+        &Control::default(),
+    )
+    .unwrap_err();
+    assert_eq!(error.to_string(), "E_URL_UNSAFE");
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        io::ErrorKind::WouldBlock
+    );
+}
+
 #[test]
 fn unsupported_upstream_proxy_routes_are_rejected_without_direct_fallback() {
     for proxy in [
@@ -573,5 +734,58 @@ fn a_task_with_many_connections_does_not_starve_another_task() {
     drop(second);
     for owner in transfers {
         let _ = owner.join().unwrap();
+    }
+}
+
+#[cfg(windows)]
+static DNS_ENTERED: std::sync::OnceLock<std::sync::mpsc::Sender<std::sync::mpsc::Sender<()>>> =
+    std::sync::OnceLock::new();
+
+#[cfg(windows)]
+pub(super) fn resolve(host: &str, port: u16) -> io::Result<Vec<std::net::SocketAddr>> {
+    match host {
+        "pending.aria2.invalid" => {
+            let (release, wait) = std::sync::mpsc::channel();
+            DNS_ENTERED.get().unwrap().send(release).unwrap();
+            wait.recv_timeout(Duration::from_secs(10)).map_err(io::Error::other)?;
+        }
+        "timeout.aria2.invalid" => thread::sleep(Duration::from_millis(5100)),
+        "absent.aria2.invalid" => return Err(io::ErrorKind::NotFound.into()),
+        "upstream.aria2.invalid" => (),
+        _ => return (host, port).to_socket_addrs().map(Iterator::collect),
+    }
+    Ok(vec![([127, 0, 0, 1], port).into()])
+}
+
+#[cfg(windows)]
+#[test]
+fn proxy_resolution_cancel_join_other_task_and_media_deadline() {
+    let server = Server::start(8);
+    let port = server.address.port();
+    let (tx, rx) = std::sync::mpsc::channel();
+    DNS_ENTERED.set(tx).unwrap();
+    let budget = Bandwidth::new(None);
+    let control = Control::default();
+    let proxy = Proxy::start(budget.clone(), 1, Route::Direct, control.clone()).unwrap();
+    let host = format!("pending.aria2.invalid:{port}");
+    let _client = media_client(&proxy, &format!("GET http://{host}/media"), &host, "");
+    let release = rx.recv_timeout(Duration::from_secs(3)).unwrap();
+    control.cancel();
+    let cleanup = thread::spawn(move || drop(proxy));
+    // A named upstream is resolved instead of the target. Its request can finish while
+    // cancellation waits for the first invocation's synchronous resolver to return.
+    let other = Proxy::start(budget, 2, Route::Proxy(format!("http://upstream.aria2.invalid:{port}")), Control::default()).unwrap();
+    let mut client = media_client(&other, "GET http://absent.aria2.invalid/data", "absent.aria2.invalid", "");
+    let mut response = Vec::new();
+    client.read_to_end(&mut response).unwrap();
+    assert!(response.starts_with(b"HTTP/1.1 200"));
+    assert!(!cleanup.is_finished());
+    release.send(()).unwrap();
+    cleanup.join().unwrap();
+    let stop = AtomicBool::new(false);
+    let control = Control::default();
+    for (host, kind) in [("absent.aria2.invalid", io::ErrorKind::NotFound), ("timeout.aria2.invalid", io::ErrorKind::TimedOut)] {
+        let error = connect(host, port, true, &stop, &control).unwrap_err();
+        assert_eq!(error.kind(), kind);
     }
 }

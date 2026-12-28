@@ -2,17 +2,21 @@
 
 aria2 是 yt-dlp 的可选外部文件下载器，不是第三个站点后端。yt-dlp 继续提取、选流、携带当前 attempt 的 Cookie 与请求头、安排独立音视频及调用 FFmpeg。aria2 不可用时，本次健康的原生路径继续；准备与重试归共享运行时 owner。
 
-普通可适用的 HTTP(S) 整文件默认 `-x4 -s4 -j1 -k1M`。原生点播 HLS/DASH 默认使用 `--concurrent-fragments 4`。下载设置可将单任务连接上限改为 1、2、4、8 或 16，取得执行槽时冻结，并用于同次原生后备；正在执行的任务保持原值。它不是必达连接数或全应用 socket 上限。片段保持 FFmpeg，gallery-dl 保持原生串行能力，不承诺固定提速。
+普通可适用的 HTTP(S) 整文件默认 `-x4 -s4 -j1 -k1M`。原生点播 HLS/DASH 默认使用 `--concurrent-fragments 4`。下载设置可将单任务连接上限改为 1、2、4、8 或 16，取得执行槽时冻结，并用于同次原生后备；正在执行的任务保持原值。它不是必达连接数或全应用 socket 上限。片段保持 FFmpeg，不承诺固定提速。
 
 同时下载数默认为 3，可设为 1–6。提高后按就绪 FIFO 补位；降低时不取消既有任务，Held 也继续占槽，等待真实资源结算与外层 owner join 后再补位。合计限速默认不限，所有任务及其后备共用同一 HTTP(S) 字节预算，按任务轮转；运行中保存新值即作用于已有连接。MB 使用十进制一百万 byte，短时采样可能包含有界调度突发和 socket 缓冲。其他协议不受此限，组件获取另用运行时策略。
 
 共享预算使用仅绑定 loopback、每次执行独立认证的代理，保留原已验证 Direct 或静态上游路由及 TLS 校验；代理失败不隐式直连。取消须关闭活动 socket、移除预算等待并 join owner。取消受理、超时或进程退出都不等于清理完成；未确认释放时保持 Held，已发布文件继续保留。
 
-实际原生 chunk、请求体、impersonation、显式 Range、分片及 HTTPS-to-proxy 路径保留原生。YouTube 普通 HTTPS 格式目前带原生 chunk 选项，因此该路径继续原生，不能将 aria2 成功扩大成 YouTube 全站提速。HTTP 代理与媒体本身的 HTTPS 是不同条件。登录与非空 CookieJar 不构成一概回退条件；Cookie、请求头及代理交官方 Aria2cFD 构造。进度桥只验证过固定 yt-dlp 2026.11.23 的私有调用边界，用户选择其他引擎版本时保持原生 HTTP，待桥接与新版本一并验证后再启用。
+实际原生 chunk、请求体、impersonation、显式 Range、分片及 HTTPS-to-proxy 路径保留原生。YouTube 普通 HTTPS 格式目前带原生 chunk 选项，因此该路径继续原生，不能将 aria2 成功扩大成 YouTube 全站提速。HTTP 代理与媒体本身的 HTTPS 是不同条件。登录与非空 CookieJar 不构成一概回退条件；Cookie、请求头及代理交官方 Aria2cFD 构造。Windows 与 Apple Silicon Mac 的进度桥分别核准 yt-dlp 2026.11.23、2026.12.12；Mac 12.12 已用受管 Python、官方 zipapp 和固定 arm64 aria2 实测整文件传输、可信非零进度、成品一致及产品取消回执。其他未核准引擎版本保留原生 HTTP，既有适用条件、版本选择和重复探测策略不变。每日推荐检查要求双平台均已核准，缺失任一平台许可即明确 E_COMPATIBILITY，并保留推荐版本。
 
 ## 固定输入与构建
 
-Windows 使用官方 1.37.0 x64 build1 ZIP，完整包与执行文件的身份在 `assets/runtime-manifest.json`。官方包包含 GMP 6.3.0、Expat 2.5.0、SQLite 3.43.1、zlib 1.3、c-ares 1.19.1、libssh2 1.11.0 及 MinGW/GCC runtime；不能因独立 exe 而省略这些依赖的许可与对应源码。官方包 README 记录 TLS 1.3 不工作，不能把版本号当作现代 TLS 支持保证。
+两端从 `scripts/aria2-slim.conf` 读取同一份上游版本、源码摘要、下载地址和 18 项裁剪参数。Windows 用 MinGW-w64、WinTLS、静态 zlib 和 c-ares，Mac 用 AppleTLS、系统 zlib 与原生解析。两端各自编译、验收和打包。Mac 后续新归档会把该文件和脚本一起保存，旧归档仍保留原来的自包含脚本。
+
+Windows x64 构建步骤见 [slim2 配方](../scripts/aria2_windows/README.md)。构建进程指定 `AMEOW_WINDOWS_ARIA2_ZIP` 指向已核验的 ZIP。构建时对照 `assets/runtime-manifest.json` 验证平台、长度与 SHA-256。只有版本目录的 Ameow.exe 内嵌压缩包，启动器、CLI 与浏览器宿主无需携带副本。安装、便携和应用更新沿用同一签名应用内容。正式 Windows 打包要用 Python 3.11+ 执行 `scripts/aria2_windows/check_app.py`，检查唯一副本、成员长度、摘要与 AMD64 身份。
+
+下载队列按需从 `bundle://aria2c.zip` 提取，不额外联网或开放组件版本选择。组件按清单身份复用，旧 build1 缓存不冒充 slim2。回滚使用旧应用和对应缓存，不覆盖已存在的目录。开发构建未提供压缩包、组件不可用时保留健康的 yt-dlp 原生路径。普通队列的回环代理解析直连目标或系统代理地址，域名解析在宿主线程返回前仍可能延迟取消结算，c-ares 仅对 aria2 负责的解析生效。
 
 Mac 从官方原版 1.37.0 源码构建，不调用用户 Homebrew 或复制其 bottle。执行 `bash scripts/build_aria2_macos.sh /absolute/new-output-directory`，脚本验证官方源码 SHA-256，使用 AppleTLS、系统 zlib 和系统框架，关闭没有用于此 HTTP 路径的第三方库、BT、Metalink、WebSocket 与 libaria2。它仅在 Apple Silicon Mac 运行，最低部署版本为 13；保留工具链、SDK、configure、make、架构、依赖闭包和最低版本证据。
 
@@ -28,10 +32,10 @@ Mac 清单的来源为本 App 内的固定归档 `bundle://aria2c.tgz`，运行�
 
 ## 许可材料
 
-`distribution/notices/aria2/` 保留实际官方包的 GPLv2 全文、AUTHORS、README.mingw 与包内 OpenSSL 许可。OpenSSL 文本存在不代表 Windows 包实际链接 OpenSSL。aria2 本体为 GPL-2.0-or-later，源文件中适用的链接例外继续保留；Ameow 只通过独立程序接口调用，不链接 libaria2。
+Windows slim2 的内嵌告知及核验清单位于 distribution/notices/aria2/windows-slim2.*，包括 aria2、c-ares、zlib、MinGW-w64、winpthreads、GCC 运行库及例外。旧 build1 的许可与来源仅保留作历史对照。Mac 内嵌告知继续使用独立清单。
 
-dependencies/source-inputs.json 记录六个官方静态库的版本、实际来源与材料哈希，旁边保留 Expat、c-ares、libssh2、zlib 原始许可、GMP 双许可说明和 SQLite 原始 public-domain 声明。相同 GMP GPLv2 全文引用已有 COPYING，避免重复。Mac 的内嵌第三方说明沿现有清单加入 aria2 AUTHORS，并引用已经保留的完整 GPLv2 文本；归档也保留原始 COPYING。该依赖材料仍不等于完整的 Windows 编译器 runtime 对象清单。
+同版应用的对应源码附件只收一份 aria2 上游源码，附两端脚本、共同规则、Windows c-ares 源码、交叉工具链和静态依赖的精确源包、发行版补丁与校验材料。构建后按实际链接映射复核。
 
 上游对应原版源码为 `https://github.com/aria2/aria2/releases/download/release-1.37.0/aria2-1.37.0.tar.xz`，SHA-256 `60a420ad7085eb616cb6e2bdf0a7206d68ff3d37fb5a956dc44242eb2f79b66b`，标签提交 `02f2d0d8472b3c38c29b4dba8c75ebd5fdd2899a`。Mac 的构建脚本与这些未修改源码组成实际构建材料，系统库按其系统分发。
 
-开发提交不发布 aria2 二进制。若 Ameow 后续分发自己的二进制，必须在同一发行位置提供完整可等价取得的对应源码、实际依赖源码、补丁及构建材料，并完成依赖告知；只有上游链接或 GPL 文本不等于完成对应源码义务。Windows 官方静态包精确 runtime 对象和完整依赖源码供应仍需在公开再分发前补核。本轮没有 Tag、Release、生产签名或部署。
+对外分发前在相同位置核对应用与对应源码的版本和实际摘要。源码附件不包含开发机的编译缓存、测试数据或二进制工具链。不要另发组件版本。

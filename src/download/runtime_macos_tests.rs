@@ -1,22 +1,10 @@
 use super::{
-    preferences::Preferences,
     process_supervisor::Control,
     request::{Accepted, DownloadIntent, Quality},
-    runtime::{RuntimeManager, TrustedRuntimeRequirements, PYTHON_TOOL, check_data_location, with_test_data_home},
+    runtime::{RuntimeManager, TrustedRuntimeRequirements, check_data_location, with_test_data_home},
     settings::Settings,
 };
 use std::{fs, os::unix::fs::symlink, path::PathBuf};
-
-#[test]
-fn downloader_requirements_include_the_managed_python() {
-    for executable in ["yt-dlp.exe", "gallery-dl.exe"] {
-        let requirements = TrustedRuntimeRequirements::compiled(&[(executable, &["--version"])], &[]);
-        assert!(requirements.contains(executable));
-        assert!(requirements.contains(PYTHON_TOOL));
-    }
-    let ffprobe = TrustedRuntimeRequirements::compiled(&[("ffprobe.exe", &["-version"])], &[]);
-    assert!(!ffprobe.contains(PYTHON_TOOL));
-}
 
 #[test]
 fn managed_processes_use_the_system_certificate_bundle() {
@@ -92,10 +80,6 @@ fn legacy_data_and_output_are_rejected_without_changes() {
         let alias = home.join("legacy-alias");
         let parent_alias = home.join("legacy-child-alias");
         let through_parent = parent_alias.join("../settings.json");
-        for path in [legacy.join("settings.json"), alias.join("settings.json"), through_parent] {
-            assert!(check_data_location(&path).is_err(), "{}", path.display());
-            assert!(Preferences::load(&path).is_err());
-        }
         assert!(check_data_location(&native.join("settings.json")).is_ok());
         let settings_path = native.join("settings.json");
         let settings = Settings { download: Default::default(), encoding: Default::default(),
@@ -105,7 +89,10 @@ fn legacy_data_and_output_are_rejected_without_changes() {
             language: Default::default(),
             tray_icon: Default::default(), cat_appearance: Default::default(), notes_shortcut: crate::shortcut::ShortcutPreference::notes_default(), shortcut: Default::default(),
         };
-        assert!(Settings::load(&legacy.join("settings.json"), settings.clone()).is_err());
+        for path in [legacy.join("settings.json"), alias.join("settings.json"), through_parent] {
+            assert!(check_data_location(&path).is_err(), "{}", path.display());
+            assert!(Settings::load(&path, settings.clone()).is_err());
+        }
         assert!(settings.persist(&settings_path).is_err());
         assert!(!settings_path.exists());
         let intent = DownloadIntent { encoding: Default::default(), clip: None,

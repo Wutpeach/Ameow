@@ -532,6 +532,7 @@ pub(super) fn unregister(root: &Path, data: &Path, report: &mut Report) -> Resul
             }
         }
         remove_file(&file, Some(&digest(&file)?))?;
+        let _ = fs::remove_dir(data.join("browser-bridge"));
         report.completed.push(file.display().to_string());
     }
     delete(&ledger(root), &ledger_name(root))?;
@@ -540,9 +541,9 @@ pub(super) fn unregister(root: &Path, data: &Path, report: &mut Report) -> Resul
 }
 
 #[cfg(test)]
-mod tests {
+pub(in crate::app_update) mod tests {
     use super::*;
-    struct TestRegistry(PathBuf);
+    pub(in crate::app_update) struct TestRegistry(pub(in crate::app_update) PathBuf);
     impl Drop for TestRegistry {
         fn drop(&mut self) {
             let prefix = path(&self.0, "")
@@ -570,6 +571,75 @@ mod tests {
             Path::new(r"D:\Apps 中文\Ameow Other\ameow-browser-host.exe"),
             root
         ));
+    }
+    #[test]
+    fn checked_cleanup_unregisters_only_this_installations_host() {
+        for shared in [false, true] {
+            let temp = tempfile::tempdir().unwrap();
+            let root = temp.path().join("install");
+            let _registry = TestRegistry(root.clone());
+            super::super::tests::complete_install(&root);
+            let data = data_root(&root).unwrap();
+            let file = manifest(&data);
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            let owner = if shared {
+                temp.path().join("other")
+            } else {
+                root.clone()
+            };
+            fs::write(
+                &file,
+                serde_json::json!({"path":owner.join("ameow-browser-host.exe")}).to_string(),
+            )
+            .unwrap();
+            let key = |browser: &str| {
+                path(
+                    &root,
+                    &format!(r"Software\{browser}\NativeMessagingHosts\{HOST}"),
+                )
+            };
+            let edge = key(r"Microsoft\Edge");
+            let chrome = key(r"Google\Chrome");
+            set(&edge, "", &file.to_string_lossy()).unwrap();
+            set(&chrome, "", "another manifest").unwrap();
+            super::super::tests::maintenance(&root, true).unwrap();
+            assert_eq!(file.exists(), shared);
+            assert_eq!(get(&edge, "").unwrap().is_some(), shared);
+            assert_eq!(
+                get(&chrome, "").unwrap().as_deref(),
+                Some("another manifest")
+            );
+        }
+    }
+    #[test]
+    fn another_install_keeps_data_startup_and_uninstall_registration() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("install");
+        let other = temp.path().join("other");
+        let _registry = TestRegistry(root.clone());
+        super::super::tests::complete_install(&root);
+        fs::create_dir(&other).unwrap();
+        let data = data_root(&root).unwrap();
+        fs::create_dir(&data).unwrap();
+        fs::write(data.join("ui-settings.json"), b"{}").unwrap();
+        let run = path(&root, r"Software\Microsoft\Windows\CurrentVersion\Run");
+        let startup = command(&other, "Ameow.exe");
+        set(&run, "Ameow", &startup).unwrap();
+        let key = uninstall_key(&root);
+        assert!(key.starts_with(scope()));
+        set(&key, "InstallLocation", &other.to_string_lossy()).unwrap();
+        set(&key, "DisplayName", "Ameow test").unwrap();
+        let snapshot = temp.path().join("arp.json");
+        snapshot_other_registration(&root, &snapshot, &mut Report::default()).unwrap();
+        super::super::tests::maintenance(&root, true).unwrap();
+        assert!(data.join("ui-settings.json").is_file());
+        assert_eq!(get(&run, "Ameow").unwrap(), Some(startup));
+        delete(&key, "InstallLocation").unwrap();
+        restore_registration(&root, &snapshot, &mut Report::default()).unwrap();
+        assert_eq!(
+            get(&key, "InstallLocation").unwrap().unwrap(),
+            other.to_string_lossy()
+        );
     }
     #[test]
     fn native_cleanup_retains_unknown_named_values_and_subkeys() {

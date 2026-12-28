@@ -173,7 +173,11 @@ fn explicit_data_cleanup_keeps_recorded_output_and_unknown_user_files() {
     )
     .unwrap();
     fs::write(data.join("unrelated.bin"), b"user file").unwrap();
-    for name in ["app-install-receipt.json", "lifecycle-receipt.json", "lifecycle-receipt.lock"] {
+    for name in [
+        "app-install-receipt.json",
+        "lifecycle-receipt.json",
+        "lifecycle-receipt.lock",
+    ] {
         fs::write(data.join(name), b"owned maintenance receipt").unwrap();
     }
     let mut report = Report::default();
@@ -271,7 +275,7 @@ fn canonical_and_case_varied_output_paths_are_preserved_inside_diagnostics() {
     }
 }
 
-fn complete_install(root: &Path) {
+pub(super) fn complete_install(root: &Path) {
     let (_, bytes, _) = super::super::package::fixture_windows_package(
         "0.5.3",
         3,
@@ -365,6 +369,9 @@ fn runtime_cache_cleanup_preserves_media_and_jobs_cleanup_keeps_nonworkspaces() 
     let data = temporary.path();
     let mut manifest = crate::download::runtime::manifest().unwrap();
     manifest.components.truncate(1);
+    for file in &mut manifest.components[0].files {
+        file.sha256 = super::super::hash(b"component cache").to_ascii_uppercase();
+    }
     let bytes = serde_json::to_vec(&manifest).unwrap();
     let runtime = data.join(format!("runtime-{}", super::super::hash(&bytes)));
     fs::create_dir(&runtime).unwrap();
@@ -372,6 +379,7 @@ fn runtime_cache_cleanup_preserves_media_and_jobs_cleanup_keeps_nonworkspaces() 
     fs::write(runtime.join("already-downloaded.mp4"), b"keep media").unwrap();
     for component in &manifest.components {
         for file in &component.files {
+            fs::create_dir_all(runtime.join(&file.name).parent().unwrap()).unwrap();
             fs::write(runtime.join(&file.name), b"component cache").unwrap();
         }
     }
@@ -383,11 +391,226 @@ fn runtime_cache_cleanup_preserves_media_and_jobs_cleanup_keeps_nonworkspaces() 
     )
     .unwrap();
     fs::write(jobs.join("finished.mp4"), b"keep media").unwrap();
+    fs::create_dir(jobs.join("job-2-Ab12cd")).unwrap();
+    fs::write(jobs.join("job-2-Ab12cd/finished.mp4"), b"keep media").unwrap();
     let mut report = Report::default();
     purge_data(data, &mut report).unwrap();
     assert!(report.remaining.is_empty());
     assert!(runtime.join("already-downloaded.mp4").is_file());
     assert!(!runtime.join("complete.json").exists());
+    assert!(!runtime.join(&manifest.components[0].files[0].name).exists());
     assert!(!jobs.join("job-1-Ab12cd").exists());
     assert!(jobs.join("finished.mp4").is_file());
+    assert!(jobs.join("job-2-Ab12cd/finished.mp4").is_file());
+}
+
+pub(super) fn maintenance(root: &Path, delete: bool) -> Result<(), String> {
+    let report = root.parent().unwrap().join("report.txt");
+    let mut args = vec![
+        "--installer-maintenance".into(),
+        "cleanup".into(),
+        root.display().to_string(),
+        report.display().to_string(),
+    ];
+    if delete {
+        args.push("--delete-user-data".into());
+    }
+    dispatch(&args).unwrap()
+}
+
+#[test]
+fn checked_aria2_recovered_cache_and_unchecked_control() {
+    for delete in [false, true] {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("install");
+        complete_install(&root);
+        let data = data_root(&root).unwrap();
+        let mut manifest = crate::download::runtime::manifest().unwrap();
+        manifest.components.retain(|c| c.name == "aria2");
+        let component = &mut manifest.components[0];
+        component.sha256 = super::super::hash(b"archive");
+        component.files[0].sha256 = super::super::hash(b"tool");
+        let bytes = serde_json::to_vec(&manifest).unwrap();
+        let id = super::super::hash(&bytes);
+        let cache = data.join(format!("runtime-{id}-recovered-Ab1234"));
+        fs::create_dir_all(&cache).unwrap();
+        fs::write(cache.join("complete.json"), bytes).unwrap();
+        fs::write(cache.join("aria2c.exe"), b"tool").unwrap();
+        fs::write(cache.join("aria2.artifact"), b"archive").unwrap();
+        let files: Vec<_> = ["aria2c.exe", "complete.json"].iter().map(|name| {
+            serde_json::json!({"path":name,"length":fs::metadata(cache.join(name)).unwrap().len(),
+                "modified":1,"readonly":false,"directory":false})
+        }).collect();
+        let record = serde_json::json!({"digest":id,"files":files}).to_string();
+        let receipt = format!("installed-{id}.json");
+        fs::write(cache.join(&receipt), &record).unwrap();
+        let orphan = data.join(format!("runtime-{id}"));
+        fs::create_dir(&orphan).unwrap();
+        fs::write(orphan.join(&receipt), &record).unwrap();
+        let unknown = data.join(format!("runtime-{}", "B".repeat(64)));
+        fs::create_dir(&unknown).unwrap();
+        fs::write(unknown.join(&receipt), &record).unwrap();
+        fs::write(unknown.join("aria2c.exe"), b"tool").unwrap();
+        fs::write(data.join("app-update-settings.json"), b"{}").unwrap();
+        maintenance(&root, delete).unwrap();
+        assert_eq!(cache.exists(), !delete);
+        assert_eq!(orphan.exists(), !delete);
+        assert!(unknown.join(&receipt).exists() && unknown.join("aria2c.exe").exists());
+        assert_eq!(data.join("app-update-settings.json").exists(), !delete);
+        assert!(!root.join("Ameow.exe").exists());
+    }
+}
+
+#[test]
+fn many_signed_slots_still_allow_retry_after_a_busy_launcher() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("install");
+    complete_install(&root);
+    let entry: SignedManifest = store::read_json(&root.join("entry.json")).unwrap();
+    let mut bundle: super::super::WindowsBundle = serde_json::from_str(&entry.payload).unwrap();
+    for patch in 0..32 {
+        bundle.version = format!("0.6.{patch}");
+        bundle.sequence = 4 + patch;
+        let slot = root.join("versions").join(&bundle.version);
+        fs::create_dir(&slot).unwrap();
+        let receipt =
+            super::super::package::fixture_signed(&bundle, super::super::package::BUNDLE_DOMAIN);
+        fs::write(slot.join("bundle.json"), receipt).unwrap();
+    }
+    let launcher = root.join("Ameow.exe");
+    let lock = OpenOptions::new()
+        .read(true)
+        .share_mode(1)
+        .open(&launcher)
+        .unwrap();
+    assert!(maintenance(&root, false).is_err());
+    assert!(launcher.is_file() && !root.join("entry.json").exists());
+    drop(lock);
+    maintenance(&root, false).unwrap();
+    assert!(!launcher.exists() && !root.join(UNINSTALL).exists());
+}
+
+#[test]
+fn cache_lock_preserves_settings_receipt_and_retry_across_versions() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("install");
+    complete_install(&root);
+    let data = data_root(&root).unwrap();
+    let mut manifest = crate::download::runtime::manifest().unwrap();
+    for c in &mut manifest.components {
+        c.sha256 = super::super::hash(b"archive");
+        c.sha256.make_ascii_uppercase();
+        for f in &mut c.files {
+            f.sha256 = super::super::hash(b"tool").to_ascii_uppercase();
+        }
+    }
+    let mut caches = Vec::new();
+    for suffix in ["", "-recovered-X2", "-recovered-Y3"] {
+        let bytes = serde_json::to_vec(&manifest).unwrap();
+        let cache = data.join(format!("runtime-{}{suffix}", super::super::hash(&bytes)));
+        fs::create_dir_all(&cache).unwrap();
+        fs::write(cache.join("complete.json"), bytes).unwrap();
+        for c in &manifest.components {
+            fs::write(cache.join(format!("{}.artifact", c.name)), b"archive").unwrap();
+            for f in &c.files {
+                fs::create_dir_all(cache.join(&f.name).parent().unwrap()).unwrap();
+                fs::write(cache.join(&f.name), b"tool").unwrap();
+            }
+        }
+        caches.push(cache);
+        if !suffix.is_empty() {
+            manifest.components.retain(|c| c.name != "aria2");
+        }
+    }
+    let settings = data.join("ui-settings.json");
+    fs::write(&settings, b"{}").unwrap();
+    let lock = OpenOptions::new()
+        .read(true)
+        .share_mode(1)
+        .open(caches[0].join("aria2c.exe"))
+        .unwrap();
+    assert!(maintenance(&root, true).is_err());
+    assert!(
+        fs::read_to_string(temp.path().join("report.txt"))
+            .unwrap()
+            .contains("aria2c.exe")
+    );
+    assert!(
+        settings.exists() && root.join("Ameow.exe").is_file() && root.join(UNINSTALL).is_file()
+    );
+    assert!(caches[0].join("complete.json").is_file());
+    drop(lock);
+    maintenance(&root, true).unwrap();
+    assert!(caches.iter().all(|p| !p.exists()));
+    assert!(!settings.exists());
+}
+
+#[test]
+fn cache_cleanup_does_not_follow_untrusted_member_names_or_delete_changed_files() {
+    let temp = tempfile::tempdir().unwrap();
+    let data = temp.path();
+    for name in ["aria2c.exe", "movie.mp4", "../outside.mp4"] {
+        let mut manifest = crate::download::runtime::manifest().unwrap();
+        manifest.components.retain(|c| c.name == "aria2");
+        let file = &mut manifest.components[0].files[0];
+        file.name = name.into();
+        let bytes = serde_json::to_vec(&manifest).unwrap();
+        let id = super::super::hash(&bytes);
+        let cache = data.join(format!("runtime-{id}"));
+        fs::create_dir_all(&cache).unwrap();
+        fs::write(cache.join("complete.json"), bytes).unwrap();
+        fs::write(cache.join(name), b"personal").unwrap();
+        let receipt = cache.join(format!("installed-{id}.json"));
+        fs::write(&receipt, b"{}").unwrap();
+        let mut report = Report::default();
+        purge_data(data, &mut report).unwrap();
+        assert!(report.remaining.is_empty());
+        assert_eq!(fs::read(cache.join(name)).unwrap(), b"personal");
+        assert!(receipt.exists());
+    }
+}
+
+#[test]
+fn repair_keeps_intact_legacy_backup_without_rolling_it_back() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("app");
+    let original = legacy(&root);
+    let trust = Trust::fixture();
+    migrate(&root, &trust, &mut Report::default()).unwrap();
+    complete_install(&root);
+    let entry: SignedManifest = store::read_json(&root.join("entry.json")).unwrap();
+    store::atomic_json(&root.join(UNINSTALL), &vec![entry]).unwrap();
+    let incoming = temp.path().join("ameow-setup-entry.json");
+    fs::copy(root.join("entry.json"), &incoming).unwrap();
+    fs::copy(
+        root.join("Ameow.exe"),
+        temp.path().join("ameow-setup-maintenance.exe"),
+    )
+    .unwrap();
+    let mut state = read_state(&root).unwrap().unwrap();
+    state.highest_manifest = state.current.as_ref().unwrap().manifest_hash.clone();
+    store::atomic_json(&root.join("state.json"), &state).unwrap();
+    repair_preflight(&root, &trust, &incoming, &mut Report::default()).unwrap();
+    rollback(&root, &mut Report::default()).unwrap();
+    assert!(root.join("entry.json").exists());
+    assert_eq!(
+        fs::read(root.join(BACKUP).join("state.json")).unwrap(),
+        original
+    );
+    fs::write(root.join(BACKUP).join("state.json"), b"changed").unwrap();
+    assert!(repair_preflight(&root, &trust, &incoming, &mut Report::default()).is_err());
+}
+#[test]
+fn unsigned_slot_metadata_and_settings_named_directories_are_not_removed() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("app");
+    complete_install(&root);
+    let unknown = root.join("versions/0.5.3/manifest.json");
+    fs::write(&unknown, b"personal").unwrap();
+    let named = data_root(&root).unwrap().join("app-update-settings.json");
+    fs::create_dir_all(&named).unwrap();
+    fs::write(named.join("photo.jpg"), b"personal").unwrap();
+    maintenance(&root, true).unwrap();
+    assert_eq!(fs::read(unknown).unwrap(), b"personal");
+    assert_eq!(fs::read(named.join("photo.jpg")).unwrap(), b"personal");
 }

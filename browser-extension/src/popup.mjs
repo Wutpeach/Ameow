@@ -1,5 +1,5 @@
 import { siteFromUrl, SYNC_ERRORS } from './core.mjs';
-import { PAGE_ORIGINS, pageHost } from './page-core.mjs';
+import { pageHost } from './page-core.mjs';
 import { normalizeAppearance } from './appearance.mjs';
 import { catArt } from './cat-art.mjs';
 import copyIcon from '../../assets/copy.svg';
@@ -80,16 +80,16 @@ function controls() {
   $('authorize').setAttribute('aria-busy', String(busy === 'authorize'));
   paintButton($('authorize'), busy === 'authorize' ? t('授权中','Allowing') : t('授权','Authorize'), busy === 'authorize' ? 'refresh' : null);
   const needsPermission = lastError === 'E_PERMISSION';
-  const text = working ? t('同步中','Syncing') : needsPermission ? t('重新授权','Allow again') : syncedFeedback ? t('已同步','Synced') : t('已授权','Allowed');
+  const text = working ? t('同步中','Syncing') : needsPermission ? t('重试','Retry') : syncedFeedback ? t('已同步','Synced') : t('已授权','Allowed');
   const hover = !working && !needsPermission && !syncedFeedback ? t('同步','Sync') : null;
   paintButton($('sync'), text, working ? 'refresh' : needsPermission ? null : 'check', hover);
   $('sync').toggleAttribute('data-authorized', Boolean(hover));
-  $('sync').setAttribute('aria-label', working ? t('正在同步登录态','Syncing site session') : needsPermission ? t('重新授权并同步本站登录态','Allow access and sync this site') : t('已授权，点击同步本站登录态','Site authorized; sync this site'));
-  $('sync').title = needsPermission ? t('重新授权并同步','Allow access and sync') : t('点击同步登录态','Sync this site session');
+  $('sync').setAttribute('aria-label', working ? t('正在同步登录态','Syncing site session') : needsPermission ? t('重试本站登录态同步','Retry session sync for this site') : t('已授权，点击同步本站登录态','Site authorized; sync this site'));
+  $('sync').title = needsPermission ? t('重试登录态同步','Retry session sync') : t('点击同步登录态','Sync this site session');
   $('authorize').setAttribute('aria-label', t('授权并同步本站登录态','Authorize and sync this site'));
 }
 function recovery(code) {
-  if (code === 'E_PERMISSION') return t('站点权限已移除，请重新授权后同步。','Site permission was removed. Allow access and sync again.');
+  if (code === 'E_PERMISSION') return t('请先在浏览器扩展设置中允许访问本站。','Allow site access in the browser extension settings.');
   if (code === 'E_COOKIE_READ') return t('无法读取浏览器会话，请检查浏览器后重试。','Could not read the browser session. Check your browser and retry.');
   if (/^E_BRIDGE(?:_|$)/.test(code || '')) return t('扩展连接不可用，请检查扩展配置与 Ameow 后重试。','Extension connection unavailable. Check extension setup and Ameow, then retry.');
   if (code === 'E_SESSION_PROTOCOL') return t('扩展连接组件不兼容，请更新 Ameow 后重试。','Extension connection is incompatible. Update Ameow and retry.');
@@ -196,17 +196,17 @@ $('copy-diagnostic').addEventListener('click', async () => {
     $('copy-error').textContent = t('无法复制，请重试。','Could not copy. Try again.'); $('copy-error').hidden = false;
   }
 });
+const accessHint = () => t('请在浏览器扩展设置中允许 Ameow 访问本站，再刷新视频页。','Allow Ameow on this site in your browser, then refresh the video page.');
 $('toggle-tools').addEventListener('click', async () => {
   $('toggle-tools').disabled = true;
   try {
-    if (!toolsEnabled && !await chrome.permissions.request({ origins:[PAGE_ORIGINS[host]] })) { $('page-status').textContent = t('未启用页面工具。','Page tools were not enabled.'); return; }
     const reply = await chrome.runtime.sendMessage({ action:'pages-set', host, enabled:!toolsEnabled, tab_id:tabId });
     if (!reply?.ok) throw Error();
     toolsEnabled = reply.value.enabled;
     $('toggle-tools').setAttribute('aria-pressed', String(toolsEnabled));
-    $('toggle-tools').setAttribute('aria-label', toolsEnabled ? t('关闭页面工具','Turn off page tools') : t('启用页面工具','Enable page tools'));
+    $('toggle-tools').setAttribute('aria-label', toolsEnabled ? t('关闭切片/下载 工具条','Turn off page tools') : t('启用切片/下载 工具条','Enable page tools'));
     $('page-status').textContent = '';
-  } catch { $('page-status').textContent = t('页面工具未更新，请重新打开扩展后重试。','Page tools were not updated. Reopen the extension and try again.'); }
+  } catch { $('page-status').textContent = t('工具条未更新，请重新打开扩展后重试。','Page tools were not updated. Reopen the extension and try again.'); }
   finally { $('toggle-tools').disabled = false; }
 });
 for (const action of ['authorize','sync','revoke']) $(action).addEventListener('click', async () => {
@@ -214,7 +214,7 @@ for (const action of ['authorize','sync','revoke']) $(action).addEventListener('
   try {
     const result = await send(action, action === 'authorize'
       ? { replaces:current?.grant_id || null, source_name:sourceName }
-      : { request_permission:action === 'sync' && lastError === 'E_PERMISSION' });
+      : {});
     await refresh();
     if (result[site] !== (action === 'revoke' ? 'revoked' : 'synced')) {
       throw Error(result[site] === 'revoked' ? 'E_SESSION_REVOKED' : result[site]);
@@ -238,7 +238,7 @@ for (const [id, zh, en] of [
   ['tools-title','切片/下载 工具条','Clip/download toolbar']
 ]) $(id).textContent = t(zh,en);
 $('tools-info').setAttribute('aria-label',t('工具条说明','About the toolbar'));
-$('tools-help').textContent = t('在支持的视频页面显示下载与切片入口。','Show download and clip actions on supported video pages.');
+$('tools-help').textContent = t('支持的单视频页默认显示，无需同步登录态。','Shown by default on supported video pages. Session sync is optional.');
 for(const mark of document.querySelectorAll('.icon')) {
   const name=[...mark.classList].find(value=>value.startsWith('icon-'))?.slice(5);
   if(icons[name])mark.replaceWith(makeIcon(name));
@@ -274,12 +274,13 @@ async function loadTools() {
     if (!reply?.ok || typeof reply.value?.enabled !== 'boolean') throw Error('E_BRIDGE');
     toolsEnabled = reply.value.enabled;
     $('toggle-tools').setAttribute('aria-pressed', String(toolsEnabled));
-    $('toggle-tools').setAttribute('aria-label', toolsEnabled ? t('关闭页面工具','Turn off page tools') : t('启用页面工具','Enable page tools'));
-    $('toggle-tools').disabled = false; $('toggle-tools').hidden = false;
+    $('toggle-tools').setAttribute('aria-label', toolsEnabled ? t('关闭切片/下载 工具条','Turn off page tools') : t('启用切片/下载 工具条','Enable page tools'));
+    $('toggle-tools').disabled = reply.value.access===false; $('toggle-tools').hidden = false;
+    if (reply.value.access===false) $('page-status').textContent=accessHint();
     $('toggle-tools').getBoundingClientRect(); $('toggle-tools').removeAttribute('data-initial-value');
   } catch {
     if (generation !== toolsGeneration) return;
-    $('page-status').textContent = t('页面工具状态不可用，请重试。','Page tools status unavailable. Try again.');
+    $('page-status').textContent = t('工具条状态不可用，请重试。','Page tools status unavailable. Try again.');
     $('retry-tools').hidden = false;
   } finally { if (generation === toolsGeneration) $('tools-loading').hidden = true; }
 }

@@ -11,6 +11,8 @@ svg { fill:none; stroke:currentColor; stroke-width:1.8; stroke-linecap:round; st
 /* The primary hit target and cat stay fixed; only the shelf grows left. */
 .toolbar { position:absolute; right:0; width:36px; height:36px; color:#292a2c; pointer-events:auto; opacity:1; font:400 13px/20px "Segoe UI","Microsoft YaHei UI",sans-serif; transition:width 150ms cubic-bezier(.16,1,.3,1),opacity 350ms ease-in-out; }
 .toolbar[data-expanded] { width:177px; transition:width 210ms cubic-bezier(.16,1,.3,1),opacity 90ms ease-out; }
+.toolbar[data-expanded][data-unseekable] { width:106px; }
+.toolbar[data-unseekable] .select { display:none; }
 .toolbar[data-dim] { opacity:.5; }
 .capsule { position:absolute; inset:0; border-radius:999px; background:transparent; pointer-events:none; transition:background-color 120ms,box-shadow 120ms; }
 .toolbar[data-expanded] .capsule { background:#fff; box-shadow:0 2px 8px #1826321c,0 6px 19px #18263212,inset 0 0 0 1px #788a971a; }
@@ -39,6 +41,11 @@ svg { fill:none; stroke:currentColor; stroke-width:1.8; stroke-linecap:round; st
 .toolbar[data-status="accepted"] .download-icon svg { width:18px; height:18px; fill:none; stroke:currentColor; }
 .toolbar[data-status="pending"] .download-icon { opacity:.65; }
 .quality-menu { position:absolute; right:0; top:42px; width:216px; padding:6px; border:1px solid var(--line); border-radius:14px; background:var(--surface); color:var(--text); box-shadow:0 9px 30px -7px #192a403b,0 2px 5px #172a4412; pointer-events:auto; }
+.quality-menu { max-height:min(440px,calc(100vh - 72px)); overflow-y:auto; overscroll-behavior:contain; }
+.quality-menu small { color:var(--muted); font-size:12px; font-variant-numeric:tabular-nums; }
+.quality-menu .quality-heading { display:flex; justify-content:space-between; margin:4px 6px 0; border-top:1px solid var(--line); padding:9px 4px 3px; color:var(--muted); font-size:12px; }
+.quality-menu > button:first-child small { white-space:nowrap; }
+.quality-menu p:empty { display:none; }
 .quality-menu[hidden] { display:none; }
 .quality-menu button { display:flex; align-items:center; justify-content:space-between; width:100%; min-height:36px; padding:0 10px; background:transparent; border-radius:10px; }
 .quality-menu button:hover { background:var(--hover); }
@@ -134,3 +141,9 @@ button[data-tip]:hover::after,button[data-tip]:focus-visible::after { opacity:1;
 :host([data-theme=dark]) { --surface:#232427; --text:#e4e5e7; --muted:#a5a8ad; --control:#2b2c2f; --hover:#36383c; --line:#2e3033; --focus:#3d9aff; --success:#3cbb72; --error:#ee5c61; color-scheme:dark; }
 :host([data-theme=light]) { --surface:#fff; --text:#292a2c; --muted:#62656b; --control:#f2f2f3; --hover:#ecedef; --line:#ecedef; --focus:#0285ff; --success:#199a4d; --error:#b8323c; color-scheme:light; }
 @media(prefers-reduced-motion:reduce) { .capsule,.toolbar .quality,.toolbar .quality svg { transition:none!important; } .toolbar .download:active .download-icon { transform:none!important; } }
+
+.quality-menu:has(.with-size) { width:min(274px,calc(100vw - 32px)); }
+.quality-menu .with-size small:first-child { margin-left:auto; padding-left:4px; }
+.quality-menu .with-size small:last-child { min-width:90px; text-align:right; }
+.quality-menu .quality-more { color:var(--muted); font-size:12px; }
+.quality-menu .quality-more::after { content:''; width:6px; height:6px; border:solid currentColor; border-width:0 1px 1px 0; transform:rotate(45deg); margin-right:4px; }

@@ -21,7 +21,6 @@ pub(super) fn run(output: std::path::PathBuf) {
     gpui_platform::application().with_assets(crate::Assets).run(move |cx| {
         gpui_component::init(cx);
         tokens::sync_kit_theme(false, cx);
-        cx.spawn(async move |cx| { cx.update(|cx| {
         let mappings = screen_capture::displays().unwrap();
         let left = mappings.iter().map(|m| m.physical.x).min().unwrap();
         let top = mappings.iter().map(|m| m.physical.y).min().unwrap();
@@ -34,20 +33,25 @@ pub(super) fn run(output: std::path::PathBuf) {
         owner.fixture_cloaked_geometry = reentry;
         owner.selection_controls.pointer = false;
         owner.set_entry_trace(started);
-        owner.open_prepared(DesktopSnapshot {
+        let opened = owner.open_prepared(DesktopSnapshot {
             bounds: PixelRect { x:left, y:top, width, height },
             image: PixelImage::new(width, height, [29, 79, 131, 255].repeat((width*height) as usize)).unwrap(),
-        }, CandidateSnapshot::default(), output.clone(), Language::Chinese, false, false, cx).unwrap();
+        }, CandidateSnapshot::default(), output.clone(), Language::Chinese, false, false, cx);
+        cx.spawn(async move |cx| {
+        opened.await.unwrap();
+        let (created_ms, views) = cx.update(|cx| {
         let created_ms = started.elapsed().as_secs_f64()*1000.;
-        let views = owner.windows.iter().filter_map(|v| v.upgrade()).collect::<Vec<_>>();
+        let views = owner.windows.borrow().iter().filter_map(|v| v.upgrade()).collect::<Vec<_>>();
         assert!(views.iter().all(|v| Arc::ptr_eq(
             views[0].read(cx).image.as_ref().unwrap(), v.read(cx).image.as_ref().unwrap())),
             "initial display image was not shared across overlays");
+        (created_ms, views)
+        });
         let handle = cx.open_window(WindowOptions {
             show:false, focus:false,
             window_bounds:Some(WindowBounds::Windowed(Bounds::new(point(px(-30000.),px(-30000.)),size(px(100.),px(100.))))),
             ..Default::default()
-        },|_,cx|cx.new(|_|Driver)).unwrap();
+        },|_,cx|cx.new(|_|Driver)).await.unwrap();
         handle.update(cx, |_, w, cx| {
             w.spawn(cx, async move |cx| {
                 cx.background_executor().timer(Duration::from_millis(20)).await;
@@ -177,33 +181,40 @@ pub(super) fn run(output: std::path::PathBuf) {
                 let mut reopened = None;
                 for _ in 0..90 {
                     cx.background_executor().timer(Duration::from_millis(1)).await;
-                    reopened = cx.update(|_,cx| {
+                    let opening = cx.update(|_,cx| {
                         if !first.read(cx).closed { return None; }
-                        owner.open_prepared(repeat_snapshot(first.read(cx)),CandidateSnapshot::default(),
-                            output.clone(),Language::Chinese,false,false,cx).unwrap();
-                        let reopened = owner.windows.iter().filter_map(|v|v.upgrade()).collect::<Vec<_>>();
-                        assert_eq!(reopened.len(),views.len());
-                        assert!(reopened.iter().all(|v| !views.contains(v)));
-                        #[cfg(feature = "notes-fixture")]
-                        owner.exit_fixture_discard(cx);
-                        Some(reopened.len())
+                        Some(owner.open_prepared(repeat_snapshot(first.read(cx)), CandidateSnapshot::default(),
+                            output.clone(), Language::Chinese, false, false, cx))
                     }).unwrap();
+                    if let Some(opening) = opening {
+                        opening.await.unwrap();
+                        reopened = Some(cx.update(|_, cx| {
+                            let reopened = owner.windows.borrow().iter().filter_map(|v|v.upgrade()).collect::<Vec<_>>();
+                            assert_eq!(reopened.len(), views.len());
+                            assert!(reopened.iter().all(|v| !views.contains(v)));
+                            #[cfg(feature = "notes-fixture")]
+                            owner.exit_fixture_discard(cx);
+                            reopened.len()
+                        }).unwrap());
+                    }
                     if reopened.is_some() { break; }
                 }
                 let reopened = reopened.expect("owned Esc did not close selection before re-entry");
                 let selected_region = Rc::new(RefCell::new(None));
-                let region = cx.update(|_,cx| {
+                let (region_owner, opened) = cx.update(|_,cx| {
                     let mut region_owner = EditorOwner::new(output.join("region-proof")).unwrap();
                     region_owner.fixture_hidden = true;
                     region_owner.fixture_show_overlay = !reentry;
                     region_owner.fixture_cloaked_geometry = reentry;
                     let selected = selected_region.clone();
-                    region_owner.select_region_prepared(
+                    let opened = region_owner.select_region_prepared(
                         repeat_snapshot(first.read(cx)), CandidateSnapshot::default(), Language::Chinese,
                         false, Box::new(move |rect,_| *selected.borrow_mut()=Some(rect)), cx,
-                    ).unwrap();
-                    region_owner.windows[0].upgrade().unwrap()
+                    );
+                    (region_owner, opened)
                 }).unwrap();
+                opened.await.unwrap();
+                let region = region_owner.windows.borrow()[0].upgrade().unwrap();
                 let mut region_ready = false;
                 for _ in 0..90 {
                     cx.background_executor().timer(Duration::from_millis(16)).await;
@@ -231,14 +242,16 @@ pub(super) fn run(output: std::path::PathBuf) {
                     cx.background_executor().timer(Duration::from_millis(10)).await;
                 }
                 assert_eq!(*selected_region.borrow(),Some(Some(region_expected)));
-                let pin = cx.update(|_,cx| {
+                let (pins, opened) = cx.update(|_,cx| {
                     let mut pins = EditorOwner::new(output.join("pin-proof")).unwrap();
                     pins.fixture_hidden = true;
                     pins.selection_controls.pointer = false;
-                    pins.open_prepared(repeat_snapshot(first.read(cx)),CandidateSnapshot::default(),output.clone(),Language::Chinese,
-                        false,true,cx).unwrap();
-                    pins.windows[0].upgrade().unwrap()
+                    let opened = pins.open_prepared(repeat_snapshot(first.read(cx)),CandidateSnapshot::default(),output.clone(),Language::Chinese,
+                        false,true,cx);
+                    (pins, opened)
                 }).unwrap();
+                opened.await.unwrap();
+                let pin = pins.windows.borrow()[0].upgrade().unwrap();
                 // Exercise conversion after the actual overlay frame is installed.
                 for _ in 0..90 {
                     if cx.update(|_,cx|pin.read(cx).handle.update(cx,|_,w,_|window_state(w)["thickFrame"]==false && window_state(w)["cloaked"]==true).unwrap()).unwrap(){break;}
@@ -290,7 +303,7 @@ pub(super) fn run(output: std::path::PathBuf) {
                 cx.update(|_,cx|cx.quit()).unwrap();
             }).detach();
         }).unwrap();
-        }); }).detach();
+        }).detach();
     });
 
     fn repeat_snapshot(original: &CaptureEditor) -> DesktopSnapshot {

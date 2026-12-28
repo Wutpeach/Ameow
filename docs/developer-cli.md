@@ -93,7 +93,6 @@ $Url2 = Read-Host '第二个公开媒体 URL'
 ~~~
 
 cancel-job 是从 1 开始的输入序号。retry-failed 对每个输入最多显式重试一次，沿用正式 Failure/Partial 重试规则；重试创建新 ID 时保留 previous_task_id。
-Gallery 续作保持同一任务 ID，等待新的 attempt；其回归同时覆盖 Failure 和 Partial，不把重试前终态当作本次完成。
 取消或停止动作的 applied/受理事件都不表示终态。普通成功/Partial/Failure/Cancelled 退出分别为 0/3/4/5；参数错误为 2，开发启动/隔离拒绝为 9。
 
 --timeout 默认 120 秒，--settle-timeout 默认 10 秒，均为 1–3600 秒。运行超时请求正式 Stop，退出 6；Stop 宽限期结束仍未结算时保存真实状态并退出 6。
@@ -173,7 +172,7 @@ stdout 只有一条 JSON（不要求 --json）；stderr 为即时人读提示。
 | Ameow Docs Sync 专用同步、测试与调度检查脚本 | 已退役并移除 | 文档随获授权任务维护，统一走 [Ameow 专属 Skill](../.agents/skills/ameow-release-prep/SKILL.md)；旧审阅状态保留历史事实，不恢复 PR53 |
 
 上述三个 example 的历史参数不再兼容；替代命令统一使用完整根，避免继续提供默认生产 runtime 或任意 output 的工程入口。
-`runtime_update` 支持 `--downloader yt-dlp|gallery-dl`（默认 yt-dlp），配合 `--query`，或显式 `--runtime-root`、`--output` 与 `--action upgrade|restore|verify`；升级另需 `--version`。它使用正式队列的同一组件切换门，获取、恢复和停止均须实际结算。
+`runtime_update` 支持 `--downloader yt-dlp`（默认 yt-dlp），配合 `--query`，或显式 `--runtime-root`、`--output` 与 `--action upgrade|restore|verify`；升级另需 `--version`。它使用正式队列的同一组件切换门，获取、恢复和停止均须实际结算。
 不删除忽略的证据/缓存、交接、真实失败材料、旧工作树或已拒绝清理的任何路径。
 
 ## 回归
@@ -218,7 +217,7 @@ $InstanceRoot = Read-Host '已有且获准使用的 owner 运行根'
 
 将回执 task_id 用于同一域的 show、wait、cancel；隔离域的每条后续命令继续带 --instance-root。wait --timeout 仅结束等待；需要停止解析时显式 cancel。Held 的 retry 是同任务清理重试，受理后继续 wait，直到权威终态与 resources_released=true。未释放时不当作完成。
 
-解析使用正式共享组件准备、可信租约、单 attempt Jar 与撤销观察；默认保存目录不可用不阻挡只解析。它可能联网、准备组件并产生 owned 临时文件；不承诺网络硬预算或在固定秒数内结算。单 URL、单 quality、yt-dlp 单作品有效，集合明确拒绝，不回退为 Gallery 或下载整段。
+解析使用正式共享组件准备、可信租约、单 attempt Jar 与撤销观察；默认保存目录不可用不阻挡只解析。它可能联网、准备组件并产生 owned 临时文件；不承诺网络硬预算或在固定秒数内结算。单 URL、单 quality、yt-dlp 单作品有效，集合明确拒绝，不下载整段。
 
 成功 phase 为 Inspected。摘要只保留已校验的 site/id/part，标题留空；duration_seconds、selected 中尺寸、视频 codec、audio_present、bytes 与 size_source 缺失为 null。selected 最多八项，是本次原生解析的选流预测；不会启动 transfer、媒体验证或发布。失败保留正式阶段/类别，可通过 diagnose 查看安全诊断。共享准备细节在 components。
 

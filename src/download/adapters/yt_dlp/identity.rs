@@ -3,14 +3,28 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 pub fn attest(accepted: &Accepted, metadata: &Value) -> Result<Identity, String> {
         if let Object::Generic { url } = &accepted.object {
-            if let Some(expected) = crate::download::request::xiaohongshu_note_id(url)
-                && (metadata["id"].as_str() != Some(expected.as_str())
-                    || metadata["extractor_key"].as_str() != Some("XiaoHongShu"))
-            { return Err("E_PAGE_TARGET: native Xiaohongshu note identity does not match the request".into()); }
-            if let Some(expected) = crate::download::request::douyin_video_id(url)
-                && (metadata["id"].as_str() != Some(expected.as_str())
-                    || metadata["extractor_key"].as_str() != Some("Douyin"))
-            { return Err("E_PAGE_TARGET: native Douyin work identity does not match the request".into()); }
+            use crate::download::work_identity::{WorkKey, WorkSite};
+            if super::indexed_x_video(url) {
+                // TwitterIE reports the attachment as id and the parent tweet as display_id.
+                let post = url.rsplit('/').nth(2).unwrap();
+                if metadata["extractor_key"] != "Twitter" || metadata["display_id"] != post
+                    || metadata["id"].as_str().is_none_or(str::is_empty)
+                    || metadata["webpage_url"] != *url
+                    || metadata["original_url"].as_str().is_some_and(|original| original != url)
+                {
+                    return Err("E_IDENTITY: X post or selected attachment changed".into());
+                }
+            }
+            if let Some(work) = url::Url::parse(url).ok().as_ref().and_then(WorkKey::link_identity) {
+                let error = match work.site {
+                    WorkSite::Weibo => "E_IDENTITY: Weibo status does not match the request",
+                    WorkSite::Xiaohongshu => "E_PAGE_TARGET: native Xiaohongshu note identity does not match the request",
+                    WorkSite::Douyin => "E_PAGE_TARGET: native Douyin work identity does not match the request",
+                };
+                if metadata["extractor_key"] != work.site.extractor() || metadata["id"] != work.id {
+                    return Err(error.into());
+                }
+            }
             if is_collection(metadata)
             { return Err("Metadata is a playlist/multiple/indirect object".into()); }
             let frozen = format!("{:x}", Sha256::digest(url.as_bytes()));
@@ -120,8 +134,22 @@ pub fn proof(accepted: &Accepted, metadata: &Value) -> Result<IdentityAttestatio
             }
         }
     }
+    if let Some(alias)=crate::download::work_identity::alias(&accepted.intent.url){aliases.insert(0,alias);}
     aliases.truncate(16);
     Ok(IdentityAttestation { identity, aliases })
+}
+// Cover and authenticated transfer records deliberately omit URLs. Match their
+// media id against the full, admitted TwitterIE result without persisting the URL.
+pub(super) fn transfer_proof(accepted: &Accepted, resolved: &Value, record: &Value) -> Result<IdentityAttestation, String> {
+    if let Object::Generic { url } = &accepted.object && super::indexed_x_video(url) {
+        if is_collection(record) || record["extractor_key"] != "Twitter" || record["id"] != resolved["id"] {
+            return Err("X attachment differs from the admitted selection".into());
+        }
+        if ["display_id", "webpage_url", "original_url"].iter().all(|key| record.get(*key).is_none()) {
+            return proof(accepted, resolved);
+        }
+    }
+    proof(accepted, record)
 }
 pub fn consistent(left: &Value, right: &Value) -> bool {
     ["extractor_key", "id"].iter().all(|key| {
@@ -155,6 +183,48 @@ mod tests {
         Accepted::new(DownloadIntent { encoding: Default::default(), clip: None, url: url.into(), quality: Quality::Balanced, output_dir: std::env::temp_dir() }).unwrap()
     }
     #[test]
+    fn indexed_x_video_binds_post_and_selection_through_transfer() {
+        let url = "https://x.com/example/status/1800000000000000001/video/2";
+        let item = generic(url);
+        let meta = json!({"extractor_key":"Twitter", "display_id":"1800000000000000001",
+            "id":"920002", "webpage_url":url, "original_url":url});
+        assert!(attest(&item, &meta).is_ok());
+        let mut projected = json!({"extractor_key":"Twitter", "id":"920002"});
+        assert!(attest(&item, &projected).is_err());
+        assert!(transfer_proof(&item, &meta, &projected).is_ok());
+        projected["id"] = json!("920001");
+        assert!(transfer_proof(&item, &meta, &projected).is_err());
+        for key in ["display_id", "extractor_key", "webpage_url", "original_url"] {
+            let mut other = meta.clone();
+            other[key] = json!("https://x.com/example/status/1800000000000000001/video/1");
+            assert!(attest(&item, &other).is_err(), "{key}");
+        }
+        let mut other = meta.clone();
+        other["id"] = json!("920001");
+        assert!(!consistent(&meta, &other));
+    }
+    #[test]
+    fn layer_binding_normalizes_before_native_selection_and_checks_status() {
+        let raw = "https://weibo.com/newlogin?tabtype=weibo&gid=102803&openLoginLayer=0&url=https%3A%2F%2Fweibo.com%2F&layerid=5381083499861662";
+        let a = generic(raw);
+        let status = "https://m.weibo.cn/status/5381083499861662";
+        assert_eq!(a.intent.url, status);
+        assert_eq!(a.diagnostic_site(), "weibo");
+        let req = crate::download::contract::ExecutionRequest { accepted: a.clone(), resume: None };
+        assert!(crate::download::adapters::anonymous::target_for(&req).is_some());
+        assert!(attest(&a, &json!({"id":"5381083499861662","extractor_key":"Weibo"})).is_ok());
+        for invalid in [json!({}), json!({"id":"5381083499861663","extractor_key":"Weibo"}), json!({"id":"5381083499861662","extractor_key":"Generic"})] {
+            assert!(attest(&a, &invalid).is_err());
+        }
+        use crate::download::work_identity::alias;
+        assert_eq!(alias(raw), alias(status));
+        assert_eq!(alias(raw), alias("https://weibo.com/1234567890/5381083499861662"));
+        for suffix in ["", "123", "0381083499861662", "5381083499861662&layerid=5381083499861662", "5381083499861662&layerid=5381083499861663"] {
+            assert!(alias(&format!("https://weibo.com/newlogin?layerid={suffix}")).is_none());
+        }
+        assert!(alias("https://www.xiaohongshu.com/explore").is_none());
+    }
+    #[test]
     fn douyin_identity_requires_the_requested_native_work() {
         let accepted = generic("https://www.douyin.com/jingxuan?modal_id=7702352846469090602");
         let matching = json!({"id":"7702352846469090602", "extractor_key":"Douyin", "title":"Synthetic identity fixture"});
@@ -174,8 +244,8 @@ mod tests {
         for invalid in [json!({}), json!({"id":"6b08a8be000000002903d865","extractor_key":"XiaoHongShu"}),
             json!({"id":"6b08a8be000000002903d864","extractor_key":"Generic"})]
         { assert!(attest(&accepted, &invalid).unwrap_err().contains("E_PAGE_TARGET")); }
-        assert_eq!(crate::download::request::xiaohongshu_note_id("https://www.xiaohongshu.com.evil.test/explore/6b08a8be000000002903d864"), None);
-        assert_eq!(crate::download::request::xiaohongshu_note_id("https://www.xiaohongshu.com:444/explore/6b08a8be000000002903d864"), None);
+        assert_eq!(crate::download::work_identity::WorkKey::parse("https://www.xiaohongshu.com.evil.test/explore/6b08a8be000000002903d864"), None);
+        assert_eq!(crate::download::work_identity::WorkKey::parse("https://www.xiaohongshu.com:444/explore/6b08a8be000000002903d864"), None);
     }
     #[test]
     fn generic_identity_allows_native_normalization_and_optional_labels() {

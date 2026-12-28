@@ -1,4 +1,6 @@
 //! Pinned native downloader integration. All private protocols stay in this adapter.
+pub(crate) mod local_output;
+pub(super) mod page_media;
 pub mod diagnostics;
 pub mod identity;
 pub mod progress;
@@ -6,6 +8,8 @@ pub mod selection;
 pub(crate) mod aria2;
 mod bounded_http;
 mod attempt_resolution;
+pub(crate) mod official;
+use crate::download::sensitive::SensitiveBytes;
 pub(crate) mod cover;
 #[cfg(target_os = "macos")]
 pub(crate) mod settlement_macos;
@@ -103,10 +107,13 @@ impl DownloaderAdapter for YtDlpAdapter {
                 .map_err(|e| format!("E_NETWORK_ENGINE_ROUTE_UNSUPPORTED: {e}"))?;
             check_generic_destination(accepted, &route)?;
             let mut args = engine_args(context, &route, accepted.intent.quality)?;
+            let _quality=selection::prepare(&mut args,accepted,working,"resolve")?;
             #[cfg(all(feature = "app-update-fixture", debug_assertions))]
             append_fixture_tls(&mut args, &accepted.intent.url, &route, &std::env::args().collect::<Vec<_>>());
-            resolve_args(&mut args, accepted);
-            let bytes = invoke(context, args, None, &mut engine_observation, InvocationPhase::Resolve, #[cfg(target_os = "macos")] None)?;
+            let input = official::resolve(&mut args, accepted, context.current_page)?;
+            let private_input = input.is_some();
+            let bytes = invoke_input(context, args, input, None, &mut engine_observation, InvocationPhase::Resolve, #[cfg(target_os = "macos")] None)
+                .map_err(|error| official::resolve_error(accepted, error))?;
             let metadata = parse_metadata(&bytes)?;
             media_observation(context, "resolve-media.json", &metadata);
             check_generic_object(accepted, &metadata)?;
@@ -123,8 +130,8 @@ impl DownloaderAdapter for YtDlpAdapter {
             {
                 return Err("E_NETWORK_ENGINE_ROUTE_UNSUPPORTED: canonical origin differs from accepted route".into());
             }
-            let input_bytes = attempt_resolution::input_bytes(&metadata, &canonical, context.authentication.is_some())?;
-            context.write_evidence(RESOLVED_FILE, input_bytes.as_deref().unwrap_or(&bytes))?;
+            let input_bytes = attempt_resolution::input_bytes(&metadata, &canonical, private_input || context.authentication.is_some())?;
+            if !private_input { context.write_evidence(RESOLVED_FILE, input_bytes.as_deref().unwrap_or(&bytes))?; }
             let attempt_input = input_bytes.as_ref().map(|bytes|
                 attempt_resolution::AttemptResolution::open(&working.join(RESOLVED_FILE), bytes)
             ).transpose()?;
@@ -143,7 +150,11 @@ impl DownloaderAdapter for YtDlpAdapter {
                     .map_err(|e| e.to_string())?;
             }
             let mut args = engine_args(context, &route, accepted.intent.quality)?;
-            aria2::append_args(&mut args, context.optional_tool("aria2c.exe"), accepted.intent.clip.is_some(), context.connections_per_task);
+            let _quality=selection::prepare(&mut args,accepted,working,"transfer")?;
+            let section = accepted.intent.clip.is_some();
+            #[cfg(windows)]
+            let section = section || (private_input && context.current_page.is_some() && official::small(&metadata));
+            aria2::append_args(&mut args, context.optional_tool("aria2c.exe"), section, context.connections_per_task);
             generic_args(&mut args, accepted, false);
             let _managed_sources = bounded_http::prepare(&mut args, working, accepted.intent.clip, &metadata)?;
             for arg in &mut args {
@@ -178,14 +189,17 @@ impl DownloaderAdapter for YtDlpAdapter {
                 "--progress-template".into(),
                 progress::PP_TEMPLATE.into(),
                 "--print-to-file".into(),
-                format!("before_dl:{SELECTION_PREFIX}{}", if context.authentication.is_some() { SAFE_SELECTION } else { "%()j" }),
+                format!("before_dl:{SELECTION_PREFIX}{}", if private_input || context.authentication.is_some() { SAFE_SELECTION } else { "%()j" }),
                 working.join(SELECTION_FILE).display().to_string(),
                 "--print-to-file".into(),
                 "after_move:AMEOW_FINAL=%(filepath)j".into(),
                 working.join("final-object.txt").display().to_string(),
             ]);
-            args.extend(["--print-to-file".into(), format!("after_move:{}", if context.authentication.is_some() { SAFE_METADATA } else { "%()j" }), working.join(TRANSFER_INFO_FILE).display().to_string()]);
-            attempt_resolution::append_input(&mut args, attempt_input.as_ref(), &canonical);
+            args.extend(["--print-to-file".into(), format!("after_move:{}", if private_input || context.authentication.is_some() { SAFE_METADATA } else { "%()j" }), working.join(TRANSFER_INFO_FILE).display().to_string()]);
+            let transfer_input = if private_input { Some(official::transfer(&mut args, &metadata)?) } else {
+                attempt_resolution::append_input(&mut args, attempt_input.as_ref(), &canonical);
+                None
+            };
             let timeline = progress::Timeline::from_args();
             let feed = Mutex::new((0, progress::ProgressFeed::selected(&Value::Null).with_clip(accepted.intent.clip).with_timeline(timeline.clone())));
             let selected_path = working.join(SELECTION_FILE);
@@ -224,7 +238,7 @@ impl DownloaderAdapter for YtDlpAdapter {
                 }
             });
             if let Some(input) = &attempt_input { input.validate()?; }
-            let transfer = invoke(context, args, Some(output), &mut engine_observation, InvocationPhase::Transfer, #[cfg(target_os = "macos")] Some(&metadata));
+            let transfer = invoke_input(context, args, transfer_input, Some(output), &mut engine_observation, InvocationPhase::Transfer, #[cfg(target_os = "macos")] Some(&metadata));
             if let Some(input) = &attempt_input { input.validate()?; }
             let record = transfer?;
             phase = Phase::Validating;
@@ -245,18 +259,21 @@ impl DownloaderAdapter for YtDlpAdapter {
             media_observation(context, "transfer-media.json", &actual);
             check_generic_object(accepted, &actual)?;
             let actual_proof =
-                identity::proof(accepted, &actual).map_err(|e| format!("E_IDENTITY: {e}"))?;
+                identity::transfer_proof(accepted, &metadata, &actual).map_err(|e| format!("E_IDENTITY: {e}"))?;
             if actual_proof.identity.canonical_key() != proof.identity.canonical_key()
                 || !identity::consistent(&metadata, &actual) {
                 return Err("E_IDENTITY: transfer differs from admitted object".into());
             }
             let selections = read_selections(&working.join(SELECTION_FILE));
-            let selections = if attempt_input.is_some() { Some(selections?) } else { selections.ok() };
+            let selections = if private_input || attempt_input.is_some() { Some(selections?) } else { selections.ok() };
             if let Some(selections) = &selections {
                 check_selection_identities(accepted, &metadata, selections)?;
             }
             let before = selections.as_ref().and_then(|rows| rows.last());
             let mut video = transfer_expectation(&actual, before, accepted.intent.quality)?;
+            video.height_cap=accepted.quality_cap();
+            check_output_quality(accepted,&actual)?;
+            video.requires_audio |= selection::source_requires_audio(&metadata) || private_input && context.current_page.is_some_and(|page| page.source_audio == crate::download::current_page::SourceAudio::Required);
             video.output = Some(output_expectation(&actual)?);
             if video.output.as_ref().is_some_and(|output| output.compatible_mp4) {
                 video.codec = Some(crate::download::contract::VideoCodec::H264);
@@ -271,17 +288,18 @@ impl DownloaderAdapter for YtDlpAdapter {
             context.emit(AdapterEvent::Finalizing);
             Ok(ProducedArtifact {
                 relative_path,
-                identity: if context.authentication.is_some() { proof.identity } else { actual_proof.identity },
+                identity: if private_input || context.authentication.is_some() { proof.identity } else { actual_proof.identity },
                 kind: MediaKind::Video,
                 verification,
             })
         })();
         result.map_err(|error: String| {
-            let _ = context.write_evidence("adapter-error.log", error.chars().take(65536).collect::<String>().as_bytes());
+            if crate::download::work_identity::WorkKey::parse(&accepted.intent.url).is_none() { let _ = context.write_evidence("adapter-error.log", error.chars().take(65536).collect::<String>().as_bytes()); }
             if context.cancelled() {
                 Failure::new(FailureCode::Cancelled, "cleanup")
             } else {
-                let mut failure = diagnostics::classify(&phase, &error);
+                let mut failure = if matches!(error.as_str(),"E_QUALITY_UNAVAILABLE"|"E_QUALITY_MISMATCH"|"E_QUALITY_UNVERIFIED"){crate::download::diagnostics::known(&error,"verify")}else{diagnostics::classify(&phase, &error)};
+                if accepted.exact_short_edge.is_some() && failure.code=="E_FORMAT_UNAVAILABLE" {failure=crate::download::diagnostics::known("E_QUALITY_UNAVAILABLE","resolve");}
                 if failure.engine.is_none() { failure.engine = engine_observation; }
                 failure
             }
@@ -313,16 +331,18 @@ impl DownloaderAdapter for YtDlpAdapter {
 }
 
 fn inspect_resolve(accepted: &Accepted, context: &ExecutionContext<'_>, route: &network::Route, engine: &mut Option<EngineFailure>) -> Result<crate::download::inspection::Inspection, String> {
+    let (identity,metadata)=resolve_for_inspection(accepted,context,route,engine)?;
+    Ok(inspection_summary(identity,&metadata))
+}
+fn resolve_for_inspection(accepted: &Accepted, context: &ExecutionContext<'_>, route: &network::Route, engine: &mut Option<EngineFailure>) -> Result<(crate::download::request::Identity,Value), String> {
     let mut args = engine_args(context, route, accepted.intent.quality)?;
-    resolve_args(&mut args, accepted);
+    let _quality=selection::prepare(&mut args,accepted,context.workspace(),"query")?;
+    let input = official::resolve(&mut args, accepted, context.current_page)?;
     // Inspection keeps native output in memory only, even for anonymous attempts.
-    let command = ManagedCommand { tool: "yt-dlp.exe", args, stdout_limit: METADATA_LIMIT, stderr_limit: 1024 * 1024, timeout: None };
-    #[cfg(target_os = "macos")]
-    let outcome = context.run_ytdlp(command, InvocationPhase::Resolve, None, None)?;
-    #[cfg(not(target_os = "macos"))]
-    let outcome = context.run(command, None)?;
+    let command = ManagedCommand { tool: "yt-dlp.exe", args, stdout_limit: METADATA_LIMIT, stderr_limit: 1024 * 1024, timeout: Some(std::time::Duration::from_secs(45)) };
+    let outcome = context.run_engine(command, input, None, #[cfg(target_os = "macos")] InvocationPhase::Resolve, #[cfg(target_os = "macos")] None)?;
     *engine = Some(diagnostics::observe(&outcome, "resolve"));
-    validate_engine_outcome(&outcome, "resolve")?;
+    validate_engine_outcome(&outcome, "resolve").map_err(|error| official::resolve_error(accepted, error))?;
     if context.cancelled() { return Err("Cancelled after extraction".into()); }
     let metadata = parse_metadata(&outcome.stdout)?;
     check_generic_object(accepted, &metadata)?;
@@ -332,9 +352,59 @@ fn inspect_resolve(accepted: &Accepted, context: &ExecutionContext<'_>, route: &
     context.admit(&proof).map_err(|failure| format!("{}: {}", failure.code, failure.reason))?;
     let identity = context.public_identity(&proof.identity)?;
     if context.cancelled() { return Err("Cancelled after identity admission".into()); }
-    Ok(inspection_summary(identity, &metadata))
+    Ok((identity,metadata))
+}
+pub(crate) fn quality_options(accepted:&Accepted,context:&ExecutionContext<'_>)->Result<(crate::download::quality::QualityOptions,std::time::Duration),String>{
+    let default=accepted.intent.quality;let mut query=accepted.clone();query.intent.quality=crate::download::request::Quality::Highest;let accepted=&query;
+    let route=network::engine_route(&accepted.intent.url).map_err(|_|"E_NETWORK_ENGINE_ROUTE_UNSUPPORTED")?;
+    check_generic_destination(accepted,&route)?;
+    let (_,metadata)=resolve_for_inspection(accepted,context,&route,&mut None).map_err(|error| {
+        if context.current_page.is_some_and(|p|p.uses_official()) && !context.cancelled()
+            && official::gap(&diagnostics::classify(&Phase::Resolving,&error)) {
+            "E_PAGE_RESOLVE_GAP".into()
+        } else { error }
+    })?;
+    Ok(quality_summary(default,&metadata))
+}
+fn quality_summary(default:crate::download::request::Quality,metadata:&Value)->(crate::download::quality::QualityOptions,std::time::Duration){
+    use crate::download::{quality::{QualityOptions,QualityLevel,media_size},current_page::SourceAudio};
+    // yt-dlp emits formats in its native worst-to-best order using the same sort as transfer.
+    let formats:Vec<_>=metadata["formats"].as_array().map(|rows|rows.iter().rev().collect()).unwrap_or_else(||vec![metadata]);
+    let audio=formats.iter().copied().find(|row|row["vcodec"]=="none" && row["has_drm"]!=true && SourceAudio::codec(&row["acodec"])==SourceAudio::Required);
+    let duration=metadata["duration"].as_f64().filter(|n|n.is_finite() && *n>0.);
+    let bytes=|row:&Value|media_size(row,row["duration"].as_f64().or(duration),row["tbr"].as_f64().filter(|n|n.is_finite() && *n>0.).map(|n|n*1000.));
+    let levels=formats.iter().copied().filter(|row|row["vcodec"]!="none" && row["has_drm"]!=true && row["_ameow_audio_viable"]!="no").filter_map(|row|{
+        let separate=row["acodec"]=="none" && audio.is_some();
+        let size=if separate {
+            let track=audio.unwrap();
+            if row["url"].as_str().is_some() && row["url"]!=track["url"] {bytes(row).and_then(|video|bytes(track).and_then(|audio|video.add(audio))).map(|mut total|{total.estimated=true;total})}else{None}
+        }else if audio.is_some() && SourceAudio::codec(&row["acodec"])==SourceAudio::Unknown {None}else{bytes(row)};
+        let codec=if separate{audio.unwrap()["acodec"].clone()}else{row["acodec"].clone()};
+        QualityLevel::new(row["width"].as_u64(),row["height"].as_u64(),&codec,size)
+    });
+    let now=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs();
+    let lifetime=formats.iter().filter_map(|row|row["expires_at_unix"].as_u64()).map(|expiry|std::time::Duration::from_secs(expiry.saturating_sub(now))).min().unwrap_or(std::time::Duration::from_secs(600));
+    (QualityOptions::from_levels(default,levels),lifetime)
 }
 
+#[cfg(test)]
+mod phase5_tests {
+    use super::*;
+    #[test]fn phase5_native_sizes_keep_muxed_single_and_require_complete_split_budget(){
+        use crate::download::request::Quality;
+        let video=serde_json::json!({"format_id":"video","width":1920,"height":1080,"vcodec":"avc1","acodec":"none","url":"https://example.com/video","filesize":100});
+        let mut audio=serde_json::json!({"format_id":"audio","vcodec":"none","acodec":"aac","url":"https://example.com/audio","filesize_approx":10});
+        let (summary,_)=quality_summary(Quality::Highest,&serde_json::json!({"formats":[audio,video]}));
+        assert_eq!(summary.levels[0].size_bytes,Some(110));assert!(summary.levels[0].size_estimated);assert_eq!(summary.levels[0].audio,"aac");
+        audio.as_object_mut().unwrap().remove("filesize_approx");
+        let (summary,_)=quality_summary(Quality::Highest,&serde_json::json!({"formats":[audio,video]}));assert_eq!(summary.levels[0].size_bytes,None);
+        let mut muxed=video.clone();muxed["acodec"]=serde_json::json!("aac");muxed["filesize"]=serde_json::json!(333);
+        let (summary,_)=quality_summary(Quality::Highest,&serde_json::json!({"formats":[audio,video,muxed]}));
+        assert_eq!(summary.levels.len(),1);assert_eq!(summary.levels[0].size_bytes,Some(333));assert!(!summary.levels[0].size_estimated);
+        let mut unknown=muxed;unknown["acodec"]=Value::Null;
+        let (summary,_)=quality_summary(Quality::Highest,&serde_json::json!({"formats":[audio,unknown]}));assert_eq!(summary.levels[0].size_bytes,None);
+    }
+}
 fn inspection_summary(identity: crate::download::request::Identity, metadata: &Value) -> crate::download::inspection::Inspection {
     use crate::download::inspection::{Inspection, SelectedMedia, SizeSource, VideoCodec};
     let selected = selection::chosen(metadata).into_iter().take(8).map(|item| {
@@ -435,19 +505,36 @@ fn output_expectation(actual: &Value) -> Result<crate::download::contract::Video
     let fps = value["fps"].as_f64().filter(|n| n.is_finite() && *n > 0.);
     Ok(VideoOutputExpectation { compatible_mp4: value["compatible_mp4"].as_bool().ok_or_else(missing)?, width, height, fps, audio_channels })
 }
+fn check_output_quality(accepted:&Accepted,actual:&Value)->Result<(),String>{
+    let measured=&actual["_ameow_output"];
+    accepted.check_quality(measured["width"].as_u64(),measured["height"].as_u64())
+}
 fn check_selection_identities(accepted: &Accepted, resolved: &Value, selections: &[Value]) -> Result<(), String> {
     let expected = identity::proof(accepted, resolved).map_err(|error| format!("E_IDENTITY: {error}"))?.identity.canonical_key();
     for selected in selections {
         check_generic_object(accepted, selected)?;
-        let proof = identity::proof(accepted, selected).map_err(|error| format!("E_IDENTITY: {error}"))?;
+        let proof = identity::transfer_proof(accepted, resolved, selected).map_err(|error| format!("E_IDENTITY: {error}"))?;
         if proof.identity.canonical_key() != expected || !identity::consistent(resolved, selected) {
             return Err("E_IDENTITY: native selection differs from admitted object".into());
         }
     }
     Ok(())
 }
+pub(crate) fn indexed_x_video(url: &str) -> bool {
+    let Ok(u) = url::Url::parse(url) else { return false };
+    if u.scheme() != "https" || !matches!(u.host_str(), Some("x.com" | "twitter.com"))
+        || u.port().is_some() || !u.username().is_empty() || u.password().is_some()
+        || u.query().is_some() || u.fragment().is_some() { return false; }
+    let parts = u.path().split('/').collect::<Vec<_>>();
+    let ["", user, "status", id, "video", "1" | "2" | "3" | "4"] = parts.as_slice() else { return false };
+    (1..=15).contains(&user.len()) && user.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
+        && !id.starts_with('0') && id.bytes().all(|c| c.is_ascii_digit()) && id.parse::<u64>().is_ok()
+}
 fn generic_args(args: &mut Vec<String>, accepted: &Accepted, resolving: bool) {
-    if !matches!(accepted.object, Object::Generic { .. }) { return; }
+    let Object::Generic { url } = &accepted.object else { return };
+    // TwitterIE honors /video/N only in single-video mode. Keep engine_args'
+    // --no-playlist for this explicit choice; still reject any collection result.
+    if indexed_x_video(url) { return; }
     // Expose collections instead of letting --no-playlist silently select one item.
     args.retain(|arg| arg != "--no-playlist");
     args.extend(["--yes-playlist".into(), "--playlist-end".into(), "2".into()]);
@@ -508,7 +595,7 @@ pub(crate) fn engine_args(
         "--format".into(),
         selection::expression(quality).into(),
         "--format-sort".into(),
-        "height,+vcodec:avc".into(),
+        match quality {crate::download::request::Quality::Highest=>"res,hasaud,+vcodec:avc",crate::download::request::Quality::Balanced=>"res:1080,hasaud,+vcodec:avc",crate::download::request::Quality::Saver=>"res:480,hasaud,+vcodec:avc"}.into(),
         "--format-sort-force".into(),
     ];
     if let Some(deno) = context.optional_tool("deno.exe")? {
@@ -552,8 +639,17 @@ mod clip_tls_fixture_tests {
     }
 }
 fn invoke(
+    context: &ExecutionContext<'_>, args: Vec<String>,
+    output: Option<Arc<dyn Fn(ProcessObservation) + Send + Sync>>,
+    engine: &mut Option<EngineFailure>, invocation: InvocationPhase,
+    #[cfg(target_os = "macos")] resolution: Option<&Value>,
+) -> Result<Vec<u8>, String> {
+    invoke_input(context, args, None, output, engine, invocation, #[cfg(target_os = "macos")] resolution)
+}
+fn invoke_input(
     context: &ExecutionContext<'_>,
     args: Vec<String>,
+    input: Option<SensitiveBytes>,
     output: Option<Arc<dyn Fn(ProcessObservation) + Send + Sync>>,
     engine: &mut Option<EngineFailure>,
     invocation: InvocationPhase,
@@ -575,25 +671,27 @@ fn invoke(
         stderr_limit: 1024 * 1024,
         timeout: None,
     };
-    #[cfg(target_os = "macos")]
-    let outcome = context.run_ytdlp(command, invocation, resolution, output)?;
-    #[cfg(not(target_os = "macos"))]
-    let outcome = context.run(command, output)?;
+    let private = input.is_some();
+    let outcome = context.run_engine(command, input, output, #[cfg(target_os = "macos")] invocation, #[cfg(target_os = "macos")] resolution)?;
     *engine = Some(diagnostics::observe(&outcome, label));
-    finish_invocation(context, outcome, label)
+    finish_record(context, outcome, label, private)
 }
 fn diagnostic_unavailable(context: &ExecutionContext<'_>, label: &str) {
     let name = if label == "resolve" { "resolve-diagnostics" } else { "transfer-diagnostics" };
     context.media_observations.save(context.workspace(), name, None);
 }
+#[cfg(test)]
 fn finish_invocation(
     context: &ExecutionContext<'_>,
     outcome: process_supervisor::ProcessOutcome,
     label: &str,
 ) -> Result<Vec<u8>, String> {
+    finish_record(context, outcome, label, false)
+}
+fn finish_record(context: &ExecutionContext<'_>, outcome: process_supervisor::ProcessOutcome, label: &str, private: bool) -> Result<Vec<u8>, String> {
     let working = context.workspace();
-    let stdout = context.write_evidence(&format!("{label}-stdout.log"), &outcome.stdout);
-    let stderr = context.write_evidence(&format!("{label}-stderr.log"), &outcome.stderr);
+    let stdout = context.write_evidence(&format!("{label}-stdout.log"), if private { &[] } else { &outcome.stdout });
+    let stderr = context.write_evidence(&format!("{label}-stderr.log"), if private { &[] } else { &outcome.stderr });
     let settlement = fs::write(
         working.join(format!("{label}-settlement.txt")),
         format!("exit_code: {}\nobserved_at_ms: {}\n{:?}", outcome.exit_code, crate::download::progress::now_ms(), outcome.facts),
@@ -726,7 +824,7 @@ use crate::download::{request::{self, Accepted, DownloadIntent}};
         let requirements = TrustedRuntimeRequirements::empty();
         let base = RuntimeManager::new(root.path().join("base")).prepare(&requirements, &control, Arc::new(|_| {}), |_| {})?;
         let make = |lease, quality| {
-            let context = ExecutionContext { bandwidth: None, connections_per_task: 4, media_observations: &Default::default(), authentication: None, workspace: root.path(), lease,
+            let context = ExecutionContext { extractor: None, current_page: None, bandwidth: None, connections_per_task: 4, media_observations: &Default::default(), authentication: None, workspace: root.path(), lease,
                 requirements: &requirements, control: &control, observer: Arc::new(|_| {}), admission: Arc::new(|_| Ok(())), events: Arc::new(|_| {}) };
             assert!(context.optional_tool("system-node.exe").is_err());
             engine_args(&context, &network::Route::Direct, quality)
@@ -759,7 +857,7 @@ use crate::download::{request::{self, Accepted, DownloadIntent}};
                 fs::create_dir(work.join(format!("{label}-{fault}"))).unwrap();
                 fs::write(work.join("final-object.txt"), b"AMEOW_FINAL=\"media.mkv\"\n").unwrap();
                 let observations = crate::download::media_observation::Observations::default();
-                let context = ExecutionContext { bandwidth: None, connections_per_task: 4,
+                let context = ExecutionContext { extractor: None, current_page: None, bandwidth: None, connections_per_task: 4,
                     media_observations: &observations, authentication: None, workspace: &work,
                     lease: &lease, requirements: &requirements, control: &control,
                     observer: Arc::new(|_| {}), admission: Arc::new(|_| Ok(())), events: Arc::new(|_| {}),
@@ -934,7 +1032,7 @@ mod selection_record_tests;
 #[cfg(all(test, windows))]
 mod compatible_mp4_tests;
 #[cfg(all(test, windows))]
-mod route_tests;
+pub(in crate::download) mod route_tests;
 
 #[cfg(test)]
 mod generic_tests {
@@ -957,6 +1055,27 @@ mod generic_tests {
         assert_eq!(selected.codec, Some(crate::download::contract::VideoCodec::H264));
         assert!(transfer_expectation(&json!({"id":"other"}), Some(&before), Quality::Balanced).unwrap_err().starts_with("E_IDENTITY:"));
         assert!(transfer_expectation(&json!({"height":480,"vcodec":"h264"}), Some(&before), Quality::Balanced).unwrap_err().starts_with("E_MEDIA_INVALID:"));
+    }
+    #[test]
+    fn x_video_index_survives_resolve_and_transfer_without_relaxing_collection_checks() {
+        for host in ["x.com", "twitter.com"] {
+            let url = format!("https://{host}/example/status/1600649710662213632/video/2");
+            let item = accepted(&url);
+            let mut resolve = vec!["--no-playlist".into()];
+            resolve_args(&mut resolve, &item);
+            assert_eq!(resolve.last(), Some(&url));
+            assert!(resolve.iter().any(|s| s == "--no-playlist"));
+            assert!(!resolve.iter().any(|s| s == "--yes-playlist" || s == "--flat-playlist"));
+            let mut transfer = vec!["--no-playlist".into()];
+            generic_args(&mut transfer, &item, false);
+            assert_eq!(transfer, ["--no-playlist"]);
+            assert!(check_generic_object(&item, &json!({"entries":[{},{}]})).is_err());
+        }
+        for url in ["https://x.com/a/status/42", "https://x.com/a/status/42/video/0", "https://x.com/a/status/42/video/5", "https://x.com/a/status/42/video/2?x=1", "https://x.com.evil/a/status/42/video/2", "https://x.com/a/status/42/photo/1"] {
+            let mut args = vec!["--no-playlist".into()];
+            generic_args(&mut args, &accepted(url), true);
+            assert!(args.iter().any(|s| s == "--yes-playlist"), "{url}");
+        }
     }
     #[test]
     fn generic_exposes_bounded_collections_and_rejects_even_one_or_empty_entry() {

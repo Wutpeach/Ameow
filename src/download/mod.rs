@@ -1,3 +1,9 @@
+pub mod current_page;
+pub mod quality;
+mod quality_cache;
+pub(crate) mod sensitive;
+pub(crate) mod public_transfer;
+pub(crate) mod work_identity;
 pub mod diagnostics;
 pub mod network;
 #[cfg_attr(target_os = "macos", path = "output_macos.rs")]
@@ -25,16 +31,17 @@ pub mod queue;
 pub mod request;
 pub mod runtime;
 #[cfg(target_os = "macos")]
-mod macos_gallery;
+mod runtime_archive_macos;
 pub mod runtime_update;
 mod runtime_update_trust;
 mod release_signature;
 pub mod settings;
 mod bandwidth;
 pub mod encoding;
-pub mod preferences;
 #[cfg(test)]
 mod neutral_tests;
+#[cfg(test)]
+mod converge_tests;
 #[cfg(test)]
 mod collection_tests;
 #[cfg(all(test, target_os = "macos"))]
@@ -159,7 +166,6 @@ impl Default for Snapshot {
     }
 }
 struct State {
-    pending_backend: Option<PendingBackend>,
     snapshot: Snapshot,
     control: Control,
     published: Arc<Mutex<Arc<Snapshot>>>,
@@ -195,7 +201,6 @@ impl Coordinator {
         Self {
             state: Arc::new(Mutex::new(State {
                 snapshot: Snapshot::default(),
-                pending_backend: None,
                 control: Control::default(),
                 published: published.clone(),
                 #[cfg(test)]
@@ -212,7 +217,6 @@ impl Coordinator {
         (*snapshot).clone()
     }
     // The logical queue owns admission, shared preparation and the actual attempt join.
-    fn take_pending_backend(&self) -> Option<PendingBackend> { lock(&self.state).pending_backend.take() }
     fn start_prepared(
         &self,
         accepted: Accepted,
@@ -231,7 +235,7 @@ impl Coordinator {
             revision: 1,
             phase: Phase::Accepted,
             collection: prepared.resume.clone(),
-            fallback: prepared.pending_backend.is_some(),
+            fallback: false,
             accepted: Some(accepted.clone()),
             resources_released: false,
             ..Default::default()
@@ -329,17 +333,10 @@ impl Coordinator {
         Ok(queue::CleanupRecovery { applied: true, status: "requested" })
     }
 }
-struct PendingBackend {
-    backend: contract::Downloader,
-    authentication: Option<crate::browser_sessions::ParkedAttempt>,
-}
-impl PendingBackend {
-    fn valid(&self) -> bool { self.authentication.as_ref().is_none_or(|auth| auth.valid()) }
-}
 struct PreparedAttempt {
+    input: current_page::AttemptInput,
     bandwidth: Arc<bandwidth::Bandwidth>,
     connections_per_task: u8,
-    pending_backend: Option<PendingBackend>,
     inspect_only: bool,
     lease: Arc<RuntimeLease>,
     requirements: runtime::TrustedRuntimeRequirements,
@@ -410,12 +407,10 @@ fn execute(
     control: Control,
     job: u64,
     attempt: u64,
-    mut prepared: PreparedAttempt,
+    prepared: PreparedAttempt,
 ) {
     let manager = services.runtime.clone();
     let mut adapter_failure = None;
-    let mut waiting_backend = None;
-    let resumed_backend = prepared.pending_backend.as_ref().map(|pending| pending.backend);
     // Resources are owned outside the catch boundary, so unwind cannot release them prematurely.
     let mut workspace = None;
     let mut lease = None;
@@ -600,12 +595,9 @@ fn execute(
                 }
             }
         });
-        authentication = if let Some(pending) = prepared.pending_backend.take() {
-            if !pending.valid() { control.cancel(); return Err("E_CANCELLED: original authorization revoked".into()); }
-            pending.authentication.map(|auth| auth.restore(working)).transpose()?
-        } else { crate::browser_sessions::Store::new(&manager.root).snapshot(&accepted.intent.url, working)? };
+        authentication = if prepared.input.page().is_some() || adapters::anonymous::is_short_link(&accepted.intent.url) { None } else { crate::browser_sessions::Store::new(&manager.root).snapshot(&accepted.intent.url, working)? };
         if let Some(auth) = &authentication { authorization_watch = Some(auth.watch(control.clone())?); }
-        let context = ExecutionContext {
+        let context = ExecutionContext { extractor: Some(&manager), current_page: prepared.input.page(),
             bandwidth: Some((&prepared.bandwidth, job)),
             connections_per_task: prepared.connections_per_task,
             media_observations: &media_observations,
@@ -644,18 +636,9 @@ fn execute(
             state.publish();
         }
         let request = ExecutionRequest { accepted: accepted.clone(), resume };
-        let result = match resumed_backend {
-            Some(backend) => services.adapter.execute_backend(&request, &context, backend),
-            None => services.adapter.execute_batch(&request, &context),
-        };
+        let result = services.adapter.execute_batch(&request, &context);
         let mut batch = match result {
-            Err(failure) if failure.code == "E_WAIT_COMPONENTS" && !context.cancelled() => {
-                waiting_backend = Some(PendingBackend {
-                    backend: accepted.preferred_engine.other(),
-                    authentication: authentication.as_ref().map(crate::browser_sessions::ParkedAttempt::capture).transpose()?,
-                });
-                return Ok(());
-            }
+
             Err(failure) => {
                 let message = format!("{}: {}", failure.code, failure.reason);
                 adapter_failure = Some(failure); return Err(message);
@@ -686,7 +669,7 @@ fn execute(
         {
             return Err("Artifact kind or admitted identity mismatch".into());
         }
-        if artifact.verification.height_cap().is_some_and(|cap| cap != accepted.intent.quality.cap())
+        if artifact.verification.height_cap().is_some_and(|cap| cap != accepted.quality_cap())
         {
             return Err("Artifact verification changed frozen video requirements".into());
         }
@@ -698,8 +681,11 @@ fn execute(
         let mut media = services
             .verifiers
             .verify(&artifact, working, runtime, &control, observer)?;
+        // The verified media lease now owns the file through publication.
+        drop(artifact);
+        if accepted.artifact != request::RequestedArtifact::Cover { accepted.check_quality(media.facts.video_width,media.facts.video_height)?; }
         if accepted.artifact == request::RequestedArtifact::Cover {
-            media.facts.extension = Some(adapters::yt_dlp::cover::image_extension(&media.path)?.to_owned());
+            media.facts.extension = Some(verification::image_extension(&media.path)?.to_owned());
         }
         update(
             &state,
@@ -709,7 +695,7 @@ fn execute(
             "Staging verified output in fixed destination".into(),
         );
         destination_stage = Some(
-            output::DestinationStage::create(&media, &accepted.intent.output_dir, job)
+            output::DestinationStage::create_owned(&mut media, &accepted.intent.output_dir, job)
                 .map_err(|error| format!("E_STORAGE: {error}"))?,
         );
         let staged = destination_stage
@@ -724,6 +710,7 @@ fn execute(
         staged
             .fill(&media)
             .map_err(|error| format!("E_STORAGE: {error}"))?;
+        if context.cancelled() { return Err("Cancelled before publication".into()); }
         let name = output::media_basename(&identity.title, &identity.id, &media.facts);
         commit_delivery(
             &state,
@@ -738,7 +725,6 @@ fn execute(
     }));
     let error_phase = lock(&state).snapshot.phase.clone();
     let (mut phase, mut message) = match outcome {
-        Ok(Ok(())) if waiting_backend.is_some() => (Phase::Preparing, "Waiting for fallback download components".into()),
         Ok(Ok(())) if prepared.inspect_only => (Phase::Inspected, "Metadata inspected; no media downloaded".into()),
         Ok(Ok(())) => (Phase::Success, "Verified media safely delivered".into()),
         Ok(Err(error)) => (
@@ -841,19 +827,7 @@ fn execute(
         state.snapshot.revision += 1;
         state.publish();
     }
-    if let Some(pending) = waiting_backend {
-        if !control.is_cancelled() && pending.valid() {
-            let mut state = lock(&state);
-            state.snapshot.pending_backend = Some(pending.backend);
-            state.pending_backend = Some(pending);
-            state.snapshot.phase = Phase::Preparing;
-            state.snapshot.resources_released = true;
-            state.snapshot.revision += 1;
-            state.publish();
-            return;
-        }
-        phase = Phase::Cancelled;
-    }
+
     let inspected = phase == Phase::Inspected;
     terminal(
         &state,
@@ -932,7 +906,7 @@ fn deliver_collection(
         // Best-effort salvage is bounded; cancellation must not decode an entire large album.
         if context.cancelled() && verification_started.elapsed() >= Duration::from_secs(2) { break; }
         update(state, job, attempt, Phase::Validating, String::new());
-        let media = match services.verifiers.verify(
+        let mut media = match services.verifiers.verify(
             &artifact, context.workspace, context.lease, context.control, context.observer.clone(),
         ) {
             Ok(media) => media,
@@ -942,7 +916,7 @@ fn deliver_collection(
             && f.delivered.sha256 == media.sha256) { continue; }
         update(state, job, attempt, Phase::Publishing, String::new());
         let destination = saved.directory.as_deref().unwrap_or(&accepted.intent.output_dir);
-        *destination_stage = Some(output::DestinationStage::create(&media, destination, job)?);
+        *destination_stage = Some(output::DestinationStage::create_owned(&mut media, destination, job)?);
         let staged = destination_stage.as_mut().ok_or("Collection stage missing")?;
         {
             let mut state = lock(state);

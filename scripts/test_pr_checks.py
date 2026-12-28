@@ -15,14 +15,16 @@ class PullRequestChecks(unittest.TestCase):
             ({'scripts/compact_licenses.py'}, {'licenses'}),
             ({'Cargo.lock'}, {'receipt', 'licenses'}),
             ({'Cargo.toml', 'docs/notes.md'}, {'receipt', 'licenses'}),
-            ({'.github/workflows/pr-checks.yml'}, {'receipt', 'licenses', 'routing'}),
+            ({'.github/workflows/pr-checks.yml'}, {'receipt', 'licenses', 'routing', 'downloaders'}),
+            ({'scripts/downloader_updates.py'}, {'downloaders'}),
+            ({'.github/workflows/downloader-updates.yml'}, {'downloaders'}),
         ]
         for paths, expected in cases:
             with self.subTest(paths=paths):
                 commands = list(pr_checks.checks(paths))
                 arguments = [arg for command in commands for arg in command]
                 markers = {'receipt': 'test_release_readiness.py', 'licenses': '--check-graph',
-                           'routing': 'test_pr_checks.py'}
+                           'routing': 'test_pr_checks.py', 'downloaders': 'test_downloader_updates.py'}
                 self.assertEqual({key for key, marker in markers.items()
                                   if any(arg.endswith(marker) for arg in arguments)}, expected)
                 self.assertEqual('fetch' in arguments, 'licenses' in expected)
@@ -39,7 +41,7 @@ class PullRequestChecks(unittest.TestCase):
             ('src/app_update/service.rs', 'control::maintenance::receipt_tests::'),
             ('src/notes/export.rs', 'notes_window::export_tests::'),
             ('src/notes_window.rs', 'notes_window::export_tests::'),
-            ('src/capture_editor/tools.rs', 'capture_editor::gesture_tests::'),
+            ('src/capture_editor/radial.rs', 'capture_editor::gesture_tests::'),
         ]
         with patch.object(sys, 'platform', 'win32'):
             for path, prefix in cases:
@@ -95,6 +97,19 @@ class PullRequestChecks(unittest.TestCase):
         ):
             self.assertEqual(pr_checks.main(), 7)
             run.assert_called_once()
+
+    def test_downloader_paths_select_unit_and_native_checks(self):
+        for path in ['scripts/downloader_updates.py', 'scripts/test_downloader_updates.py',
+                     'src/download/adapters/yt_dlp/aria2.py',
+                     '.github/workflows/downloader-updates.yml', 'assets/runtime-manifest.json',
+                     'src/download/macos-runtime-manifest.json', 'src/download/runtime_archive_windows.rs',
+                     'assets/yt-dlp-release-rsa-modulus.bin', 'src/download/runtime_update_trust.rs']:
+            with self.subTest(path=path):
+                self.assertTrue(pr_checks.downloader_change({path}))
+                self.assertTrue(any(command[-1] == 'scripts/test_downloader_updates.py'
+                                    for command in pr_checks.checks({path})))
+        for path in ['docs/notes.md', 'site/index.html', 'src/notes_window.rs']:
+            self.assertFalse(pr_checks.downloader_change({path}))
 
 
 if __name__ == '__main__':

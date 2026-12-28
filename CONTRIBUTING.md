@@ -1,6 +1,6 @@
 # Development
 
-Use the repository root for Rust work. `rust-toolchain.toml` pins Rust 1.98.1. Windows x64 uses MSVC and requires Visual Studio C++ Build Tools and the Windows SDK. Apple Silicon Mac development requires Xcode development tools. The declared Mac minimum is macOS 13; native testing covers macOS 26.3 / arm64, not every older supported system. Intel Mac, Universal, and Linux are outside the current distribution scope.
+Use the repository root for Rust work. `rust-toolchain.toml` pins Rust 1.100.1. Windows x64 uses MSVC and requires Visual Studio C++ Build Tools and the Windows SDK. Apple Silicon Mac development requires Xcode development tools. The declared Mac minimum is macOS 13; native testing covers macOS 26.3 / arm64, not every older supported system. Intel Mac, Universal, and Linux are outside the current distribution scope.
 
 - `src/`, `tests/`, `examples/`: application, contracts and development probes.
 - `assets/`: embedded brand assets, fonts, trust material and runtime manifest.
@@ -12,6 +12,12 @@ Use the repository root for Rust work. `rust-toolchain.toml` pins Rust 1.98.1. W
 - [Development CLI](docs/developer-cli.md): isolated finite runs, offline scenarios, evidence and tool replacements.
 
 ## Daily checks and validation before a tag
+
+For every application iteration, review managed downloader dependencies using
+[the runtime refresh procedure](docs/downloader-updates.md#per-iteration-runtime-review).
+Record both upgrades and justified retentions, and validate the actual paired
+platform assets before changing recommendations. The daily yt-dlp workflow keeps
+its narrower scope.
 
 Windows builds use the Windows SDK's `fxc.exe` to compile GPUI shaders at build time, including the ordinary development profile. GPUI finds the installed SDK automatically or accepts `GPUI_FXC_PATH` for a specific SDK compiler.
 

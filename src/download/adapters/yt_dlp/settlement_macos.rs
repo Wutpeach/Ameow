@@ -11,6 +11,7 @@ pub(crate) struct ManagedCompletion {
     binding: Option<ProcessSpec>,
     _guards: Vec<File>,
     safe_records: bool,
+    local_output: bool,
     cancellation: Option<super::cancellation_macos::Cancellation>,
 }
 
@@ -30,14 +31,19 @@ impl ManagedCompletion {
                 _ => return Ok(None),
             }
         }
+        // Page media uses the same URL-free receipts even for anonymous documents.
+        let safe_selection = format!("before_dl:{}{}", super::SELECTION_PREFIX, super::SAFE_SELECTION);
+        let safe_records = safe_records || spec.args.contains(&safe_selection);
+        let mut local_output=false;
         if phase == InvocationPhase::Transfer {
             let disk;
             let value = if safe_records { resolution } else {
                 disk = transfer_record(&spec.cwd.join(RESOLVED_FILE), None); disk.as_ref()
             };
-            if !value.is_some_and(transfer_media_value) { return Ok(None); }
+            local_output=value.is_some_and(|value|super::local_output::local_invocation(spec,value));
+            if !local_output && !value.is_some_and(transfer_media_value) { return Ok(None); }
         }
-        Ok(Some(Self { phase, binding: Some(spec.clone()), _guards: guards, safe_records, cancellation }))
+        Ok(Some(Self { phase, binding: Some(spec.clone()), _guards: guards, safe_records, local_output, cancellation }))
     }
 
     pub(crate) fn matches_invocation(&self, spec: &ProcessSpec) -> bool {
@@ -76,7 +82,7 @@ impl ManagedCompletion {
     pub(crate) fn complete(&self, workspace: &Path, exit_code: u32) -> bool {
         match self.phase {
             InvocationPhase::Resolve => true,
-            InvocationPhase::Transfer => transfer_media_completion(workspace, self.safe_records)
+            InvocationPhase::Transfer => (if self.local_output { local_media_completion(workspace) } else { transfer_media_completion(workspace, self.safe_records) })
                 || (exit_code != 0 && transfer_not_started(workspace)),
             #[cfg(test)]
             InvocationPhase::Fixture => true,
@@ -85,7 +91,7 @@ impl ManagedCompletion {
 
     #[cfg(test)]
     pub(crate) fn fixture(phase: InvocationPhase) -> Self {
-        Self { phase, binding: None, _guards: Vec::new(), safe_records: false, cancellation: None }
+        Self { phase, binding: None, _guards: Vec::new(), safe_records: false, local_output: false, cancellation: None }
     }
 
     #[cfg(test)]
@@ -305,11 +311,8 @@ mod tests {
         };
         for field in ["executable", "args", "cwd", "env", "timeout"] {
             let completion = ManagedCompletion {
-                phase: InvocationPhase::Resolve,
                 binding: Some(spec.clone()),
-                _guards: Vec::new(),
-                safe_records: false,
-                cancellation: None,
+                ..ManagedCompletion::fixture(InvocationPhase::Resolve)
             };
             assert!(completion.matches_invocation(&spec));
             let mut changed = spec.clone();
@@ -383,7 +386,7 @@ mod tests {
                         recorded_settlements.lock().unwrap().push(facts);
                     }
                 });
-                let context = ExecutionContext { bandwidth: None, connections_per_task: 4,
+                let context = ExecutionContext { extractor: None, current_page: None, bandwidth: None, connections_per_task: 4,
                                 media_observations: &Default::default(),
                     authentication: None,
                     workspace: &workspace, lease: &lease, requirements: &requirements,
@@ -580,3 +583,9 @@ mod tests {
     }
 
  }
+
+fn local_media_completion(workspace:&Path)->bool{
+    let Ok(selections)=super::read_selections(&workspace.join(SELECTION_FILE)) else{return false;};
+    let Some(summary)=transfer_record(&workspace.join(TRANSFER_INFO_FILE),None)else{return false;};
+    !selections.is_empty() && selections.iter().all(|value|value["protocol"]=="file" && value["url"].as_str().and_then(|text|url::Url::parse(text).ok()).and_then(|url|url.to_file_path().ok()).is_some_and(|path|path.starts_with(workspace))) && summary["protocol"]=="file" && workspace.join("final-object.txt").is_file()
+}

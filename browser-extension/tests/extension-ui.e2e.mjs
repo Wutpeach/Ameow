@@ -1,3 +1,4 @@
+import {openActionPopup} from './action-popup.mjs';
 import { markRange } from './page-fixture.mjs';
 import {catState,createCatEntryFixture} from './cat-entry-fixture.mjs';
 // Owned profile + real action popups/content scripts; intercepted synthetic VOD, no desktop.
@@ -24,10 +25,6 @@ await writeFile(workerPath, '(' + installFixtureResponses.toString() + ')(' + JS
 fixtureBuild.files.find(file => file.path === 'background.js').sha256 = createHash('sha256').update(await readFile(workerPath)).digest('hex');
 fixtureBuild.testResponses = 'appearance/ping/submit/submit_cover/task_status only; production hosts rejected before any API call';
 await writeFile(join(extension,'fixture-build.json'),JSON.stringify(fixtureBuild,null,2));
-// Programmatic openPopup does not grant activeTab; give only this intercepted fixture an origin.
-const fixtureManifest = JSON.parse(await readFile(join(extension, 'manifest.json'), 'utf8'));
-fixtureManifest.host_permissions.push('https://' + longDomain + '/*');
-await writeFile(join(extension, 'manifest.json'), JSON.stringify(fixtureManifest, null, 2));
 const context = await chromium.launchPersistentContext(join(root, 'profile'), {
   executablePath, headless: true, locale: "zh-CN", viewport: { width: 1100, height: 900 },
   ignoreDefaultArgs: ['--disable-extensions'],
@@ -68,59 +65,7 @@ async function contentState(page) {
   }) }))[0].result, tab.id);
 }
 const cats=createCatEntryFixture({worker,context,root,pause});
-async function actionPopup() {
-  await worker.evaluate(async () => {
-    const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
-    await chrome.windows.update(tab.windowId, { focused: true });
-    await chrome.action.openPopup({ windowId: tab.windowId });
-  });
-  const views = await worker.evaluate(() => chrome.runtime.getContexts({ contextTypes: ['POPUP'] }));
-  assert.equal(views.length, 1, 'must be a native POPUP context');
-  const target = (await cdp.send('Target.getTargets')).targetInfos.find(t => t.url === views[0].documentUrl);
-  assert(target);
-  const { sessionId } = await cdp.send('Target.attachToTarget', { targetId: target.targetId, flatten: false });
-  let serial = 0;
-  const pending = new Map();
-  const onMessage = event => {
-    if (event.sessionId !== sessionId) return;
-    const message = JSON.parse(event.message), waiter = pending.get(message.id);
-    if (waiter) { clearTimeout(waiter.timeout); pending.delete(message.id); waiter.resolve(message); }
-  };
-  cdp.on('Target.receivedMessageFromTarget', onMessage);
-  async function send(method, params = {}) {
-    const id = ++serial;
-    const result = new Promise((resolve, reject) => pending.set(id, { resolve, timeout: setTimeout(() => reject(Error('Popup CDP timeout: ' + method)), 10000) }));
-    await cdp.send('Target.sendMessageToTarget', { sessionId, message: JSON.stringify({ id, method, params }) });
-    const response = await result;
-    if (response.error) throw Error(JSON.stringify(response.error));
-    return response.result;
-  }
-  async function evaluate(expression) {
-    const result = await send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true });
-    if (result.exceptionDetails) throw Error(JSON.stringify(result.exceptionDetails));
-    return result.result.value;
-  }
-  await send('Runtime.enable');
-  for (let n = 0; n < 50 && !await evaluate('!!document.querySelector("#site")?.textContent'); n++) await pause(50);
-  for (let n = 0; n < 200 && !await evaluate('!!document.querySelector("#connection[data-error],#connection[data-ready]")'); n++) await pause(50);
-  assert.equal(await evaluate('document.documentElement.hasAttribute("data-initializing")'),false,'native Popup must complete initialization');
-  assert.equal(await evaluate('getComputedStyle(document.querySelector("main")).visibility'),'visible');
-  return {
-    evaluate, context: views[0],
-    click: async selector => {
-      const point = await evaluate('(()=>{const r=document.querySelector(' + JSON.stringify(selector) + ').getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2}})()');
-      await send('Input.dispatchMouseEvent', { type: 'mousePressed', button: 'left', clickCount: 1, ...point });
-      await send('Input.dispatchMouseEvent', { type: 'mouseReleased', button: 'left', clickCount: 1, ...point });
-    },
-    metrics: () => evaluate('({width:innerWidth,height:innerHeight,bodyWidth:document.body.getBoundingClientRect().width,contentHeight:document.body.getBoundingClientRect().height,scrollWidth:document.documentElement.scrollWidth,site:document.querySelector("#site").textContent})'),
-    screenshot: async name => { const shot = await send('Page.captureScreenshot', { format: 'png' }); await writeFile(join(root, name), Buffer.from(shot.data, 'base64')); },
-    close: async () => {
-      cdp.off('Target.receivedMessageFromTarget', onMessage);
-      await cdp.send('Target.closeTarget', { targetId: target.targetId });
-      for (let n = 0; n < 50 && (await worker.evaluate(() => chrome.runtime.getContexts({ contextTypes: ['POPUP'] }))).length; n++) await pause(50);
-    },
-  };
-}
+const actionPopup=()=>openActionPopup(worker,cdp,root);
 function playerHtml(site) {
   const youtube = site === 'youtube';
   return '<!doctype html><meta charset="utf-8"><style>body{margin:0;background:#eee;font:13px Segoe UI,sans-serif}h1{font-size:15px;margin:24px}.player{position:relative;width:800px;height:450px;margin:30px auto}video{width:100%;height:100%}</style><h1>Owned ' + site + ' player fixture</h1><div class="player ' + (youtube ? '' : 'bpx-player-container') + '" ' + (youtube ? 'id="movie_player"' : '') + '><video src="/ameow-owned.mp4" controls preload="auto"></video></div><script>' + (youtube ? 'document.querySelector("#movie_player").getVideoData=()=>({video_id:"aqz-KE-bpKQ"});' : 'window.player={getManifest:()=>({bvid:"BV17x411w7KC",cid:12345,aid:1,p:1}),mediaElement:()=>document.querySelector("video")};') + '</script>';
@@ -153,7 +98,15 @@ try {
     for (const theme of (entrySmoke ? ['light'] : ['light','dark'])) for (const cat_appearance of (entrySmoke ? ['classic','soot'] : ['classic','ameow_blue','apricot','milk','ginger','soot'])) {
       await worker.evaluate(value => chrome.storage.local.set({fixture_desktop_appearance:value}),{cat_appearance,theme});
       const popup = await actionPopup();
-      assert.equal(await popup.evaluate('document.documentElement.dataset.theme'),theme);
+      // The connection acknowledgement and the desktop appearance reply are independent.
+      const initialTheme=await popup.evaluate('document.documentElement.dataset.theme');
+      let renderedTheme=initialTheme;
+      for (let i=0; i<50 && renderedTheme!==theme; i++) {
+        await pause(40);
+        renderedTheme=await popup.evaluate('document.documentElement.dataset.theme');
+      }
+      (report.popupThemes??=[]).push({site,cat_appearance,theme,initialTheme,renderedTheme});
+      assert.equal(renderedTheme,theme);
       assert.equal(await popup.evaluate('!!document.querySelector(".cat").style.backgroundImage'),true);
       await popup.screenshot(site + '-' + theme + '-' + cat_appearance + '-popup.png');
       await popup.close(); await page.bringToFront();

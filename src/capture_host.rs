@@ -127,11 +127,14 @@ pub struct ScreenTools {
     editor: Option<EditorOwner>,
     pins_restored: bool,
     recorder: Option<Recorder>,
+    recorder_opening: Option<u64>,
+    recorder_serial: u64,
     settlement: Option<Task<()>>,
     exit: Exit,
     shortcut_capture: ShortcutCapture,
     recording_active: bool,
     recording_pending: bool,
+    recording_serial: u64,
     recording_waiting: bool,
     recording_restore_main: bool,
     registrations_valid: bool,
@@ -189,11 +192,14 @@ impl ScreenTools {
             editor: None,
             pins_restored: false,
             recorder: None,
+            recorder_opening: None,
+            recorder_serial: 0,
             settlement: None,
             exit: Exit::Open,
             shortcut_capture: ShortcutCapture::None,
             recording_active: false,
             recording_pending: false,
+            recording_serial: 0,
             recording_waiting: false,
             recording_restore_main: false,
         }
@@ -269,12 +275,20 @@ impl ScreenTools {
             );
             self.editor = Some(editor);
         }
-        self.sync_editor_options(main_for_options, cx);
+        self.sync_editor_options(main_for_options.clone(), cx);
         if restore && !self.pins_restored {
-            self.editor
+            let restored = self
+                .editor
                 .as_mut()
                 .unwrap()
-                .restore(output, language, night, reduced, cx)?;
+                .restore(output, language, night, reduced, cx);
+            let main = main_for_options;
+            cx.spawn(async move |cx| {
+                if let Err(error) = restored.await {
+                    let _ = main.update(cx, |m, cx| m.screen_notice(error, cx));
+                }
+            })
+            .detach();
             self.pins_restored = true;
         }
         Ok(self.editor.as_mut().unwrap())
@@ -542,6 +556,13 @@ impl Prototype {
                     .is_some_and(|r| r.view.read(cx).capturing())
         });
         self.set_notes_capture_hidden(active, cx);
+    }
+
+    fn finish_screen_snapshot(&mut self, cx: &mut Context<Self>) {
+        if let Some(s) = &mut self.screens {
+            s.capture = None;
+        }
+        self.refresh_notes_capture_visibility(cx);
     }
 
     pub(super) fn start_screenshot(&mut self, cx: &mut Context<Self>) {
@@ -843,123 +864,149 @@ impl Prototype {
             } else {
                 Err("E_SCREEN_CAPTURE_CANCELLED".into())
             };
-            let _ = this.update(cx, |m, cx| {
-                let main = cx.weak_entity();
-                let Some(s) = &mut m.screens else {
-                    return;
-                };
-                let current = s.capture_serial == serial;
-                s.capture = None;
-                m.refresh_notes_capture_visibility(cx);
-                if !current {
-                    m.finish_screen_capture(serial, cx);
-                    return;
-                }
-                let recording_session = if source == "recording" {
-                    Some(m.recording_setup(cx))
-                } else {
-                    None
-                };
-                let s = m.screens.as_mut().unwrap();
-                if s.exit != Exit::Open {
-                    if s.region_selection
-                        .as_ref()
-                        .is_some_and(|selection| selection.serial == serial)
-                    {
-                        if let Err(error) = s.restore_region_window(cx) {
-                            s.notice = Some(error);
-                            cx.notify();
-                        }
+            let prepared = this
+                .update(cx, |m, cx| {
+                    let main = cx.weak_entity();
+                    let Some(s) = &mut m.screens else {
+                        return None;
+                    };
+                    let current = s.capture_serial == serial;
+                    if !current {
+                        m.finish_screen_snapshot(cx);
+                        m.finish_screen_capture(serial, cx);
+                        return None;
                     }
-                    return;
-                }
-                let mut pending = None;
-                let result = snapshot.and_then(|(snapshot, candidates)| {
-                    let recording_session = recording_session.transpose()?;
-                    let candidates = match candidates {
-                        Some(Ok(preparation)) => {
-                            let initial = preparation.initial.clone();
-                            pending = Some(preparation);
-                            initial
+                    let recording_session = if source == "recording" {
+                        Some(m.recording_setup(cx))
+                    } else {
+                        None
+                    };
+                    let s = m.screens.as_mut().unwrap();
+                    if s.exit != Exit::Open {
+                        if s.region_selection
+                            .as_ref()
+                            .is_some_and(|selection| selection.serial == serial)
+                        {
+                            if let Err(error) = s.restore_region_window(cx) {
+                                s.notice = Some(error);
+                                cx.notify();
+                            }
                         }
-                        Some(Err(error)) => screen_capture::CandidateSnapshot {
-                            candidates: vec![],
-                            warnings: vec![error],
-                        },
-                        None => {
-                            #[cfg(all(
-                                windows,
-                                feature = "screen-tools-fixture",
-                                feature = "notes-fixture",
-                                debug_assertions
-                            ))]
-                            if fixture_quiet
-                                && std::env::args().any(|arg| arg == "--capture-toolbar-proof")
-                            {
-                                exit_fixture::toolbar_candidates(&snapshot)
-                            } else {
+                        m.finish_screen_snapshot(cx);
+                        return None;
+                    }
+                    let mut pending = None;
+                    let mut opened_recording_session = None;
+                    let result = snapshot.and_then(|(snapshot, candidates)| {
+                        opened_recording_session = recording_session.transpose()?;
+                        let candidates = match candidates {
+                            Some(Ok(preparation)) => {
+                                let initial = preparation.initial.clone();
+                                pending = Some(preparation);
+                                initial
+                            }
+                            Some(Err(error)) => screen_capture::CandidateSnapshot {
+                                candidates: vec![],
+                                warnings: vec![error],
+                            },
+                            None => {
+                                #[cfg(all(
+                                    windows,
+                                    feature = "screen-tools-fixture",
+                                    feature = "notes-fixture",
+                                    debug_assertions
+                                ))]
+                                if fixture_quiet
+                                    && std::env::args().any(|arg| arg == "--capture-toolbar-proof")
+                                {
+                                    exit_fixture::toolbar_candidates(&snapshot)
+                                } else {
+                                    screen_capture::CandidateSnapshot::default()
+                                }
+                                #[cfg(not(all(
+                                    windows,
+                                    feature = "screen-tools-fixture",
+                                    feature = "notes-fixture",
+                                    debug_assertions
+                                )))]
                                 screen_capture::CandidateSnapshot::default()
                             }
-                            #[cfg(not(all(
-                                windows,
-                                feature = "screen-tools-fixture",
-                                feature = "notes-fixture",
-                                debug_assertions
-                            )))]
-                            screen_capture::CandidateSnapshot::default()
-                        }
-                    };
-                    let editor = s.ensure_editor(
-                        output.clone(),
-                        m.language,
-                        m.night,
-                        m.model.reduced,
-                        !region_only,
-                        main.clone(),
-                        cx,
-                    )?;
-                    let close_main = main.clone();
-                    editor.set_entry_trace(trace.started);
-                    editor.set_close_handler(
-                        move |cx| {
-                            let main = close_main.clone();
-                            cx.defer(move |cx| {
-                                let _ =
-                                    main.update(cx, |m, cx| m.finish_screen_capture(serial, cx));
-                            });
-                        },
-                        cx,
-                    );
-                    if region_only {
-                        editor.select_region_prepared(
-                            snapshot,
-                            candidates,
-                            m.language,
-                            m.night,
-                            Box::new(move |region, cx| {
-                                cx.defer(move |cx| {
-                                    let _ = main.update(cx, |m, cx| {
-                                        m.finish_screen_region(serial, region, cx)
-                                    });
-                                });
-                            }),
-                            cx,
-                        )
-                    } else {
-                        editor.open_prepared(
-                            snapshot,
-                            candidates,
-                            output,
+                        };
+                        let editor = s.ensure_editor(
+                            output.clone(),
                             m.language,
                             m.night,
                             m.model.reduced,
+                            !region_only,
+                            main.clone(),
                             cx,
                         )?;
-                        if let Some(session) = recording_session {
-                            editor.enter_recording(session, cx)?;
+                        let close_main = main.clone();
+                        editor.set_entry_trace(trace.started);
+                        editor.set_close_handler(
+                            move |cx| {
+                                let main = close_main.clone();
+                                cx.defer(move |cx| {
+                                    let _ = main
+                                        .update(cx, |m, cx| m.finish_screen_capture(serial, cx));
+                                });
+                            },
+                            cx,
+                        );
+                        if region_only {
+                            Ok(editor.select_region_prepared(
+                                snapshot,
+                                candidates,
+                                m.language,
+                                m.night,
+                                Box::new(move |region, cx| {
+                                    cx.defer(move |cx| {
+                                        let _ = main.update(cx, |m, cx| {
+                                            m.finish_screen_region(serial, region, cx)
+                                        });
+                                    });
+                                }),
+                                cx,
+                            ))
+                        } else {
+                            Ok(editor.open_prepared(
+                                snapshot,
+                                candidates,
+                                output,
+                                m.language,
+                                m.night,
+                                m.model.reduced,
+                                cx,
+                            ))
                         }
-                        Ok(())
+                    });
+                    Some((result, pending, opened_recording_session))
+                })
+                .ok()
+                .flatten();
+            let Some((opening, pending, recording_session)) = prepared else {
+                return;
+            };
+            let result = match opening {
+                Ok(opening) => opening.await,
+                Err(error) => Err(error),
+            };
+            let _ = this.update(cx, |m, cx| {
+                if m.screens.is_none() { return; }
+                m.finish_screen_snapshot(cx);
+                let s = m.screens.as_mut().unwrap();
+                if s.capture_serial != serial || s.exit != Exit::Open {
+                    m.finish_screen_capture(serial, cx);
+                    return;
+                }
+                let result = result.and_then(|()| {
+                    if let Some(session) = recording_session {
+                        s.editor
+                            .as_mut()
+                            .ok_or("E_SCREEN_CAPTURE_CANCELLED")?
+                            .enter_recording(session, cx)?;
                     }
+                    Ok(())
                 });
                 trace.stage(serial, "overlay_opened");
                 if result.is_ok()
@@ -1152,17 +1199,19 @@ impl Prototype {
                     })
                     .map_err(|error| error.to_string())?
             },
-            move |recovered, cx| {
-                recovery_main
-                    .update(cx, |m, cx| {
-                        let window = m.ensure_recording_window(cx)?;
-                        window
-                            .update(cx, |view, window, cx| {
-                                view.show_recovered(recovered, window, cx)
-                            })
-                            .map_err(|error| error.to_string())?
-                    })
-                    .map_err(|error| error.to_string())?
+            move |recovered, control, cx| {
+                let opening = recovery_main.update(cx, |m, cx| m.ensure_recording_window(cx));
+                cx.spawn(async move |cx| {
+                    let window = opening.map_err(|error| error.to_string())?.await?;
+                    if control.is_cancelled() {
+                        return Err("E_SCREEN_RECORDING_CANCELLED".into());
+                    }
+                    window
+                        .update(cx, |view, window, cx| {
+                            view.show_recovered(recovered, window, cx)
+                        })
+                        .map_err(|error| error.to_string())?
+                })
             },
         ))
     }
@@ -1170,49 +1219,100 @@ impl Prototype {
     fn ensure_recording_window(
         &mut self,
         cx: &mut Context<Self>,
-    ) -> Result<WindowHandle<RecordingWindow>, String> {
-        let s = self.screens.as_mut().ok_or("E_SCREEN_HOST: unavailable")?;
-        if s.exit != Exit::Open
-            || !s.registrations_valid
-            || !s
+    ) -> Task<Result<WindowHandle<RecordingWindow>, String>> {
+        let prepared = (|| {
+            let s = self.screens.as_mut().ok_or("E_SCREEN_HOST: unavailable")?;
+            if s.exit != Exit::Open
+                || !s.registrations_valid
+                || !s
+                    .preferences
+                    .as_ref()
+                    .is_some_and(Preferences::capture_enabled)
+            {
+                return Err("E_SCREEN_RECORDING: capture is unavailable".into());
+            }
+            if s.recorder_opening.is_some() {
+                return Err("E_SCREEN_RECORDING_BUSY: recording window is opening".into());
+            }
+            if let Some(recorder) = &s.recorder {
+                if recorder.view.read(cx).busy() {
+                    return Err(
+                        "E_SCREEN_RECORDING_BUSY: finish the current recording first".into(),
+                    );
+                }
+                if recorder.window.update(cx, |_, _, _| ()).is_ok() {
+                    return Ok(Task::ready(Ok(recorder.window)));
+                }
+                if !recorder.view.update(cx, |v, cx| v.prepare_exit(cx)) {
+                    s.recorder.as_mut().unwrap().window_missing = true;
+                    self.start_screen_settlement(cx);
+                    return Err(
+                        "E_SCREEN_RECORDING_WINDOW: waiting for recording settlement".into(),
+                    );
+                }
+            }
+            s.recorder = None;
+            let output = self.screen_output()?;
+            let s = self.screens.as_ref().unwrap();
+            let stop_label = s
                 .preferences
                 .as_ref()
-                .is_some_and(Preferences::capture_enabled)
-        {
-            return Err("E_SCREEN_RECORDING: capture is unavailable".into());
-        }
-        if let Some(recorder) = &s.recorder {
-            if recorder.view.read(cx).busy() {
-                return Err("E_SCREEN_RECORDING_BUSY: finish the current recording first".into());
-            }
-            if recorder.window.update(cx, |_, _, _| ()).is_ok() {
-                return Ok(recorder.window);
-            }
-            if !recorder.view.update(cx, |v, cx| v.prepare_exit(cx)) {
-                s.recorder.as_mut().unwrap().window_missing = true;
-                self.start_screen_settlement(cx);
-                return Err("E_SCREEN_RECORDING_WINDOW: waiting for recording settlement".into());
-            }
-        }
-        s.recorder = None;
-        let output = self.screen_output()?;
-        let s = self.screens.as_ref().unwrap();
-        let stop_label = s
-            .preferences
-            .as_ref()
-            .and_then(|p| p.stop_shortcut.chord.as_ref())
-            .map(|c| c.label())
-            .unwrap_or_default();
-        let (window, view) = recording_window::open(
-            s.root.clone(),
-            output,
-            self.language,
-            self.night,
-            stop_label,
-            cx,
-        )?;
-        self.attach_screen_recorder(window, view, cx);
-        Ok(window)
+                .and_then(|p| p.stop_shortcut.chord.as_ref())
+                .map(|c| c.label())
+                .unwrap_or_default();
+            let opened = recording_window::open(
+                s.root.clone(),
+                output,
+                self.language,
+                self.night,
+                stop_label,
+                cx,
+            );
+            let s = self.screens.as_mut().unwrap();
+            s.recorder_serial = s.recorder_serial.wrapping_add(1);
+            let serial = s.recorder_serial;
+            s.recorder_opening = Some(serial);
+            Ok(cx.spawn(async move |this, cx| {
+                let result = opened.await;
+                let created = result.as_ref().ok().map(|(window, _)| *window);
+                let attached = this.update(cx, |m, cx| {
+                    let Some(s) = &mut m.screens else {
+                        if let Ok((window, _)) = result {
+                            let _ = window.update(cx, |_, w, _| w.remove_window());
+                        }
+                        return Err("E_SCREEN_RECORDING_CANCELLED".into());
+                    };
+                    let current = s.recorder_opening == Some(serial);
+                    if current {
+                        s.recorder_opening = None;
+                    }
+                    let (window, view) = result?;
+                    if !current
+                        || s.recorder_serial != serial
+                        || s.exit != Exit::Open
+                        || !s
+                            .preferences
+                            .as_ref()
+                            .is_some_and(Preferences::capture_enabled)
+                    {
+                        let _ = window.update(cx, |_, w, _| w.remove_window());
+                        return Err("E_SCREEN_RECORDING_CANCELLED".into());
+                    }
+                    m.attach_screen_recorder(window, view, cx);
+                    Ok(window)
+                });
+                match attached {
+                    Ok(result) => result,
+                    Err(error) => {
+                        if let Some(window) = created {
+                            let _ = window.update(cx, |_, w, _| w.remove_window());
+                        }
+                        Err(error.to_string())
+                    }
+                }
+            }))
+        })();
+        prepared.unwrap_or_else(|error| Task::ready(Err(error)))
     }
 
     fn schedule_recording_take(
@@ -1232,6 +1332,8 @@ impl Prototype {
             return Err("E_SCREEN_RECORDING_BUSY: finish the current recording first".into());
         }
         s.recording_pending = true;
+        s.recording_serial = s.recording_serial.wrapping_add(1);
+        let serial = s.recording_serial;
         if let Some(visibility) = &mut s.capture_visibility {
             s.recording_restore_main |= std::mem::take(&mut visibility.restore_main);
         }
@@ -1255,24 +1357,45 @@ impl Prototype {
                 }
                 Err(error) => Err(error),
             };
+            let prepared = this
+                .update(cx, |m, cx| {
+                    let current = m.screens.as_ref().is_some_and(|s| {
+                        s.exit == Exit::Open && s.recording_pending && s.recording_serial == serial
+                    });
+                    if !current {
+                        return None;
+                    }
+                    Some(
+                        target.map(|(target, bounds)| {
+                            (m.ensure_recording_window(cx), target, bounds)
+                        }),
+                    )
+                })
+                .ok()
+                .flatten();
+            let Some(prepared) = prepared else {
+                return;
+            };
+            let opened = match prepared {
+                Ok((opening, target, bounds)) => {
+                    opening.await.map(|window| (window, target, bounds))
+                }
+                Err(error) => Err(error),
+            };
             let _ = this.update(cx, |m, cx| {
-                let open = m
-                    .screens
-                    .as_ref()
-                    .is_some_and(|s| s.exit == Exit::Open && s.recording_pending);
-                let result = if open {
-                    target.and_then(|(target, bounds)| {
-                        m.ensure_recording_window(cx).and_then(|window| {
-                            window
-                                .update(cx, |view, window, cx| {
-                                    view.begin_take(target, bounds, preferences, quick, window, cx)
-                                })
-                                .map_err(|error| error.to_string())?
+                let open = m.screens.as_ref().is_some_and(|s| {
+                    s.exit == Exit::Open && s.recording_pending && s.recording_serial == serial
+                });
+                if !open {
+                    return;
+                }
+                let result = opened.and_then(|(window, target, bounds)| {
+                    window
+                        .update(cx, |view, window, cx| {
+                            view.begin_take(target, bounds, preferences, quick, window, cx)
                         })
-                    })
-                } else {
-                    Ok(())
-                };
+                        .map_err(|error| error.to_string())?
+                });
                 if let Some(s) = &mut m.screens {
                     s.recording_pending = false;
                     s.recording_waiting = result.is_ok() && open;
@@ -1517,6 +1640,9 @@ impl Prototype {
             s.restore_shortcuts();
         }
         if !enabled {
+            s.recording_pending = false;
+            s.recording_serial = s.recording_serial.wrapping_add(1);
+            s.recorder_serial = s.recorder_serial.wrapping_add(1);
             s.cancel_snapshot();
         }
         if reload || !enabled || previous.is_some_and(|p| !p.capture_enabled()) {
@@ -1651,6 +1777,7 @@ impl Prototype {
         if request.kind == (ExitKind::Update { interactive: false })
             && self.screens.as_ref().is_some_and(|s| {
                 s.capture.is_some()
+                    || s.recorder_opening.is_some()
                     || s.region_selection.is_some()
                     || s.recorder.as_ref().is_some_and(|r| r.view.read(cx).busy())
                     || s.editor.as_ref().is_some_and(|e| e.has_open_work(cx))
@@ -1701,6 +1828,11 @@ impl Prototype {
         }
         s.exit = Exit::Waiting(owner);
         s.recording_pending = false;
+        s.recorder_serial = s.recorder_serial.wrapping_add(1);
+        s.recording_serial = s.recording_serial.wrapping_add(1);
+        if let Some(editor) = &s.editor {
+            editor.cancel_pending();
+        }
         s.cancel_snapshot();
         s.restore_region_window(cx)?;
         s.pause_shortcuts();
@@ -1713,7 +1845,7 @@ impl Prototype {
                 return Ok(false);
             }
         }
-        if s.capture.is_some() {
+        if s.capture.is_some() || s.recorder_opening.is_some() {
             return Ok(false);
         }
         if let Some(editor) = &mut s.editor {

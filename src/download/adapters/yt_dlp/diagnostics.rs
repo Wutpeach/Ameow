@@ -214,6 +214,17 @@ pub fn classify(phase: &Phase, evidence: &str) -> Failure {
         "E_IDENTITY"
     } else if evidence.starts_with("E_NETWORK_ENGINE_ROUTE_UNSUPPORTED:") {
         "E_ROUTE_UNSUPPORTED"
+    } else if failed_engine && !cause.contains('\n')
+        && !cause.contains("http error ") && !cause.contains("captcha")
+        && !cause.contains("verif") && !cause.contains("confirm")
+        && (cause.contains("login required") || cause.contains("login is required")
+            || cause.contains("log in to view") || cause.contains("you must be logged in"))
+    {
+        "E_LOGIN_REQUIRED"
+    } else if failed_engine && !cause.contains('\n') && cause.contains("fresh cookies") && cause.contains("needed")
+        && !cause.contains("http error ") && !cause.contains("captcha") && !cause.contains("verif")
+    {
+        "E_SITE_COOKIES_REQUIRED"
     } else if cause.contains("http error 401")
         || cause.contains("this video is private")
         || cause.contains(": private video")
@@ -261,6 +272,11 @@ pub fn classify(phase: &Phase, evidence: &str) -> Failure {
     // like one. The current native engine has no verified response-header side channel.
     let mut failure = known(code, stage);
     failure.engine = engine_failure;
+    if code == "E_UNSUPPORTED_URL" && let Some(engine) = &mut failure.engine
+        && engine.exit_code != 0 && engine.output == EngineOutput::CompleteLines
+    {
+        engine.report = EngineReport::UnsupportedUrl;
+    }
     failure
 }
 

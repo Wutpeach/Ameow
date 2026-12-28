@@ -1,10 +1,11 @@
-pub use super::output_names::{safe_filename, media_basename, collection_directory};
 use super::output_names::collision_suffix;
+pub use super::output_names::{collection_directory, media_basename, safe_filename};
 use super::{
     contract::{MediaKind, VerifiedFacts},
     runtime::hash,
 };
-use serde::{Deserialize, Serialize};
+#[path = "output/verified.rs"]
+mod verified;
 use std::{
     ffi::{CStr, CString},
     fs::{self, File, OpenOptions},
@@ -17,6 +18,7 @@ use std::{
     path::{Path, PathBuf},
     sync::Arc,
 };
+pub use verified::{VerifiedMedia, VerifiedSource};
 
 fn path_cstring(path: &Path) -> Result<CString, std::io::Error> {
     CString::new(path.as_os_str().as_bytes())
@@ -54,15 +56,17 @@ fn open_regular(path: &Path) -> Result<File, String> {
     Ok(file)
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct VerifiedMedia {
-    pub path: PathBuf,
-    pub bytes: u64,
-    pub sha256: String,
-    pub kind: MediaKind,
-    pub facts: VerifiedFacts,
-    #[serde(skip)]
-    pub identity_guard: Option<Arc<File>>,
+fn same_contents(before: &fs::Metadata, after: &fs::Metadata) -> bool {
+    same_file(before, after)
+        && before.len() == after.len()
+        && before.mtime() == after.mtime()
+        && before.mtime_nsec() == after.mtime_nsec()
+}
+
+fn unchanged(before: &fs::Metadata, after: &fs::Metadata) -> bool {
+    same_contents(before, after)
+        && before.ctime() == after.ctime()
+        && before.ctime_nsec() == after.ctime_nsec()
 }
 
 pub fn verify_data(path: &Path, workspace: &Path) -> Result<VerifiedMedia, String> {
@@ -81,25 +85,13 @@ pub fn verify_data(path: &Path, workspace: &Path) -> Result<VerifiedMedia, Strin
     let sha256 = hash(&mut file)?;
     let after = file.metadata().map_err(|error| error.to_string())?;
     let current = fs::symlink_metadata(&canonical).map_err(|error| error.to_string())?;
-    if !same_file(&before, &after)
-        || !same_file(&after, &current)
-        || before.len() != after.len()
-        || before.mtime() != after.mtime()
-        || before.mtime_nsec() != after.mtime_nsec()
-        || before.ctime() != after.ctime()
-        || before.ctime_nsec() != after.ctime_nsec()
-    {
+    if !unchanged(&before, &after) || !unchanged(&after, &current) || after.nlink() != 1 {
         return Err("Final media changed while being verified".into());
     }
-    Ok(VerifiedMedia {
-        path: canonical,
-        bytes: after.len(),
-        sha256,
-        kind: MediaKind::Data,
-        facts: VerifiedFacts::default(),
-        identity_guard: Some(Arc::new(file)),
-    })
+    Ok(VerifiedMedia::guarded(canonical, after, sha256, file))
 }
+
+pub(super) use verify_data as verify_workspace_data;
 
 fn stat_at(directory: &File, name: &CStr) -> std::io::Result<libc::stat> {
     let mut metadata = std::mem::MaybeUninit::uninit();
@@ -153,22 +145,36 @@ fn clone_file(source: &File, destination: &File, name: &CStr) -> std::io::Result
 }
 
 pub(crate) fn probe_input(media: &VerifiedMedia, destination: &Path) -> Result<PathBuf, String> {
-    let source = media.identity_guard.as_ref().ok_or("Missing guarded media identity")?;
+    let source = media
+        .identity_guard
+        .as_ref()
+        .ok_or("Missing guarded media identity")?;
     let directory = File::open(destination).map_err(|error| error.to_string())?;
     match clone_file(source, &directory, c"media") {
         Ok(()) => {}
         Err(error) if clone_unavailable(&error) => {
             let mut input = source.try_clone().map_err(|error| error.to_string())?;
-            input.seek(SeekFrom::Start(0)).map_err(|error| error.to_string())?;
-            let mut output = open_at(&directory, c"media", libc::O_RDWR | libc::O_CREAT | libc::O_EXCL, 0o600)
+            input
+                .seek(SeekFrom::Start(0))
                 .map_err(|error| error.to_string())?;
+            let mut output = open_at(
+                &directory,
+                c"media",
+                libc::O_RDWR | libc::O_CREAT | libc::O_EXCL,
+                0o600,
+            )
+            .map_err(|error| error.to_string())?;
             copy_file_data(&mut input, &mut output).map_err(|error| error.to_string())?;
         }
         Err(error) => return Err(format!("E_MEDIA_UNVERIFIED: probe snapshot: {error}")),
     }
     let path = destination.join("media");
     let mut snapshot = open_regular(&path)?;
-    if snapshot.metadata().map_err(|error| error.to_string())?.len() != media.bytes
+    if snapshot
+        .metadata()
+        .map_err(|error| error.to_string())?
+        .len()
+        != media.bytes
         || hash(&mut snapshot)? != media.sha256
     {
         return Err("E_MEDIA_UNVERIFIED: probe snapshot differs from verified media".into());
@@ -422,6 +428,28 @@ impl PrivateStage {
     }
 }
 
+struct Handoff {
+    source: Arc<VerifiedSource>,
+    parent: File,
+    name: CString,
+}
+
+impl Handoff {
+    fn check(&self) -> Result<(), String> {
+        let file = self.source.metadata().map_err(|e| e.to_string())?;
+        let named = fs::symlink_metadata(&self.source.path).map_err(|e| e.to_string())?;
+        let current = stat_at(&self.parent, &self.name).map_err(|e| e.to_string())?;
+        if file.nlink() != 1
+            || !unchanged(&self.source.metadata, &file)
+            || !unchanged(&file, &named)
+            || !matches_stat(&file, &current)
+        {
+            return Err("Verified source changed before publication".into());
+        }
+        Ok(())
+    }
+}
+
 #[must_use = "Owned stages require explicit cleanup or successful publication"]
 pub struct DestinationStage {
     pub path: PathBuf,
@@ -432,22 +460,64 @@ pub struct DestinationStage {
     directory: File,
     publication_name: Option<CString>,
     private: Option<PrivateStage>,
+    handoff: Option<Handoff>,
+    copied: Option<fs::Metadata>,
 }
 
 impl DestinationStage {
+    pub(crate) fn create_owned(
+        media: &mut VerifiedMedia,
+        destination: &Path,
+        job: u64,
+    ) -> Result<Self, String> {
+        let Some(source) = &media.identity_guard else {
+            return Self::create(media, destination, job);
+        };
+        source.check(media)?;
+        let parent = File::open(source.path.parent().ok_or("Missing workspace directory")?)
+            .map_err(|e| e.to_string())?;
+        let parent_info = parent.metadata().map_err(|e| e.to_string())?;
+        let uid = unsafe { libc::geteuid() };
+        let directory = File::open(destination).map_err(|e| e.to_string())?;
+        let target = directory.metadata().map_err(|e| e.to_string())?;
+        if !target.is_dir() {
+            return Err("Destination is not a directory".into());
+        }
+        if source.metadata.dev() != target.dev()
+            || source.metadata.uid() != uid
+            || parent_info.uid() != uid
+            || parent_info.mode() & 0o022 != 0
+            || source.metadata.mode() & 0o022 != 0
+            || Arc::strong_count(source) != 1
+        {
+            return Self::create(media, destination, job);
+        }
+        let name = path_cstring(Path::new(
+            source.path.file_name().ok_or("Missing source filename")?,
+        ))
+        .map_err(|e| e.to_string())?;
+        let handoff = Handoff {
+            source: Arc::clone(source),
+            parent,
+            name,
+        };
+        handoff.check()?;
+        Ok(Self {
+            path: media.path.clone(),
+            extension: media.extension(),
+            file: Some(source.try_clone().map_err(|e| e.to_string())?),
+            expected: None,
+            unverified: None,
+            directory,
+            publication_name: None,
+            private: None,
+            handoff: Some(handoff),
+            copied: None,
+        })
+    }
+
     pub fn create(media: &VerifiedMedia, destination: &Path, _job: u64) -> Result<Self, String> {
-        let extension = media
-            .facts
-            .extension
-            .as_deref()
-            .or_else(|| media.path.extension().and_then(|value| value.to_str()))
-            .filter(|value| {
-                !value.is_empty()
-                    && value.len() < 12
-                    && value.bytes().all(|byte| byte.is_ascii_alphanumeric())
-            })
-            .unwrap_or(if media.kind == MediaKind::Video { "video" } else { "image" })
-            .to_owned();
+        let extension = media.extension();
         let directory = File::open(destination).map_err(|error| error.to_string())?;
         if !directory
             .metadata()
@@ -473,6 +543,8 @@ impl DestinationStage {
             directory,
             publication_name: None,
             private: None,
+            handoff: None,
+            copied: None,
         })
     }
 
@@ -487,6 +559,17 @@ impl DestinationStage {
             .as_mut()
             .ok_or("Destination staging handle unavailable")?;
         self.expected = None;
+        self.copied = None;
+        if let Some(source) = &media.identity_guard {
+            source.check(media)?;
+        }
+        if let Some(handoff) = &self.handoff {
+            handoff.source.check(media)?;
+            sync_file(output).map_err(|e| format!("Destination source sync: {e}"))?;
+            handoff.check()?;
+            self.expected = Some((media.bytes, media.sha256.clone()));
+            return Ok(());
+        }
         output.set_len(0).map_err(|error| error.to_string())?;
         output
             .seek(SeekFrom::Start(0))
@@ -498,16 +581,10 @@ impl DestinationStage {
         input
             .seek(SeekFrom::Start(0))
             .map_err(|error| error.to_string())?;
-        let bytes = copy_file_data(&mut input, output)
-            .map_err(|error| format!("Destination stage copy: {error}"))?;
+        verified::copy_checked(&mut input, output, media.bytes, &media.sha256)?;
         sync_file(output).map_err(|error| format!("Destination stage sync: {error}"))?;
-        output
-            .seek(SeekFrom::Start(0))
-            .map_err(|error| error.to_string())?;
-        if bytes != media.bytes || hash(&mut *output)? != media.sha256 {
-            return Err("Destination staged integrity mismatch".into());
-        }
-        self.expected = Some((bytes, media.sha256.clone()));
+        self.copied = Some(output.metadata().map_err(|e| e.to_string())?);
+        self.expected = Some((media.bytes, media.sha256.clone()));
         Ok(())
     }
 
@@ -549,6 +626,8 @@ impl DestinationStage {
             stage.remove_empty(&self.directory)?;
         }
         self.private = None;
+        self.handoff = None;
+        self.copied = None;
         self.file.take();
         self.expected = None;
         Ok(())
@@ -669,12 +748,16 @@ impl DestinationStage {
             .file
             .as_mut()
             .ok_or("Destination staging handle unavailable")?;
-        file.seek(SeekFrom::Start(0))
-            .map_err(|error| error.to_string())?;
-        if file.metadata().map_err(|error| error.to_string())?.len() != expected_bytes
-            || hash(&mut *file)? != expected_hash
-        {
-            return Err("Destination stage changed after verification".into());
+        if self.handoff.is_none() {
+            let current = file.metadata().map_err(|e| e.to_string())?;
+            if current.len() != expected_bytes
+                || self
+                    .copied
+                    .as_ref()
+                    .is_none_or(|initial| !unchanged(initial, &current))
+            {
+                return Err("Destination stage changed after verification".into());
+            }
         }
         if !same_file(
             &self
@@ -692,7 +775,7 @@ impl DestinationStage {
             let name = format!("{safe}{suffix}.{}", self.extension);
             let name_c =
                 CString::new(name.as_bytes()).map_err(|_| "Final filename contains NUL")?;
-            if !fallback {
+            if self.handoff.is_none() && !fallback {
                 match clone(self.file.as_ref().unwrap(), &self.directory, &name_c) {
                     Ok(()) => {}
                     Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
@@ -706,7 +789,23 @@ impl DestinationStage {
                     }
                 }
             }
-            if fallback {
+            if let Some(handoff) = &self.handoff {
+                let guard = handoff.source.try_clone().map_err(|e| e.to_string())?;
+                handoff.check()?;
+                self.unverified = Some((destination.join(&name), Some(guard)));
+                self.publication_name = Some(name_c.clone());
+                if let Err(error) = rename(&handoff.parent, &handoff.name, &self.directory, &name_c)
+                {
+                    if !outcome_uncertain(&error) {
+                        self.unverified = None;
+                        self.publication_name = None;
+                    }
+                    if error.kind() == std::io::ErrorKind::AlreadyExists {
+                        continue;
+                    }
+                    return Err(format!("Destination atomic no-replace handoff: {error}"));
+                }
+            } else if fallback {
                 self.prepare_private(destination, expected_bytes, &expected_hash)?;
                 let stage = self.private.as_mut().unwrap();
                 stage.verify_source(expected_bytes, &expected_hash)?;
@@ -745,6 +844,13 @@ impl DestinationStage {
                     format!("Published file identity unavailable; cleanup retained: {error}")
                 })?;
             let before = guard.metadata().map_err(|error| error.to_string())?;
+            // A successful rename updates ctime. Require the verified inode,
+            // size and nanosecond mtime before accepting the new name.
+            if let Some(handoff) = &self.handoff
+                && !same_contents(&handoff.source.metadata, &before)
+            {
+                return Err("Published file is not the verified source; cleanup retained".into());
+            }
             if let Some(stage) = &self.private {
                 if !same_file(
                     &before,
@@ -763,7 +869,7 @@ impl DestinationStage {
             let verified = before.is_file()
                 && before.nlink() == 1
                 && before.len() == expected_bytes
-                && hash(&mut guard)? == expected_hash;
+                && (self.handoff.is_some() || hash(&mut guard)? == expected_hash);
             let after = guard.metadata().map_err(|error| error.to_string())?;
             let current = fs::symlink_metadata(&final_path).map_err(|error| error.to_string())?;
             if !verified
@@ -794,6 +900,8 @@ impl DestinationStage {
                 stage.remove_empty(&self.directory)?;
             }
             self.private = None;
+            self.handoff = None;
+            self.copied = None;
             self.unverified = None;
             self.publication_name = None;
             self.file.take();
@@ -808,3 +916,7 @@ impl DestinationStage {
 #[cfg(test)]
 #[path = "output_macos_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "output/handoff_tests.rs"]
+mod handoff_tests;

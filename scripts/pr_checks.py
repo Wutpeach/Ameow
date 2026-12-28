@@ -29,6 +29,22 @@ def behavior_check(paths, core):
         return shared or any(path.startswith(prefixes) for path in paths)
 
     library, desktop = [], []
+    if affected('src/download/runtime', 'src/download/upstream.rs', 'assets/runtime-manifest.json'):
+        library.extend('download::runtime::onedir_tests::' + name for name in (
+            'archive_inventory_rejects_aliases_links_malformed_and_wrong_members',
+            'lease_holds_every_member_and_parent_without_per_call_hash_sweep',
+            'missing_extra_and_wrong_directory_fail_even_with_receipt',
+            'legacy_same_version_is_separate_and_survives_failed_or_cancelled_migration',
+            'forged_receipt_cannot_authorize_mutated_dependency_or_unlisted_paths',
+            'historical_inventory_allows_versioned_dependencies_and_only_declared_parents',
+        ))
+        library.append('download::runtime_update_trust::selected_onedir_tests::fallback_requires_active_selection_and_confirmed_probe_settlement')
+    if affected('src/app_update/installer', 'src/download/runtime', 'assets/runtime-manifest.json'):
+        library.extend('app_update::installer::onedir_tests::' + name for name in (
+            'uninstall_prunes_declared_historical_parents_but_preserves_unknown_files',
+            'uninstall_held_dependency_preserves_retry_marker_and_then_cleans',
+            'reclaim_checks_full_historical_tree_and_will_not_remove_live_or_unknown_members',
+        ))
     if affected('src/download/queue', 'src/download/mod.rs', 'src/download/runtime',
                 'src/download/process_supervisor', 'src/download_ui'):
         library.extend([
@@ -36,8 +52,8 @@ def behavior_check(paths, core):
             'download::queue::tests::cancelled_ready_before_waiting_job_preserves_the_slot',
             'download::queue::tests::cancelled_inspection_cannot_lend_its_runtime_to_a_download',
             'download::queue::tests::prestart_identity_loss_preserves_fifo_and_first_attempt_until_components_return',
-            'download::queue::tests::prestart_identity_loss_preserves_pending_backend_and_attempt_until_components_return',
-            'download::queue::tests::retry_of_unstarted_gallery_queues_behind_existing_waiters',
+            'download::queue::tests::cancelling_pending_job_does_not_cancel_shared_preparation_until_stop',
+            'download::queue::tests::retry_of_unstarted_ordinary_url_queues_behind_existing_waiters',
             'download::queue::tests::settlement_finished_owner_without_proof_is_retained_and_not_actionable',
             'download::queue::tests::settlement_latest_terminal_waits_for_outer_owner_and_releases_once',
             'download::queue::tests::settlement_workspace_old_retry_does_not_cross_barriers_or_spin',
@@ -108,10 +124,26 @@ def run_behavior(command):
     return 0
 
 
+def downloader_change(paths):
+    return bool(paths & {
+        'scripts/pr_checks.py', 'scripts/test_pr_checks.py',
+        'scripts/downloader_updates.py', 'scripts/test_downloader_updates.py',
+        'src/download/adapters/yt_dlp/aria2.py',
+        '.github/workflows/downloader-updates.yml', '.github/workflows/pr-checks.yml',
+        'assets/runtime-manifest.json', 'src/download/macos-runtime-manifest.json',
+        'src/download/runtime_archive_windows.rs', 'src/download/release_signature.rs',
+        'src/download/runtime.rs', 'src/download/runtime_update_trust.rs', 'src/download/runtime_installation.rs',
+        'assets/yt-dlp-release-rsa-modulus.bin', 'distribution/notices/runtime-acquisition.md',
+        'src/download/macos-runtime-notice-inputs.md', 'distribution/macos-license-inputs.json',
+    } or any(path.startswith('assets/test/yt-dlp-') and 'SHA2-256SUMS' in path for path in paths))
+
+
 def checks(paths):
     core = paths & {'scripts/pr_checks.py', 'scripts/test_pr_checks.py', '.github/workflows/pr-checks.yml'}
     if core:
         yield [sys.executable, '-B', 'scripts/test_pr_checks.py']
+    if core or downloader_change(paths):
+        yield [sys.executable, '-B', 'scripts/test_downloader_updates.py']
     if core or any(receipts.input_change(path) or path.startswith(READINESS + '/') for path in paths):
         yield [sys.executable, '-B', f'{READINESS}/test_release_readiness.py']
     materials = json.loads((ROOT / 'distribution/license-inputs.json').read_bytes())['materials']
@@ -131,8 +163,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--base', default='main')
     parser.add_argument('--needs-rust', action='store_true', help='print whether the selected checks use Cargo')
+    parser.add_argument('--needs-downloaders', action='store_true')
     args = parser.parse_args()
-    commands = list(checks(changed_paths(args.base)))
+    paths = changed_paths(args.base)
+    if args.needs_downloaders:
+        print('true' if downloader_change(paths) else 'false')
+        return 0
+    commands = list(checks(paths))
     if args.needs_rust:
         print('true' if any(command[0] == 'cargo' for command in commands) else 'false')
         return 0

@@ -5,7 +5,7 @@ use std::{collections::BTreeSet, fs::File, io::Read};
 impl Attempt {
     pub fn public_text(&self, text: &str) -> Result<String> {
         // Keep the original browser values as well as CookieJar updates made by the engine.
-        let mut values: BTreeSet<String> = self.values.iter().cloned().collect();
+        let mut values: BTreeSet<String> = self.cookies.iter().map(|c| c.value.clone()).collect();
         let file = File::open(&self.path).map_err(|_| storage())?;
         if file.metadata().map_err(|_| storage())?.len() > MAX_DATABASE {
             return Err(storage());

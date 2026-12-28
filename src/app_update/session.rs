@@ -509,6 +509,8 @@ impl Session {
             }
             #[cfg(not(target_os = "macos"))]
             self.accepted.store(true, Ordering::Release);
+            #[cfg(all(windows, not(test)))]
+            super::installer::reclaim::after_ready(self.coordinator.install.clone(), self.ticket.version.clone());
         }
         #[cfg(target_os = "macos")]
         if !self.accepted.load(Ordering::Acquire)

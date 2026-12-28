@@ -1,7 +1,7 @@
 [package]
 name = "ameow"
 default-run = "ameow"
-version = "0.5.4"
+version = "0.6.0"
 edition = "2024"
 license = "MIT"
 publish = false
@@ -11,6 +11,7 @@ name = "ameow_next"
 
 [dependencies]
 anyhow = "1"
+futures = { version = "=0.3.34", default-features = false, features = ["std"] }
 serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"
 unicode-segmentation = "=1.13.3"
@@ -20,16 +21,17 @@ url = "2"
 chrono = { version = "=0.4.45", default-features = false, features = ["std"] }
 psl = "=2.1.258"
 tempfile = "3"
+tokio = { version = "=1.55.0", features = ["rt", "time", "net"] }
 zip = { version = "2", default-features = false, features = ["deflate"] }
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls-native-roots"] }
 rustls = { version = "=0.23.45", default-features = false, features = ["ring", "std", "tls12"] }
 rustls-native-certs = "=0.8.4"
-# GPUI Kit 0.9.0 snapshot: zed f816e1f9263e3a8ef63c4baaa02e1441ce1c6038.
-gpui = { package = "gpui-pre", version = "=0.3.11", default-features = false, features = ["windows-manifest"] }
-gpui_platform = { package = "gpui-pre-platform", version = "=0.3.11", default-features = false }
-gpui-base = "=0.9.0"
-gpui-component = { version = "=0.9.0", default-features = false }
-gpui-kit-assets = "=0.9.0"
+# Official GPUI runtime and GPUI Kit controls share one runtime version.
+gpui = { version = "=0.3.0", features = ["windows-manifest"] }
+gpui_platform = "=0.3.0"
+gpui-base = "=1.1.0"
+gpui-component = "=1.1.0"
+gpui-kit-assets = "=1.1.0"
 raw-window-handle = "0.6"
 # Reuse GPUI's locked raster stack for cached-pixel transforms, without SVG work per geometry frame.
 tiny-skia = { version = "=0.11.4", default-features = false, features = ["std"] }
@@ -40,7 +42,7 @@ windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_Secu
 windows = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_UI_HiDpi", "Win32_UI_Controls", "Win32_Graphics_Gdi", "Win32_Graphics_Dwm", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_System_DataExchange", "Win32_System_Memory", "Win32_System_LibraryLoader", "Win32_System_Com", "Win32_UI_Accessibility", "Win32_System_Ole", "Win32_System_Variant", "Foundation", "Graphics_Capture", "Graphics_DirectX", "Graphics_DirectX_Direct3D11", "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D11", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common", "Win32_Media_Audio", "Win32_System_WinRT", "Win32_System_WinRT_Direct3D11", "Win32_System_WinRT_Graphics_Capture", "Win32_System_Com_StructuredStorage"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-gpui_platform = { package = "gpui-pre-platform", version = "=0.3.11", default-features = false, features = ["runtime_shaders", "font-kit"] }
+gpui_platform = { version = "=0.3.0", features = ["runtime_shaders", "font-kit"] }
 flate2 = "1"
 libc = "0.2"
 objc2 = "=0.6.5"
@@ -52,8 +54,11 @@ tar = "0.4"
 [profile.dev]
 debug = 0
 
-# Use the Windows SDK's build-time shaders for GPUI windows in local builds.
-[profile.dev.package.gpui-pre-windows]
+# Preserve the native platform profile and optimized precompiled D3D11 shaders.
+[profile.dev.package.gpui_platform_windows]
+debug-assertions = false
+
+[profile.dev.package.gpui_renderer_d3d11]
 debug-assertions = false
 
 [build-dependencies]

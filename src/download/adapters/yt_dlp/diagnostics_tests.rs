@@ -2,6 +2,31 @@ use super::*;
 use crate::download::diagnostics::copy_text;
 
 #[test]
+fn work_login_messages_are_specific_and_never_imply_unsupported() {
+    for (message, code) in [
+        ("ERROR: [site] Login required", "E_LOGIN_REQUIRED"),
+        ("ERROR: Fresh cookies (not necessarily logged in) are needed", "E_SITE_COOKIES_REQUIRED"),
+        ("ERROR: HTTP Error 403: Forbidden", "E_HTTP_FORBIDDEN"),
+        ("ERROR: HTTP Error 429: Too Many Requests", "E_RATE_LIMIT"),
+        ("ERROR: Verify via CAPTCHA: login required", "E_ENGINE_FAILED"),
+        ("ERROR: Fresh cookies needed\nERROR: unknown", "E_ENGINE_FAILED"),
+        ("[debug] login required\nERROR: unknown", "E_ENGINE_FAILED"),
+    ] {
+        let failure = classify(&Phase::Resolving, &format!("resolve engine exit 1: {message}"));
+        assert_eq!(failure.code,code);
+        assert_ne!(failure.engine.unwrap().report,EngineReport::UnsupportedUrl);
+    }
+}
+
+#[test]
+fn layer_binding_retains_only_explicit_unsupported_url() {
+    let failure = classify(&Phase::Resolving, "resolve engine exit 1: ERROR: Unsupported URL: https://weibo.com/newlogin?url=PRIVATE");
+    assert_eq!(failure.code, "E_UNSUPPORTED_URL");
+    let text = copy_text(1, "weibo", &[failure]);
+    assert!(text.contains("Site: weibo") && text.contains("unsupported URL (reported by downloader)"));
+    assert!(!text.contains("PRIVATE"));
+}
+#[test]
 fn safe_engine_facts_preserve_exit_and_report_without_the_error_payload() {
     for (error, expected) in [
         ("ERROR: HTTP Error 403: Forbidden", EngineReport::Http(403)),

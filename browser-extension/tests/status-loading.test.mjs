@@ -99,7 +99,7 @@ test('page and session reads bypass a blocked cookie mutation while mutations re
     async revoke(){order.push('revoke');return {};}
     async status(){return {sites:[],source_id:'a'.repeat(32)};}
   }
-  class PageTools {async enabled(){return true;}}
+  class PageTools { invalidateQuality() {} async status(){return {access:true,enabled:true};}}
   const chrome={runtime:{id:'test',getURL:path=>'chrome-extension://test/'+path,onInstalled:event('install'),onStartup:event('startup'),onMessage:event('message')},
     alarms:{onAlarm:event('alarm'),get:async()=>({})},cookies:{onChanged:event('cookie')},permissions:{onRemoved:event('removed'),onAdded:event('added')}};
   vm.runInNewContext(source,{...appearanceFixture,chrome,Sessions,PageTools,crypto,scope:()=>[],setTimeout,clearTimeout});

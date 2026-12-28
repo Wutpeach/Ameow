@@ -339,40 +339,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn selected_preparation_mapping_keeps_actual_categories_and_candidate_diagnostics() {
-        use super::super::preparation::{CandidateCounts, ErrorCategory as E, PreparationOperation as O, PreparationStage as S};
-        for (category, expected) in [
-            (UpdateErrorCategory::Timeout, E::Timeout), (UpdateErrorCategory::Connect, E::Connect),
-            (UpdateErrorCategory::Route, E::ProxyRouting), (UpdateErrorCategory::Http, E::Http),
-            (UpdateErrorCategory::Signature, E::Hash), (UpdateErrorCategory::Size, E::Size),
-            (UpdateErrorCategory::Probe, E::Probe), (UpdateErrorCategory::Storage, E::Storage),
-            (UpdateErrorCategory::Cancelled, E::Cancelled),
-        ] {
-            let failure = RuntimeUpdateFailure { downloader: Downloader::GalleryDl,
-                component: Some(super::super::preparation::RuntimeComponent::GalleryDl),
-                stage: UpdateStage::Download, category, http_status: Some(429), ..Default::default() };
-            let prepared = failure.preparation_failure();
-            assert_eq!((prepared.category, prepared.stage), (expected, S::Acquire));
-            assert_eq!(prepared.http_status, Some(429));
-            assert_eq!(prepared.component, super::super::preparation::RuntimeComponent::GalleryDl);
-        }
-        for (code, operation) in [
-            ("E_UPDATE_CANDIDATE_LIMIT", O::CandidateLimit),
-            ("E_UPDATE_DISCOVERY_BUDGET", O::CandidateDiscoveryBudget),
-            ("E_UPDATE_COUNT_INCOMPLETE", O::CandidateCountIncomplete),
-        ] {
-            let mut failure = RuntimeUpdateFailure::default(); failure.classify(code);
-            failure.candidates = Some(CandidateCounts { managed: 145, discovered: 128, complete: code != "E_UPDATE_COUNT_INCOMPLETE" });
-            failure.raw_os_error = Some(5);
-            let prepared = failure.preparation_failure();
-            assert_eq!(failure.code(), code);
-            assert_eq!((prepared.operation, prepared.category, prepared.stage), (Some(operation), E::Storage, S::Cache));
-            assert_eq!(prepared.candidates, failure.candidates); assert_eq!(prepared.raw_os_error, Some(5));
-            assert!(!prepared.suggestion.contains("free space"));
-        }
-    }
-
-    #[test]
     fn update_diagnostics_read_old_snapshots_and_exclude_untrusted_strings() {
         let old = r#"{"phase":"Failed","policy":"follow_ameow","requested_version":null,"active_version":null,"error":"old"}"#;
         let mut snapshot: RuntimeUpdateSnapshot = serde_json::from_str(old).unwrap();
@@ -447,50 +413,21 @@ mod tests {
             assert_eq!(serde_json::from_value::<RuntimeSelectionPolicy>(legacy.into()).unwrap(), policy);
         }
     }
-    #[test]
-    fn downloader_choices_restore_independently_and_survive_restart() {
-        let root = tempfile::tempdir().unwrap();
-        let mut selection = Selection::default();
-        selection.select(Downloader::YtDlp, Some("2026.10.26".into()));
-        selection.select(Downloader::GalleryDl, Some("1.32.21".into()));
-        selection.persist(root.path()).unwrap();
-        let mut recovered = Selection::load(root.path()).unwrap();
-        assert_eq!(recovered.version_for(Downloader::YtDlp), Some("2026.10.26"));
-        assert_eq!(recovered.version_for(Downloader::GalleryDl), Some("1.32.21"));
-        recovered.select(Downloader::GalleryDl, None);
-        assert_eq!(recovered.version_for(Downloader::YtDlp), Some("2026.10.26"));
-        recovered.select(Downloader::GalleryDl, Some("1.32.21".into()));
-        recovered.select(Downloader::YtDlp, None);
-        assert_eq!(recovered.version_for(Downloader::GalleryDl), Some("1.32.21"));
-        assert_eq!(recovered.policy, RuntimeSelectionPolicy::FollowAmeow);
-    }
-    #[test]
-    fn invalid_gallery_choice_is_not_a_selected_runtime() {
-        let root = tempfile::tempdir().unwrap();
-        fs::write(root.path().join("runtime-selection.json"), br#"{"policy":"follow_ameow","version":null,"gallery_version":"1.32.21rc1"}"#).unwrap();
-        assert!(Selection::load(root.path()).is_err());
-        assert_eq!(normalize_gallery_version("1.32.21").as_deref(), Some("1.32.21"));
-        assert_eq!(normalize_gallery_version("v1.32.21"), None);
-    }
 }
 
 impl Selection {
     pub(crate) fn version_for(&self, downloader: Downloader) -> Option<&str> {
-        match downloader { Downloader::YtDlp => self.version.as_deref(), Downloader::GalleryDl => self.gallery_version.as_deref() }
+        match downloader { Downloader::YtDlp => self.version.as_deref(), Downloader::GalleryDl => None }
     }
     pub(crate) fn select(&mut self, downloader: Downloader, version: Option<String>) {
+        if downloader != Downloader::YtDlp { return; }
         self.downloader = downloader;
-        match downloader {
-            Downloader::YtDlp => {
-                self.policy = if version.is_some() { RuntimeSelectionPolicy::UserSelected } else { RuntimeSelectionPolicy::FollowAmeow };
-                self.version = version;
-            }
-            Downloader::GalleryDl => self.gallery_version = version,
-        }
+        self.policy = if version.is_some() { RuntimeSelectionPolicy::UserSelected } else { RuntimeSelectionPolicy::FollowAmeow };
+        self.version = version;
         self.previous = None;
     }
     pub(crate) fn selected(&self) -> Vec<DownloaderSelection> {
-        [Downloader::YtDlp, Downloader::GalleryDl].into_iter().map(|downloader| DownloaderSelection {
+        [Downloader::YtDlp].into_iter().map(|downloader| DownloaderSelection {
             downloader, version: self.version_for(downloader).map(str::to_owned),
             policy: if self.version_for(downloader).is_some() { RuntimeSelectionPolicy::UserSelected } else { RuntimeSelectionPolicy::FollowAmeow },
         }).collect()
@@ -503,11 +440,10 @@ impl Selection {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Self::default()),
             Err(_) => return Err("Cannot read runtime selection".into()),
         };
-        let selection: Self = serde_json::from_reader(file.take(4097))
+        let mut selection: Self = serde_json::from_reader(file.take(4097))
             .map_err(|_| "Invalid runtime selection")?;
-        if selection.gallery_version.as_deref().is_some_and(|version| normalize_gallery_version(version).as_deref() != Some(version)) {
-            return Err("Invalid gallery runtime selection".into());
-        }
+        selection.downloader = Downloader::YtDlp;
+
         match (&selection.policy, &selection.version) {
             (RuntimeSelectionPolicy::FollowAmeow, None) => Ok(selection),
             (RuntimeSelectionPolicy::UserSelected, Some(version))
@@ -528,8 +464,4 @@ impl Selection {
             .map_err(|_| "Cannot commit runtime selection")?;
         Ok(())
     }
-}
-
-pub fn normalize_gallery_version(version: &str) -> Option<String> {
-    super::upstream::normalize_version(Downloader::GalleryDl, version)
 }

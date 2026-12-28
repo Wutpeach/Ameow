@@ -1,6 +1,8 @@
 //! Non-interactive console client for the running desktop queue owner.
 use super::{Command, ControlError, PROTOCOL_VERSION, Request, Response, nonce, root, rpc};
 use crate::download::request::Quality;
+#[path = "cli_extractor.rs"]
+mod extractor;
 use std::{
     path::{Path, PathBuf},
     process::{Command as Process, Stdio},
@@ -102,17 +104,18 @@ fn spawn_app(process: &mut Process) -> Result<(), ControlError> {
     Ok(())
 }
 
-const HELP: &str = "Ameow CLI\n\nUsage: ameow-cli [--json] [--no-start] [--app PATH] [--instance-root PATH] COMMAND\n\nDownload: inspect URL | submit URL | list | show ID | wait ID | cancel ID | retry ID\nMaintenance: settings | sessions | components | app | diagnose [ID]\nDiscovery: help [COMMAND] | COMMAND --help | version\n\n--json emits one machine-readable result. --no-start prevents automatic startup.\n--app PATH selects an app; --instance-root PATH selects an isolated domain.\nReplay an ordinary write against the same instance with --request-id ID --instance-id ID.
+const HELP: &str = "Ameow CLI\n\nUsage: ameow-cli [--json] [--no-start] [--app PATH] [--instance-root PATH] COMMAND\n\nDownload: inspect URL | submit URL | list | show ID | wait ID | cancel ID | retry ID\nMaintenance: settings | sessions | components | extractor | app | diagnose [ID]\nDiscovery: help [COMMAND] | COMMAND --help | version\n\n--json emits one machine-readable result. --no-start prevents automatic startup.\n--app PATH selects an app; --instance-root PATH selects an isolated domain.\nReplay an ordinary write against the same instance with --request-id ID --instance-id ID.
 The owner retains 1024 ordinary write receipts. Cancel and Held inspection cleanup return current state and remain available when that budget is full.\nExamples: ameow-cli --json inspect https://example.com/media\n          ameow-cli --json wait INSTANCE:JOB --timeout 300\nUse COMMAND --help for options and recovery. Documentation: https://wutpeach.github.io/Ameow/docs/cli/\nExit: 0 success, 2 invalid input, 3 partial, 4 failed, 5 cancelled, 6 timeout, 7 connection, 8 protocol, 9 rejected.\n";
 
 fn command_help(command: &str) -> Option<&'static str> {
     Some(match command {
+        "extractor" => extractor::HELP,
         "inspect" => "Usage: ameow-cli inspect URL [--quality highest|balanced|saver]\nQueries media through the desktop queue; default quality is highest. Returns task_id; use wait ID to obtain the inspection result. No file is downloaded. Starts the app unless --no-start is set. Requires network and a compatible owner; sessions reports browser authorization status.\n",
-        "submit" => "Usage: ameow-cli submit URL [--quality highest|balanced|saver] [--output DIR] [--start-ms N --end-ms N [--precise]]\nOmitted quality and directory use saved defaults. DIR must exist. Both endpoints are integer milliseconds; fast clipping is default, --precise requests exact clipping. Options affect this task only. Returns task_id; wait ID returns final state and files. Starts the app unless --no-start is set.\n",
+        "submit" => "Usage: ameow-cli submit URL [--quality highest|balanced|saver | --exact-short-edge N] [--output DIR] [--start-ms N --end-ms N [--precise]]\nOmitted quality and directory use saved defaults. Exact short edge is a positive pixel count for a whole video, overrides the default cap, and cannot combine with --quality or clipping. DIR must exist. Both endpoints are integer milliseconds; fast clipping is default, --precise requests exact clipping. Options affect this task only. Returns task_id; wait ID returns final state and files. Starts the app unless --no-start is set.\n",
         "list" | "show" | "wait" | "cancel" | "retry" => "Usage: ameow-cli list | show ID | wait ID [--timeout SECONDS] | cancel ID | retry ID [--cleanup-token JSON]\nID is the instance-bound task_id. wait defaults to no timeout and returns final files only after resource settlement. Timeout or disconnect does not cancel. cancel acknowledges intent; repeated cancellation reports current state. Held inspection retry requests cleanup for the current generation. These recovery commands do not consume ordinary write receipts on owners advertising task_recovery_v1; ordinary retry still does. Wait for settlement. Retry follows frozen task options. Old instance IDs are rejected.\nA fresh retry ID reads show.cleanup_token for Held inspection cleanup. To resend after a lost response, retain the original request_id, instance_id and cleanup_token reported on error (or result.requested_cleanup_token on success), then use --request-id ID --instance-id ID --cleanup-token JSON. Replaying that token cannot trigger cleanup twice. A new explicit retry without --request-id reads the next token and may request another cleanup. A replay with --request-id alone never fetches a new token. Older owners retain ordinary retry semantics and reject explicit cleanup tokens.\n",
         "settings" => "Usage: ameow-cli [--json] settings | settings set KEY VALUE | settings wait [--timeout SECONDS]\nReads saved defaults; set persists one existing preference through the desktop owner.\nKeys and values:\n  quality highest|balanced|saver; output_dir ABSOLUTE_EXISTING_DIRECTORY\n  theme system|light|dark; language system|chinese|english\n  cat_appearance classic|ameow_blue|apricot|milk|ginger|soot; tray_icon follow_appearance|ameow_blue|apricot (legacy)\n  encoding auto|hardware|cpu\n  concurrent_downloads 1..6; connections_per_task 1|2|4|8|16\n  bandwidth_limit_bytes_per_second INTEGER_BYTES_PER_SECOND|null (unlimited)\n  download JSON object containing those three fields\n  shortcut JSON object as returned by settings, or {\"chord\":null} to clear\n  auto_update true|false; notify_updates true|false; login_startup true|false\nVALUE accepts JSON or a bare string. Quote paths and JSON for your shell.\nQueue preferences return saved:true only after persistence/native confirmation; shortcut first checks native registration and retains the previous setting on failure. Application update preferences save asynchronously: inspect result.operation and use settings wait. login_startup uses the OS registration and is unavailable in isolated instances.\nRequires an existing compatible owner. Reading never starts the app. Task submit options do not change these defaults. Wait has no timeout by default; --timeout accepts 1..2678400 seconds. Timeout exits 6 without cancelling. Busy/validation/save/native errors retain their actual outcome: inspect settings and error.code before retry.\n",
         "sessions" => "Usage: ameow-cli sessions\nRead browser session status and missing authorization conditions. Authorize through the existing browser flow; credentials are never returned.\n",
-        "components" => "Usage: ameow-cli [--json] components\n       ameow-cli components check [yt-dlp|gallery-dl]\n       ameow-cli components update COMPONENT | components restore COMPONENT\n       ameow-cli components wait [--timeout SECONDS]\nRead actual preparation, versions, checks and updates from the desktop owner. check uses the official upstream and checks both downloaders when COMPONENT is omitted; busy, cooldown and failure remain per component. update requires a successful check for an installable newer version. restore returns the chosen downloader to Ameow's recommended version. Fixed components update with the application. No arbitrary version or format selection.\nAll mutations may use network/disk and return an operation receipt; acceptance is not activation. Use components wait or query components to inspect each target/active version, stage and error. Wait defaults to no timeout; timeout exits 6 without cancelling. Failed operations exit 4 on wait. A replaced operation is rejected. Requires an existing compatible owner; no automatic startup. On cooldown wait for the reported interval; on failure inspect components/diagnose, correct the condition and explicitly retry.\n",
+        "components" => "Usage: ameow-cli [--json] components\n       ameow-cli components check [yt-dlp]\n       ameow-cli components update COMPONENT | components restore COMPONENT\n       ameow-cli components wait [--timeout SECONDS]\nRead actual preparation, versions, checks and updates from the desktop owner. check uses the official upstream and checks yt-dlp when COMPONENT is omitted; busy, cooldown and failure remain per component. update requires a successful check for an installable newer version. restore returns the chosen downloader to Ameow's recommended version. Fixed components update with the application. No arbitrary version or format selection.\nAll mutations may use network/disk and return an operation receipt; acceptance is not activation. Use components wait or query components to inspect each target/active version, stage and error. Wait defaults to no timeout; timeout exits 6 without cancelling. Failed operations exit 4 on wait. A replaced operation is rejected. Requires an existing compatible owner; no automatic startup. On cooldown wait for the reported interval; on failure inspect components/diagnose, correct the condition and explicitly retry.\n",
         "app" => "Usage: ameow-cli [--json] app status|check|download|install|quit|restart\n       ameow-cli app wait [--timeout SECONDS]\n       ameow-cli --instance-id ORIGINAL_INSTANCE --operation-id OPERATION_ID app status|wait [--timeout SECONDS]\nstatus reads the existing application update owner. check fetches the authenticated update feed. download requires Available and prepares/verifies the complete application. install requires Ready and an installed launcher/session, preserves work and waits for safe switching. Development executables without that session cannot install. These commands reuse desktop update trust and preferences.\nquit/restart close admission, allow existing tasks and resources to finish, and use a one-shot observer to confirm process exit/new-owner handshake. They do not force-kill active work. Conflicting application maintenance is rejected.\nMutation success acknowledges a scheduled operation; result.operation contains id/action/phase/done/success/error. Use app wait to confirm. For install/quit/restart, retain the receipt's instance_id and operation.id; --instance-id plus --operation-id resumes status/wait after the original owner exits. Only the most recent installation and lifecycle receipts are retained; old IDs are rejected. New task history is not restored.\nRequires an existing compatible owner. Wait defaults to no timeout; --timeout is 1..2678400 seconds, exits 6 and leaves the operation running. Failures exit 4 on wait. Missing/changed operations and connection errors are explicit; disconnection alone never proves success. Read app status/diagnose and resolve the reported condition before an explicit retry.\n",
         "diagnose" => "Usage: ameow-cli diagnose [ID]\nRead a safe diagnostic for the task or shared preparation; unavailable diagnostics return an error.\n",
         "help" => "Usage: ameow-cli help [COMMAND] | COMMAND --help\n",
@@ -135,6 +138,7 @@ struct Options {
 
 #[derive(Debug)]
 enum Action {
+    Extractor(extractor::Operation),
     Help(Option<String>),
     Version,
     Request(Command),
@@ -166,6 +170,7 @@ fn parse(args: Vec<String>) -> Result<Options, ControlError> {
     let mut operation_id = None;
     let mut cleanup_token = None;
     let mut quality = None;
+    let mut exact_short_edge = None;
     let mut output_dir = None;
     let mut start_ms = None;
     let mut end_ms = None;
@@ -218,6 +223,7 @@ fn parse(args: Vec<String>) -> Result<Options, ControlError> {
                 }
                 instance_id = Some(id.to_ascii_lowercase());
             }
+            "--exact-short-edge" if exact_short_edge.is_none() => {exact_short_edge=Some(value()?.parse::<u64>().map_err(|_|invalid("exact-short-edge must be positive"))?);},
             "--quality" if quality.is_none() => {
                 quality = Some(match value()?.as_str() {
                     "highest" => Quality::Highest,
@@ -273,6 +279,7 @@ fn parse(args: Vec<String>) -> Result<Options, ControlError> {
         return Err(invalid("--operation-id requires app wait/status and --instance-id from the receipt"));
     }
     if quality.is_some() && !matches!(name, "submit" | "inspect")
+        || exact_short_edge.is_some() && (name!="submit" || quality.is_some() || start_ms.is_some() || exact_short_edge==Some(0))
         || cleanup_token.is_some() && name != "retry"
         || (start_ms.is_some() || end_ms.is_some()) && name != "submit"
         || start_ms.is_some() != end_ms.is_some()
@@ -300,6 +307,7 @@ fn parse(args: Vec<String>) -> Result<Options, ControlError> {
         }
     };
     let action = match name {
+        "extractor" if app.is_none() => Action::Extractor(extractor::parse(&positionals[1..])?),
         "help" => {
             if positionals.len() > 2 || positionals.get(1).is_some_and(|topic| command_help(topic).is_none()) {
                 return Err(invalid("unknown help topic"));
@@ -312,6 +320,7 @@ fn parse(args: Vec<String>) -> Result<Options, ControlError> {
         }
         "inspect" => Action::Request(Command::Inspect { url: one()?, quality: quality.unwrap_or(Quality::Highest) }),
         "submit" => Action::Request(Command::Submit {
+            exact_short_edge,
             clip: start_ms.zip(end_ms).map(|(start_ms, end_ms)| crate::download::request::ClipRange { start_ms, end_ms, precise }.validate().map_err(invalid)).transpose()?,
             url: one()?,
             quality,
@@ -346,9 +355,9 @@ fn parse(args: Vec<String>) -> Result<Options, ControlError> {
             && matches!(positionals[1].as_str(), "check" | "update" | "restore") => {
             let action = positionals[1].clone();
             let component = positionals.get(2).cloned();
-            if component.as_deref().is_some_and(|v| !matches!(v, "yt-dlp" | "gallery-dl"))
+            if component.as_deref().is_some_and(|v| !matches!(v, "yt-dlp"))
                 || action != "check" && component.is_none() {
-                return Err(invalid("expected component yt-dlp or gallery-dl"));
+                return Err(invalid("expected component yt-dlp"));
             }
             Action::Request(Command::ComponentAction { action, component })
         }
@@ -488,6 +497,16 @@ fn start_app(options: &Options, instance_root: &Path) -> Result<(), ControlError
             .arg(instance_root.join("settings.json"))
             .arg("--output")
             .arg(output);
+        #[cfg(all(windows,debug_assertions,feature="dev-tools"))]
+        if matches!(options.action,Action::Request(Command::SubmitCurrentPage{..}))
+            && let Some((path,hash))=crate::download::queue::catalogue::development_component() {
+            process.arg("--dev-extractor").arg(path).arg("--dev-extractor-sha256").arg(hash);
+            // The existing dev-only route accepts only the eight fixed example.com fixture URLs.
+            if let Some(port)=std::env::var("AMEOW_BROWSER_FIXTURE_PORT").ok()
+                .and_then(|p|p.parse::<std::num::NonZeroU16>().ok()) {
+                process.arg("--fixture-media-port").arg(port.to_string());
+            }
+        }
     }
     spawn_app(&mut process)
 }
@@ -537,7 +556,7 @@ pub(crate) fn assert_cli_cleanup_recovery_for_test(queue: &crate::download::queu
     let mut server = super::Server::start(&path).unwrap();
     let instance = server.instance_id.clone();
     for index in 0..super::MAX_MUTATIONS {
-        let req = request(Command::Submit { url: String::new(), quality: None, output_dir: None, clip: None },
+        let req = request(Command::Submit { exact_short_edge:None,url: String::new(), quality: None, output_dir: None, clip: None },
             Some(instance.clone()), Some(format!("ordinary_write_{index:04}"))).unwrap();
         assert!(!server.handle(&req, queue, true).0.ok);
     }
@@ -830,7 +849,7 @@ fn execute(options: &Options) -> Result<(Response, i32), CliError> {
     if connection
         .as_ref()
         .is_err_and(|e| e.code == "E_NOT_RUNNING")
-        && matches!(&options.action, Action::Request(Command::Submit { .. } | Command::SubmitCover { .. } | Command::Inspect { .. }))
+        && matches!(&options.action, Action::Request(Command::Submit { .. } | Command::SubmitCover { .. } | Command::SubmitCurrentPage { .. } | Command::Inspect { .. }))
         && !options.no_start
         && options.instance_id.is_none()
     {
@@ -855,6 +874,8 @@ fn execute(options: &Options) -> Result<(Response, i32), CliError> {
         }
     }
     let mut greeting = response_ok(connection?)?;
+    let exact=match &options.action{Action::Request(Command::Submit{exact_short_edge,..})=>exact_short_edge.is_some(),Action::Request(Command::SubmitCurrentPage{submission})=>submission.exact_short_edge.is_some(),_=>false};
+    if exact && greeting.result.as_ref().is_none_or(|state|state["exact_quality_v1"]!=true){return Err(ControlError::new("E_QUALITY_UNAVAILABLE","Selected owner does not support exact quality; request was not sent").into());}
     let instance = greeting.instance_id.clone();
     if options
         .instance_id
@@ -867,7 +888,7 @@ fn execute(options: &Options) -> Result<(Response, i32), CliError> {
         )
         .into());
     }
-    if matches!(&options.action, Action::Request(Command::Submit { .. } | Command::SubmitCover { .. } | Command::Inspect { .. })) {
+    if matches!(&options.action, Action::Request(Command::Submit { .. } | Command::SubmitCover { .. } | Command::SubmitCurrentPage { .. } | Command::Inspect { .. })) {
         if let Action::Request(Command::Submit { clip: Some(range), .. }) = &options.action {
             clip_ready(greeting.result.as_ref().ok_or_else(|| ControlError::new("E_PROTOCOL", "hello omitted result"))?, *range)?;
         }
@@ -905,7 +926,21 @@ fn execute(options: &Options) -> Result<(Response, i32), CliError> {
         && greeting.result.as_ref().is_none_or(|state| state["cover_v1"] != true) {
         return Err(ControlError::new("E_COVER_UNSUPPORTED", "Selected owner does not support cover downloads; request was not sent").into());
     }
+    if let Action::Request(command) = &options.action {
+        let required = match command {
+            Command::Submit { url, .. } | Command::SubmitCover { url } | Command::QualityOptions { url, .. }
+                if crate::download::adapters::yt_dlp::indexed_x_video(url) => Some("indexed_x_video_v1"),
+            Command::SubmitCurrentPage { .. } | Command::QualityOptions { capture: Some(_), .. } => Some("current_page_video_v1"),
+            _ => None,
+        };
+        if let Some(feature) = required && greeting.result.as_ref().is_none_or(|state| state[feature] != true) {
+            return Err(ControlError::new("E_PAGE_UNSUPPORTED", "Update the desktop before sending this page").into());
+        }
+    }
     let capability = match &options.action {
+        Action::Request(Command::SubmitCurrentPage{submission}) if submission.cache_context.is_some()=>Some("quality_context_v1"),
+        Action::Request(Command::QualityOptions{cache_context:Some(_),..})=>Some("quality_context_v1"),
+        Action::Request(Command::QualityOptions{..})=>Some("quality_options_v1"),
         Action::WaitMaintenance { kind, .. } => Some(kind.capability()),
         Action::Request(Command::SetPreference { .. }) => Some(MaintenanceKind::Settings.capability()),
         Action::Request(Command::ComponentAction { .. }) => Some(MaintenanceKind::Components.capability()),
@@ -1059,6 +1094,8 @@ fn execute(options: &Options) -> Result<(Response, i32), CliError> {
 
 fn error_exit(code: &str) -> i32 {
     match code {
+        "E_EXTRACTOR" => 4,
+        "E_CANCELLED" => 5,
         "E_INVALID_ARGUMENT" | "E_INVALID_REQUEST" | "E_INVALID_TASK_ID" => 2,
         "E_WAIT_TIMEOUT" => 6,
         "E_NOT_RUNNING"
@@ -1117,13 +1154,14 @@ fn precise_clip_requires_explicit_owner_capability_before_submit() {
     assert!(clip_ready(&serde_json::json!({"clip_v1":true,"precise_clip_v1":true}), precise).is_ok());
 }
 /// The browser bridge shares CLI startup, handshake and acceptance.
-pub(crate) fn browser_submit(instance_root: Option<PathBuf>, url: String, clip: Option<crate::download::request::ClipRange>, quality: Option<Quality>, request_id: String) -> Result<serde_json::Value, String> {
+pub(crate) fn browser_submit_exact(instance_root: Option<PathBuf>, url: String, clip: Option<crate::download::request::ClipRange>, quality: Option<Quality>, exact_short_edge:Option<u64>,request_id: String) -> Result<serde_json::Value, String> {
+    crate::download::quality::validate(quality,exact_short_edge,clip.is_some())?;
     if let Some(range) = clip { range.validate()?; }
     let app = if instance_root.is_some() {
         Some(std::env::current_exe().map_err(|_| "E_LAUNCH")?.with_file_name(if cfg!(windows) { "ameow.exe" } else { "ameow" }))
     } else { None };
     let options = Options { json: true, no_start: false, app, instance_root, request_id: Some(request_id), instance_id: None, operation_id: None,
-        action: Action::Request(Command::Submit { url, clip, quality, output_dir: None }) };
+        action: Action::Request(Command::Submit { url, clip, quality,exact_short_edge, output_dir: None }) };
     let (reply, _) = execute(&options).map_err(|e| e.error.code)?;
     reply.result.filter(|v| v["task_id"].is_string()).ok_or_else(|| "E_PROTOCOL".into())
 }
@@ -1140,6 +1178,26 @@ pub(crate) fn browser_task_status(instance_root: Option<PathBuf>, task_id: Strin
         action: Action::Request(Command::Show { task_id }) };
     let (reply, _) = execute(&options).map_err(|e| e.error.code)?;
     reply.result.filter(|task| task["task_id"].is_string()).ok_or_else(|| "E_PROTOCOL".into())
+}
+pub(crate) fn browser_current_page_ready(catalogue:&crate::download::queue::BrowserCatalogue,instance_root: Option<PathBuf>) -> Result<serde_json::Value, String> {
+    let options = Options { json: true, no_start: true, app: None, instance_root, request_id: None, instance_id: None, operation_id: None,
+        action: Action::Request(Command::CurrentPageReady {}) };
+    match execute(&options) {
+        Ok((reply,_)) => reply.result.filter(|value|value["ready"].is_boolean()).ok_or_else(||"E_PROTOCOL".into()),
+        Err(error) if error.error.code == "E_NOT_RUNNING" => Ok(serde_json::json!({"ready":catalogue.ready()})),
+        Err(error) => Err(error.error.code),
+    }
+}
+pub(crate) fn browser_quality_options(catalogue:&crate::download::queue::BrowserCatalogue,instance_root:Option<PathBuf>,url:String,capture:Option<crate::download::current_page::CaptureWire>,cache_context:Option<String>)->Result<serde_json::Value,String>{
+    let options=Options{json:true,no_start:true,app:None,instance_root,request_id:None,instance_id:None,operation_id:None,action:Action::Request(Command::QualityOptions{url,capture,cache_context})};
+    match execute(&options) {
+        Ok((reply,_)) => reply.result.ok_or_else(||"E_PROTOCOL".into()),
+        Err(error) if error.error.code=="E_NOT_RUNNING" => {
+            let Action::Request(Command::QualityOptions{url,capture,cache_context})=options.action else {unreachable!()};
+            catalogue.query(url,capture,cache_context).map(|value|serde_json::json!(value))
+        }
+        Err(error)=>Err(error.error.code),
+    }
 }
 fn browser_appearance_projection(settings: &crate::download::settings::Settings, system_dark: bool) -> serde_json::Value {
     use crate::download::settings::ThemePreference;
@@ -1212,6 +1270,7 @@ pub fn run() -> i32 {
         }
     }
     match &options.action {
+        Action::Extractor(operation) => extractor::run(operation, &options),
         Action::Help(topic) => {
             let help = topic.as_deref().and_then(command_help).unwrap_or(HELP);
             if options.json {
@@ -1572,3 +1631,12 @@ mod tests {
 #[cfg(test)]
 #[path = "receipt_tests.rs"]
 mod receipt_tests;
+
+pub(crate) fn browser_submit_current_page(instance_root:Option<PathBuf>,submission:crate::download::current_page::PageSubmission,request_id:String)->Result<serde_json::Value,String>{
+    crate::download::quality::validate(submission.quality,submission.exact_short_edge,false)?;
+    let app=if instance_root.is_some(){Some(std::env::current_exe().map_err(|_|"E_APP_MISSING")?.with_file_name(if cfg!(windows){"ameow.exe"}else{"ameow"}))}else{None};
+    let options=Options{json:true,no_start:false,app,instance_root,request_id:Some(request_id),instance_id:None,operation_id:None,
+        action:Action::Request(Command::SubmitCurrentPage{submission})};
+    let(reply,_)=execute(&options).map_err(|e|e.error.code)?;
+    reply.result.filter(|value|value["task_id"].is_string()).ok_or_else(||"E_PROTOCOL".into())
+}

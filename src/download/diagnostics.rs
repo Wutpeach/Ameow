@@ -14,10 +14,91 @@ pub struct Failure {
     pub engine: Option<EngineFailure>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context: Option<FailureContext>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub candidate_failure: Option<CurrentPageCandidateFailure>,
+}
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub enum CurrentPageCandidateFailure {
+    #[serde(rename = "E_QUALITY_MISMATCH")]
+    QualityMismatch,
+    #[serde(rename = "E_QUALITY_UNVERIFIED")]
+    QualityUnverified,
+    #[serde(rename = "E_MEDIA_PROXY_HOST")]
+    ProxyHost,
+    #[serde(rename = "E_MEDIA_TIMEOUT")]
+    Timeout,
+    #[serde(rename = "E_MEDIA_DNS")]
+    Dns,
+    #[serde(rename = "E_MEDIA_HTTP")]
+    Http,
+    #[serde(rename = "E_MEDIA_REDIRECT")]
+    Redirect,
+    #[serde(rename = "E_MEDIA_CONTAINER")]
+    Container,
+    #[serde(rename = "E_MEDIA_TOO_LARGE")]
+    TooLarge,
+    #[serde(rename = "E_MEDIA_PROBE")]
+    Probe,
+    #[serde(rename = "E_MEDIA_LOCAL_OUTPUT")]
+    LocalOutput,
+    #[serde(rename = "E_FORMAT_UNAVAILABLE")]
+    Format,
+    #[serde(rename = "E_PAGE_AUDIO_UNSUPPORTED")]
+    AudioUnsupported,
+    #[serde(rename = "E_PAGE_AUDIO_UNVERIFIED")]
+    AudioUnverified,
+    #[serde(rename = "E_PAGE_RESPONSE")]
+    Response,
+    #[serde(rename = "E_UNKNOWN")]
+    Unknown,
+}
+impl CurrentPageCandidateFailure {
+    pub(crate) fn from_code(code: &str) -> Self {
+        match code {
+            "E_QUALITY_MISMATCH" => Self::QualityMismatch,
+            "E_QUALITY_UNVERIFIED" => Self::QualityUnverified,
+            "E_MEDIA_PROXY_HOST" => Self::ProxyHost,
+            "E_MEDIA_TIMEOUT" => Self::Timeout,
+            "E_MEDIA_DNS" => Self::Dns,
+            "E_MEDIA_HTTP" => Self::Http,
+            "E_MEDIA_REDIRECT" => Self::Redirect,
+            "E_MEDIA_CONTAINER" => Self::Container,
+            "E_MEDIA_TOO_LARGE" => Self::TooLarge,
+            "E_MEDIA_PROBE" => Self::Probe,
+            "E_MEDIA_LOCAL_OUTPUT" => Self::LocalOutput,
+            "E_FORMAT_UNAVAILABLE" => Self::Format,
+            "E_PAGE_AUDIO_UNSUPPORTED" => Self::AudioUnsupported,
+            "E_PAGE_AUDIO_UNVERIFIED" => Self::AudioUnverified,
+            "E_PAGE_RESPONSE" => Self::Response,
+            _ => Self::Unknown,
+        }
+    }
+    pub(crate) fn diagnostic(self) -> Failure {
+        let (code, stage) = match self {
+            Self::QualityMismatch => ("E_QUALITY_MISMATCH","verify"),
+            Self::QualityUnverified => ("E_QUALITY_UNVERIFIED","verify"),
+            Self::ProxyHost => ("E_MEDIA_PROXY_HOST", "transfer"),
+            Self::Timeout => ("E_MEDIA_TIMEOUT", "transfer"),
+            Self::Dns => ("E_MEDIA_DNS", "transfer"),
+            Self::Http => ("E_MEDIA_HTTP", "transfer"),
+            Self::Redirect => ("E_MEDIA_REDIRECT", "transfer"),
+            Self::Container => ("E_MEDIA_CONTAINER", "transfer"),
+            Self::TooLarge => ("E_MEDIA_TOO_LARGE", "transfer"),
+            Self::Probe => ("E_MEDIA_PROBE", "verify"),
+            Self::LocalOutput => ("E_MEDIA_LOCAL_OUTPUT", "finalize"),
+            Self::Format => ("E_FORMAT_UNAVAILABLE", "resolve"),
+            Self::AudioUnsupported => ("E_PAGE_AUDIO_UNSUPPORTED", "transfer"),
+            Self::AudioUnverified => ("E_PAGE_AUDIO_UNVERIFIED", "verify"),
+            Self::Response => ("E_PAGE_RESPONSE", "resolve"),
+            Self::Unknown => ("E_UNKNOWN", "unknown"),
+        };
+        known(code, stage)
+    }
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub enum EngineReport {
     Unknown,
+    UnsupportedUrl,
     Http(u16),
     Timeout,
     Dns,
@@ -40,6 +121,7 @@ impl EngineReport {
             Self::DiskFull => "disk full (reported by downloader)".into(),
             Self::PermissionDenied => "file permission denied (reported by downloader)".into(),
             Self::FormatUnavailable => "requested format unavailable (reported by downloader)".into(),
+            Self::UnsupportedUrl => "unsupported URL (reported by downloader)".into(),
             _ => "unknown; no classified engine error was retained".into(),
         }
     }
@@ -103,6 +185,7 @@ impl Failure {
         safe.downloader = self.downloader;
         safe.engine = self.engine.clone();
         safe.context = self.context.clone();
+        safe.candidate_failure = self.candidate_failure;
         safe
     }
     pub fn new(code: FailureCode, stage: &str) -> Self {
@@ -135,6 +218,7 @@ impl Failure {
         Self::new(code, stage)
     }
     pub fn from_error(phase: &Phase, error: &str) -> Self {
+        if matches!(error,"E_QUALITY_UNAVAILABLE"|"E_QUALITY_MISMATCH"|"E_QUALITY_UNVERIFIED"){return known(error,"verify");}
         if error.starts_with("E_MEDIA_UNVERIFIED:") { known("E_MEDIA_UNVERIFIED", "verify") }
         else if error.starts_with("E_MEDIA_INVALID:") { known("E_MEDIA", "verify") }
         else if error.starts_with("E_OBJECT_UNSUPPORTED:") { known("E_OBJECT_UNSUPPORTED", "verify") }
@@ -144,6 +228,33 @@ impl Failure {
 }
 pub(crate) fn known(code: &str, stage: &str) -> Failure {
     let (reason, suggestion) = match code {
+        "E_SITE_COOKIES_REQUIRED" => ("The site requests fresh cookies", "Visit the site and refresh the site session in the extension before retrying manually"),
+        "E_LOGIN_REQUIRED" => ("The work needs a valid site session", "Sign in and sync the site in the extension, then retry with the work detail link"),
+        "E_DOCUMENT_NETWORK" => ("The work document could not be fetched on the configured route","Check the network; no direct fallback or automatic retry was made"),
+        "E_DOCUMENT_HTTP" => ("The document endpoint did not return a complete successful document","Check the original work; no automatic retry was made"),
+        "E_DOCUMENT_INVALID" => ("The document was not a supported bounded text snapshot","Use the original upstream path or an explicitly authorized current-page click"),
+        "E_DOCUMENT_LIMIT" => ("The document exceeded the discovery protocol bound","Use an explicitly authorized current-page click"),
+        "E_ANONYMOUS_DOCUMENT" => ("Offline discovery could not establish one video from the work page","Use the original upstream path or an explicitly authorized current-page click"),
+        "E_MEDIA_PROXY_UNSUPPORTED" => ("The configured system route could not be used without unsupported proxy authentication or options", "Check the existing system route; no direct fallback was made"),
+        "E_MEDIA_PROXY_HOST" => ("The media destination is outside the supported platform CDN domains for this system proxy route", "Use a supported platform media destination; no arbitrary proxy target was requested"),
+        "E_MEDIA_TIMEOUT" => ("The media network operation made no progress within the idle interval", "Check the network or retry manually; the media has no total-duration limit"),
+        "E_PAGE_DISCOVERY" => ("The current-page component did not complete offline discovery", "Check the trusted component protocol and capture shape"),
+        "E_PAGE_RESPONSE" => ("The current-page component response failed the bounded protocol checks", "Check the trusted component protocol compatibility"),
+        "E_PAGE_SELECTION" => ("The captured work did not select exactly one supported primary video", "Open one ordinary video work and click download again"),
+        "E_MEDIA_DNS" => ("The owned media DNS lookup failed", "Check the network and retry with a fresh current-page click"),
+        "E_MEDIA_HTTP" => ("The pinned media request did not complete with a valid response", "Retry the current work for fresh media addresses"),
+        "E_MEDIA_REDIRECT" => ("The media redirect response exceeded the supported bounded flow", "Retry the current work or inspect safe network diagnostics"),
+        "E_MEDIA_CONTAINER" => ("The candidate was not a supported self-contained progressive MP4", "Choose another progressive candidate; manifests are not followed"),
+        "E_MEDIA_TOO_LARGE" => ("The candidate media size exceeds the supported bound", "Choose a lower quality or smaller work"),
+        "E_MEDIA_PROBE" => ("The owned local candidate did not pass the bounded media probe", "Inspect the safe task diagnostics; the candidate was not published"),
+        "E_MEDIA_LOCAL_OUTPUT" => ("The owned local output processing did not complete", "Check the verified local runtime and safe task diagnostics"),
+        "E_NETWORK_PINNING_UNAVAILABLE" => ("The current route cannot preserve verified media address pinning", "Check the existing system route; it was not bypassed"),
+        "E_PAGE_AUDIO_UNSUPPORTED" => ("The selected work needs audio that this progressive stream cannot preserve", "Use an associated muxed candidate; separate-track joining is not supported here"),
+        "E_PAGE_AUDIO_UNVERIFIED" => ("The saved candidate is missing audio required by the source", "Select a candidate that preserves the work audio"),
+        "E_PAGE_CANDIDATE_LIMIT" => ("The current-page candidate resource budget was reached", "Click again for fresh candidates or choose a lower quality"),
+        "E_PAGE_CANDIDATES_EXHAUSTED" => ("No eligible candidate produced verified media", "Click the current work again for fresh media candidates"),
+        "E_PAGE_CONTEXT_EXPIRED" | "E_PAGE_CONTEXT_REQUIRED" => ("Current-page input is no longer available", "Open the intended work and click download again"),
+        "E_EXTRACTOR_UNCONFIGURED" | "E_EXTRACTOR_IDENTITY" => ("The optional current-page component is unavailable", "Use a configured trusted component; ordinary URL downloads remain available"),
         "E_CLIP_UNSUPPORTED" => (
             "The source could not deliver a bounded fast clip",
             "Check the selected range and source format; no whole-video fallback was performed",
@@ -220,6 +331,9 @@ pub(crate) fn known(code: &str, stage: &str) -> Failure {
             "The resolver returned complete but invalid metadata JSON",
             "Check the public video page and copy the safe diagnostics",
         ),
+        "E_QUALITY_UNAVAILABLE" => ("The requested short-edge quality is unavailable","Choose another available quality; retry keeps this exact quality"),
+        "E_QUALITY_MISMATCH" => ("The saved dimensions differ from the requested quality","The file was not published; retry keeps this exact quality"),
+        "E_QUALITY_UNVERIFIED" => ("The requested quality could not be verified","The file was not published; retry with a new explicit selection"),
         "E_FORMAT_UNAVAILABLE" => (
             "No video format matches the selected quality",
             "Choose a different quality and submit the link again; retrying this task keeps its original quality",
@@ -243,7 +357,17 @@ pub(crate) fn known(code: &str, stage: &str) -> Failure {
     };
     let code = if matches!(
         code,
-        "E_MEDIA"
+        "E_MEDIA" | "E_DOCUMENT_NETWORK" | "E_DOCUMENT_HTTP" | "E_DOCUMENT_INVALID" | "E_DOCUMENT_LIMIT" | "E_ANONYMOUS_DOCUMENT"
+            | "E_QUALITY_UNAVAILABLE" | "E_QUALITY_MISMATCH" | "E_QUALITY_UNVERIFIED"
+            | "E_MEDIA_PROXY_UNSUPPORTED" | "E_MEDIA_PROXY_HOST" | "E_MEDIA_TIMEOUT"
+            | "E_PAGE_DISCOVERY" | "E_PAGE_RESPONSE" | "E_PAGE_SELECTION"
+            | "E_MEDIA_DNS" | "E_MEDIA_HTTP" | "E_MEDIA_REDIRECT"
+            | "E_MEDIA_CONTAINER" | "E_MEDIA_TOO_LARGE" | "E_MEDIA_PROBE"
+            | "E_MEDIA_LOCAL_OUTPUT" | "E_NETWORK_PINNING_UNAVAILABLE"
+            | "E_PAGE_CONTEXT_EXPIRED" | "E_PAGE_CONTEXT_REQUIRED"
+            | "E_EXTRACTOR_UNCONFIGURED" | "E_EXTRACTOR_IDENTITY"
+            | "E_PAGE_AUDIO_UNSUPPORTED" | "E_PAGE_AUDIO_UNVERIFIED"
+            | "E_PAGE_CANDIDATE_LIMIT" | "E_PAGE_CANDIDATES_EXHAUSTED"
             | "E_CLIP_UNSUPPORTED"
             | "E_MEDIA_UNVERIFIED"
             | "E_OBJECT_UNSUPPORTED"
@@ -252,6 +376,7 @@ pub(crate) fn known(code: &str, stage: &str) -> Failure {
             | "E_FALLBACK_FAILED"
             | "E_RATE_LIMIT"
             | "E_NETWORK_TEMPORARY"
+            | "E_LOGIN_REQUIRED" | "E_SITE_COOKIES_REQUIRED"
             | "E_ACCESS_DENIED"
             | "E_UNAVAILABLE"
             | "E_IDENTITY"
@@ -273,7 +398,7 @@ pub(crate) fn known(code: &str, stage: &str) -> Failure {
     };
     let stage = if matches!(
         stage,
-        "runtime" | "resolve" | "transfer" | "verify" | "publish" | "cleanup" | "admission"
+        "runtime" | "resolve" | "transfer" | "verify" | "finalize" | "publish" | "cleanup" | "admission"
             | "primary-resolve" | "fallback-resolve" | "fallback-transfer"
             | "fallback-admission" | "fallback-verify" | "fallback-publish" | "fallback-unknown"
     ) {
@@ -285,6 +410,7 @@ pub(crate) fn known(code: &str, stage: &str) -> Failure {
         downloader: None,
         engine: None,
         context: None,
+        candidate_failure: None,
         code: code.into(),
         stage: stage.into(),
         reason: reason.into(),
@@ -358,7 +484,7 @@ pub fn copy_with_versions(
     versions: &[(String, String)],
 ) -> String {
     // Reassemble from a closed vocabulary, never quote evidence, metadata, URL, title or paths.
-    let site = if matches!(site, "youtube" | "bilibili") {
+    let site = if matches!(site, "youtube" | "bilibili" | "douyin" | "xiaohongshu" | "weibo") {
         site
     } else {
         "unknown"
@@ -387,6 +513,10 @@ pub fn copy_with_versions(
             safe.reason,
             safe.suggestion
         ));
+        if let Some(candidate) = safe.candidate_failure {
+            let detail = candidate.diagnostic();
+            text.push_str(&format!("Last candidate: {} [{}]\n{}\n", detail.code, detail.stage, detail.reason));
+        }
         if let Some(context) = failure.context.as_ref().filter(|c| c.job_id == job) {
             text.push_str(&format!("Attempt: {}\nFailure time: {}\nEXE SHA256: {}\nRuntime digest: {}\n",
                 context.attempt, crate::browser_sessions::utc_timestamp(context.occurred_at_ms / 1000),

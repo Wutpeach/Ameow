@@ -1,0 +1,73 @@
+{
+  "ubuntu_noble_universe": "687ffc969e7700137677b9cfe2f614ee2d638052a91a7c9bf31f3f6a3040a99a",
+  "items": {
+    "g++-mingw-w64-x86-64-posix": {
+      "url": "https://archive.ubuntu.com/ubuntu/pool/universe/g/gcc-mingw-w64/g++-mingw-w64-x86-64-posix_13.2.0-6ubuntu1+26.1_amd64.deb",
+      "size": 14701014,
+      "sha256": "52c3613f386e462ae71105d1a0b2a48d866ccb048ad253acff629c5a2291252d",
+      "package": "gcc-mingw-w64 (26.1)",
+      "version": "13.2.0-6ubuntu1+26.1"
+    },
+    "gcc-mingw-w64-x86-64-posix": {
+      "url": "https://archive.ubuntu.com/ubuntu/pool/universe/g/gcc-mingw-w64/gcc-mingw-w64-x86-64-posix_13.2.0-6ubuntu1+26.1_amd64.deb",
+      "size": 35401298,
+      "sha256": "0855fa1d4a618550faac3a3e4352aa3226833b28184ad3c3b496a68a22c4eda2",
+      "package": "gcc-mingw-w64 (26.1)",
+      "version": "13.2.0-6ubuntu1+26.1"
+    },
+    "gcc-mingw-w64-x86-64-posix-runtime": {
+      "url": "https://archive.ubuntu.com/ubuntu/pool/universe/g/gcc-mingw-w64/gcc-mingw-w64-x86-64-posix-runtime_13.2.0-6ubuntu1+26.1_amd64.deb",
+      "size": 14036962,
+      "sha256": "aca6b438e0b55b11cedcf1170a1ee26e7979e34192e34f6e6389e560908a5bfc",
+      "package": "gcc-mingw-w64 (26.1)",
+      "version": "13.2.0-6ubuntu1+26.1"
+    },
+    "mingw-w64-x86-64-dev": {
+      "url": "https://archive.ubuntu.com/ubuntu/pool/universe/m/mingw-w64/mingw-w64-x86-64-dev_11.0.1-3build1_all.deb",
+      "size": 3786378,
+      "sha256": "018480a62907fcca19c6bf2975ae01f5c92c23dee8c3cf7a8355c10bf7d42c6f",
+      "package": "mingw-w64",
+      "version": "11.0.1-3build1"
+    },
+    "mingw-w64-common": {
+      "url": "https://archive.ubuntu.com/ubuntu/pool/universe/m/mingw-w64/mingw-w64-common_11.0.1-3build1_all.deb",
+      "size": 5580230,
+      "sha256": "4a42fd30fbc3838c58c929d8a4882682fc12408bb7a0e6cafa913c0f0a57c187",
+      "package": "mingw-w64",
+      "version": "11.0.1-3build1"
+    },
+    "binutils-mingw-w64-x86-64": {
+      "url": "https://archive.ubuntu.com/ubuntu/pool/universe/b/binutils-mingw-w64/binutils-mingw-w64-x86-64_2.41.90.20240122-1ubuntu1+11.4_amd64.deb",
+      "size": 6053282,
+      "sha256": "28bfabbf64a68813a56360bca056072af9ff71ef4090a4b8a8a085afcda3e4dd",
+      "package": "binutils-mingw-w64 (11.4)",
+      "version": "2.41.90.20240122-1ubuntu1+11.4"
+    },
+    "gcc-mingw-w64-base": {
+      "url": "https://archive.ubuntu.com/ubuntu/pool/universe/g/gcc-mingw-w64/gcc-mingw-w64-base_13.2.0-6ubuntu1+26.1_amd64.deb",
+      "size": 188046,
+      "sha256": "a30c07e807e9874ea93909448c5d6d37f9569ebe60ad32de8e490aad198538a3",
+      "package": "gcc-mingw-w64 (26.1)",
+      "version": "13.2.0-6ubuntu1+26.1"
+    },
+    "libz-mingw-w64-dev": {
+      "url": "https://archive.ubuntu.com/ubuntu/pool/universe/libz/libz-mingw-w64/libz-mingw-w64-dev_1.3.1+dfsg-1_all.deb",
+      "size": 188174,
+      "sha256": "d25ee4aadb28c2ca5afb8d359f5c90eec069c5470bf811747ec3b915e6bff579",
+      "package": "libz-mingw-w64",
+      "version": "1.3.1+dfsg-1"
+    },
+    "libz-mingw-w64": {
+      "url": "https://archive.ubuntu.com/ubuntu/pool/universe/libz/libz-mingw-w64/libz-mingw-w64_1.3.1+dfsg-1_all.deb",
+      "size": 131698,
+      "sha256": "eb4ffd7e941578c58a323331b6b6953cef8a0bd61d6e0ba82f1b9b6e66650d16",
+      "package": "libz-mingw-w64",
+      "version": "1.3.1+dfsg-1"
+    },
+    "c-ares": {
+      "size": 1083895,
+      "url": "https://github.com/c-ares/c-ares/releases/download/v1.34.9/c-ares-1.34.9.tar.gz",
+      "sha256": "9364b70a12eb59a06830fb488d9357f90100dff0d98b23ea3593a183d43e6f2f"
+    }
+  }
+}

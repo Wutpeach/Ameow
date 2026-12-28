@@ -118,7 +118,7 @@ pub enum PreparationOperation {
     MarkerCreate, MarkerWrite, MarkerSync, MarkerPublish, MarkerCheck, ProbeSpawn,
     ProxyRoute, ProxyConfig, ProxySession, ProxyAuto, ProxyConfigure, HttpRequest,
     ResponseRead, UrlParse, HttpsRequired, RedirectLocation, RedirectLimit, HttpStatus,
-    ArtifactLength, Acquire, AcquireCancel,
+    ArtifactLength, Acquire, AcquireCancel, OfflineInput,
 }
 
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -211,6 +211,10 @@ impl PreparationFailure {
         safe.operation = self.operation;
         safe.raw_os_error = self.raw_os_error;
         safe.candidates = self.candidates;
+        if self.operation == Some(PreparationOperation::OfflineInput) {
+            safe.message = format!("{:?}: offline component missing, unreadable or damaged", self.component);
+            safe.suggestion = "Reinstall the same Offline version or replace the Offline app and retry".into();
+        }
         if self.operation == Some(PreparationOperation::CandidateLimit) {
             safe.message = "Runtime: managed cache candidate limit reached".into();
             safe.suggestion = "Copy preparation diagnostics; review managed cache before retry".into();

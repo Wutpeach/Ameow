@@ -65,6 +65,10 @@ impl JobPhase {
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct DeliveredFile {
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    pub width:Option<u64>,
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    pub height:Option<u64>,
     pub path: PathBuf,
     pub bytes: u64,
     pub sha256: String,
@@ -441,7 +445,7 @@ mod tests {
         fn kind(&self) -> super::super::contract::MediaKind { super::super::contract::MediaKind::Data }
         fn requirements(&self) -> &super::super::runtime::TrustedRuntimeRequirements { &self.requirements }
         fn requirements_for(&self, accepted: &Accepted, _: bool) -> super::super::runtime::TrustedRuntimeRequirements {
-            self.requirements.subset(&[if accepted.intent.url.contains("waiting") { "gallery-dl.exe" } else { "ffprobe.exe" }])
+            self.requirements.subset(&[if accepted.intent.url.contains("waiting") { "deno.exe" } else { "ffprobe.exe" }])
         }
         fn execute(&self, request: &super::super::contract::ExecutionRequest, context: &super::super::adapter::ExecutionContext<'_>) -> super::super::contract::AdapterResult {
             super::super::adapter::DownloaderAdapter::execute(&self.inner, request, context)
@@ -454,7 +458,7 @@ mod tests {
         use super::super::runtime::TrustedRuntimeRequirements;
         let root = tempfile::tempdir().unwrap();
         let mut backend = fake_backend(root.path());
-        let all = TrustedRuntimeRequirements::compiled(&[("ffprobe.exe", &["-version"]), ("gallery-dl.exe", &["--version"])], &[]);
+        let all = TrustedRuntimeRequirements::compiled(&[("ffprobe.exe", &["-version"]), ("deno.exe", &["--version"])], &[]);
         Arc::get_mut(&mut backend.shared).unwrap().services.adapter = Arc::new(ReadinessFixture {
             requirements: all,
             inner: super::super::neutral_tests::DataAdapter { requirements: TrustedRuntimeRequirements::empty(), mode: Arc::new(std::sync::atomic::AtomicU8::new(0)) },
@@ -472,7 +476,7 @@ mod tests {
         assert!(!ready.jobs[0].slot_owned);
         assert_eq!(ready.jobs[0].terminal_count, 0);
         assert!(ready.jobs[1].delivered.as_ref().is_some_and(|f| f.bytes > 0));
-        publish_available(&backend.shared, RuntimeManager::fixture_lease(&root.path().join("gallery-runtime"), &["gallery-dl.exe"]));
+        publish_available(&backend.shared, RuntimeManager::fixture_lease(&root.path().join("gallery-runtime"), &["deno.exe"]));
         let completed = wait_until(&backend, |s| s.jobs.iter().any(|j| j.job_id == first && j.phase == JobPhase::Success))?;
         let row = completed.jobs.iter().find(|j| j.job_id == first).unwrap();
         assert_eq!(row.attempt, 1); assert_eq!(row.terminal_count, 1);
@@ -506,7 +510,7 @@ mod tests {
         let mut backend = fake_backend(root.path());
         let shared = Arc::get_mut(&mut backend.shared).unwrap();
         shared.services.adapter = Arc::new(ReadinessFixture {
-            requirements: TrustedRuntimeRequirements::compiled(&[("ffprobe.exe", &["-version"]), ("gallery-dl.exe", &["--version"])], &[]),
+            requirements: TrustedRuntimeRequirements::compiled(&[("ffprobe.exe", &["-version"]), ("deno.exe", &["--version"])], &[]),
             inner: super::super::neutral_tests::DataAdapter {
                 requirements: TrustedRuntimeRequirements::empty(),
                 mode: Arc::new(std::sync::atomic::AtomicU8::new(0)),
@@ -531,9 +535,9 @@ mod tests {
             }))?;
             let waiting = observed.jobs.iter().find(|row| row.job_id == gallery).unwrap();
             if waiting.slot_owned || waiting.attempt != 0 {
-                return Err(format!("Missing gallery component consumed a slot: {:?}, attempt {}", waiting.phase, waiting.attempt));
+                return Err(format!("Missing component consumed a slot: {:?}, attempt {}", waiting.phase, waiting.attempt));
             }
-            publish_available(&backend.shared, RuntimeManager::fixture_lease(&root.path().join("gallery"), &["gallery-dl.exe"]));
+            publish_available(&backend.shared, RuntimeManager::fixture_lease(&root.path().join("gallery"), &["deno.exe"]));
             let completed = wait_until(&backend, |snapshot| snapshot.jobs.iter().all(|row| row.phase.terminal()))?;
             let done = completed.jobs.iter().find(|row| row.job_id == gallery).unwrap();
             assert_eq!(done.phase, JobPhase::Success);
@@ -567,7 +571,7 @@ mod tests {
     fn full_slots_do_not_reorder_waiters_and_next_runnable_keeps_fifo_place() -> Result<(), String> {
         let root = tempfile::tempdir().unwrap();
         let mut backend = fake_backend(root.path());
-        let all = super::super::runtime::TrustedRuntimeRequirements::compiled(&[("ffprobe.exe", &["-version"]), ("gallery-dl.exe", &["--version"])], &[]);
+        let all = super::super::runtime::TrustedRuntimeRequirements::compiled(&[("ffprobe.exe", &["-version"]), ("deno.exe", &["--version"])], &[]);
         Arc::get_mut(&mut backend.shared).unwrap().services.adapter = Arc::new(ReadinessFixture {
             requirements: all, inner: super::super::neutral_tests::DataAdapter {
                 requirements: super::super::runtime::TrustedRuntimeRequirements::empty(), mode: Arc::new(std::sync::atomic::AtomicU8::new(0)) },
@@ -586,13 +590,13 @@ mod tests {
         Ok(())
     }
     #[cfg(windows)]
-    fn prestart_identity_loss_preserves_waiting_job(resuming_backend: bool) -> Result<(), String> {
+    fn prestart_identity_loss_preserves_waiting_job() -> Result<(), String> {
         use super::super::runtime::TrustedRuntimeRequirements;
         let root = tempfile::tempdir().unwrap();
         let mut backend = fake_backend(root.path());
         let shared = Arc::get_mut(&mut backend.shared).unwrap();
         shared.services.adapter = Arc::new(ReadinessFixture {
-            requirements: TrustedRuntimeRequirements::compiled(&[("ffprobe.exe", &["-version"]), ("gallery-dl.exe", &["--version"])], &[]),
+            requirements: TrustedRuntimeRequirements::compiled(&[("ffprobe.exe", &["-version"]), ("deno.exe", &["--version"])], &[]),
             inner: super::super::neutral_tests::DataAdapter {
                 requirements: TrustedRuntimeRequirements::empty(), mode: Arc::new(std::sync::atomic::AtomicU8::new(0)),
             },
@@ -604,16 +608,10 @@ mod tests {
         let third = backend.submit("https://youtu.be/00000000003".into())?;
         let lease = RuntimeManager::fixture_lease(&root.path().join("revoked"), &["ffprobe.exe"]);
         publish_available(&backend.shared, lease.clone());
-        let expected_attempt = if resuming_backend { 3 } else { 1 };
+        let expected_attempt = 1;
         {
             let mut model = lock(&backend.shared.model);
-            if resuming_backend {
-                let record = model.records.get_mut(&second).unwrap();
-                record.view.attempt = expected_attempt;
-                record.pending_backend = Some(super::super::PendingBackend {
-                    backend: super::super::contract::Downloader::GalleryDl, authentication: None,
-                });
-            }
+
             let before = model.records[&second].view.clone();
             let queue = model.ready.clone();
             let next_start = model.next_start;
@@ -628,8 +626,7 @@ mod tests {
             assert_eq!(record.view.start_order, before.start_order);
             assert_eq!(record.view.terminal_count, before.terminal_count);
             assert_eq!(record.view.events.len(), before.events.len());
-            assert_eq!(record.pending_backend.as_ref().map(|pending| pending.backend),
-                resuming_backend.then_some(super::super::contract::Downloader::GalleryDl));
+
             assert!(!record.view.slot_owned && record.running.is_none());
             assert_eq!(model.ready, queue);
             assert_eq!(model.next_start, next_start);
@@ -651,8 +648,8 @@ mod tests {
             assert!(second_row.start_order < third_row.start_order);
             let waiting = done.jobs.iter().find(|row| row.job_id == first).unwrap();
             assert_eq!((waiting.attempt, waiting.terminal_count, waiting.slot_owned), (0, 0, false));
-            assert!(lock(&backend.shared.model).records[&second].pending_backend.is_none());
-            publish_available(&backend.shared, RuntimeManager::fixture_lease(&root.path().join("gallery"), &["gallery-dl.exe"]));
+
+            publish_available(&backend.shared, RuntimeManager::fixture_lease(&root.path().join("gallery"), &["deno.exe"]));
             wait_until(&backend, |snapshot| snapshot.jobs.iter().all(|row| row.phase == JobPhase::Success))?;
             backend.stop();
             wait_until(&backend, |snapshot| snapshot.stopped)?;
@@ -665,105 +662,136 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn prestart_identity_loss_preserves_fifo_and_first_attempt_until_components_return() -> Result<(), String> {
-        prestart_identity_loss_preserves_waiting_job(false)
+        prestart_identity_loss_preserves_waiting_job()
     }
     #[cfg(windows)]
     #[test]
-    fn prestart_identity_loss_preserves_pending_backend_and_attempt_until_components_return() -> Result<(), String> {
-        prestart_identity_loss_preserves_waiting_job(true)
-    }
-    #[cfg(windows)]
-    struct ContinuationFixture {
-        requirements: super::super::runtime::TrustedRuntimeRequirements,
-        inner: super::super::neutral_tests::DataAdapter,
-        calls: Arc<Mutex<Vec<(bool, Option<String>)>>>,
-    }
-    #[cfg(windows)]
-    impl super::super::adapter::DownloaderAdapter for ContinuationFixture {
-        fn kind(&self) -> super::super::contract::MediaKind { super::super::contract::MediaKind::Data }
-        fn requirements(&self) -> &super::super::runtime::TrustedRuntimeRequirements { &self.requirements }
-        fn requirements_for(&self, accepted: &Accepted, _: bool) -> super::super::runtime::TrustedRuntimeRequirements {
-            if accepted.preferred_engine == super::super::contract::Downloader::YtDlp { super::super::runtime::TrustedRuntimeRequirements::empty() }
-            else { self.requirements.clone() }
-        }
-        fn execute(&self, _: &super::super::contract::ExecutionRequest, _: &super::super::adapter::ExecutionContext<'_>) -> super::super::contract::AdapterResult { unreachable!() }
-        fn execute_batch(&self, _: &super::super::contract::ExecutionRequest, context: &super::super::adapter::ExecutionContext<'_>) -> Result<super::super::contract::ProducedBatch, Failure> {
-            lock(&self.calls).push((false, context.authentication.map(|auth| super::super::runtime::hash(fs::File::open(&auth.path).unwrap()).unwrap())));
-            context.emit(super::super::contract::AdapterEvent::Engine(super::super::contract::Downloader::YtDlp));
-            context.emit(super::super::contract::AdapterEvent::Fallback);
-            let mut failure = Failure::new(FailureCode::Runtime, "runtime"); failure.code = "E_WAIT_COMPONENTS".into(); Err(failure)
-        }
-        fn execute_backend(&self, request: &super::super::contract::ExecutionRequest, context: &super::super::adapter::ExecutionContext<'_>, backend: super::super::contract::Downloader) -> Result<super::super::contract::ProducedBatch, Failure> {
-            assert_eq!(backend, super::super::contract::Downloader::GalleryDl);
-            lock(&self.calls).push((true, context.authentication.map(|auth| super::super::runtime::hash(fs::File::open(&auth.path).unwrap()).unwrap())));
-            context.emit(super::super::contract::AdapterEvent::Engine(backend));
-            super::super::adapter::DownloaderAdapter::execute_batch(&self.inner, request, context)
-        }
-        fn evidence_files(&self) -> &[(&str, u64)] { &[] }
-    }
+    #[ignore="requires owned public runtime, synthetic media and verified offline Extractor; no internet"]
+    fn managed_anonymous_gap_queue_delivers_with_real_component_and_unknown_never_fetches()->Result<(),String>{converge_delivery_case(None,false)}
     #[cfg(windows)]
     #[test]
-    fn generic_fallback_wait_joins_owner_releases_slot_and_resumes_only_secondary_with_same_attempt_and_authentication() -> Result<(), String> {
-        use super::super::runtime::TrustedRuntimeRequirements;
-        let root = tempfile::tempdir().unwrap();
-        let mut backend = fake_backend(root.path());
-        let calls = Arc::new(Mutex::new(Vec::new()));
-        Arc::get_mut(&mut backend.shared).unwrap().services.adapter = Arc::new(ContinuationFixture {
-            requirements: TrustedRuntimeRequirements::compiled(&[("ffprobe.exe", &["-version"])], &[]), calls: calls.clone(),
-            inner: super::super::neutral_tests::DataAdapter { requirements: TrustedRuntimeRequirements::empty(), mode: Arc::new(std::sync::atomic::AtomicU8::new(0)) },
+    #[ignore="explicit verified runtime/component and self-made media; owned HTTP only"]
+    fn converge_current_pages_and_real_native_format_transfer()->Result<(),String>{
+        use super::super::work_identity::WorkSite;
+        converge_delivery_case(Some(WorkSite::Douyin),false)?;
+        converge_delivery_case(Some(WorkSite::Xiaohongshu),false)?;
+        converge_delivery_case(Some(WorkSite::Weibo),false)?;
+        converge_delivery_case(None,true)
+    }
+    #[test]
+    fn converge_old_preferences_and_preparation_history_are_preserved_without_retired_activation()->Result<(),String>{
+        let root=tempfile::tempdir().unwrap();let backend=DownloadCoordinator::update_test_queue(root.path());
+        lock(&backend.shared.model).preparation_requested=false;
+        let preferences=backend.shared.settings_path.with_extension("downloaders.json");
+        let old=b"unrecognized legacy downloader preference; retain bytes";fs::write(&preferences,old).unwrap();
+        fs::create_dir_all(&backend.shared.manager.root).unwrap();
+        let mut event=PreparationSnapshot::default();
+        event.observe(PreparationPhase::Failed,Some(RuntimeComponent::GalleryDl),PreparationStage::Probe,0,None,None);
+        let history=serde_json::to_vec(&event.history).unwrap();let path=backend.shared.manager.root.join("preparation-history.json");fs::write(&path,&history).unwrap();
+        let owner=backend.update_test_start_owner();
+        let loaded=wait_until(&backend,|snapshot|snapshot.preparation.history.iter().any(|row|row.component==Some(RuntimeComponent::GalleryDl)));
+        assert!(backend.request_downloader_operation(super::super::contract::Downloader::GalleryDl,None).is_err());
+        backend.stop();let stopped=wait_until(&backend,|snapshot|snapshot.stopped);owner.join().map_err(|_|"owned history dispatcher")?;loaded?;stopped?;
+        assert_eq!(fs::read(&preferences).unwrap(),old);assert!(!preferences.with_extension("invalid").exists());assert_eq!(fs::read(path).unwrap(),history);
+        assert!(backend.snapshot().jobs.is_empty());Ok(())
+    }
+    #[cfg(windows)]
+    mod hop_tests;
+
+    #[cfg(windows)]
+    mod session_page_tests;
+
+    #[cfg(windows)]
+    fn managed_queue_fixture(authorized: bool) -> Result<(tempfile::TempDir, DownloadCoordinator, tempfile::TempDir, Arc<RuntimeLease>, Arc<RuntimeLease>), String> {
+        let (tools,mut lease)=super::super::adapters::yt_dlp::route_tests::dispatch_fixture()?;
+        let root=tempfile::tempdir().unwrap();let mut backend=DownloadCoordinator::update_test_queue(root.path());
+        {let shared=Arc::get_mut(&mut backend.shared).unwrap();shared.services.runtime=shared.manager.clone();}
+        let requirements=backend.shared.services.adapter.requirements().subset(&["yt-dlp.exe","ffmpeg.exe","ffprobe.exe"]);
+        let manager=RuntimeManager::new(std::env::var_os("AMEOW_RUNTIME_TEST_ROOT").ok_or("owned runtime required")?.into());
+        let verified=manager.prepare_cached_observed(&requirements,&Control::default(),Arc::new(|_|{}),|_|{}).map_err(|_|"cache validation")?.ok_or("no verified tools")?;
+        fs::write(tools.path().join("managed-real-ytdlp.txt"),verified.file("yt-dlp.exe")?.to_string_lossy().as_bytes()).unwrap();
+        let files=&mut Arc::get_mut(&mut lease).unwrap().files;files.remove("aria2c.exe");for name in ["ffmpeg.exe","ffprobe.exe"]{files.insert(name.into(),verified.file(name)?);}
+        backend.provision_local_extractor(std::path::Path::new(&std::env::var_os("AMEOW_TEST_EXTRACTOR").ok_or("component input required")?),&std::env::var("AMEOW_TEST_EXTRACTOR_SHA256").map_err(|_|"component hash")?)?;
+        if authorized {
+            let store=crate::browser_sessions::Store::new(&backend.shared.manager.root);
+            store.apply(crate::browser_sessions::Operation::Authorize{site:"xiaohongshu.com".into(),source_id:"a".repeat(32),source_name:"Owned synthetic".into(),grant_id:"b".repeat(32),replaces:None,cookies:vec![crate::browser_sessions::Cookie{domain:".xiaohongshu.com".into(),path:"/".into(),name:"fixture_secret".into(),value:"OWNED_SYNTHETIC_ONLY".into(),secure:false,http_only:true,host_only:false,expires:None}],skipped_partitioned:0})?;
+        }
+        Ok((root,backend,tools,lease,verified))
+    }
+    #[cfg(windows)]
+    fn converge_delivery_case(page_site:Option<super::super::work_identity::WorkSite>,comparison:bool)->Result<(),String>{
+        use std::{io::{Read,Write},net::TcpListener,sync::atomic::{AtomicBool,Ordering}};
+        const WORK:&str="http://www.xiaohongshu.com/explore/68614ad6000000000b01f1a4";
+        let media_url:&str=match page_site{Some(super::super::work_identity::WorkSite::Douyin)=>"http://v3.douyinvod.com/managed-owned-fixture.mp4",Some(super::super::work_identity::WorkSite::Weibo)=>"http://video.weibocdn.com/managed-owned-fixture.mp4",_=>"http://v.xhscdn.com/managed-owned-fixture.mp4"};
+        let listener=TcpListener::bind("127.0.0.1:0").map_err(|_|"fixture bind")?;listener.set_nonblocking(true).unwrap();let address=listener.local_addr().unwrap();
+        let stopped=Arc::new(AtomicBool::new(false));let stopping=stopped.clone();let stats=Arc::new(Mutex::new((0usize,0usize,false)));let seen=stats.clone();
+        let bytes=fs::read(std::env::var_os("AMEOW_TEST_MEDIA").ok_or("synthetic source required")?).map_err(|_|"fixture read")?;
+        let document=serde_json::json!({"note":{"noteDetailMap":{"68614ad6000000000b01f1a4":{"note":{"noteId":"68614ad6000000000b01f1a4","type":"video","video":{"media":{"stream":{"h264":[{"masterUrl":media_url,"width":1280,"height":720,"audioCodec":"aac"}]}}}}}}}}).to_string().into_bytes();
+        let current_document=document.clone();
+        let server=thread::spawn(move||{
+            while !stopping.load(Ordering::Acquire){
+                match listener.accept(){Ok((mut socket,_))=>{socket.set_nonblocking(false).unwrap();socket.set_read_timeout(Some(Duration::from_secs(2))).unwrap();let mut header=Vec::new();while !header.ends_with(b"\r\n\r\n") && header.len()<16384{let mut one=[0];if socket.read(&mut one).unwrap_or(0)==0{break;}header.push(one[0]);}
+                    let text=String::from_utf8_lossy(&header);let lower=text.to_ascii_lowercase();let page=text.lines().next().is_some_and(|line|line.starts_with(&format!("GET {WORK} ")));let media=text.lines().next().is_some_and(|line|line.starts_with(&format!("GET {media_url} ")));
+                    {let mut stats=lock(&seen);stats.0+=usize::from(page);stats.1+=usize::from(media);stats.2|=lower.contains("cookie:")||lower.contains("authorization:");}
+                    let body=if page{document.as_slice()}else if media{bytes.as_slice()}else{b""};let mime=if page{"application/json"}else{"video/mp4"};let status=if page||media{"200 OK"}else{"400 Bad Request"};
+                    let head=format!("HTTP/1.1 {status}\r\nContent-Type: {mime}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",body.len());let _=socket.write_all(head.as_bytes());let _=socket.write_all(body);
+                },Err(e) if e.kind()==std::io::ErrorKind::WouldBlock=>thread::sleep(Duration::from_millis(5)),Err(_)=>break}
+            }
         });
-        Arc::get_mut(&mut backend.shared).unwrap().services.verifiers = Arc::new(super::super::verification::VerifierRegistry::data());
-        lock(&backend.shared.model).preparation_requested = false;
-        let store = crate::browser_sessions::Store::new(root.path());
-        let grant = "b".repeat(32); let source = "a".repeat(32);
-        let cookie = |value: &str| crate::browser_sessions::Cookie { domain: ".example.com".into(), path: "/".into(), name: "synthetic".into(), value: value.into(), secure: true, http_only: true, host_only: false, expires: None };
-        store.apply(crate::browser_sessions::Operation::Authorize { site: "example.com".into(), source_id: source.clone(), source_name: "Isolated fixture".into(), grant_id: grant.clone(), replaces: None, cookies: vec![cookie("ORIGINAL")], skipped_partitioned: 0 })?;
-        let job = backend.submit("https://example.com/work".into())?;
-        let empty = backend.shared.manager.prepare(&TrustedRuntimeRequirements::empty(), &Control::default(), Arc::new(|_| {}), |_| {})?;
-        publish_available(&backend.shared, empty);
-        let shared = backend.shared.clone(); let owner = thread::spawn(move || dispatch(shared));
-        let parked = wait_until(&backend, |s| s.jobs.iter().any(|j| j.job_id == job && j.events.iter().any(|e| e.kind == "fallback-wait-components-owner-joined")))?;
-        assert_eq!(parked.active_slots, 0); assert_eq!(parked.jobs[0].attempt, 1); assert_eq!(parked.jobs[0].terminal_count, 0);
-        assert!(parked.jobs[0].resources_released); assert_eq!(lock(&calls).len(), 1);
-        store.apply(crate::browser_sessions::Operation::Sync { site: "example.com".into(), source_id: source, grant_id: grant, sequence: 1, cookies: vec![cookie("UPDATED")], skipped_partitioned: 0 })?;
-        publish_available(&backend.shared, RuntimeManager::fixture_lease(&root.path().join("secondary-runtime"), &["ffprobe.exe"]));
-        let done = wait_until(&backend, |s| s.jobs[0].phase == JobPhase::Success)?;
-        assert_eq!(done.jobs[0].job_id, job); assert_eq!(done.jobs[0].attempt, 1); assert_eq!(done.jobs[0].terminal_count, 1);
-        assert_eq!(lock(&calls).len(), 2); assert!(!lock(&calls)[0].0); assert!(lock(&calls)[1].0);
-        { let calls = lock(&calls); assert!(calls[0].1.is_some()); assert_eq!(calls[0].1, calls[1].1); }
-        backend.stop(); wait_until(&backend, |s| s.stopped)?; owner.join().map_err(|_| "dispatcher panic")?;
+        struct OwnedProxy(Arc<AtomicBool>,Option<std::thread::JoinHandle<()>>);
+        impl Drop for OwnedProxy{fn drop(&mut self){self.0.store(true,Ordering::Release);if let Some(owner)=self.1.take(){let _=owner.join();}}}
+        let proxy_owner=OwnedProxy(stopped.clone(),Some(server));
+        let route=super::super::network::test_support::managed_fixture(vec![WORK.into(),format!("{WORK}?case=unknown"),media_url.into(),"http://comparison.example.org/video".into()],format!("http://{address}"));
+        let (root,backend,tools,lease,verified)=managed_queue_fixture(page_site.is_some() || comparison)?;
+        let requirements=backend.shared.services.adapter.requirements().subset(&["yt-dlp.exe","ffmpeg.exe","ffprobe.exe"]);
+        let site=page_site.unwrap_or(super::super::work_identity::WorkSite::Xiaohongshu);
+        let is_douyin=site==super::super::work_identity::WorkSite::Douyin;
+        let is_weibo=site==super::super::work_identity::WorkSite::Weibo;
+        let work_id=if is_douyin{"7000000000000000001"}else if is_weibo{"5000000000000001"}else{"68614ad6000000000b01f1a4"};
+        let url=if is_douyin{format!("https://www.douyin.com/video/{work_id}")}else if is_weibo{format!("https://weibo.com/detail/{work_id}")}else{format!("https://www.xiaohongshu.com/explore/{work_id}")};
+        let body=if is_douyin{serde_json::json!({"aweme_detail":{"aweme_id":work_id,"video":{"width":1280,"height":720,"play_addr":{"url_list":[media_url]},"has_audio":true}}}).to_string()}else if is_weibo{serde_json::json!({"idstr":work_id,"mid":work_id,"page_info":{"type":"video","object_type":"video","media_info":{"playback_list":[{"play_info":{"url":media_url,"width":1280,"height":720,"video_codec":"h264","audio_codec":"aac"}}]}}}).to_string()}else{String::from_utf8(current_document).unwrap()};
+        // This owned fixture exercises supplemental parsing, so use real projection shapes.
+        let document_url=if is_douyin {format!("https://www.douyin.com/jingxuan?modal_id={work_id}")}
+            else if is_weibo {"https://weibo.com/".into()} else {"https://www.xiaohongshu.com/explore".into()};
+        let wire=super::super::current_page::CaptureWire{site,work_id:work_id.into(),tab_id:1,document_id:"owned-converge-fixture".into(),page_epoch:1,url,document_url,body};
+        if comparison {
+            let(_,page)=super::super::current_page::CurrentPageContext::validate(wire.clone())?;
+            page.attach_component(backend.shared.manager.extractor()?);
+            let discovered=super::super::adapters::current_page::discover(&page,tools.path(),requirements.environment(tools.path())?,&Control::default(),Arc::new(|_|{}))?;
+            fs::write(tools.path().join("managed-map.json"),serde_json::to_vec(&discovered.comparison_metadata("http://comparison.example.org/video")).unwrap()).unwrap();
+        }
+        let job=if comparison{backend.submit("http://comparison.example.org/video".into())?}else if page_site.is_some(){backend.submit_current_page(super::super::current_page::PageSubmission{capture:wire,quality:None,exact_short_edge:None,cache_context:None})?}else{backend.submit(WORK.into())?};publish_available(&backend.shared,lease);let shared=backend.shared.clone();let owner=thread::spawn(move||dispatch(shared));
+        let done=wait_until(&backend,|snapshot|snapshot.jobs[0].phase.terminal()&&snapshot.jobs[0].resources_released&&!snapshot.jobs[0].slot_owned);
+        let next=backend.submit(format!("{WORK}?case=unknown"));let unknown=if let Ok(id)=next{wait_until(&backend,|snapshot|snapshot.jobs.iter().any(|j|j.job_id==id&&j.phase.terminal()&&j.resources_released))}else{Err("counterexample admission failed".into())};
+        backend.stop();let settled=wait_until(&backend,|snapshot|snapshot.stopped);owner.join().map_err(|_|"owned dispatcher")?;drop(proxy_owner);drop(route);settled?;
+        let done=done?;let row=&done.jobs[0];eprintln!("managed queue: phase={:?}, code={:?}",row.phase,row.failure.as_ref().map(|failure|failure.code.as_str()));assert_eq!((done.jobs.len(),row.job_id,row.attempt,row.terminal_count),(1,job,1,1));assert_eq!(row.phase,JobPhase::Success);
+        let delivered=row.delivered.as_ref().ok_or("single verified file missing")?;assert_eq!((delivered.width,delivered.height),(Some(1280),Some(720)));assert_eq!(fs::metadata(&delivered.path).unwrap().len(),delivered.bytes);assert!(super::super::runtime::hash(fs::File::open(&delivered.path).unwrap())?.eq_ignore_ascii_case(&delivered.sha256));
+        let decode=super::super::process_supervisor::run(super::super::process_supervisor::ProcessSpec{executable:verified.file("ffmpeg.exe")?,args:vec!["-v".into(),"error".into(),"-protocol_whitelist".into(),"file,pipe".into(),"-i".into(),delivered.path.to_string_lossy().into_owned(),"-map".into(),"0:v:0".into(),"-map".into(),"0:a:0".into(),"-f".into(),"null".into(),"-".into()],cwd:root.path().into(),env:requirements.environment(root.path())?,stdout_limit:1024,stderr_limit:16384,timeout:Some(Duration::from_secs(20))},&Control::default(),Arc::new(|_|{}))?;assert_eq!(decode.exit_code,0);assert!(decode.facts.resources_releasable());
+        let unknown=unknown?;assert_eq!(unknown.jobs[1].failure.as_ref().unwrap().code,"E_ENGINE_FAILED");
+        let negative=unknown.jobs[1].failure.as_ref().unwrap().engine.as_ref().unwrap();assert_eq!(negative.report,crate::download::diagnostics::EngineReport::Unknown);assert_eq!(negative.output,crate::download::diagnostics::EngineOutput::CompleteLines);assert_eq!(negative.exit_code,1);assert_eq!(*lock(&stats),(usize::from(page_site.is_none()&&!comparison),1,false));assert_eq!(backend.quality_parse_count(),0);assert!(lock(&backend.shared.model).records[&job].input.page().is_none_or(|page|page.request().is_err()));
+        if let Some(evidence)=std::env::var_os("AMEOW_MANAGED_EVIDENCE_ROOT"){
+            let evidence=std::path::PathBuf::from(evidence).join(if comparison{"controlled-formats"}else if is_douyin{"douyin-current"}else if is_weibo{"weibo-current"}else if page_site.is_some(){"xhs-current"}else{"anonymous"});let allowed=std::env::current_dir().unwrap().join("evidence/phase5/converge/host");
+            assert!(evidence.is_absolute()&&evidence.starts_with(&allowed));fs::create_dir_all(&evidence).unwrap();let saved=evidence.join("queue-delivered.mp4");assert!(!saved.exists());fs::copy(&delivered.path,&saved).unwrap();
+            let receipt=serde_json::json!({"schema":1,"controlled_fixture":true,"real_automatic_adapter":true,"real_component":true,"source":if comparison{"controlled_native_formats"}else if page_site.is_some(){"browser_current_page_fixture"}else{"anonymous_document"},"browser_authorization":false,"tasks_at_success":done.jobs.len(),"attempt":row.attempt,"terminal_count":row.terminal_count,"owner_settled":row.resources_released,"bytes":delivered.bytes,"sha256":delivered.sha256,"width":delivered.width,"height":delivered.height,"full_video_audio_decode":decode.exit_code==0&&decode.facts.resources_releasable(),"document_requests":lock(&stats).0,"media_requests":lock(&stats).1,"credentials_exported":lock(&stats).2,"unknown_negative":{"code":unknown.jobs[1].failure.as_ref().unwrap().code,"report":negative.report,"output":negative.output,"exit_code":negative.exit_code,"extra_document_requests":0,"extra_media_requests":0},"quality_query_parse_count":backend.quality_parse_count(),"local_input_in_place":!comparison});
+            let path=evidence.join("receipt.json");assert!(!path.exists());fs::write(path,serde_json::to_vec_pretty(&receipt).unwrap()).unwrap();
+        }
+        println!("converge real AutomaticAdapter: source={} saved 1280x720 video+audio; one task/attempt/terminal, SHA and full decode verified; Unknown performed zero extra requests",if comparison{"controlled-native-formats"}else if page_site.is_some(){"current-page-fixture"}else{"anonymous-document"});
         Ok(())
     }
     #[test]
-    #[ignore = "uses an existing managed cache and public MDN flower video; no component acquisition or user login state"]
-    fn genuine_video_delivers_without_gallery_or_deno_while_gallery_waiter_keeps_its_identity() -> Result<(), String> {
-        let source = PathBuf::from(std::env::var_os("AMEOW_RUNTIME_TEST_ROOT").ok_or("existing managed runtime root required")?);
-        let all = composition::requirements();
-        let requirements = all.subset(&["yt-dlp.exe", "ffmpeg.exe", "ffprobe.exe"]);
-        let manager = RuntimeManager::new(source);
-        let lease = manager.prepare_cached_observed(&requirements, &Control::default(), Arc::new(|_| {}), |_| {}).map_err(|e| e.to_string())?.ok_or("no matching healthy cached video capability")?;
-        assert!(!lease.files.keys().any(|name| matches!(name.as_str(), "gallery-dl.exe" | "gallery-dl" | "deno.exe" | "deno")));
+    fn quality_query_ownership_blocks_exit_and_rejects_late_queries() -> Result<(), String> {
         let root = tempfile::tempdir().unwrap();
-        let backend = fake_backend(root.path());
-        lock(&backend.shared.model).preparation_requested = false;
-        let gallery = backend.submit("https://imgur.com/a/abcde".into())?;
-        let video = backend.submit("https://interactive-examples.mdn.mozilla.net/media/cc0-videos/flower.mp4".into())?;
-        publish_available(&backend.shared, lease);
-        let shared = backend.shared.clone(); let owner = thread::spawn(move || dispatch(shared));
-        let result = wait_until(&backend, |s| s.jobs.iter().any(|j| j.job_id == video && j.phase.terminal()));
-        let receipt = result.as_ref().map(|snapshot| serde_json::json!({
-            "video": snapshot.jobs.iter().find(|j| j.job_id == video),
-            "gallery_waiter": snapshot.jobs.iter().find(|j| j.job_id == gallery),
-            "source": "public MDN CC0 flower video", "gallery_ready": false, "deno_ready": false,
-        }));
-        if let Ok(receipt) = receipt { println!("{receipt}"); }
-        backend.stop(); let stop = wait_until(&backend, |s| s.stopped); owner.join().map_err(|_| "dispatcher panic")?; stop?;
-        let result = result?;
-        let video = result.jobs.iter().find(|j| j.job_id == video).unwrap();
-        assert_eq!(video.phase, JobPhase::Success, "{:?}", video.failure);
-        assert!(video.delivered.as_ref().is_some_and(|file| file.bytes > 0));
-        let gallery = result.jobs.iter().find(|j| j.job_id == gallery).unwrap();
-        assert_eq!(gallery.attempt, 0); assert_eq!(gallery.terminal_count, 0); assert!(!gallery.slot_owned);
+        let queue = DownloadCoordinator::update_test_queue(root.path());
+        lock(&queue.shared.model).preparation_requested = false;
+        let query = queue.quality_query_handle().unwrap();
+        queue.stop();
+        assert!(queue.quality_query_handle().is_none());
+        let owner = queue.update_test_start_owner();
+        thread::sleep(Duration::from_millis(150));
+        assert!(!queue.snapshot().stopped);
+        drop(query);
+        wait_until(&queue, |state| state.stopped)?;
+        owner.join().unwrap();
         Ok(())
     }
     #[test]
@@ -1107,22 +1135,22 @@ mod tests {
     }
 
     #[test]
-    fn retry_of_unstarted_gallery_queues_behind_existing_waiters() -> Result<(), String> {
+    fn retry_of_unstarted_ordinary_url_queues_behind_existing_waiters() -> Result<(), String> {
         let root = tempfile::tempdir().unwrap();
         let backend = fake_backend(root.path());
         let gallery = backend.submit("https://imgur.com/a/abcde".into())?;
         lock(&backend.shared.model).terminal(gallery, JobPhase::Failure);
         let waiting = backend.submit("https://youtu.be/00000000001".into())?;
-        assert_eq!(backend.retry(gallery)?, gallery);
+        let retried=backend.retry(gallery)?;assert_ne!(retried,gallery);
         let mut model = lock(&backend.shared.model);
         assert_eq!(model.launch(), Some(waiting));
-        assert_eq!(model.launch(), Some(gallery));
+        assert_eq!(model.launch(), Some(retried));
         assert_eq!(model.launch(), None);
         Ok(())
     }
 
     #[test]
-    fn pending_cancel_is_terminal_and_gallery_retry_starts_without_a_cancellation_request() -> Result<(), String> {
+    fn pending_cancel_is_terminal_and_ordinary_retry_has_no_cancellation_request() -> Result<(), String> {
         let root = tempfile::tempdir().map_err(|e| e.to_string())?;
         let backend = fake_backend(root.path());
         let pending = backend.submit("https://youtu.be/00000000001".into())?;
@@ -1146,9 +1174,9 @@ mod tests {
             record.view.cancellation_requested = true;
             backend.shared.publish(&model);
         }
-        assert_eq!(backend.retry(gallery)?, gallery);
+        let retried=backend.retry(gallery)?;assert_ne!(retried,gallery);
         let view = backend.snapshot();
-        let gallery = view.jobs.iter().find(|item| item.job_id == gallery).unwrap();
+        let gallery = view.jobs.iter().find(|item| item.job_id == retried).unwrap();
         assert_eq!(gallery.phase, JobPhase::Queued);
         assert!(!gallery.cancellation_requested);
         Ok(())
@@ -1314,76 +1342,6 @@ mod tests {
         owner.join().map_err(|_| "dispatch panic")?;
         Ok(())
     }
-    #[test]
-    fn selected_recovery_targets_the_failed_downloader_and_preserves_both_choices() {
-        use super::super::{contract::Downloader, runtime_update::{RuntimeSelectionPolicy, RuntimeUpdatePhase, Selection}};
-        for failed in [Downloader::YtDlp, Downloader::GalleryDl] {
-            let root = tempfile::tempdir().unwrap();
-            let other = if failed == Downloader::YtDlp { Downloader::GalleryDl } else { Downloader::YtDlp };
-            let mut selected = Selection::default();
-            for downloader in [failed, other] {
-                selected.select(downloader, Some(if downloader == Downloader::YtDlp { "2026.10.26" } else { "1.32.20" }.into()));
-            }
-            selected.persist(root.path()).unwrap();
-            let backend = fake_backend(root.path());
-            {
-                let mut model = lock(&backend.shared.model);
-                model.preparation_requested = false;
-                model.preparation.phase = PreparationPhase::Failed;
-                model.preparation.failure = Some(PreparationFailure::new(
-                    RuntimeComponent::from_name(failed.label()), PreparationStage::Verify, ErrorCategory::Hash));
-                model.runtime_update.downloader = other;
-                model.runtime_update.policy = RuntimeSelectionPolicy::UserSelected;
-                model.runtime_update.selected = selected.selected();
-                model.runtime_update.phase = RuntimeUpdatePhase::RecoveryRequired;
-                backend.shared.publish(&model);
-            }
-            assert!(backend.retry_preparation());
-            assert!(!backend.retry_preparation());
-            let request = lock(&backend.shared.model).update_request.clone().unwrap();
-            assert_eq!(request.downloader, failed);
-            assert_eq!(request.version, selected.version);
-            assert_eq!(request.gallery_version, selected.gallery_version);
-            assert_eq!(Selection::load(root.path()).unwrap(), selected);
-        }
-    }
-    #[test]
-    fn selected_recovery_detects_failure_when_the_other_selected_downloader_is_healthy() -> Result<(), String> {
-        use super::super::{contract::Downloader, runtime_update::{RuntimeUpdatePhase, Selection}};
-        for failed in [Downloader::YtDlp, Downloader::GalleryDl] {
-            let root = tempfile::tempdir().map_err(|error| error.to_string())?;
-            let healthy = if failed == Downloader::YtDlp { Downloader::GalleryDl } else { Downloader::YtDlp };
-            let mut selected = Selection::default();
-            for downloader in [failed, healthy] {
-                selected.select(downloader, Some(if downloader == Downloader::YtDlp { "2026.10.26" } else { "1.32.20" }.into()));
-            }
-            selected.persist(root.path())?;
-            let backend = fake_backend(root.path());
-            let worker = Arc::downgrade(&backend.shared);
-            *lock(&backend.shared.preparation_test) = Some(Arc::new(move |_, _| {
-                let worker = worker.upgrade().ok_or_else(|| Failure::new(FailureCode::Runtime, "owner lost"))?;
-                let mut model = lock(&worker.model);
-                model.verified_runtime_versions = vec![(healthy.label().into(), "healthy".into())];
-                model.preparation.ready_tools = vec![healthy.label().into()];
-                let failure = PreparationFailure::new(RuntimeComponent::from_name(failed.label()), PreparationStage::Verify, ErrorCategory::Hash);
-                model.preparation.observe(PreparationPhase::Failed, Some(failure.component), failure.stage, 0, None, Some(failure));
-                worker.publish(&model);
-                Err(Failure::new(FailureCode::Runtime, "Selected proof failed"))
-            }));
-            let shared = backend.shared.clone();
-            let owner = thread::spawn(move || dispatch(shared));
-            let observed = wait_until(&backend, |snapshot| snapshot.runtime_update.phase == RuntimeUpdatePhase::RecoveryRequired);
-            backend.stop();
-            wait_until(&backend, |snapshot| snapshot.stopped)?;
-            owner.join().map_err(|_| "dispatch panic")?;
-            let snapshot = observed?;
-            assert_eq!(snapshot.runtime_update.downloader, failed);
-            assert!(snapshot.verified_runtime_versions.iter().any(|(name, _)| name == healthy.label()));
-            assert!(snapshot.preparation_retry_allowed);
-            assert_eq!(Selection::load(root.path())?, selected);
-        }
-        Ok(())
-    }
     #[cfg(windows)]
     #[test]
     fn selection_commit_failure_keeps_previous_policy_and_lease() -> Result<(), String> {
@@ -1507,102 +1465,6 @@ mod tests {
         model.stopping = true;
         assert!(!model.can_activate_update(false));
         Ok(())
-    }
-    #[test]
-    fn downloader_requests_share_one_owner_and_preserve_the_other_choice() -> Result<(), String> {
-        use super::super::{contract::Downloader, runtime_update::{RuntimeUpdatePhase, Selection}};
-        let root = tempfile::tempdir().map_err(|error| error.to_string())?;
-        let backend = fake_backend(root.path());
-        let mut selected = Selection::default();
-        selected.select(Downloader::YtDlp, Some("2026.10.01".into()));
-        selected.select(Downloader::GalleryDl, Some("1.32.20".into()));
-        selected.persist(root.path())?;
-        {
-            let mut model = lock(&backend.shared.model);
-            model.verified_runtime_versions = vec![("yt-dlp".into(), "2026.10.01".into()), ("gallery-dl".into(), "1.32.20".into())];
-            model.runtime_update.selected = selected.selected();
-        }
-        assert!(matches!(backend.apply(QueueCommand::UpgradeDownloader { downloader: Downloader::GalleryDl, version: "1.32.21".into() }), CommandReply::Applied(true)));
-        let first_generation = backend.snapshot().runtime_update.operation_generation;
-        assert!(first_generation > 0);
-        {
-            let model = lock(&backend.shared.model);
-            let next = model.update_request.as_ref().unwrap();
-            assert_eq!(next.version_for(Downloader::YtDlp), Some("2026.10.01"));
-            assert_eq!(next.version_for(Downloader::GalleryDl), Some("1.32.21"));
-            assert_eq!(model.snapshot().component_update(Downloader::YtDlp).phase, RuntimeUpdatePhase::Idle);
-            assert_eq!(model.snapshot().component_update(Downloader::GalleryDl).phase, RuntimeUpdatePhase::Preparing);
-        }
-        assert!(matches!(backend.apply(QueueCommand::RestoreRecommendedDownloader { downloader: Downloader::YtDlp }), CommandReply::Error(_)));
-        assert_eq!(Selection::load(root.path())?, selected);
-        {
-            let mut model = lock(&backend.shared.model);
-            model.update_request = None; model.runtime_update.phase = RuntimeUpdatePhase::Failed;
-        }
-        let next_operation = backend.request_downloader_operation(Downloader::YtDlp, None)?;
-        assert!(next_operation.operation_generation > first_generation);
-        let model = lock(&backend.shared.model);
-        assert_eq!(model.runtime_update.started_at_ms, Some(next_operation.started_at_ms));
-        assert_eq!(model.snapshot().component_update(Downloader::GalleryDl).operation_generation, 0);
-        let next = model.update_request.as_ref().unwrap();
-        assert_eq!(next.version_for(Downloader::YtDlp), None);
-        assert_eq!(next.version_for(Downloader::GalleryDl), Some("1.32.20"));
-        Ok(())
-    }
-
-    #[test]
-    fn copied_component_results_name_their_own_actual_versions() {
-        use super::super::{contract::Downloader, runtime_update::{RuntimeUpdatePhase, RuntimeUpdateFailure}};
-        let root = tempfile::tempdir().unwrap();
-        let backend = fake_backend(root.path());
-        {
-            let mut model = lock(&backend.shared.model);
-            model.verified_runtime_versions = vec![("yt-dlp".into(), "2026.11.23".into()), ("gallery-dl".into(), "1.32.21".into())];
-            model.runtime_update.downloader = Downloader::GalleryDl;
-            model.runtime_update.phase = RuntimeUpdatePhase::Activated;
-            model.runtime_update.requested_version = Some("1.32.21".into());
-            model.runtime_update.failure = Some(RuntimeUpdateFailure { downloader: Downloader::GalleryDl, ..Default::default() });
-            model.preparation.phase = PreparationPhase::Ready;
-            backend.shared.publish(&model);
-        }
-        let snapshot = backend.snapshot();
-        let video = snapshot.component_update(Downloader::YtDlp);
-        assert_eq!(video.phase, RuntimeUpdatePhase::Idle);
-        assert!(video.failure.is_none());
-        assert_eq!(video.active_version.as_deref(), Some("2026.11.23"));
-        let CommandReply::Diagnostic(text) = backend.apply(QueueCommand::CopyPreparationDiagnostic) else { panic!("diagnostic unavailable") };
-        let lines: Vec<serde_json::Value> = text.lines().take(2).map(|line| serde_json::from_str(line).unwrap()).collect();
-        assert_eq!(lines[0]["active"], "2026.11.23");
-        assert_eq!(lines[0]["phase"], "Idle");
-        assert_eq!(lines[1]["active"], "1.32.21");
-        assert_eq!(lines[1]["phase"], "Activated");
-        assert!(text.is_ascii() && text.len() <= 4096);
-        {
-            let mut model = lock(&backend.shared.model);
-            model.runtime_update.downloader = Downloader::YtDlp;
-            model.runtime_update.phase = RuntimeUpdatePhase::Failed;
-            model.runtime_update.requested_version = Some("2026.11.23".into());
-            model.runtime_update.error = Some("E_UPDATE_CACHE: previous selection retained".into());
-            model.runtime_update.failure = Some(RuntimeUpdateFailure {
-                downloader: Downloader::GalleryDl, component: Some(RuntimeComponent::GalleryDl),
-                target_version: Some("1.32.21".into()), active_version: Some("1.32.20".into()),
-                category: super::super::runtime_update::UpdateErrorCategory::Cache, ..Default::default()
-            });
-            let mut preparation_failure = PreparationFailure::new(RuntimeComponent::Runtime, PreparationStage::Publish, ErrorCategory::Permission);
-            preparation_failure.raw_os_error = Some(5);
-            preparation_failure.message = "private-token-should-not-be-copied".into();
-            model.preparation.failure = Some(preparation_failure);
-            backend.shared.publish(&model);
-        }
-        let CommandReply::Diagnostic(text) = backend.apply(QueueCommand::CopyPreparationDiagnostic) else { panic!("diagnostic unavailable") };
-        let action: serde_json::Value = serde_json::from_str(text.lines().next().unwrap()).unwrap();
-        assert_eq!(action["requested"], "2026.11.23");
-        assert_eq!(action["failure"]["target_version"], "1.32.21");
-        assert_eq!(action["failure"]["active_version"], "1.32.20");
-        assert_eq!(action["error"], "E_UPDATE_CACHE");
-        let current: serde_json::Value = serde_json::from_str(text.lines().nth(2).unwrap()).unwrap();
-        assert_eq!(current["current_preparation_failure"]["raw_os_error"], 5);
-        assert!(!text.contains("private-token"));
     }
     #[test]
     fn r7_preparation_projection_and_retry_gate() -> Result<(), String> {
@@ -2007,7 +1869,7 @@ mod tests {
         let job = backend.submit("https://youtu.be/jNQXAC9IVRw".into())?;
         let frozen = backend.snapshot().jobs.iter().find(|row| row.job_id == job).unwrap().accepted.intent.clone();
         fs::remove_dir(&output).map_err(|e| e.to_string())?;
-        let icon_changed = Settings { tray_icon: TrayIconPreference::Apricot, cat_appearance: Default::default(), shortcut: Default::default(), ..saved };
+        let icon_changed = Settings { tray_icon: TrayIconPreference::Apricot, cat_appearance: Some(crate::cat_appearance::CatAppearance::Apricot), shortcut: Default::default(), ..saved };
         assert_eq!(backend.save_settings(icon_changed.clone())?, icon_changed);
         let changed = Settings { theme: ThemePreference::Dark, language: LanguagePreference::Chinese, ..icon_changed };
         assert_eq!(backend.save_settings(changed.clone())?, changed);
@@ -2033,7 +1895,8 @@ mod tests {
             available: Mutex::new(Vec::new()),
                 services: composition::services(root.into()),
                 settings_path: root.join("defaults.json"),
-                command_gate: Mutex::new(()),
+                quality_cache: Default::default(),
+            command_gate: Mutex::new(()),
                 preparation_control: Mutex::new(Control::default()),
                 preparation_generation: Mutex::new(0),
                 preparation_owner_live: Mutex::new(false),
@@ -2157,7 +2020,7 @@ mod tests {
         assert!(!text.contains("retry delay"));
     }
     #[test]
-    fn fallback_failure_keeps_one_job_one_terminal_and_two_safe_attempt_diagnostics() -> Result<(), String> {
+    fn legacy_fallback_record_keeps_one_job_one_terminal_and_two_safe_attempt_diagnostics() -> Result<(), String> {
         let root = tempfile::tempdir().map_err(|e| e.to_string())?;
         let mut model = Model::new(defaults(root.path()));
         let accepted = Accepted::new(DownloadIntent { encoding: Default::default(), clip: None, url: "https://example.com/private?token=SECRET".into(), quality: Quality::Saver, output_dir: root.path().into() })?;
@@ -2183,145 +2046,6 @@ mod tests {
         assert!(!view.jobs[0].message.contains("SECRET"));
         model.settled(job, success());
         assert_eq!(model.snapshot().jobs[0].terminal_count, 1);
-        Ok(())
-    }
-    #[test]
-    fn corrupt_cache_is_preserved_and_success_relearns_without_settings_changes() -> Result<(), String> {
-        use super::super::contract::Downloader::GalleryDl;
-        let root = tempfile::tempdir().unwrap();
-        let backend = fake_backend(root.path());
-        backend.save_settings(defaults(root.path()))?;
-        let settings_before = fs::read(&backend.shared.settings_path).unwrap();
-        let path = super::super::preferences::path(&backend.shared.settings_path);
-        let original = b"future version or damaged preferences";
-        fs::write(&path, original).unwrap();
-        lock(&backend.shared.model).restore_preferences(&path);
-        assert!(!lock(&backend.shared.model).downloader_preferences_unreadable);
-        assert_eq!(fs::read(path.with_extension("invalid")).unwrap(), original);
-        let job = backend.submit("https://example.com/work".into())?;
-        {
-            let mut model = lock(&backend.shared.model); model.launch();
-            let snapshot = learning_snapshot(&model, job, root.path(), GalleryDl);
-            model.learn_success(job, &snapshot, &path); model.settled(job, snapshot); backend.shared.publish(&model);
-        }
-        assert_eq!(backend.snapshot().jobs[0].phase, JobPhase::Success);
-        assert!(lock(&backend.shared.model).downloader_preferences_error.is_none());
-        assert_eq!(super::super::preferences::Preferences::load(&path)?.preferred(&backend.snapshot().jobs[0].accepted), GalleryDl);
-        assert_eq!(fs::read(&backend.shared.settings_path).unwrap(), settings_before);
-        assert_eq!(fs::read(path.with_extension("invalid")).unwrap(), original);
-        Ok(())
-    }
-    #[cfg(windows)]
-    #[test]
-    fn preservation_failure_keeps_download_success_then_recovers_on_later_success() -> Result<(), String> {
-        use super::super::contract::Downloader::{YtDlp, GalleryDl};
-        use std::os::windows::fs::OpenOptionsExt;
-        let root = tempfile::tempdir().unwrap(); let backend = fake_backend(root.path());
-        let path = super::super::preferences::path(&backend.shared.settings_path);
-        fs::write(&path, b"damaged cache").unwrap();
-        let guard = fs::OpenOptions::new().read(true).share_mode(1).open(&path).unwrap();
-        lock(&backend.shared.model).restore_preferences(&path);
-        assert!(lock(&backend.shared.model).downloader_preferences_unreadable);
-        let first = backend.submit("https://example.com/first".into())?;
-        let frozen = backend.submit("https://example.com/queued".into())?;
-        {
-            let mut model = lock(&backend.shared.model); assert_eq!(model.launch(), Some(first));
-            let snapshot = learning_snapshot(&model, first, root.path(), GalleryDl);
-            model.learn_success(first, &snapshot, &path); model.settled(first, snapshot); backend.shared.publish(&model);
-            assert!(model.downloader_preferences_unreadable);
-        }
-        assert_eq!(backend.snapshot().jobs[0].phase, JobPhase::Success);
-        assert_eq!(fs::read(&path).unwrap(), b"damaged cache");
-        drop(guard);
-        {
-            let mut model = lock(&backend.shared.model); assert_eq!(model.launch(), Some(frozen));
-            assert_eq!(model.records[&frozen].view.accepted.preferred_engine, YtDlp);
-            let snapshot = learning_snapshot(&model, frozen, root.path(), GalleryDl);
-            model.learn_success(frozen, &snapshot, &path); model.settled(frozen, snapshot); backend.shared.publish(&model);
-            assert!(!model.downloader_preferences_unreadable);
-            assert!(model.downloader_preferences_error.is_none());
-        }
-        assert_eq!(fs::read(path.with_extension("invalid")).unwrap(), b"damaged cache");
-        let next = backend.submit("https://example.com/future".into())?;
-        assert_eq!(backend.snapshot().jobs.iter().find(|j| j.job_id == next).unwrap().accepted.preferred_engine, GalleryDl);
-        Ok(())
-    }
-    fn learning_snapshot(model: &Model, job: u64, root: &std::path::Path, engine: super::super::contract::Downloader) -> Snapshot {
-        let path = root.join("delivered.bin"); fs::write(&path, b"verified fixture").unwrap();
-        Snapshot { job_id: job, attempt: u64::from(model.records[&job].view.attempt), engine: Some(engine),
-            identity: Some(Identity { id: "fixture".into(), title:"Fixture".into(), site:super::super::request::Site::Generic, part:None }),
-            delivered: Some(super::super::output::verify_data(&path,root).unwrap()), ..success() }
-    }
-    #[test]
-    fn learned_order_is_frozen_and_only_verified_success_can_replace_it() -> Result<(), String> {
-        use super::super::contract::Downloader::{YtDlp, GalleryDl};
-        let root=tempfile::tempdir().unwrap(); let backend=fake_backend(root.path());
-        let first=backend.submit("https://example.com/first?token=private".into())?;
-        let queued=backend.submit("https://example.com/queued".into())?;
-        let path=super::super::preferences::path(&backend.shared.settings_path);
-        {
-            let mut model=lock(&backend.shared.model); assert_eq!(model.launch(),Some(first));
-            let snapshot=learning_snapshot(&model,first,root.path(),GalleryDl);
-            model.learn_success(first,&snapshot,&path); model.settled(first,snapshot); backend.shared.publish(&model);
-            assert_eq!(model.records[&queued].view.accepted.preferred_engine,YtDlp);
-        }
-        let next=backend.submit("https://example.com/next".into())?;
-        let known=backend.submit("https://youtu.be/jNQXAC9IVRw".into())?;
-        assert_eq!(backend.snapshot().jobs.iter().find(|j|j.job_id==next).unwrap().accepted.preferred_engine,GalleryDl);
-        assert_eq!(backend.snapshot().jobs.iter().find(|j|j.job_id==known).unwrap().accepted.preferred_engine,YtDlp);
-        {
-            let mut model=lock(&backend.shared.model); assert_eq!(model.launch(),Some(queued));
-            let snapshot=learning_snapshot(&model,queued,root.path(),YtDlp);
-            model.learn_success(queued,&snapshot,&path); model.settled(queued,snapshot); backend.shared.publish(&model);
-        }
-        assert_eq!(super::super::preferences::Preferences::load(&path)?.preferred(&backend.snapshot().jobs[0].accepted),YtDlp);
-        assert_eq!(backend.snapshot().jobs.iter().find(|j|j.job_id==next).unwrap().accepted.preferred_engine,GalleryDl);
-        let future=backend.submit("https://example.com/future".into())?;
-        assert_eq!(backend.snapshot().jobs.iter().find(|j|j.job_id==future).unwrap().accepted.preferred_engine,YtDlp);
-        let json=fs::read_to_string(path).unwrap(); assert!(!json.contains("token") && !json.contains("private"));
-        Ok(())
-    }
-    #[test]
-    fn partial_cancel_failure_incomplete_unsettled_and_wrong_attempt_never_learn() {
-        use super::super::contract::Downloader::GalleryDl;
-        for case in 0..10 {
-            let root=tempfile::tempdir().unwrap(); let backend=fake_backend(root.path());
-            let url=if case==9 {"https://youtu.be/jNQXAC9IVRw"} else {"https://example.com/work"};
-            let job=backend.submit(url.into()).unwrap(); let mut model=lock(&backend.shared.model); model.launch();
-            let mut snapshot=learning_snapshot(&model,job,root.path(),GalleryDl);
-            match case {
-                0=>snapshot.phase=Phase::Partial, 1=>snapshot.phase=Phase::Failure, 2=>snapshot.phase=Phase::Cancelled,
-                3=>snapshot.resources_released=false, 4=>snapshot.engine=None, 5=>snapshot.identity=None,
-                6=>snapshot.delivered=None, 7=>snapshot.attempt+=1, 8=>model.records.get_mut(&job).unwrap().cancelled=true, _=>{}
-            }
-            let path=super::super::preferences::path(&backend.shared.settings_path);
-            model.learn_success(job,&snapshot,&path);
-            assert_eq!(model.downloader_preferences.preferred(&model.records[&job].view.accepted),super::super::contract::Downloader::YtDlp,"case {case}"); assert!(!path.exists(),"case {case}");
-        }
-    }
-    #[cfg(windows)]
-    #[test]
-    fn preference_write_failure_preserves_settings_order_and_success() -> Result<(), String> {
-        use super::super::contract::Downloader::GalleryDl;
-        use std::os::windows::fs::OpenOptionsExt;
-        let root=tempfile::tempdir().unwrap(); let backend=fake_backend(root.path());
-        backend.save_settings(defaults(root.path()))?;
-        let settings_before=fs::read(&backend.shared.settings_path).unwrap();
-        let path=super::super::preferences::path(&backend.shared.settings_path);
-        super::super::preferences::Preferences::default().persist(&path)?;
-        let before=fs::read(&path).unwrap();
-        let guard=fs::OpenOptions::new().read(true).share_mode(1).open(&path).unwrap();
-        let job=backend.submit("https://example.com/work".into())?;
-        {
-            let mut model=lock(&backend.shared.model); model.launch();
-            let snapshot=learning_snapshot(&model,job,root.path(),GalleryDl);
-            model.learn_success(job,&snapshot,&path); model.settled(job,snapshot); backend.shared.publish(&model);
-        }
-        let state=backend.snapshot(); assert_eq!(state.jobs[0].phase,JobPhase::Success);
-        assert_eq!(state.jobs[0].terminal_count,1);
-        assert_eq!(lock(&backend.shared.model).downloader_preferences.preferred(&state.jobs[0].accepted),super::super::contract::Downloader::YtDlp);
-        assert!(lock(&backend.shared.model).downloader_preferences_error.is_some());
-        assert_eq!(fs::read(path).unwrap(),before); assert_eq!(fs::read(&backend.shared.settings_path).unwrap(),settings_before); drop(guard);
         Ok(())
     }
     #[test]
@@ -2693,6 +2417,7 @@ mod tests {
         }
         let attack = Failure {
             downloader: None,
+            candidate_failure: None,
             engine: None,
             context: None,
             code: "E_UNKNOWN\nCookie: SECRET".into(),
@@ -3537,11 +3262,11 @@ struct RunningAttempt {
     seen_settlements: usize,
 }
 struct Record {
+    input: super::current_page::AttemptInput,
     view: JobSnapshot,
     running: Option<RunningAttempt>,
     unverified_owner: Option<Arc<Coordinator>>,
     frozen_identity: Option<String>,
-    pending_backend: Option<super::PendingBackend>,
     history: Vec<Failure>,
     cancelled: bool,
 }
@@ -3552,9 +3277,6 @@ struct AvailableLaunch {
 }
 struct Model {
     browser_sessions: crate::browser_sessions::Status,
-    downloader_preferences_unreadable: bool,
-    downloader_preferences: super::preferences::Preferences,
-    downloader_preferences_error: Option<String>,
     records: BTreeMap<u64, Record>,
     runtime_update: super::runtime_update::RuntimeUpdateSnapshot,
     update_request: Option<super::runtime_update::Selection>,
@@ -3570,6 +3292,7 @@ struct Model {
     preparation_held: bool,
     preparation_owner_lost: bool,
     verified_runtime_versions: Vec<(String, String)>,
+    quality_queries: usize,
     stopping: bool,
     stopped: bool,
     app_update_draining: bool,
@@ -3590,31 +3313,6 @@ impl Model {
                     && r.running.is_none()
                     && !r.view.slot_owned
             })
-    }
-    fn restore_preferences(&mut self, path: &std::path::Path) {
-        (self.downloader_preferences, self.downloader_preferences_error, self.downloader_preferences_unreadable) = super::preferences::Preferences::restore(path);
-    }
-    fn learn_success(&mut self, job: u64, snapshot: &Snapshot, path: &std::path::Path) {
-        let Some(record) = self.records.get(&job) else { return; };
-        let complete = snapshot.delivered.as_ref().is_some_and(|m| m.bytes > 0)
-            || snapshot.collection.as_ref().is_some_and(|c| !c.files.is_empty() && c.total == Some(c.files.len()) && c.expected_paths.len() == c.files.len());
-        if record.view.phase.terminal() || record.cancelled || self.stopping
-            || snapshot.job_id != job || snapshot.attempt != u64::from(record.view.attempt)
-            || snapshot.phase != Phase::Success || !snapshot.resources_released
-            || snapshot.identity.is_none() || !complete { return; }
-        let Some(engine) = snapshot.engine else { return; };
-        let accepted = record.view.accepted.clone();
-        // Retry recovery only after verified success, without changing the frozen job.
-        if self.downloader_preferences_unreadable {
-            self.restore_preferences(path);
-            if self.downloader_preferences_unreadable { return; }
-        }
-        let mut next = self.downloader_preferences.clone();
-        if !next.remember(&accepted, engine) { return; }
-        match next.persist(path) {
-            Ok(()) => { self.downloader_preferences = next; self.downloader_preferences_error = None; },
-            Err(error) => self.downloader_preferences_error = Some(error),
-        }
     }
     fn mark_preparation_owner_lost(&mut self) {
         if self.preparation_owner_lost {
@@ -3642,9 +3340,7 @@ impl Model {
     fn new(settings: Settings) -> Self {
         Self {
             browser_sessions: Default::default(),
-            downloader_preferences: Default::default(),
-            downloader_preferences_unreadable: false,
-            downloader_preferences_error: None,
+
             records: BTreeMap::new(),
             runtime_update: Default::default(),
             update_request: None,
@@ -3660,6 +3356,7 @@ impl Model {
             preparation_held: false,
             preparation_owner_lost: false,
             verified_runtime_versions: Vec::new(),
+            quality_queries: 0,
             stopping: false,
             stopped: false,
             app_update_draining: false,
@@ -3686,7 +3383,7 @@ impl Model {
         use super::contract::Downloader;
         let downloader = match self.preparation.failure.as_ref().map(|failure| failure.component) {
             Some(RuntimeComponent::YtDlp) => Downloader::YtDlp,
-            Some(RuntimeComponent::GalleryDl) => Downloader::GalleryDl,
+            Some(RuntimeComponent::GalleryDl) => return None,
             _ => self.runtime_update.downloader,
         };
         selection.version_for(downloader).is_some().then_some(downloader)
@@ -3740,6 +3437,15 @@ impl Model {
             jobs,
         }
     }
+    fn expire_current_pages(&mut self)->bool{
+        let expired:Vec<_>=self.records.iter().filter(|(_,record)|!record.view.phase.terminal() && !record.view.slot_owned && record.input.page().is_some_and(|page|page.expired())).map(|(job,_)|*job).collect();
+        let changed=!expired.is_empty();
+        for job in expired {
+            if let Some(record)=self.records.get_mut(&job){record.view.failure=Some(diagnostics::known("E_PAGE_CONTEXT_EXPIRED","resolve"));record.view.message="Current-page input expired; click the work again".into();}
+            self.terminal(job,JobPhase::Failure);
+        }
+        changed
+    }
     fn accept(&mut self, accepted: Accepted, frozen: Option<String>) -> Result<u64, String> {
         if self.stopping || self.app_update_draining {
             return Err("E_STOPPING: Downloads are stopping".into());
@@ -3752,7 +3458,8 @@ impl Model {
             !r.view.phase.terminal()
                 && r.view.accepted.artifact == accepted.artifact
                 && r.view.accepted.intent.clip == accepted.intent.clip
-                && (r.view.accepted.object.provisional_key() == key
+                && (super::work_identity::alias(&accepted.intent.url).is_some_and(|alias|super::work_identity::alias(&r.view.accepted.intent.url)==Some(alias))
+                    || r.view.accepted.object.provisional_key() == key
                     || r.frozen_identity.as_ref() == Some(&key)
                     || r.view
                         .identity
@@ -3779,6 +3486,7 @@ impl Model {
         self.records.insert(
             job,
             Record {
+                input: Default::default(),
                 view: JobSnapshot {
                     inspect_only: false,
                     inspection: None,
@@ -3820,7 +3528,6 @@ impl Model {
                 running: None,
                 unverified_owner: None,
                 frozen_identity: frozen,
-                pending_backend: None,
                 history: Vec::new(),
                 cancelled: false,
             },
@@ -3834,7 +3541,7 @@ impl Model {
             if record.view.phase.terminal() || record.view.slot_owned {
                 return;
             }
-            record.pending_backend = None;
+            record.input.clear();
             record.view.phase = phase;
             record.view.transfer_progress = None;
             record.view.resources_released = true;
@@ -3861,11 +3568,9 @@ impl Model {
             }
         }
         let mut selected = selected?;
-        let record = &self.records[&selected.job];
-        let generic = !record.view.inspect_only && matches!(record.view.accepted.object, super::request::Object::Generic { .. });
         let extras = lock(&shared.available).iter().filter(|lease| !Arc::ptr_eq(lease, &selected.lease)
             && lease.validate_identity().is_ok()
-            && (generic || lease.files.keys().any(|name| matches!(name.as_str(), "deno.exe" | "deno" | "aria2c.exe" | "aria2c"))))
+            && lease.files.keys().any(|name| matches!(name.as_str(), "deno.exe" | "deno" | "aria2c.exe" | "aria2c")))
             .cloned().collect();
         selected.lease = RuntimeLease::with_optional(selected.lease, extras);
         Some(selected)
@@ -3889,7 +3594,7 @@ impl Model {
         let index = self.ready.iter().position(|ready| *ready == job)?;
         self.ready.remove(index);
         self.next_start += 1;
-        if record.pending_backend.is_none() { record.view.attempt += 1; }
+        record.view.attempt += 1;
         record.view.phase = JobPhase::Resolving;
         record.view.slot_owned = true;
         record.view.resources_released = false;
@@ -3926,6 +3631,7 @@ impl Model {
         record.view.collection = snapshot.collection.clone();
         record.view.gallery_progress = None;
         record.view.delivered = snapshot.delivered.as_ref().map(|media| DeliveredFile {
+            width:media.facts.video_width,height:media.facts.video_height,
             path: media.path.clone(),
             bytes: media.bytes,
             sha256: media.sha256.clone(),
@@ -3997,6 +3703,7 @@ struct Shared {
     available: Mutex<Vec<Arc<RuntimeLease>>>,
     services: DownloadServices,
     settings_path: PathBuf,
+    quality_cache: super::quality_cache::QualityCache,
     command_gate: Mutex<()>,
     preparation_control: Mutex<Control>,
     preparation_generation: Mutex<u64>,
@@ -4045,6 +3752,16 @@ impl Drop for PreparationOwnerGuard {
         self.0.publish(&model);
     }
 }
+pub(crate) mod catalogue;
+pub(crate) use catalogue::BrowserCatalogue;
+use catalogue::quality_options_shared;
+pub(crate) struct QualityQueryHandle(Arc<Shared>);
+impl Drop for QualityQueryHandle {
+    fn drop(&mut self) {
+        lock(&self.0.model).quality_queries -= 1;
+    }
+}
+impl QualityQueryHandle {pub(crate) fn quality_options(&self,url:String,capture:Option<super::current_page::CaptureWire>,cache_context:Option<String>,control:&Control)->Result<super::quality::QualityOptions,String>{quality_options_shared(&self.0,url,capture,cache_context,control)}}
 pub struct DownloadCoordinator {
     shared: Arc<Shared>,
 }
@@ -4059,7 +3776,7 @@ impl DownloadCoordinator {
         let settings = Settings::load(&settings_path, defaults)?;
         let mut model = Model::new(settings);
         model.browser_sessions.notice = crate::browser_sessions::native::refresh_registration(&services.runtime.root).err();
-        model.restore_preferences(&super::preferences::path(&settings_path));
+
         let published = Mutex::new(Arc::new(model.snapshot()));
         let shared = Arc::new(Shared {
             bandwidth: super::bandwidth::Bandwidth::new(model.settings.download.bandwidth_limit_bytes_per_second),
@@ -4069,6 +3786,7 @@ impl DownloadCoordinator {
             available: Mutex::new(Vec::new()),
             services,
             settings_path,
+            quality_cache: Default::default(),
             command_gate: Mutex::new(()),
             preparation_control: Mutex::new(Control::default()),
             preparation_generation: Mutex::new(0),
@@ -4102,6 +3820,7 @@ impl DownloadCoordinator {
             model: Mutex::new(model), published: Mutex::new(Arc::new(snapshot)),
             manager: Arc::new(super::runtime::RuntimeManager::new(root.into())), available: Mutex::new(Vec::new()),
             services: super::composition::services(root.into()), settings_path: root.join("fixture-settings.json"),
+            quality_cache: Default::default(),
             command_gate: Mutex::new(()), preparation_control: Mutex::new(Control::default()),
             preparation_generation: Mutex::new(0), preparation_owner_live: Mutex::new(false),
             #[cfg(target_os = "macos")] dispatch_progress: std::sync::atomic::AtomicU64::new(0),
@@ -4155,6 +3874,55 @@ impl DownloadCoordinator {
         let progress = self.app_update_owner_progress();
         progress != 0 && dispatch_millis().saturating_sub(progress) <= 500
     }
+    pub fn current_page_ready(&self) -> bool {
+        self.shared.manager.extractor().is_ok_and(|component| component.file().is_ok())
+    }
+    pub(crate) fn quality_query_handle(&self) -> Option<QualityQueryHandle> {
+        // Register before spawning so shutdown also covers a worker that has not started.
+        let mut model = lock(&self.shared.model);
+        if model.stopping || model.app_update_draining { return None; }
+        model.quality_queries += 1;
+        Some(QualityQueryHandle(self.shared.clone()))
+    }
+    #[cfg(test)] pub(crate) fn quality_parse_count(&self)->usize{self.shared.quality_cache.parses.load(std::sync::atomic::Ordering::SeqCst)}
+    pub fn quality_options(&self,url:String,capture:Option<super::current_page::CaptureWire>,control:&Control)->Result<super::quality::QualityOptions,String>{quality_options_shared(&self.shared,url,capture,None,control)}
+    pub fn quality_options_context(&self,url:String,capture:Option<super::current_page::CaptureWire>,cache_context:Option<String>,control:&Control)->Result<super::quality::QualityOptions,String>{quality_options_shared(&self.shared,url,capture,cache_context,control)}
+    pub fn submit_current_page(&self, submission: super::current_page::PageSubmission) -> Result<u64,String> {
+        super::quality::validate(submission.quality,submission.exact_short_edge,false)?;
+        super::quality_cache::validate_context(submission.cache_context.as_deref())?;
+        let _ordered=lock(&self.shared.command_gate);
+        let (canonical,page)=super::current_page::CurrentPageContext::validate(submission.capture)?;
+        // A cached fallback is usable only with its original component. Do not
+        // probe that executable or require its availability on the official path.
+        let component = if page.uses_official() {
+            submission.cache_context.as_ref().and_then(|_| self.shared.manager.extractor().ok())
+        } else {
+            match self.shared.manager.extractor() {
+                // The execution owner has cancellation and a bounded page lifetime.
+                Err(code) if code == "E_EXTRACTOR_MISSING" => None,
+                other => Some(other?),
+            }
+        };
+        if let Some(component)=component {
+            if !page.uses_official() { component.file()?; }
+            let key=super::quality_cache::key(submission.cache_context.as_deref(),&[page.work.alias().as_bytes(),page.fingerprint(),component.sha256().as_bytes()]);
+            if let Some(prepared)=self.shared.quality_cache.take_prepared(key){page.attach_prepared(prepared);}
+            page.attach_component(component);
+        }
+        let mut model=lock(&self.shared.model);
+        let settings=model.settings.clone();
+        let mut accepted=Accepted::new(super::request::DownloadIntent{url:canonical,quality:submission.quality.unwrap_or(settings.quality),output_dir:settings.output_dir,encoding:settings.encoding,clip:None}).map_err(|_|"E_PAGE_TARGET")?;
+        accepted.exact_short_edge=submission.exact_short_edge;
+        accepted.quality_source=Some(super::quality::QualitySource::selected(submission.quality,submission.exact_short_edge));
+        let job=model.accept(accepted,None)?;
+        model.records.get_mut(&job).ok_or("E_RUNTIME")?.input=super::current_page::AttemptInput::CurrentPage(page);
+        self.shared.publish(&model);
+        Ok(job)
+    }
+    #[cfg(any(test, all(feature = "dev-tools", debug_assertions)))]
+    pub fn provision_local_extractor(&self,path:&std::path::Path,expected:&str)->Result<(),String>{
+        self.shared.manager.provision_local_extractor(path,expected,&Control::default())
+    }
     pub fn submit(&self, url: String) -> Result<u64, String> {
         self.submit_with_options(url, None, None)
     }
@@ -4162,15 +3930,19 @@ impl DownloadCoordinator {
         self.submit_clip(url, quality, output_dir, None)
     }
     pub fn submit_clip(&self, url: String, quality: Option<Quality>, output_dir: Option<PathBuf>, clip: Option<super::request::ClipRange>) -> Result<u64, String> {
-        self.submit_kind(url, quality, output_dir, clip, false, super::request::RequestedArtifact::Media)
+        self.submit_kind(url, quality, output_dir, clip, false, super::request::RequestedArtifact::Media,None)
+    }
+    pub fn submit_exact(&self,url:String,quality:Option<Quality>,output_dir:Option<PathBuf>,clip:Option<super::request::ClipRange>,exact:Option<u64>)->Result<u64,String>{
+        super::quality::validate(quality,exact,clip.is_some())?;
+        self.submit_kind(url,quality,output_dir,clip,false,super::request::RequestedArtifact::Media,exact)
     }
     pub fn inspect(&self, url: String, quality: Quality) -> Result<u64, String> {
-        self.submit_kind(url, Some(quality), None, None, true, super::request::RequestedArtifact::Media)
+        self.submit_kind(url, Some(quality), None, None, true, super::request::RequestedArtifact::Media,None)
     }
     pub fn submit_cover(&self, url: String) -> Result<u64, String> {
-        self.submit_kind(url, Some(Quality::Highest), None, None, false, super::request::RequestedArtifact::Cover)
+        self.submit_kind(url, Some(Quality::Highest), None, None, false, super::request::RequestedArtifact::Cover,None)
     }
-    fn submit_kind(&self, url: String, quality: Option<Quality>, output_dir: Option<PathBuf>, clip: Option<super::request::ClipRange>, inspect_only: bool, artifact: super::request::RequestedArtifact) -> Result<u64, String> {
+    fn submit_kind(&self, url: String, quality: Option<Quality>, output_dir: Option<PathBuf>, clip: Option<super::request::ClipRange>, inspect_only: bool, artifact: super::request::RequestedArtifact, exact:Option<u64>) -> Result<u64, String> {
         let _ordered = lock(&self.shared.command_gate);
         let settings = lock(&self.shared.model).settings.clone();
         if inspect_only { super::runtime::safe_dir(&self.shared.manager.root)?; }
@@ -4182,8 +3954,11 @@ impl DownloadCoordinator {
         })
         .map_err(|_| "E_INPUT: Use a public single-video URL and existing destination")?;
         accepted.artifact = artifact;
+        if exact.is_some() && matches!(accepted.object,super::request::Object::Gallery{..}) {return Err("E_QUALITY_UNAVAILABLE".into());}
+        accepted.exact_short_edge=exact;
+        accepted.quality_source=Some(super::quality::QualitySource::selected(quality,exact));
         let mut model = lock(&self.shared.model);
-        accepted.preferred_engine = if inspect_only || artifact == super::request::RequestedArtifact::Cover { super::contract::Downloader::YtDlp } else { model.downloader_preferences.preferred(&accepted) };
+        accepted.preferred_engine = super::contract::Downloader::YtDlp;
         if artifact == super::request::RequestedArtifact::Cover && matches!(accepted.object, super::request::Object::Gallery { .. }) {
             return Err("E_COVER_UNSUPPORTED: cover requires one supported video work".into());
         }
@@ -4291,11 +4066,12 @@ impl DownloadCoordinator {
             .records
             .get(&failed_job)
             .ok_or("E_RETRY: Unknown Job")?;
+        if old.input.page().is_some() { return Err("E_PAGE_CONTEXT_REQUIRED: Click the current work again".into()); }
         if old.view.inspect_only { return Err("E_RETRY: Submit a new inspection explicitly".into()); }
         if !matches!(old.view.phase, JobPhase::Failure | JobPhase::Partial) {
             return Err("E_RETRY: Only failed or partially completed downloads can retry".into());
         }
-        if matches!(old.view.accepted.object, super::request::Object::Gallery { .. }) {
+        if old.view.collection.is_some() {
             if model.stopping || model.preparation_owner_lost {
                 return Err("E_RETRY: Downloads are stopping or components unavailable".into());
             }
@@ -4408,7 +4184,7 @@ impl DownloadCoordinator {
         }
         Ok(diagnostics::copy_with_versions(
             job,
-            record.view.accepted.object.site(),
+            record.view.accepted.diagnostic_site(),
             &record.history,
             &self.shared.services.adapter.requirements().versions(),
         ))
@@ -4441,7 +4217,7 @@ impl DownloadCoordinator {
             QueueCommand::RetryPreparation => CommandReply::Applied(self.retry_preparation()),
             QueueCommand::CopyPreparationDiagnostic => {
                 let snapshot = self.snapshot();
-                let components = [super::contract::Downloader::YtDlp, super::contract::Downloader::GalleryDl]
+                let components = [super::contract::Downloader::YtDlp]
                     .map(|downloader| snapshot.component_update(downloader).diagnostic()).join("\n");
                 let current_failure = serde_json::json!({"current_preparation_failure": snapshot.preparation.failure.as_ref().map(|failure| {
                     let safe = failure.safe();
@@ -4484,10 +4260,12 @@ impl DownloadCoordinator {
         }
     }
     fn request_downloader_selection(&self, downloader: super::contract::Downloader, version: Option<String>) -> CommandReply {
+        if downloader != super::contract::Downloader::YtDlp { return CommandReply::Applied(false); }
         self.request_downloader_operation(downloader, version).map(|_| CommandReply::Applied(true)).unwrap_or_else(CommandReply::Error)
     }
     /// Admission and its generation are one transaction; reading a later snapshot is not a receipt.
     pub fn request_downloader_operation(&self, downloader: super::contract::Downloader, version: Option<String>) -> Result<super::runtime_update::ComponentOperation, String> {
+        if downloader != super::contract::Downloader::YtDlp { return Err("E_RUNTIME_UPDATE: Component unavailable".into()); }
         use super::{contract::Downloader, runtime_update::{RuntimeSelectionPolicy, RuntimeUpdatePhase, Selection}};
         let _ordered = lock(&self.shared.command_gate);
         let mut model = lock(&self.shared.model);
@@ -4498,10 +4276,10 @@ impl DownloadCoordinator {
         if let Some(version) = &version {
             let current = model.verified_runtime_versions.iter().find(|(name, _)| name == downloader.label()).map(|(_, version)| version.as_str())
                 .or_else(|| (model.runtime_update.downloader == downloader).then(|| model.runtime_update.active_version.as_deref()).flatten());
-            let valid_version = match downloader { Downloader::YtDlp => super::upstream::normalize_stable_version(version), Downloader::GalleryDl => super::runtime_update::normalize_gallery_version(version) };
+            let valid_version = match downloader { Downloader::YtDlp => super::upstream::normalize_stable_version(version), Downloader::GalleryDl => None };
             let newer = current.is_some_and(|current| match downloader {
                 Downloader::YtDlp => super::upstream::compare_stable_versions(version, current) == Some(std::cmp::Ordering::Greater),
-                Downloader::GalleryDl => gallery_newer(version, current),
+                Downloader::GalleryDl => false,
             });
             if valid_version.as_deref() != Some(version.as_str()) || !newer { return Err("E_RUNTIME_UPDATE: Invalid version".into()); }
         }
@@ -4540,7 +4318,7 @@ impl DownloadCoordinator {
             && (model.runtime_update.policy == super::runtime_update::RuntimeSelectionPolicy::UserSelected
                 || model.runtime_update.selected.iter().any(|item| item.policy == super::runtime_update::RuntimeSelectionPolicy::UserSelected)) {
             let Ok(mut selection) = super::runtime_update::Selection::load(&self.shared.manager.root) else { return false; };
-            if selection.version.is_none() && selection.gallery_version.is_none() { return false; }
+            if selection.version.is_none() { return false; }
             if let Some(downloader) = model.selected_recovery_downloader(&selection) { selection.downloader = downloader; }
             model.runtime_update.downloader = selection.downloader;
             model.update_request = Some(selection.clone());
@@ -4799,10 +4577,6 @@ fn observe_preparation(shared: &Shared, event: PreparationSnapshot) {
         persist_preparation(shared, &history);
     }
 }
-fn gallery_newer(version: &str, current: &str) -> bool {
-    fn parts(version: &str) -> Option<Vec<u32>> { super::runtime_update::normalize_gallery_version(version)?.split('.').map(|part| part.parse().ok()).collect() }
-    parts(version).zip(parts(current)).is_some_and(|(version, current)| version > current)
-}
 fn runtime_update_phase(phase: PreparationPhase) -> Option<super::runtime_update::RuntimeUpdatePhase> {
     use super::runtime_update::RuntimeUpdatePhase as Update;
     match phase {
@@ -4813,9 +4587,7 @@ fn runtime_update_phase(phase: PreparationPhase) -> Option<super::runtime_update
     }
 }
 fn record_requirements(services: &DownloadServices, record: &Record) -> super::runtime::TrustedRuntimeRequirements {
-    let mut accepted = record.view.accepted.clone();
-    if let Some(pending) = &record.pending_backend { accepted.preferred_engine = pending.backend; }
-    services.adapter.requirements_for(&accepted, record.view.inspect_only)
+    services.adapter.requirements_for(&record.view.accepted, record.view.inspect_only)
 }
 fn available_lease(shared: &Shared, requirements: &super::runtime::TrustedRuntimeRequirements) -> Option<Arc<RuntimeLease>> {
     lock(&shared.available).iter().find(|lease| lease.satisfies(requirements)).cloned()
@@ -4868,8 +4640,8 @@ fn prepare_available(
     groups.retain(|requirements| requirements.identity().is_ok_and(|key| seen.insert(key)));
     for requirements in &groups {
         if control.is_cancelled() { break; }
-        let selected = [super::contract::Downloader::YtDlp, super::contract::Downloader::GalleryDl].iter().any(|downloader|
-            requirements.contains(if *downloader == super::contract::Downloader::YtDlp { "yt-dlp.exe" } else { "gallery-dl.exe" }) && selection.version_for(*downloader).is_some());
+        let selected = [super::contract::Downloader::YtDlp].iter().any(|downloader|
+            requirements.contains("yt-dlp.exe") && selection.version_for(*downloader).is_some());
         if selected { continue; }
         match shared.manager.prepare_cached_observed(requirements, control, observer.clone(), |_| {}) {
             Ok(Some(lease)) => publish_available(shared, lease),
@@ -4890,8 +4662,8 @@ fn prepare_available(
             if available_lease(shared, requirements).is_some() { *due = None; continue; }
             let Some(at) = *due else { continue; };
             if at > std::time::Instant::now() { next = Some(next.map_or(at, |old: std::time::Instant| old.min(at))); continue; }
-            let selected = [super::contract::Downloader::YtDlp, super::contract::Downloader::GalleryDl].iter().any(|downloader|
-                requirements.contains(if *downloader == super::contract::Downloader::YtDlp { "yt-dlp.exe" } else { "gallery-dl.exe" }) && selection.version_for(*downloader).is_some());
+            let selected = [super::contract::Downloader::YtDlp].iter().any(|downloader|
+                requirements.contains("yt-dlp.exe") && selection.version_for(*downloader).is_some());
             let result = if selected {
                 super::runtime_update_trust::prepare_selected_diagnosed(shared.manager.root.clone(), selection, false, requirements,
                     control, observer.clone(), |event| observe_preparation(shared, event))
@@ -4951,7 +4723,7 @@ fn dispatch(shared: Arc<Shared>) {
     let mut selection_invalid = false;
     let mut selection = match super::runtime_update::Selection::load(&shared.manager.root) {
         Ok(selection) => {
-            if selection.version.is_some() || selection.gallery_version.is_some() {
+            if selection.version.is_some() {
                 let mut model = lock(&shared.model);
                 model.preparation_requested = true;
                 model.runtime_update.downloader = selection.downloader;
@@ -4994,12 +4766,7 @@ fn dispatch(shared: Arc<Shared>) {
         {
             break;
         }
-        {
-            let mut model = lock(&shared.model);
-            let revoked = model.records.iter().filter_map(|(job, record)|
-                record.pending_backend.as_ref().filter(|pending| !pending.valid()).map(|_| *job)).collect::<Vec<_>>();
-            for job in revoked { model.terminal(job, JobPhase::Cancelled); }
-        }
+
         // Join only finished owners. Held attempt remains in its exact owning thread and retains slot.
         let finished: Vec<_> = {
             let mut model = lock(&shared.model);
@@ -5033,30 +4800,9 @@ fn dispatch(shared: Arc<Shared>) {
             let verified = model.records.get(&job).is_some_and(|record|
                 snapshot.job_id == job && snapshot.attempt == u64::from(record.view.attempt)
                     && snapshot.resources_released
-                    && (snapshot.phase.terminal() || snapshot.pending_backend.is_some()));
+                    && snapshot.phase.terminal());
             if joined.is_ok() && verified {
-                if snapshot.pending_backend.is_some() && !model.stopping && !model.records[&job].cancelled {
-                    if let Some(pending) = attempt.runner.take_pending_backend() {
-                        if pending.valid() {
-                            let record = model.records.get_mut(&job).unwrap();
-                            record.pending_backend = Some(pending);
-                            record.view.slot_owned = false;
-                            record.view.resources_released = true;
-                            record.view.phase = JobPhase::Preparing;
-                            record.view.message = "Waiting for fallback download components".into();
-                            record.view.transfer_progress = None;
-                            model.ready.push_back(job);
-                            model.event(job, "fallback-wait-components-owner-joined");
-                            shared.publish(&model);
-                            continue;
-                        }
-                    }
-                    if let Some(record) = model.records.get_mut(&job) { record.view.slot_owned = false; record.view.resources_released = true; }
-                    model.terminal(job, JobPhase::Cancelled);
-                    shared.publish(&model);
-                    continue;
-                }
-                model.learn_success(job, &snapshot, &super::preferences::path(&shared.settings_path));
+
                 model.settled(job, snapshot);
             } else {
                 // Unexpected unwind outside the ownership boundary cannot prove release.
@@ -5121,7 +4867,7 @@ fn dispatch(shared: Arc<Shared>) {
             }
             match result {
                 Ok(Ok(lease)) => {
-                    if selection.version.is_some() || selection.gallery_version.is_some() {
+                    if selection.version.is_some() {
                         model.runtime_update.phase = super::runtime_update::RuntimeUpdatePhase::Activated;
                     }
                     model.runtime_update.active_version = lease.versions.iter().find(|(name, _)| name == model.runtime_update.downloader.label()).map(|(_, version)| version.clone());
@@ -5307,7 +5053,7 @@ fn dispatch(shared: Arc<Shared>) {
                     }
                     if let Some(request) = update {
                         let requirements = worker.services.adapter.requirements().subset(&[
-                            if request.downloader == super::contract::Downloader::YtDlp { "yt-dlp.exe" } else { "gallery-dl.exe" }, "ffmpeg.exe", "ffprobe.exe",
+                            "yt-dlp.exe", "ffmpeg.exe", "ffprobe.exe",
                         ]);
                         let recovery = request.version_for(request.downloader).is_some()
                             && request.version_for(request.downloader) == current_selection.version_for(request.downloader);
@@ -5347,6 +5093,7 @@ fn dispatch(shared: Arc<Shared>) {
                     }
                     result.map_err(|error| Failure {
                         downloader: None,
+                        candidate_failure: None,
                         engine: None,
                         context: None,
                         code: "E_RUNTIME".into(),
@@ -5433,7 +5180,7 @@ fn dispatch(shared: Arc<Shared>) {
                         model.preparation.observe(PreparationPhase::Ready, None, PreparationStage::Publish, 0, None, None);
                         {
                             let mut available = lock(&shared.available);
-                            let tool = if next.downloader == super::contract::Downloader::YtDlp { "yt-dlp.exe" } else { "gallery-dl.exe" };
+                            let tool = "yt-dlp.exe";
                             #[cfg(target_os = "macos")]
                             let tool = tool.strip_suffix(".exe").unwrap_or(tool);
                             available.retain(|old| !old.files.contains_key(tool));
@@ -5463,6 +5210,11 @@ fn dispatch(shared: Arc<Shared>) {
                 shared.publish(&model);
             }
         }
+        {
+            let mut model=lock(&shared.model);
+            if model.expire_current_pages(){shared.publish(&model);}
+            shared.quality_cache.prune();
+        }
         if candidate.is_none() {
             loop {
                 let mut model = lock(&shared.model);
@@ -5487,9 +5239,10 @@ fn dispatch(shared: Arc<Shared>) {
                     job,
                     attempt as u64,
                     PreparedAttempt {
+                        input: record.input.clone(),
                         bandwidth: shared.bandwidth.clone(),
                         connections_per_task,
-                        pending_backend: record.pending_backend.take(),
+
                         inspect_only: record.view.inspect_only,
                         lease: selected.lease,
                         requirements: selected.requirements,
@@ -5523,6 +5276,7 @@ fn dispatch(shared: Arc<Shared>) {
             (
                 model.stopping,
                 model.active() == 0
+                    && model.quality_queries == 0
                     && !model.preparing
                     && !model.preparation_owner_lost
                     && preparation.is_none(),
@@ -5533,6 +5287,7 @@ fn dispatch(shared: Arc<Shared>) {
             lock(&shared.available).clear();
             let mut model = lock(&shared.model);
             model.stopped = true;
+            shared.quality_cache.clear();
             model.revision += 1;
             shared.publish(&model);
             break;
@@ -5541,4 +5296,158 @@ fn dispatch(shared: Arc<Shared>) {
         shared.dispatch_progress.store(dispatch_millis(), std::sync::atomic::Ordering::Release);
         thread::sleep(Duration::from_millis(20));
     }
+}
+
+#[cfg(test)]mod current_page_tests {
+use super::*;use crate::download::current_page::{CurrentPageContext,CaptureWire,WorkSite,AttemptInput,PageSubmission};
+#[cfg(all(feature="dev-tools",debug_assertions))]
+#[test]
+#[ignore="requires explicitly provided verified offline component, no network"]
+fn phase5_real_offline_cache_concurrency_defaults_expiry_and_submit_consumption(){
+ use std::sync::atomic::Ordering;
+ let root=tempfile::tempdir().unwrap();let queue=DownloadCoordinator::update_test_queue(root.path());
+ let component=std::env::var_os("AMEOW_TEST_EXTRACTOR").unwrap();let expected=std::env::var("AMEOW_TEST_EXTRACTOR_SHA256").unwrap();
+ queue.provision_local_extractor(std::path::Path::new(&component),&expected).unwrap();
+ lock(&queue.shared.model).settings.quality=Quality::Saver;let mut wire=capture();wire.url=wire.document_url.clone();
+ wire.document_url=format!("https://www.douyin.com/jingxuan?modal_id={}",wire.work_id);
+ wire.body=serde_json::json!({"aweme_detail":{"aweme_id":wire.work_id,"video":{"bitRateList":[{"width":1920,"height":1080,"playAddr":{"urlList":["https://example.com/synthetic.mp4"],"dataSize":12345}}]}}}).to_string();
+ let context="a".repeat(64);let workers:Vec<_>=(0..4).map(|_|{let owner=queue.quality_query_handle().unwrap();let wire=wire.clone();let context=context.clone();std::thread::spawn(move||owner.quality_options(wire.url.clone(),Some(wire),Some(context),&Control::default()).unwrap())}).collect();
+ for worker in workers{let summary=worker.join().unwrap();assert_eq!(summary.default_quality,Some(Quality::Saver));assert_eq!(summary.levels[0].size_bytes,Some(12345));}
+ assert_eq!(queue.shared.quality_cache.parses.load(Ordering::SeqCst),1);assert!(queue.snapshot().jobs.is_empty());assert!(lock(&queue.shared.available).is_empty());
+ lock(&queue.shared.model).settings.quality=Quality::Highest;
+ let summary=queue.quality_options_context(wire.url.clone(),Some(wire.clone()),Some(context.clone()),&Control::default()).unwrap();assert_eq!(summary.default_quality,Some(Quality::Highest));assert_eq!(queue.shared.quality_cache.parses.load(Ordering::SeqCst),1);
+ let mut changed=wire.clone();changed.page_epoch+=1;queue.quality_options_context(changed.url.clone(),Some(changed),Some(context.clone()),&Control::default()).unwrap();assert_eq!(queue.shared.quality_cache.parses.load(Ordering::SeqCst),2);
+ queue.shared.quality_cache.expire_for_test();queue.quality_options_context(wire.url.clone(),Some(wire.clone()),Some(context.clone()),&Control::default()).unwrap();assert_eq!(queue.shared.quality_cache.parses.load(Ordering::SeqCst),3);
+ let job=queue.submit_current_page(PageSubmission{cache_context:Some(context),capture:wire,quality:None,exact_short_edge:Some(1080)}).unwrap();
+ {let model=lock(&queue.shared.model);let page=model.records[&job].input.page().unwrap();assert!(page.take_prepared().is_some());assert!(page.take_prepared().is_none());}
+ assert_eq!(queue.snapshot().jobs.len(),1);assert_eq!(queue.shared.quality_cache.parses.load(Ordering::SeqCst),3);
+ println!("phase5 offline parser calls: concurrent=1, changed-input=2, expired=3, submitted=3; queued_tasks=1");
+}
+#[test]fn quality_origin_freezes_default_and_explicit_equal_policy_across_retry(){
+ use crate::download::quality::QualitySource;
+ let root=tempfile::tempdir().unwrap();let queue=DownloadCoordinator::update_test_queue(root.path());
+ lock(&queue.shared.model).settings.quality=Quality::Balanced;
+ let default=queue.submit("https://youtu.be/00000000001".into()).unwrap();
+ let explicit=queue.submit_with_options("https://youtu.be/00000000002".into(),Some(Quality::Balanced),None).unwrap();
+ {let mut model=lock(&queue.shared.model);
+  model.settings.quality=Quality::Saver;
+  let record=model.records.get_mut(&explicit).unwrap();record.view.phase=JobPhase::Failure;record.view.resources_released=true;
+ }
+ let retry=queue.retry(explicit).unwrap();let view=queue.snapshot();
+ for (id,source) in [(default,QualitySource::DesktopDefault),(explicit,QualitySource::PolicyOverride),(retry,QualitySource::PolicyOverride)]{
+  let accepted=&view.jobs.iter().find(|j|j.job_id==id).unwrap().accepted;
+  assert_eq!(accepted.intent.quality,Quality::Balanced);assert_eq!(accepted.quality_source,Some(source));
+ }
+ let json=serde_json::to_value(&view).unwrap();
+ assert_eq!(json["jobs"].as_array().unwrap().iter().find(|job|job["job_id"]==default).unwrap()["accepted"]["quality_source"],"desktop_default");
+}
+#[cfg(all(feature = "dev-tools", debug_assertions))]
+#[test]
+#[ignore = "requires a local verified offline component and its expected SHA-256"]
+fn quality_current_page_first_query_without_downloader_cache() {
+    let root = tempfile::tempdir().unwrap();
+    let queue = DownloadCoordinator::update_test_queue(root.path());
+    let component = std::env::var_os("AMEOW_TEST_EXTRACTOR").unwrap();
+    let expected = std::env::var("AMEOW_TEST_EXTRACTOR_SHA256").unwrap();
+    queue.provision_local_extractor(std::path::Path::new(&component), &expected).unwrap();
+    assert_first_snapshot_query(&queue);
+}
+#[cfg(debug_assertions)]
+#[test]
+#[ignore = "requires the pinned development binary in AMEOW_EXTRACTOR_FIXTURE_ROOT/one"]
+fn extractor_first_snapshot_after_independent_restart() {
+    let root = tempfile::tempdir().unwrap();
+    let component = std::path::PathBuf::from(std::env::var_os("AMEOW_EXTRACTOR_FIXTURE_ROOT").unwrap()).join("one");
+    crate::download::runtime::stage_local_extractor(root.path(), &component, &Control::default()).unwrap();
+    let queue = DownloadCoordinator::update_test_queue(root.path());
+    assert_first_snapshot_query(&queue);
+}
+#[cfg(debug_assertions)]
+fn assert_first_snapshot_query(queue: &DownloadCoordinator) {
+    {
+        let mut model = lock(&queue.shared.model);
+        model.settings.quality = Quality::Saver;
+        queue.shared.publish(&model);
+    }
+    let before = queue.snapshot();
+    let mut wire = capture();
+    wire.url = wire.document_url.clone();
+    wire.document_url = format!("https://www.douyin.com/jingxuan?modal_id={}",wire.work_id);
+    let rows: Vec<_> = [(1920, 1080), (1280, 720), (854, 480)].into_iter().map(|(width, height)| {
+        serde_json::json!({"width":width,"height":height,"format":"mp4",
+            "playAddr":[{"src":format!("https://example.com/{height}.mp4")}]})
+    }).collect();
+    wire.body = serde_json::json!({"aweme_detail":{"aweme_id":wire.work_id,
+        "video":{"bitRateList":rows}}}).to_string();
+    assert!(lock(&queue.shared.available).is_empty());
+    assert!(queue.current_page_ready());
+    let options = queue.quality_options(wire.url.clone(), Some(wire), &Control::default()).unwrap();
+    assert_eq!(options.default_quality, Some(Quality::Saver));
+    assert_eq!(options.levels.iter().map(|l| l.short_edge).collect::<Vec<_>>(), [1080, 720, 480]);
+    let ordinary = queue.quality_options("https://youtu.be/jNQXAC9IVRw".into(), None, &Control::default()).unwrap();
+    assert_eq!(ordinary.reason.as_deref(), Some("failed"));
+    assert!(lock(&queue.shared.available).is_empty());
+    let after = queue.snapshot();
+    assert_eq!(after.settings.quality, Quality::Saver);
+    assert_eq!(after.revision, before.revision);
+    assert!(after.jobs.is_empty());
+}
+#[test]fn quality_query_is_read_only_and_exact_freezes_over_default(){
+ let root=tempfile::tempdir().unwrap();let queue=DownloadCoordinator::update_test_queue(root.path());let before=queue.snapshot();
+ let options=queue.quality_options("https://youtu.be/jNQXAC9IVRw".into(),None,&Control::default()).unwrap();
+ assert_eq!(options.default_quality,Some(before.settings.quality));assert_eq!(options.reason.as_deref(),Some("failed"));
+ assert_eq!(queue.snapshot().jobs.len(),0);assert_eq!(queue.snapshot().revision,before.revision);
+ let job=queue.submit_exact("https://youtu.be/jNQXAC9IVRw".into(),None,None,None,Some(2160)).unwrap();
+ let accepted=&queue.snapshot().jobs[0].accepted;assert_eq!(accepted.exact_short_edge,Some(2160));assert_eq!(accepted.quality_cap(),u64::MAX);
+ assert_eq!(accepted.quality_source,Some(crate::download::quality::QualitySource::Exact));
+ {let mut model=lock(&queue.shared.model);let record=model.records.get_mut(&job).unwrap();record.view.phase=JobPhase::Failure;record.view.resources_released=true;}
+ let retry=queue.retry(job).unwrap();assert_eq!(queue.snapshot().jobs.iter().find(|j|j.job_id==retry).unwrap().accepted.exact_short_edge,Some(2160));
+ assert!(queue.submit_exact("https://youtu.be/00000000001".into(),Some(Quality::Saver),None,None,Some(1080)).is_err());
+}
+#[test]fn quality_xhs_share_query_without_capture_is_policy_only_and_keeps_download_semantics(){
+ let root=tempfile::tempdir().unwrap();let queue=DownloadCoordinator::update_test_queue(root.path());
+ let url="https://www.xiaohongshu.com/explore/68614ad6000000000b01f1a4?xsec_token=SYNTHETIC_SHARE&xsec_source=pc_feed";
+ let result=queue.quality_options(url.into(),None,&Control::default()).unwrap();assert_eq!(result.reason.as_deref(),Some("policy"));assert!(result.levels.is_empty());
+ assert!(queue.snapshot().jobs.is_empty());assert!(!queue.snapshot().stopping);
+ let job=queue.submit(url.into()).unwrap();assert_eq!(queue.snapshot().jobs.iter().find(|j|j.job_id==job).unwrap().accepted.intent.url,url);
+}
+#[test]fn quality_jingxuan_capture_validates_both_origins_and_dedupes_detail(){
+ let mut wire=capture();wire.document_url="https://www.douyin.com/jingxuan?modal_id=7000000000000000001".into();
+ assert!(CurrentPageContext::validate(wire.clone()).is_ok());
+ wire.document_url="https://www.douyin.com/jingxuan?modal_id=7000000000000000002".into();assert!(CurrentPageContext::validate(wire).is_err());
+ let root=tempfile::tempdir().unwrap();let queue=DownloadCoordinator::update_test_queue(root.path());
+ queue.submit("https://www.douyin.com/jingxuan?modal_id=7000000000000000001".into()).unwrap();
+ assert!(queue.submit("https://www.douyin.com/video/7000000000000000001".into()).unwrap_err().starts_with("E_DUPLICATE"));
+}
+fn capture()->CaptureWire{CaptureWire{site:WorkSite::Douyin,work_id:"7000000000000000001".into(),tab_id:1,document_id:"doc-1".into(),page_epoch:1,url:"https://www.douyin.com/video/7000000000000000001?secret=SYNTHETIC_CAPTURE".into(),document_url:"https://www.douyin.com/video/7000000000000000001".into(),body:r#"{"aweme_detail":{"aweme_id":"7000000000000000001","video":{}}}"#.into()}}
+#[test]fn current_page_waiting_expiry_releases_capture_and_retry_requires_click(){
+ let root=tempfile::tempdir().unwrap();let queue=DownloadCoordinator::update_test_queue(root.path());
+ let(canonical,mut page)=CurrentPageContext::validate(capture()).unwrap();Arc::get_mut(&mut page).unwrap().expire_for_test();
+ let job=queue.submit(canonical).unwrap();let mut model=lock(&queue.shared.model);
+ model.records.get_mut(&job).unwrap().input=AttemptInput::CurrentPage(page.clone());
+ model.expire_current_pages();assert_eq!(model.records[&job].view.phase,JobPhase::Failure);assert!(model.records[&job].view.resources_released);assert!(page.request().is_err());drop(model);
+ assert!(queue.retry(job).unwrap_err().starts_with("E_PAGE_CONTEXT_REQUIRED"));
+}
+#[test]fn current_page_missing_optional_component_does_not_disable_url_queue(){
+ let root=tempfile::tempdir().unwrap();let queue=DownloadCoordinator::update_test_queue(root.path());
+ let mut projected=capture();projected.document_url="https://www.douyin.com/jingxuan?modal_id=7000000000000000001".into();
+ assert!(queue.submit_current_page(PageSubmission{cache_context:None,exact_short_edge:None,capture:projected,quality:None}).is_err());
+ assert!(queue.submit_current_page(PageSubmission{cache_context:None,exact_short_edge:Some(720),capture:capture(),quality:None}).is_ok());
+ assert!(queue.submit("https://youtu.be/00000000001".into()).is_ok());
+ assert!(!serde_json::to_string(&queue.snapshot()).unwrap().contains("SYNTHETIC_CAPTURE"));
+}
+#[test]fn current_page_capture_expiry_does_not_stop_an_owned_download(){
+ let root=tempfile::tempdir().unwrap();let queue=DownloadCoordinator::update_test_queue(root.path());
+ let(canonical,mut page)=CurrentPageContext::validate(capture()).unwrap();Arc::get_mut(&mut page).unwrap().expire_for_test();
+ let job=queue.submit(canonical).unwrap();let mut model=lock(&queue.shared.model);
+ let record=model.records.get_mut(&job).unwrap();record.input=AttemptInput::CurrentPage(page);record.view.slot_owned=true;record.view.phase=JobPhase::Downloading;
+ assert!(!model.expire_current_pages());assert_eq!(model.records[&job].view.phase,JobPhase::Downloading);assert!(model.records[&job].view.failure.is_none());
+ let record=model.records.get_mut(&job).unwrap();record.view.slot_owned=false;record.input.clear();
+}
+#[test]fn current_page_shared_alias_dedupes_share_parameters_but_not_cover(){
+ let root=tempfile::tempdir().unwrap();let queue=DownloadCoordinator::update_test_queue(root.path());
+ assert!(queue.submit("https://www.xiaohongshu.com/explore/68614ad6000000000b01f1a4?xsec_token=one".into()).is_ok());
+ assert!(queue.submit("https://www.xiaohongshu.com/discovery/item/68614ad6000000000b01f1a4?xsec_token=two".into()).unwrap_err().starts_with("E_DUPLICATE"));
+ assert!(queue.submit_cover("https://www.xiaohongshu.com/explore/68614ad6000000000b01f1a4".into()).is_ok());
+}
 }

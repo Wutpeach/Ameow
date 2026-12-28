@@ -7,7 +7,7 @@ description: Rust / GPUI 工具链、启动与数据路径。
 
 ## 工具链与启动
 
-`rust-toolchain.toml` 固定 Rust 1.98.1。Windows x64 使用 MSVC，需 Visual Studio C++ Build Tools 与 Windows SDK；Apple Silicon Mac 需 Xcode 开发工具。以下命令从仓库根目录运行：
+`rust-toolchain.toml` 固定 Rust 1.100.1。Windows x64 使用 MSVC，需 Visual Studio C++ Build Tools 与 Windows SDK；Apple Silicon Mac 需 Xcode 开发工具。以下命令从仓库根目录运行：
 
 ```sh
 cargo build --locked --bin ameow

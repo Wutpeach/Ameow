@@ -44,15 +44,32 @@ ameow-cli --json diagnose
 
 --quality 为 highest、balanced、saver，语义与 GUI 一致。--output 必须指向已存在且符合原队列校验的目录；相对路径按调用 CLI 的工作目录解析。选项只覆盖本次任务，不修改 GUI 默认。重试沿用原冻结意图。
 
-提交在没有控制实例时默认启动相邻的普通应用；0.5.3的媒体查询也可启动。Windows 优先走稳定启动器。--no-start 禁止启动，--app PATH 可选择确切开发入口。启动不会额外激活/恢复窗口，窗口仍遵守原应用规则。其他命令在没有实例时返回连接错误。握手等待应用 owner 接受，组件准备继续走既有共同流程。
+提交在没有控制实例时默认启动相邻的普通应用；0.5.3的媒体查询也可启动。Windows 优先走稳定启动器。--no-start 禁止启动，--app PATH 可选择确切开发入口。启动不会额外激活/恢复窗口，窗口仍遵守原应用规则。其他需要桌面实例的命令在没有实例时返回连接错误。握手等待应用 owner 接受，组件准备继续走既有共同流程。
 
-CLI 退出、Ctrl+C、等待超时与失联均不取消任务。取消必须显式执行 cancel。wait 直到权威终态且资源结算后返回结果；GUI 普通重试可能创建新 ID，原失败 ID 仍表示原任务，Gallery 续作可能保持同 ID。
+CLI 退出、Ctrl+C、等待超时与失联均不取消任务。取消必须显式执行 cancel。wait 直到权威终态且资源结算后返回结果；GUI 普通重试可能创建新 ID，原失败 ID 仍表示原任务。
 
 `cancel` 返回 `applied: true` 表示取消意图已受理，不表示资源已经结算。`show` 仍可能返回 `Held`（清理未确认）且 `resources_released: false`；`wait` 此时继续等待或按明确的超时退出 6，不能将该回执当作 `Cancelled`。macOS 在已观察到 fork、取消后无法证明后代结算时沿用此守卫；CLI 与 GUI 读取同一状态。
 
+## 页面解析器
+
+~~~powershell
+ameow-cli --json extractor status
+ameow-cli --json extractor update
+ameow-cli --json extractor rollback
+ameow-cli --json extractor uninstall
+~~~
+
+这些命令直接访问本机受管组件，不连接或启动桌面应用，不建立下载队列。默认使用普通桌面应用的组件目录。指定 `--instance-root PATH` 时使用该隔离目录下的 `runtime`。命令完成后返回结果，无需再执行 `components wait`。
+
+- `status` 只读，未配置也能查询。`result.configured` 表示是否配置了组件，`ready` 表示当前文件通过校验，`version` 和 `previous` 分别是当前和可回退版本，没有时为 `null`。`disabled` 表示已停用。`local` 为 `true` 时使用本地调试组件，只支持查询和卸载，不支持在线更新或回退。
+- 配置了分发源时，`update` 安装、更新或恢复组件，可能联网。`rollback` 回退到上一个可用版本。`uninstall` 卸载并停用自动安装。
+- 桌面端在「设置 → 更新与维护 → 组件」显示已配置的页面解析器。未配置时隐藏该行。
+
+仅未配置正式分发源的调试构建可执行 `ameow-cli --instance-root PATH extractor stage-local ABSOLUTE_BINARY_PATH`。必须传入绝对路径，校验摘要由构建固定，命令不接受摘要参数。本地暂存不提供在线更新，卸载后重新执行该命令即可恢复。正式构建不包含此命令。
+
 ## 机器结果
 
---json 可放在命令前后。stdout 只包含一个 JSON 结果，不含人读日志；错误也输出 JSON。成功 envelope 为：
+--json 可放在命令前后。stdout 只包含一个 JSON 结果，不含人读日志；错误也输出 JSON。页面解析器本地命令成功时包含 protocol_version、ok 和 result，组件操作失败返回 E_EXTRACTOR。连接桌面实例的成功 envelope 为：
 
 ~~~json
 {"protocol_version":1,"request_id":"a_random_request_key","instance_id":"a_random_instance_identity","ok":true,"result":{"task_id":"a_random_instance_identity:1","job_id":1},"error":null}
@@ -67,7 +84,7 @@ show / wait 保留 task_id、原 job_id、revision、attempt、phase、冻结的
 | 0 | 操作成功；等待完整下载成功或 metadata-only 的 Inspected |
 | 2 | 参数或请求不合法 |
 | 3 | 等待部分成功，检查 files |
-| 4 | 等待失败 |
+| 4 | 等待失败或页面解析器操作失败 |
 | 5 | 等待取消 |
 | 6 | 等待超时，任务继续 |
 | 7 | 无控制实例、失联、连接或启动超时 |
@@ -203,7 +220,7 @@ if (-not $Install.ok) { throw $Install.error.message }
 
 `owner.installed_version` 只在正规更新会话可确认已接受的安装记录时提供版本；开发实例为 `null`。安装等待会同时核对新的 owner、应用版本和该安装版本，连接断开不表示成功。
 
-`sessions` 只显示状态和缺失条件，请在浏览器中沿现有授权流程操作。组件检查可选择 `yt-dlp` 或 `gallery-dl`，不传名称时检查两者；更新与恢复须指定组件。先成功检查并确认存在可安装的新版本，再请求更新。每次操作后查询 `components` 或 `app status`，以各自真实阶段、版本和错误判断结果。`app quit`、`app restart` 使用桌面既有停止规则；进行中任务和资源遵循桌面安排。受理、等待、失联及完成是不同结果，失联本身不证明退出或安装完成。
+`sessions` 只显示状态和缺失条件，请在浏览器中沿现有授权流程操作。组件检查针对 `yt-dlp`；更新与恢复须指定组件。先成功检查并确认存在可安装的新版本，再请求更新。每次操作后查询 `components` 或 `app status`，以各自真实阶段、版本和错误判断结果。`app quit`、`app restart` 使用桌面既有停止规则；进行中任务和资源遵循桌面安排。受理、等待、失联及完成是不同结果，失联本身不证明退出或安装完成。
 
 使用 `ameow-cli --help`、`ameow-cli help submit` 或 `ameow-cli components --help` 查询实际命令参数、错误和恢复方式。
 

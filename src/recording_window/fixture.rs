@@ -1,41 +1,64 @@
 use super::*;
 
+#[cfg(all(test, feature = "notes-fixture"))]
+pub(crate) fn exit_build(
+    root: PathBuf,
+    output: PathBuf,
+    w: &mut Window,
+    cx: &mut Context<RecordingWindow>,
+) -> RecordingWindow {
+    let mut view = RecordingWindow::new(
+        root,
+        output,
+        Language::Chinese,
+        false,
+        String::new(),
+        false,
+        w,
+        cx,
+    );
+    view.fixture_quiet = true;
+    view
+}
 #[cfg(feature = "notes-fixture")]
 pub(crate) fn exit_open(
     root: PathBuf,
     output: PathBuf,
     cx: &mut App,
-) -> (WindowHandle<RecordingWindow>, Entity<RecordingWindow>) {
-    let handle = cx
-        .open_window(
-            WindowOptions {
-                show: false,
-                focus: false,
-                window_bounds: Some(WindowBounds::Windowed(Bounds::new(
-                    point(px(-20000.), px(-20000.)),
-                    size(px(540.), px(480.)),
-                ))),
-                ..Default::default()
-            },
-            |w, cx| {
-                cx.new(|cx| {
-                    let mut view = RecordingWindow::new(
-                        root,
-                        output,
-                        Language::Chinese,
-                        false,
-                        String::new(),
-                        false,
-                        w,
-                        cx,
-                    );
-                    view.fixture_quiet = true;
-                    view
-                })
-            },
-        )
-        .unwrap();
-    (handle, handle.entity(cx).unwrap())
+) -> Task<(WindowHandle<RecordingWindow>, Entity<RecordingWindow>)> {
+    cx.spawn(async move |cx| {
+        let handle = cx
+            .open_window(
+                WindowOptions {
+                    show: false,
+                    focus: false,
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        point(px(-20000.), px(-20000.)),
+                        size(px(540.), px(480.)),
+                    ))),
+                    ..Default::default()
+                },
+                move |w, cx| {
+                    cx.new(|cx| {
+                        let mut view = RecordingWindow::new(
+                            root,
+                            output,
+                            Language::Chinese,
+                            false,
+                            String::new(),
+                            false,
+                            w,
+                            cx,
+                        );
+                        view.fixture_quiet = true;
+                        view
+                    })
+                },
+            )
+            .await
+            .unwrap();
+        (handle, handle.entity(cx).unwrap())
+    })
 }
 #[cfg(feature = "notes-fixture")]
 pub(crate) fn exit_start(view: &Entity<RecordingWindow>, window: u64, cx: &mut App) {
@@ -637,10 +660,9 @@ fn placement_only(output: PathBuf) {
         tokens::sync_kit_theme(false, cx);
         let root = output.join("isolated-data");
         std::fs::create_dir(&root).unwrap();
-        let (handle, view) = super::open(
+        let opening = super::open(
             root.clone(), root.clone(), Language::English, false, String::new(), cx,
-        ).unwrap();
-        view.update(cx, |v, _| v.fixture_quiet = true);
+        );
         let displays = ameow_next::screen_capture::displays().unwrap();
         let anchors: Vec<_> = displays.iter().map(|d| CaptureRect {
             x: d.physical.x + (d.physical.width / 4) as i32,
@@ -650,6 +672,8 @@ fn placement_only(output: PathBuf) {
         }).collect();
         assert!(!anchors.is_empty());
         cx.spawn(async move |cx| {
+            let (handle, view) = opening.await.unwrap();
+            view.update(cx, |v, _| v.fixture_quiet = true);
             let mut placements = Vec::new();
             for index in (0..anchors.len()).chain((0..anchors.len()).rev()) {
                 assert_passive();
@@ -775,11 +799,16 @@ pub(crate) fn run(args: &[String]) {
         tokens::sync_kit_theme(night, cx);
         let root = output.join("isolated-data");
         std::fs::create_dir_all(&root).unwrap();
-        let handle = cx.open_window(WindowOptions {
+        let root_for_builder = root.clone();
+        let opened = cx.open_window(WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds::new(point(px(-20000.),px(-20000.)), size(px(780.),px(580.))))),
             titlebar: None, focus: false, show: false, ..Default::default()
-        }, |w, cx| cx.new(|cx| RecordingWindow::new(root.clone(), root.clone(), language, night, "Ctrl+Alt+Shift+R".into(), false, w, cx))).unwrap();
+        }, move |w, cx| cx.new(|cx| RecordingWindow::new(root_for_builder.clone(), root_for_builder, language, night, "Ctrl+Alt+Shift+R".into(), false, w, cx)));
+        cx.spawn(async move |cx| {
+        let handle = opened.await.unwrap();
+        cx.update(|cx| {
         let view = handle.entity(cx).unwrap();
+
         handle.update(cx, |v, w, cx| {
             #[cfg(windows)] unsafe {
                 use windows::Win32::UI::WindowsAndMessaging::{GetWindowLongPtrW,SetWindowLongPtrW,GWL_EXSTYLE,WS_EX_NOACTIVATE,WS_EX_TOOLWINDOW};
@@ -899,6 +928,8 @@ pub(crate) fn run(args: &[String]) {
                 done.set(true);cx.quit();
             }).unwrap();
         }).detach();}).unwrap();
+        });
+        }).detach();
     });
     assert!(result.get(), "fixture did not finish");
 }
@@ -913,12 +944,12 @@ pub(crate) fn exit_notify_capture_released(view: &Entity<RecordingWindow>, cx: &
 }
 
 /// Exercise the real recorder configuration without enumerating windows or starting capture.
-pub(crate) fn capture_region(
+pub(crate) async fn capture_region(
     output: &std::path::Path,
     region: ameow_next::screen_capture::PixelRect,
     language: Language,
     night: bool,
-    cx: &mut App,
+    cx: &mut AsyncApp,
 ) {
     let path = output.to_owned();
     let handle = cx
@@ -933,7 +964,7 @@ pub(crate) fn capture_region(
                 focus: false,
                 ..Default::default()
             },
-            |w, cx| {
+            move |w, cx| {
                 cx.new(|cx| {
                     RecordingWindow::new(
                         path.clone(),
@@ -948,6 +979,7 @@ pub(crate) fn capture_region(
                 })
             },
         )
+        .await
         .unwrap();
     handle
         .update(cx, |r, w, cx| {

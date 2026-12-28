@@ -7,6 +7,7 @@ param(
     [Parameter(Mandatory)][string]$OutputDirectory,
     [string]$Iscc = "${env:ProgramFiles(x86)}/Inno Setup 6/ISCC.exe",
     [switch]$Fixture,
+    [string]$OfflineInputDirectory,
     [switch]$MirrorNoticesForMeasurement
 )
 Set-StrictMode -Version Latest
@@ -110,15 +111,55 @@ try {
 $launcherRecord = @($report.members | Where-Object path -CEQ 'Ameow.exe')
 if ($launcherRecord.Count -ne 1) { throw 'Missing stable launcher.' }
 $lines += 'Source: "' + (Join-Path $payload 'Ameow.exe') + '"; DestDir: "{tmp}"; DestName: "ameow-setup-maintenance.exe"; Flags: dontcopy'
+$lines += 'Source: "' + (Join-Path $payload 'entry.json') + '"; DestDir: "{tmp}"; DestName: "ameow-setup-entry.json"; Flags: dontcopy'
+if ($OfflineInputDirectory) {
+    Assert-PlainPath $OfflineInputDirectory
+    if ($MirrorNoticesForMeasurement -or $output -match '[{}]') { throw 'Invalid offline build path or mode.' }
+    $offlineRoot = Join-Path $output "offline/$version"
+    $offlineArgs = @((Join-Path $repository 'scripts/stage_offline.py'), 'windows', $OfflineInputDirectory, $offlineRoot, $version)
+    if ($Fixture) { $offlineArgs += '--inspect' }
+    $staged = & python -I -B @offlineArgs
+    if ($LASTEXITCODE) { throw 'Offline staging failed.' }
+    $offline = ($staged -join "`n") | ConvertFrom-Json
+    if ($offline.inspection -ne [bool]$Fixture) { throw 'Offline input mode mismatch.' }
+    $offlineChecks = @('procedure VerifyOffline;', 'var P: String;', 'begin')
+    $offlineRemoval = @('procedure RemoveOffline;', 'var P: String;', 'begin')
+    foreach ($item in $offline.files) {
+        $source = Join-Path $offlineRoot $item.path
+        Check-Record $source $item
+        $relative = "AmeowOffline\$version\" + $item.path.Replace('/', '\')
+        $directory = [IO.Path]::GetDirectoryName($relative)
+        $lines += 'Source: "' + $source + '"; DestDir: "{app}\' + $directory + '"; Flags: ignoreversion uninsneveruninstall nocompression'
+        $versionChecks += "  if not PlainDestination(ExpandConstant('{app}\$relative')) then exit;"
+        $offlineChecks += "  P := ExpandConstant('{app}\$relative');"
+        $offlineChecks += "  if not PlainDestination(P) or not FileExists(P) or (CompareText(GetSHA256OfFile(P), '$($item.sha256)') <> 0) then RaiseException(CustomMessage('MaintenanceFailed'));"
+        $offlineRemoval += "  P := ExpandConstant('{app}\$relative');"
+        $offlineRemoval += "  if PlainDestination(P) and FileExists(P) and (CompareText(GetSHA256OfFile(P), '$($item.sha256)') = 0) then DeleteFile(P);"
+    }
+    $offlineChecks += 'end;'
+    foreach ($relative in @("AmeowOffline\$version\extractor", "AmeowOffline\$version", 'AmeowOffline')) {
+        $offlineRemoval += "  P := ExpandConstant('{app}\$relative'); if PlainDestination(P) then RemoveDir(P);"
+    }
+    $offlineRemoval += 'end;'
+}
 $include = Join-Path $output 'payload.iss'
 [IO.File]::WriteAllLines($include, [string[]]$lines, $utf8)
 if (@($report.members | Where-Object path -CEQ "versions/$version/Ameow.exe").Count -ne 1) { throw 'Missing versioned application.' }
+if (-not $Fixture) {
+    & python -I -B (Join-Path $PSScriptRoot 'aria2_windows/check_app.py') (Join-Path $payload "versions/$version")
+    if ($LASTEXITCODE -ne 0) { throw 'E_RELEASE_ARIA2_BUNDLE: expected one pinned archive in the versioned application.' }
+}
 $versionCheckInclude = Join-Path $output 'version-check.iss'
 [IO.File]::WriteAllLines($versionCheckInclude, [string[]](@('function VersionFilesMatch: Boolean;', 'begin', '  Result := False;') + $versionChecks + @('  Result := True;', 'end;')), $utf8)
+if ($OfflineInputDirectory) {
+    [IO.File]::AppendAllLines($versionCheckInclude, [string[]]($offlineChecks + $offlineRemoval), $utf8)
+}
 $manifestSource = Join-Path $SignedDirectory 'manifest.json'
 $manifestSourceRecord = Record $manifestSource 'manifest.json'
 $installerName = "Ameow_${version}_windows_x64_installer$fileSuffix"
+if ($OfflineInputDirectory) { $installerName = "Ameow_$($version)_windows_x64_offline_installer$fileSuffix" }
 $defines = @("/DPayloadInclude=$include", "/DVersionCheckInclude=$versionCheckInclude", "/DApplicationId=$appId", "/DApplicationName=$name", "/DApplicationVersion=$version", "/DLauncherHash=$($launcherRecord[0].sha256)", "/DDeliveryOutput=$output", "/DInstallerName=$installerName")
+if ($OfflineInputDirectory) { $defines += '/DOfflineBuild=1' }
 if ($Fixture) { $defines += '/DValidationBuild=1' }
 $definition = Record (Join-Path $repository 'distribution/ameow.iss') 'distribution/ameow.iss'
 $packaging = Record $PSCommandPath 'scripts/package_windows.ps1'
@@ -127,11 +168,17 @@ $versionCheckRecord = Record $versionCheckInclude 'version-check.iss'
 $installerResources = @('assets/brand/ameow.ico', 'distribution/ameow-wizard-large.png', 'distribution/languages/ChineseSimplified.isl', 'distribution/languages/ChineseTraditional.isl') | ForEach-Object { Record (Join-Path $repository $_) $_ }
 $compilerMessages = Record (Join-Path (Split-Path -Parent $Iscc) 'Default.isl') 'Default.isl'
 $installerSource = Installer-Source
+if ($OfflineInputDirectory -and -not $Fixture -and ($installerSource.dirty -or $installerSource.commit -cne $report.build.commit)) {
+    throw 'Offline application and release inputs must be from the same clean commit.'
+}
 & $Iscc /Qp @defines (Join-Path $repository 'distribution/ameow.iss') *> (Join-Path $output 'inno-build.log')
 if ($LASTEXITCODE -ne 0) { throw "Inno compilation failed; see $output/inno-build.log" }
 Check-Record (Join-Path $repository $definition.path) $definition
 Check-Record $PSCommandPath $packaging
 Check-Record $include $includeRecord
+if ($OfflineInputDirectory) {
+    foreach ($item in $offline.files) { Check-Record (Join-Path $offlineRoot $item.path) $item }
+}
 Check-Record $versionCheckInclude $versionCheckRecord
 foreach ($resource in $installerResources) { Check-Record (Join-Path $repository $resource.path) $resource }
 Check-Record (Join-Path (Split-Path -Parent $Iscc) 'Default.isl') $compilerMessages
@@ -149,8 +196,10 @@ $installer = Record (Join-Path $output "$installerName.exe") "$installerName.exe
 $portable = Record (Join-Path $output $portableName) $portableName
 $manifest = Record (Join-Path $output $manifestName) $manifestName
 $assets = @($installer, $portable, $manifest)
+if ($OfflineInputDirectory) { $assets = @($installer) }
 foreach ($asset in $assets) { Check-Record (Join-Path $output $asset.path) $asset }
 [IO.File]::WriteAllLines((Join-Path $output 'SHA256SUMS.txt'), [string[]]@($assets | ForEach-Object { "$($_.sha256)  $($_.path)" }), $utf8)
 $result = [ordered]@{schema=1;mode=$suffix;fixture=[bool]$Fixture;licenseMeasurementOnly=[bool]$MirrorNoticesForMeasurement;productionKeyCreated=$false;build=$report.build;installer=$installer;portable=$portable;update=$portable;manifest=$manifest;assets=$assets;members=$report.members;installedMembers=$installedMembers;omittedRootLicenseMirrors=$omittedRootLicenses;installerSource=$installerSource;installerDefinition=$definition;installerResources=@($installerResources);compilerMessages=$compilerMessages;packaging=$packaging;compiler=(Record $Iscc 'ISCC.exe')}
+if ($OfflineInputDirectory) { $result['offline'] = $offline }
 [IO.File]::WriteAllText((Join-Path $output 'delivery.json'), ($result | ConvertTo-Json -Depth 30), $utf8)
 Write-Output "Windows delivery: $output/delivery.json ($suffix; nothing uploaded)"

@@ -2,11 +2,13 @@
 
 The single build entry is scripts/package_portable.ps1. It builds Ameow.exe, AmeowLauncher.exe, ameow-cli.exe, ameow-browser-host.exe and the offline ameow-release.exe, then prepares verified unsigned build inputs and an unsigned plan. Windows 0.5.2 introduced the current layout: signing creates one complete portable ZIP which is also the application-update payload; it no longer creates a single-EXE update ZIP. It never signs or uploads.
 
+Supply the Windows ZIP produced by the [locked aria2 recipe](../scripts/aria2_windows/README.md) with `-Aria2Zip` or the process variable `AMEOW_WINDOWS_ARIA2_ZIP`. The explicit argument takes precedence. Python 3.11+ checks the built application and its notices before unsigned preparation. The input receipt records the archive size and digest without the machine path. The manual Windows workflow cross-compiles on Ubuntu and packages that same run's verified executable with Python 3.12 on Windows.
+
 ~~~powershell
-./scripts/package_portable.ps1 -TargetDirectory D:/AmeowRelease/target -OutputDirectory D:/AmeowRelease/candidate/build
+./scripts/package_portable.ps1 -Aria2Zip D:/aria2-build/out/aria2c.zip -TargetDirectory D:/AmeowRelease/target -OutputDirectory D:/AmeowRelease/candidate/build
 ~~~
 
-Use Rust 1.98.1 / Windows x64 MSVC and prepare the locked dependencies for the offline build. The build uses static CRT, separate target/output directories and a fresh output directory. Existing evidence and output are never overwritten.
+Use Rust 1.100.1 / Windows x64 MSVC and prepare the locked dependencies for the offline build. The build uses static CRT, separate target/output directories and a fresh output directory. Existing evidence and output are never overwritten.
 
 No approval status, review file, reviewer identity or version Tag is needed to build. The former Gate A/B paths and BuildOnly/ReleasePreparation/PackageMode combination are removed. Local dirty builds may prepare unsigned development inputs; their dirty identity is recorded and they cannot be signed as production releases. For a release, invoke the same script from an independent clean checkout of a definite Commit; leave unrelated development changes alone. A version Tag is checked only when supplied by a Tag-triggered CI run, or at final publication.
 
@@ -18,12 +20,16 @@ Use the existing offline sign and verify-signed commands, then scripts/package_w
 
 Production private keys stay outside Git and candidate directories, under the publisher's custody; CI cannot generate or use them. No Authenticode certificate is required by these tools. Actual third-party license/source/attribution and publisher eligibility obligations remain the publisher's responsibility; the inventory records source and material integrity, not license approval.
 
+## Additional Offline delivery
+
+See [Offline inputs, recovery and the separate delivery path](offline.md). The original portable ZIP and application-update assets remain unchanged.
+
 ## Signing and delivery
 
 Use a separate clean checkout for the selected application commit. Fetch the locked Windows dependencies before the offline build:
 
 ```powershell
-cargo +1.98.1 fetch --locked --target x86_64-pc-windows-msvc
+cargo +1.100.1 fetch --locked --target x86_64-pc-windows-msvc
 ```
 
 The build produces `release-build.json`, `ameow-release.exe` and `prepared/`. Check the recorded commit/tree, `dirty=false`, version, platform and compiled production public keys. A tag is not required at build time. Do not mix outputs from different builds.

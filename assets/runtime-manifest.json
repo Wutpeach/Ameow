@@ -4,37 +4,1031 @@
   "components": [
     {
       "name": "yt-dlp",
-      "version": "2026.11.23",
-      "url": "https://github.com/yt-dlp/yt-dlp/releases/download/2026.11.23/yt-dlp.exe",
-      "bytes": 23627865,
-      "sha256": "622ED48023CAC1DAA52A3BF3A6AC38F03514DE214B5F0FA069389FD0F6D17E5C",
-      "license": "GPL-3.0-or-later (official bundled executable); repository Unlicense; bundled EJS 0.8.0 Unlicense with ISC/MIT third-party notices",
-      "source": "https://github.com/yt-dlp/yt-dlp/tree/2026.11.23",
+      "version": "2026.12.12",
+      "url": "https://github.com/yt-dlp/yt-dlp/releases/download/2026.12.12/yt-dlp_win.zip",
+      "bytes": 23971608,
+      "sha256": "838224680E56894D2873FAD6441C29A6F52641D96F7ECFD03DD3C799BE53A9D7",
+      "license": "GPL-3.0-or-later (official directory distribution); repository Unlicense; bundled EJS 0.9.0 Unlicense with ISC/MIT third-party notices",
+      "source": "https://github.com/yt-dlp/yt-dlp/tree/2026.12.12",
       "files": [
         {
-          "archive_path": null,
+          "archive_path": "yt-dlp.exe",
           "name": "yt-dlp.exe",
-          "sha256": "622ED48023CAC1DAA52A3BF3A6AC38F03514DE214B5F0FA069389FD0F6D17E5C",
+          "sha256": "D31440E11B6C086695FFC2E60561DAFC95082766AD36D8EE3EE63EC2C63F2329",
           "probe": "--version",
-          "version_contains": "2026.11.23"
+          "version_contains": "2026.12.12"
+        },
+        {
+          "archive_path": "_internal/Cryptodome/Cipher/_ARC4.pyd",
+          "name": "_internal/Cryptodome/Cipher/_ARC4.pyd",
+          "sha256": "2B077C3435324A51FDD25EA5A26BD657CAAA5C3F3F208D763CB0FC5CF5FB3D57",
+          "probe": "",
+          "version_contains": ""
+        },
+        {
+          "archive_path": "_internal/Cryptodome/Cipher/_Salsa20.pyd",
+          "name": "_internal/Cryptodome/Cipher/_Salsa20.pyd",
+          "sha256": "BB87F74AB8C7BD39EF2A9C0B9D197F969793BC406D6A9AF443DDC0A0CB588609",
+          "probe": "",
+          "version_contains": ""
+        },
+        {
+          "archive_path": "_internal/Cryptodome/Cipher/_chacha20.pyd",
+          "name": "_internal/Cryptodome/Cipher/_chacha20.pyd",
+          "sha256": "02C61D3D7A897FAC1D51B1AD5A2A82AEC6C6A6283F8245FBF1DB5E60A0C23443",
+          "probe": "",
+          "version_contains": ""
+        },
+        {
+          "archive_path": "_internal/Cryptodome/Cipher/_pkcs1_decode.pyd",
+          "name": "_internal/Cryptodome/Cipher/_pkcs1_decode.pyd",
+          "sha256": "035C9A585F32B9FEF57926C7444883148F96B04F5D6BB7DD801BF097B5D97A6E",
+          "probe": "",
+          "version_contains": ""
+        },
+        {
+          "archive_path": "_internal/Cryptodome/Cipher/_raw_aes.pyd",
+          "name": "_internal/Cryptodome/Cipher/_raw_aes.pyd",
+          "sha256": "2C066FB52DEC96D3B03B0D59A4D2BC680793EECC78430D33E5A1942B8CEEFD39",
+          "probe": "",
+          "version_contains": ""
+        },
+        {
+          "archive_path": "_internal/Cryptodome/Cipher/_raw_aesni.pyd",
+          "name": "_internal/Cryptodome/Cipher/_raw_aesni.pyd",
+          "sha256": "73C0E4A4C39B4CA889D206141B06939366C383DCCE9E48EC77493C77EB8C9350",
+          "probe": "",
+          "version_contains": ""
+        },
+        {
+          "archive_path": "_internal/Cryptodome/Cipher/_raw_arc2.pyd",
+          "name": "_internal/Cryptodome/Cipher/_raw_arc2.pyd",
+          "sha256": "4B7A3231026C274C8A05BD470B26D7C638FF9A12F4F4E87E4D24CE13718C4B90",
+          "probe": "",
+          "version_contains": ""
+        },
+        {
+          "archive_path": "_internal/Cryptodome/Cipher/_raw_blowfish.pyd",
+          "name": "_internal/Cryptodome/Cipher/_raw_blowfish.pyd",
+          "sha256": "DBACCC76CCD717FC93EDC85763F402F54CF451BE921168B7E4C81C83BEFAAA81",
+          "probe": "",
+          "version_contains": ""
+        },
+        {
+          "archive_path": "_internal/Cryptodome/Cipher/_raw_cast.pyd",
+          "name": "_internal/Cryptodome/Cipher/_raw_cast.pyd",
+          "sha256": "38243E704F8C87B388CEEF8532711256A16F86B9B8A732D3B4C0CBC21AE7CE62",
+          "probe": "",
+          "version_contains": ""
+        },
+        {
+          "archive_path": "_internal/Cryptodome/Cipher/_raw_cbc.pyd",
+          "name": "_internal/Cryptodome/Cipher/_raw_cbc.pyd",
+          "sha256": "650DF70C8AF6456C0C88C790C56BCC2311970D88394E789F6F4E9C633A782151",
+          "probe": "",
+          "version_contains": ""
+        },
+        {
+          "archive_path": "_internal/Cryptodome/Cipher/_raw_cfb.pyd",
+          "name": "_internal/Cryptodome/Cipher/_raw_cfb.pyd",
+          "sha256": "617AE8897F5B59F714A31ED66E13E32BBCC22041FCEDB444C112DCD67B797E85",
+          "probe": "",
+          "version_contains": ""
+        },
+        {
+          "archive_path": "_internal/Cryptodome/Cipher/_raw_ctr.pyd",
+          "name": "_internal/Cryptodome/Cipher/_raw_ctr.pyd",
+          "sha256": "7952DDEF6D8122ABC55D04E3C3B23F60765DCD9857BC731639A49C01E1351D63",
+          "probe": "",
+          "version_contains": ""
+        },
+        {
+          "archive_path": "_internal/Cryptodome/Cipher/_raw_des.pyd",
+          "name": "_internal/Cryptodome/Cipher/_raw_des.pyd",
+          "sha256": "0CBC5D1D1F062208857D6E66E1559AEC934C5FF9BF9ED36B1E5B74F7640A9EFE",
+          "probe": "",
+          "version_contains": ""
+        },
+        {
+          "archive_path": "_internal/Cryptodome/Cipher/_raw_des3.pyd",
+          "name": "_internal/Cryptodome/Cipher/_raw_des3.pyd",
+          "sha256": "DA0F6951F914EC8E24E280F2868030672DBABF7C00864D7448A2B439F60602AD",
+          "probe": "",
+          "version_contains": ""
+        },
+        {
+          "archive_path": "_internal/Cryptodome/Cipher/_raw_ecb.pyd",
+          "name": "_internal/Cryptodome/Cipher/_raw_ecb.pyd",
+          "sha256": "6D8485092AE6B09EFD990C207D1D4257666D2D360A6601C184CF8C57B09C4EA1",
+          "probe": "",
+          "version_contains": ""
+        },
+        {
+          "archive_path": "_internal/Cryptodome/Cipher/_raw_eksblowfish.pyd",
+          "name": "_internal/Cryptodome/Cipher/_raw_eksblowfish.pyd",
+          "sha256": "4CE25CEF683C369DF88B6AAEE4891C2AB909222AF623B98876CCD458AF4756F1",
+          "probe": "",
+          "version_contains": ""
+        },
+        {
+          "archive_path": "_internal/Cryptodome/Cipher/_raw_ocb.pyd",
+          "name": "_internal/Cryptodome/Cipher/_raw_ocb.pyd",
+          "sha256": "48DB0149AAA2305E05C7AF6F7F2626FEDDFCC456CC854A95EE6BC3FC8AF99F82",
+          "probe": "",
+          "version_contains": ""
+        },
+        {
+          "archive_path": "_internal/Cryptodome/Cipher/_raw_ofb.pyd",
+          "name": "_internal/Cryptodome/Cipher/_raw_ofb.pyd",
+          "sha256": "E08AB310422FA69FBFCA176339021778F8782A904CEC60084610422478D088BC",
+          "probe": "",
+          "version_contains": ""
+        },
+        {
+          "archive_path": "_internal/Cryptodome/Hash/_BLAKE2b.pyd",
+          "name": "_internal/Cryptodome/Hash/_BLAKE2b.pyd",
+          "sha256": "C32B08338B56B0308B6F1B9198911C4CFBFB995E67E708360C68BEE5C0844D98",
+          "probe": "",
+          "version_contains": ""
+        },
+        {
+          "archive_path": "_internal/Cryptodome/Hash/_BLAKE2s.pyd",
+          "name": "_internal/Cryptodome/Hash/_BLAKE2s.pyd",
+          "sha256": "60ECC78A661A2F1416118202DA82ACEACBF9F775A1EF83727BC0E042C201108F",
+          "probe": "",
+          "version_contains": ""
+        },
+        {
+          "archive_path": "_internal/Cryptodome/Hash/_MD2.pyd",
+          "name": "_internal/Cryptodome/Hash/_MD2.pyd",
+          "sha256": "C5A96067C82C5CCD6A231B911AD186B552197862BFF7F20856016E2B014E30FD",
+          "probe": "",
+          "version_contains": ""
+        },
+        {
+          "archive_path": "_internal/Cryptodome/Hash/_MD4.pyd",
+          "name": "_internal/Cryptodome/Hash/_MD4.pyd",
+          "sha256": "62C9BC06674D65FA4A0482CBB611EEAD430EC702613488CC0A56F42B12466D81",
+          "probe": "",
+          "version_contains": ""
+        },
+        {
+          "archive_path": "_internal/Cryptodome/Hash/_MD5.pyd",
+          "name": "_internal/Cryptodome/Hash/_MD5.pyd",
+          "sha256": "8111A554790C0BCE631136745D8F47D1CB74B8B7A24653B9DCA9ABC16F7405B5",
+          "probe": "",
+          "version_contains": ""
+        },
+        {
+          "archive_path": "_internal/Cryptodome/Hash/_RIPEMD160.pyd",
+          "name": "_internal/Cryptodome/Hash/_RIPEMD160.pyd",
+          "sha256": "56AD242B17083D006D583AFCED56D5639B07A6650F708B83410F656DF1E55B3E",
+          "probe": "",
+          "version_contains": ""
+        },
+        {
+          "archive_path": "_internal/Cryptodome/Hash/_SHA1.pyd",
+          "name": "_internal/Cryptodome/Hash/_SHA1.pyd",
+          "sha256": "12B486C2642A4CB3F0945D446DBC7314A59EBF939C2085943805245A65920891",
+          "probe": "",
+          "version_contains": ""
+        },
+        {
+          "archive_path": "_internal/Cryptodome/Hash/_SHA224.pyd",
+          "name": "_internal/Cryptodome/Hash/_SHA224.pyd",
+          "sha256": "FACDE9F5CFAE316A6D4B9EE75BDDFFCFE3B5F5F6A60E73B879E33D99C35282CA",
+          "probe": "",
+          "version_contains": ""
+        },
+        {
+          "archive_path": "_internal/Cryptodome/Hash/_SHA256.pyd",
+          "name": "_internal/Cryptodome/Hash/_SHA256.pyd",
+          "sha256": "5843CF7090C0DF52FB0D9CC0419D0E4E3C3ABCA61079568AD9A218D3065E5169",
+          "probe": "",
+          "version_contains": ""
+        },
+        {
+          "archive_path": "_internal/Cryptodome/Hash/_SHA384.pyd",
+          "name": "_internal/Cryptodome/Hash/_SHA384.pyd",
+          "sha256": "EC35372F74C1F16C255C5DB2034C9BA9F0FEE4994FE541E16C7B0AE7431243E7",
+          "probe": "",
+          "version_contains": ""
+        },
+        {
+          "archive_path": "_internal/Cryptodome/Hash/_SHA512.pyd",
+          "name": "_internal/Cryptodome/Hash/_SHA512.pyd",
+          "sha256": "17809C3D967FF362FCC3D039B1948F07ACBA9E556BD9CB982C5D17018B09F789",
+          "probe": "",
+          "version_contains": ""
+        },
+        {
+          "archive_path": "_internal/Cryptodome/Hash/_ghash_clmul.pyd",
+          "name": "_internal/Cryptodome/Hash/_ghash_clmul.pyd",
+          "sha256": "ADF7DB8B403BB5E15C891B2532BC04F5255C5E8690D97E83E6BAC5EFEBA6AD4B",
+          "probe": "",
+          "version_contains": ""
+        },
+        {
+          "archive_path": "_internal/Cryptodome/Hash/_ghash_portable.pyd",
+          "name": "_internal/Cryptodome/Hash/_ghash_portable.pyd",
+          "sha256": "9D361391AFBD9D415D386C888989CFD66C78930F1BAAAAAF760C2D7070F4E58A",
+          "probe": "",
+          "version_contains": ""
+        },
+        {
+          "archive_path": "_internal/Cryptodome/Hash/_keccak.pyd",
+          "name": "_internal/Cryptodome/Hash/_keccak.pyd",
+          "sha256": "375A78D65879341D1369961CBB73B20D8FCEBF21FD731CF8E300B830C4B2C218",
+          "probe": "",
+          "version_contains": ""
+        },
+        {
+          "archive_path": "_internal/Cryptodome/Hash/_poly1305.pyd",
+          "name": "_internal/Cryptodome/Hash/_poly1305.pyd",
+          "sha256": "114DB39E28506836E2C08C9859A67E0E3A65361EDEC5A50AECA3E4C5B0851363",
+          "probe": "",
+          "version_contains": ""
+        },
+        {
+          "archive_path": "_internal/Cryptodome/Math/_modexp.pyd",
+          "name": "_internal/Cryptodome/Math/_modexp.pyd",
+          "sha256": "B6BC4BF6908758A702FB519F1A63F073372208A4A05F7661C79005CD2C60F3A0",
+          "probe": "",
+          "version_contains": ""
+        },
+        {
+          "archive_path": "_internal/Cryptodome/Protocol/_scrypt.pyd",
+          "name": "_internal/Cryptodome/Protocol/_scrypt.pyd",
+          "sha256": "2028877E75CD6AE4B3FC67DDA0056CE92FFEF9832BE5AEB675431CA56BEEF655",
+          "probe": "",
+          "version_contains": ""
+        },
+        {
+          "archive_path": "_internal/Cryptodome/PublicKey/_curve25519.pyd",
+          "name": "_internal/Cryptodome/PublicKey/_curve25519.pyd",
+          "sha256": "25534785CA08E11CD2F5A8A2FA0A5C02ACB74D7B13D66C17F74677B37BB155DA",
+          "probe": "",
+          "version_contains": ""
+        },
+        {
+          "archive_path": "_internal/Cryptodome/PublicKey/_curve448.pyd",
+          "name": "_internal/Cryptodome/PublicKey/_curve448.pyd",
+          "sha256": "1E567BB3AFCA67EB59CE764BF5FA8696F5F4A75DEBA2A95FEE08061FC589D553",
+          "probe": "",
+          "version_contains": ""
+        },
+        {
+          "archive_path": "_internal/Cryptodome/PublicKey/_ec_ws.pyd",
+          "name": "_internal/Cryptodome/PublicKey/_ec_ws.pyd",
+          "sha256": "974FC6ED63158A16930E09421E45D10B8CC92D7DFE36A8B89A72BBAF4EAFB8C5",
+          "probe": "",
+          "version_contains": ""
+        },
+        {
+          "archive_path": "_internal/Cryptodome/PublicKey/_ed25519.pyd",
+          "name": "_internal/Cryptodome/PublicKey/_ed25519.pyd",
+          "sha256": "6CA64B7791AD72465864468CD82BE1930AEA9E7ACE2708C257056B5DBF0665A5",
+          "probe": "",
+          "version_contains": ""
+        },
+        {
+          "archive_path": "_internal/Cryptodome/PublicKey/_ed448.pyd",
+          "name": "_internal/Cryptodome/PublicKey/_ed448.pyd",
+          "sha256": "22AF46FD4B25E6E8EB1095BF93AA64CF97D69C850E451E9A8F3020A1928C245E",
+          "probe": "",
+          "version_contains": ""
+        },
+        {
+          "archive_path": "_internal/Cryptodome/Util/_cpuid_c.pyd",
+          "name": "_internal/Cryptodome/Util/_cpuid_c.pyd",
+          "sha256": "D4FB1D13244F4A8642EA17BD943C84E78D418408DBAD4D28ABDC39BFBB785604",
+          "probe": "",
+          "version_contains": ""
+        },
+        {
+          "archive_path": "_internal/Cryptodome/Util/_strxor.pyd",
+          "name": "_internal/Cryptodome/Util/_strxor.pyd",
+          "sha256": "A3DADE83C73F4BFEB41B3623EFC947936F632B0FCA532D497D28E64C2419EDF5",
+          "probe": "",
+          "version_contains": ""
+        },
+        {
+          "archive_path": "_internal/THIRD_PARTY_LICENSES.txt",
+          "name": "_internal/THIRD_PARTY_LICENSES.txt",
+          "sha256": "DB2C768518669620AA36C53B70E2471E47CB61C13905A96DD16DF0F5F853DD29",
+          "probe": "",
+          "version_contains": ""
+        },
+        {
+          "archive_path": "_internal/VCRUNTIME140.dll",
+          "name": "_internal/VCRUNTIME140.dll",
+          "sha256": "D1F4225DF2CD877DBF130D5668A021DCE3F94118455FF5EC952061C30AFC9CE7",
+          "probe": "",
+          "version_contains": ""
+        },
+        {
+          "archive_path": "_internal/VCRUNTIME140_1.dll",
+          "name": "_internal/VCRUNTIME140_1.dll",
+          "sha256": "A7146C08F89FE5B04541AB507CDB59FF7B44534D4BA3C668A426C6450A03434E",
+          "probe": "",
+          "version_contains": ""
+        },
+        {
+          "archive_path": "_internal/_asyncio.pyd",
+          "name": "_internal/_asyncio.pyd",
+          "sha256": "E0769DB6F2F5AA2CDAD8D2E92CFA98CBD9B69699F6B523F5073C736C73663BE7",
+          "probe": "",
+          "version_contains": ""
+        },
+        {
+          "archive_path": "_internal/_brotli.cp314-win_amd64.pyd",
+          "name": "_internal/_brotli.cp314-win_amd64.pyd",
+          "sha256": "E91121006FC85B001A9D51B9293719D1AF0E56E774BFD396BFE1D3CCF21BAF85",
+          "probe": "",
+          "version_contains": ""
+        },
+        {
+          "archive_path": "_internal/_bz2.pyd",
+          "name": "_internal/_bz2.pyd",
+          "sha256": "6A85FCB38E8085EA0D11C43B2507BDBB2B493CE869B6CE0CDDB1C027790B8E62",
+          "probe": "",
+          "version_contains": ""
+        },
+        {
+          "archive_path": "_internal/_cffi_backend.cp314-win_amd64.pyd",
+          "name": "_internal/_cffi_backend.cp314-win_amd64.pyd",
+          "sha256": "9E99B2184C60F21A88CAFC374386DED3559E8694ED7CF111F2869E066D303334",
+          "probe": "",
+          "version_contains": ""
+        },
+        {
+          "archive_path": "_internal/_ctypes.pyd",
+          "name": "_internal/_ctypes.pyd",
+          "sha256": "3E934DD40386D47440609A03DC5C6562B237641A3B88ED14EA7FDE38148F62E6",
+          "probe": "",
+          "version_contains": ""
+        },
+        {
+          "archive_path": "_internal/_decimal.pyd",
+          "name": "_internal/_decimal.pyd",
+          "sha256": "F1AFA71CD986FA8C2FA0BAF9C06D9C2AA706C441C0B15BC7916D9BE37D3646D3",
+          "probe": "",
+          "version_contains": ""
+        },
+        {
+          "archive_path": "_internal/_elementtree.pyd",
+          "name": "_internal/_elementtree.pyd",
+          "sha256": "1DE03F0426C753FF3F67AB2CEBA79B0C26F5570E3CF9C9C3065B66FF9539552F",
+          "probe": "",
+          "version_contains": ""
+        },
+        {
+          "archive_path": "_internal/_hashlib.pyd",
+          "name": "_internal/_hashlib.pyd",
+          "sha256": "D6C1A2850A0C82244213342C4A033428A2CE81C77C295635B6F244D95671E5B3",
+          "probe": "",
+          "version_contains": ""
+        },
+        {
+          "archive_path": "_internal/_lzma.pyd",
+          "name": "_internal/_lzma.pyd",
+          "sha256": "805B2ED6207E859D848AA5E2E5CF555AEFDBEBEF4A4B914738B2D881ABBBA078",
+          "probe": "",
+          "version_contains": ""
+        },
+        {
+          "archive_path": "_internal/_multiprocessing.pyd",
+          "name": "_internal/_multiprocessing.pyd",
+          "sha256": "FC2E984D22FDD1F988046A539B5B96FB633D007A60B9192E487B472AA6E846BB",
+          "probe": "",
+          "version_contains": ""
+        },
+        {
+          "archive_path": "_internal/_overlapped.pyd",
+          "name": "_internal/_overlapped.pyd",
+          "sha256": "E6B106707D0745FA860D29371483CE97122AF3FE4D3A88234E640C1C5A3132AB",
+          "probe": "",
+          "version_contains": ""
+        },
+        {
+          "archive_path": "_internal/_queue.pyd",
+          "name": "_internal/_queue.pyd",
+          "sha256": "E2771E7AAA765480B4BE7CFF81D96C8CE743C11006B89ADE05F2F7036065DB5C",
+          "probe": "",
+          "version_contains": ""
+        },
+        {
+          "archive_path": "_internal/_socket.pyd",
+          "name": "_internal/_socket.pyd",
+          "sha256": "6A0C05B2D54CF20EBE5ACC0975CD485AF88A681F88B83ACAA8006B1E12794589",
+          "probe": "",
+          "version_contains": ""
+        },
+        {
+          "archive_path": "_internal/_sqlite3.pyd",
+          "name": "_internal/_sqlite3.pyd",
+          "sha256": "4D2AFE883ED1903443DCF84D2284C101AB43D11F66FFB834E06450035A0585AD",
+          "probe": "",
+          "version_contains": ""
+        },
+        {
+          "archive_path": "_internal/_ssl.pyd",
+          "name": "_internal/_ssl.pyd",
+          "sha256": "0C60E5BED939F140A2E121CBB06FE4EE2E5CD02AE1E0ADE26EA644059F9326CE",
+          "probe": "",
+          "version_contains": ""
+        },
+        {
+          "archive_path": "_internal/_uuid.pyd",
+          "name": "_internal/_uuid.pyd",
+          "sha256": "6B9CBE06ACFFB155224E5F5C0DD02CC1761784ECBE3DCBD2CD1FB9BB95875352",
+          "probe": "",
+          "version_contains": ""
+        },
+        {
+          "archive_path": "_internal/_wmi.pyd",
+          "name": "_internal/_wmi.pyd",
+          "sha256": "6A9BD388EAC7BCA294C2F4518FD818E1C99977D2969F7A62E564A78B04525B2F",
+          "probe": "",
+          "version_contains": ""
+        },
+        {
+          "archive_path": "_internal/_zstd.pyd",
+          "name": "_internal/_zstd.pyd",
+          "sha256": "4350B3D141131C0359E431A293F5B313BA7BAD0374425D1A53E0BC34B2B22E31",
+          "probe": "",
+          "version_contains": ""
+        },
+        {
+          "archive_path": "_internal/api-ms-win-core-console-l1-1-0.dll",
+          "name": "_internal/api-ms-win-core-console-l1-1-0.dll",
+          "sha256": "88ACE577A9C51061CB7D1A36BABBBEFA48212FADC838FFDE98FDFFF60DE18386",
+          "probe": "",
+          "version_contains": ""
+        },
+        {
+          "archive_path": "_internal/api-ms-win-core-datetime-l1-1-0.dll",
+          "name": "_internal/api-ms-win-core-datetime-l1-1-0.dll",
+          "sha256": "1BD81DFD19204B44662510D9054852FB77C9F25C1088D647881C9B976CC16818",
+          "probe": "",
+          "version_contains": ""
+        },
+        {
+          "archive_path": "_internal/api-ms-win-core-debug-l1-1-0.dll",
+          "name": "_internal/api-ms-win-core-debug-l1-1-0.dll",
+          "sha256": "591358EB4D1531E9563EE0813E4301C552CE364C912CE684D16576EABF195DC3",
+          "probe": "",
+          "version_contains": ""
+        },
+        {
+          "archive_path": "_internal/api-ms-win-core-errorhandling-l1-1-0.dll",
+          "name": "_internal/api-ms-win-core-errorhandling-l1-1-0.dll",
+          "sha256": "D56CE7B1CD76108AD6C137326EC694A14C99D48C3D7B0ACE8C3FF4D9BCEE3CE8",
+          "probe": "",
+          "version_contains": ""
+        },
+        {
+          "archive_path": "_internal/api-ms-win-core-fibers-l1-1-0.dll",
+          "name": "_internal/api-ms-win-core-fibers-l1-1-0.dll",
+          "sha256": "91D249D7BC0E38EF6BCB17158B1FDC6DD8888DC086615C9B8B750B87E52A5FB3",
+          "probe": "",
+          "version_contains": ""
+        },
+        {
+          "archive_path": "_internal/api-ms-win-core-fibers-l1-1-1.dll",
+          "name": "_internal/api-ms-win-core-fibers-l1-1-1.dll",
+          "sha256": "FC9D86CEC621383EAB636EBC87DDD3F5C19A3CB2A33D97BE112C051D0B275429",
+          "probe": "",
+          "version_contains": ""
+        },
+        {
+          "archive_path": "_internal/api-ms-win-core-file-l1-1-0.dll",
+          "name": "_internal/api-ms-win-core-file-l1-1-0.dll",
+          "sha256": "1CA895ABA4E7435563A6B43E85EBA67A0F8C74AA6A6A94D0FC48FA35535E2585",
+          "probe": "",
+          "version_contains": ""
+        },
+        {
+          "archive_path": "_internal/api-ms-win-core-file-l1-2-0.dll",
+          "name": "_internal/api-ms-win-core-file-l1-2-0.dll",
+          "sha256": "4CADBC0C39DA7C6722206FDCEBD670ABE5B8D261E7B041DD94F9397A89D1990D",
+          "probe": "",
+          "version_contains": ""
+        },
+        {
+          "archive_path": "_internal/api-ms-win-core-file-l2-1-0.dll",
+          "name": "_internal/api-ms-win-core-file-l2-1-0.dll",
+          "sha256": "93C624B366BA16C643FC8933070A26F03B073AD0CF7F80173266D67536C61989",
+          "probe": "",
+          "version_contains": ""
+        },
+        {
+          "archive_path": "_internal/api-ms-win-core-handle-l1-1-0.dll",
+          "name": "_internal/api-ms-win-core-handle-l1-1-0.dll",
+          "sha256": "39095F59C41D76EC81BB2723D646FDE4C148E7CC3402F4980D2ADE95CB9C84F9",
+          "probe": "",
+          "version_contains": ""
+        },
+        {
+          "archive_path": "_internal/api-ms-win-core-heap-l1-1-0.dll",
+          "name": "_internal/api-ms-win-core-heap-l1-1-0.dll",
+          "sha256": "8F105771B236DBCB859DE271F0A6822CE1CB79C36988DD42C9E3F6F55C5F7EB9",
+          "probe": "",
+          "version_contains": ""
+        },
+        {
+          "archive_path": "_internal/api-ms-win-core-interlocked-l1-1-0.dll",
+          "name": "_internal/api-ms-win-core-interlocked-l1-1-0.dll",
+          "sha256": "53B25E753CA785BF8B695D89DDE5818A318890211DC992A89146F16658F0B606",
+          "probe": "",
+          "version_contains": ""
+        },
+        {
+          "archive_path": "_internal/api-ms-win-core-kernel32-legacy-l1-1-1.dll",
+          "name": "_internal/api-ms-win-core-kernel32-legacy-l1-1-1.dll",
+          "sha256": "A9B13A1CD1B8C19B0C6B4AFCD5BB0DD29C0E2288231AC9E6DB8510094CE68BA6",
+          "probe": "",
+          "version_contains": ""
+        },
+        {
+          "archive_path": "_internal/api-ms-win-core-libraryloader-l1-1-0.dll",
+          "name": "_internal/api-ms-win-core-libraryloader-l1-1-0.dll",
+          "sha256": "7F39BA298B41E4963047341288CAB36B6A241835EE11BA4AD70F44DACD40906C",
+          "probe": "",
+          "version_contains": ""
+        },
+        {
+          "archive_path": "_internal/api-ms-win-core-localization-l1-2-0.dll",
+          "name": "_internal/api-ms-win-core-localization-l1-2-0.dll",
+          "sha256": "6EE44DD0D8510DC024C9F7C79B1B9FA88C987B26B6BEB6653DDD11751C34E5DC",
+          "probe": "",
+          "version_contains": ""
+        },
+        {
+          "archive_path": "_internal/api-ms-win-core-memory-l1-1-0.dll",
+          "name": "_internal/api-ms-win-core-memory-l1-1-0.dll",
+          "sha256": "0512A35316EC9180437F86696A84C5C06A7E4E82E050055A656E5BF9FCA206F9",
+          "probe": "",
+          "version_contains": ""
+        },
+        {
+          "archive_path": "_internal/api-ms-win-core-namedpipe-l1-1-0.dll",
+          "name": "_internal/api-ms-win-core-namedpipe-l1-1-0.dll",
+          "sha256": "C05F1FFFE3B5A2738EA54CE9485CCA026FB9635F982626FBA1E1DCC531897273",
+          "probe": "",
+          "version_contains": ""
+        },
+        {
+          "archive_path": "_internal/api-ms-win-core-processenvironment-l1-1-0.dll",
+          "name": "_internal/api-ms-win-core-processenvironment-l1-1-0.dll",
+          "sha256": "C4ECA98C3C67B6395D5B005B00AC1EB0318B86B23AA71035A44C2B1602BEFBA9",
+          "probe": "",
+          "version_contains": ""
+        },
+        {
+          "archive_path": "_internal/api-ms-win-core-processthreads-l1-1-0.dll",
+          "name": "_internal/api-ms-win-core-processthreads-l1-1-0.dll",
+          "sha256": "5CCB89E93D67BC3288D4E84649C5346E66E15E3D7CD65D989DAF3F4CB584BE9A",
+          "probe": "",
+          "version_contains": ""
+        },
+        {
+          "archive_path": "_internal/api-ms-win-core-processthreads-l1-1-1.dll",
+          "name": "_internal/api-ms-win-core-processthreads-l1-1-1.dll",
+          "sha256": "4AD565A8BA3EF0EA8AB87221AD11F83EE0BC844CE236607958406663B407333E",
+          "probe": "",
+          "version_contains": ""
+        },
+        {
+          "archive_path": "_internal/api-ms-win-core-profile-l1-1-0.dll",
+          "name": "_internal/api-ms-win-core-profile-l1-1-0.dll",
+          "sha256": "7809160932F44E59B021699F5BC68799EB7293EE1FA926D6FCCA3C3445302E61",
+          "probe": "",
+          "version_contains": ""
+        },
+        {
+          "archive_path": "_internal/api-ms-win-core-rtlsupport-l1-1-0.dll",
+          "name": "_internal/api-ms-win-core-rtlsupport-l1-1-0.dll",
+          "sha256": "9DC1E91E71C7C054854BD1487CB4E6946D82C9F463430F1C4E8D1471005172B1",
+          "probe": "",
+          "version_contains": ""
+        },
+        {
+          "archive_path": "_internal/api-ms-win-core-string-l1-1-0.dll",
+          "name": "_internal/api-ms-win-core-string-l1-1-0.dll",
+          "sha256": "60FC31D2A0C634412F529DBA76AF3B9BF991352877C6DAE528186D3935704CFD",
+          "probe": "",
+          "version_contains": ""
+        },
+        {
+          "archive_path": "_internal/api-ms-win-core-synch-l1-1-0.dll",
+          "name": "_internal/api-ms-win-core-synch-l1-1-0.dll",
+          "sha256": "3A72B4F29F39A265D32AD12F0CE15DBF60129C840E10D84D427829EDE45E78AD",
+          "probe": "",
+          "version_contains": ""
+        },
+        {
+          "archive_path": "_internal/api-ms-win-core-synch-l1-2-0.dll",
+          "name": "_internal/api-ms-win-core-synch-l1-2-0.dll",
+          "sha256": "EFC1E4460984A73CF47A3DEF033AF1C8F3B1DBC1A56CD27781D3AACF3E3330CB",
+          "probe": "",
+          "version_contains": ""
+        },
+        {
+          "archive_path": "_internal/api-ms-win-core-sysinfo-l1-1-0.dll",
+          "name": "_internal/api-ms-win-core-sysinfo-l1-1-0.dll",
+          "sha256": "B203D862DDEF1DD62BF623FC866C7F7A9C317C1C2AE30D1F52CB41F955B5698E",
+          "probe": "",
+          "version_contains": ""
+        },
+        {
+          "archive_path": "_internal/api-ms-win-core-sysinfo-l1-2-0.dll",
+          "name": "_internal/api-ms-win-core-sysinfo-l1-2-0.dll",
+          "sha256": "2703635D835396AFD0F138D7C73751AFE7E33A24F4225D08C1690B0A371932C0",
+          "probe": "",
+          "version_contains": ""
+        },
+        {
+          "archive_path": "_internal/api-ms-win-core-timezone-l1-1-0.dll",
+          "name": "_internal/api-ms-win-core-timezone-l1-1-0.dll",
+          "sha256": "33F4FDDC181066FCE06B2227BDED813F95E94ED1F3D785E982C6B6B56C510C57",
+          "probe": "",
+          "version_contains": ""
+        },
+        {
+          "archive_path": "_internal/api-ms-win-core-util-l1-1-0.dll",
+          "name": "_internal/api-ms-win-core-util-l1-1-0.dll",
+          "sha256": "6EDA016742A6171205A387A14B3C0B331841567740376F56768F8C151724207D",
+          "probe": "",
+          "version_contains": ""
+        },
+        {
+          "archive_path": "_internal/api-ms-win-crt-conio-l1-1-0.dll",
+          "name": "_internal/api-ms-win-crt-conio-l1-1-0.dll",
+          "sha256": "B762061B688AAE679AFE788904D2C9970F74A7DAC98F3B42463D08F25E483D3F",
+          "probe": "",
+          "version_contains": ""
+        },
+        {
+          "archive_path": "_internal/api-ms-win-crt-convert-l1-1-0.dll",
+          "name": "_internal/api-ms-win-crt-convert-l1-1-0.dll",
+          "sha256": "EBB2AE5535A64F65DAEAB8235585114FC9DD2CF1A49F5852D446250B998B6AE4",
+          "probe": "",
+          "version_contains": ""
+        },
+        {
+          "archive_path": "_internal/api-ms-win-crt-environment-l1-1-0.dll",
+          "name": "_internal/api-ms-win-crt-environment-l1-1-0.dll",
+          "sha256": "17D63275D00BDD8670422B95BD264C532998E0A1B041079E54FCE4B6B7A55819",
+          "probe": "",
+          "version_contains": ""
+        },
+        {
+          "archive_path": "_internal/api-ms-win-crt-filesystem-l1-1-0.dll",
+          "name": "_internal/api-ms-win-crt-filesystem-l1-1-0.dll",
+          "sha256": "9A9E2A65A281644E368D0F272B95BA5F6B445D1C35910D06056C5EBEB77402DB",
+          "probe": "",
+          "version_contains": ""
+        },
+        {
+          "archive_path": "_internal/api-ms-win-crt-heap-l1-1-0.dll",
+          "name": "_internal/api-ms-win-crt-heap-l1-1-0.dll",
+          "sha256": "BAB9AC3EC83E380AE51E4295EF3BF2C738627812D3A49D1E713661ABBC8DC57A",
+          "probe": "",
+          "version_contains": ""
+        },
+        {
+          "archive_path": "_internal/api-ms-win-crt-locale-l1-1-0.dll",
+          "name": "_internal/api-ms-win-crt-locale-l1-1-0.dll",
+          "sha256": "BD14C67EA28E21D6257AD780A37122C9B5773F69E693F5DB6BFFAEE4D839526E",
+          "probe": "",
+          "version_contains": ""
+        },
+        {
+          "archive_path": "_internal/api-ms-win-crt-math-l1-1-0.dll",
+          "name": "_internal/api-ms-win-crt-math-l1-1-0.dll",
+          "sha256": "606D66D82DB562EA7979179D06486A0F94D079941D26B80A1E2C49D29959DF6F",
+          "probe": "",
+          "version_contains": ""
+        },
+        {
+          "archive_path": "_internal/api-ms-win-crt-process-l1-1-0.dll",
+          "name": "_internal/api-ms-win-crt-process-l1-1-0.dll",
+          "sha256": "F6156B1020380EC4F0E48577EBEDAAEF5FB1AB1F337D8B4E72E6A33A7567A9CC",
+          "probe": "",
+          "version_contains": ""
+        },
+        {
+          "archive_path": "_internal/api-ms-win-crt-runtime-l1-1-0.dll",
+          "name": "_internal/api-ms-win-crt-runtime-l1-1-0.dll",
+          "sha256": "C5902934D026D7E15FBE9917D474F3322846A41A25E66F4B2B1F758801879F4B",
+          "probe": "",
+          "version_contains": ""
+        },
+        {
+          "archive_path": "_internal/api-ms-win-crt-stdio-l1-1-0.dll",
+          "name": "_internal/api-ms-win-crt-stdio-l1-1-0.dll",
+          "sha256": "A9C5A153D8C0286F9B41A2B1C65854AD9E6471B8755B7DE87BAE4470E60BCAB6",
+          "probe": "",
+          "version_contains": ""
+        },
+        {
+          "archive_path": "_internal/api-ms-win-crt-string-l1-1-0.dll",
+          "name": "_internal/api-ms-win-crt-string-l1-1-0.dll",
+          "sha256": "25B8F83A7767211B11132775A0E27A45AA4EC8AB4E6572599F9C172AE3606B40",
+          "probe": "",
+          "version_contains": ""
+        },
+        {
+          "archive_path": "_internal/api-ms-win-crt-time-l1-1-0.dll",
+          "name": "_internal/api-ms-win-crt-time-l1-1-0.dll",
+          "sha256": "7C7F6393F06DE11750ADB09CC5698AE55CD9FB27B2E51E207286FEB1B5B2B156",
+          "probe": "",
+          "version_contains": ""
+        },
+        {
+          "archive_path": "_internal/api-ms-win-crt-utility-l1-1-0.dll",
+          "name": "_internal/api-ms-win-crt-utility-l1-1-0.dll",
+          "sha256": "D8BA5F17B9FFCBF3AEAF3FA1DA226832D2FA90F81ACCE0CD669464E76CE434AC",
+          "probe": "",
+          "version_contains": ""
+        },
+        {
+          "archive_path": "_internal/base_library.zip",
+          "name": "_internal/base_library.zip",
+          "sha256": "7F84E70A450F57F7F7D165C34E998B03253A68C1A664C68FEF4B47C6118CFC76",
+          "probe": "",
+          "version_contains": ""
+        },
+        {
+          "archive_path": "_internal/certifi/cacert.pem",
+          "name": "_internal/certifi/cacert.pem",
+          "sha256": "BB92C6AC31C92F4F553BFFD6BF093DB02C858C23E111B0B4DF9BAFA3FDBE00D1",
+          "probe": "",
+          "version_contains": ""
+        },
+        {
+          "archive_path": "_internal/certifi/py.typed",
+          "name": "_internal/certifi/py.typed",
+          "sha256": "E3B0C44298FC1C149AFBF4C8996FB92427AE41E4649B934CA495991B7852B855",
+          "probe": "",
+          "version_contains": ""
+        },
+        {
+          "archive_path": "_internal/charset_normalizer/cd.cp314-win_amd64.pyd",
+          "name": "_internal/charset_normalizer/cd.cp314-win_amd64.pyd",
+          "sha256": "8CE062B754E1353DEC99501732DC1C8A035E1D2CD7B80D99018F5C642B71F959",
+          "probe": "",
+          "version_contains": ""
+        },
+        {
+          "archive_path": "_internal/charset_normalizer/md.cp314-win_amd64.pyd",
+          "name": "_internal/charset_normalizer/md.cp314-win_amd64.pyd",
+          "sha256": "C900C85BF56D94E801F4596E790EEF8274530443848BA943AA9DF93A0702F8A8",
+          "probe": "",
+          "version_contains": ""
+        },
+        {
+          "archive_path": "_internal/curl_cffi-0.17.0.dist-info/DELVEWHEEL",
+          "name": "_internal/curl_cffi-0.17.0.dist-info/DELVEWHEEL",
+          "sha256": "834774CFD61A0D050B60A8CE59A94F318EA99417E146F4300C4B16B64455CE90",
+          "probe": "",
+          "version_contains": ""
+        },
+        {
+          "archive_path": "_internal/curl_cffi-0.17.0.dist-info/INSTALLER",
+          "name": "_internal/curl_cffi-0.17.0.dist-info/INSTALLER",
+          "sha256": "CEEBAE7B8927A3227E5303CF5E0F1F7B34BB542AD7250AC03FBCDE36EC2F1508",
+          "probe": "",
+          "version_contains": ""
+        },
+        {
+          "archive_path": "_internal/curl_cffi-0.17.0.dist-info/METADATA",
+          "name": "_internal/curl_cffi-0.17.0.dist-info/METADATA",
+          "sha256": "B624837429AAD39B5E5559DA8ACA3C0492EA2FCC59EDD892A48EABAB3EE996E4",
+          "probe": "",
+          "version_contains": ""
+        },
+        {
+          "archive_path": "_internal/curl_cffi-0.17.0.dist-info/RECORD",
+          "name": "_internal/curl_cffi-0.17.0.dist-info/RECORD",
+          "sha256": "75D43C43F951F977195C76F186D580E7821221E142C507F5E9148516163FD9CA",
+          "probe": "",
+          "version_contains": ""
+        },
+        {
+          "archive_path": "_internal/curl_cffi-0.17.0.dist-info/REQUESTED",
+          "name": "_internal/curl_cffi-0.17.0.dist-info/REQUESTED",
+          "sha256": "E3B0C44298FC1C149AFBF4C8996FB92427AE41E4649B934CA495991B7852B855",
+          "probe": "",
+          "version_contains": ""
+        },
+        {
+          "archive_path": "_internal/curl_cffi-0.17.0.dist-info/WHEEL",
+          "name": "_internal/curl_cffi-0.17.0.dist-info/WHEEL",
+          "sha256": "9C276C77F6AEE9D90D02198D8387BD78B47BB9D32249BB02D79BEF294BC7A245",
+          "probe": "",
+          "version_contains": ""
+        },
+        {
+          "archive_path": "_internal/curl_cffi-0.17.0.dist-info/entry_points.txt",
+          "name": "_internal/curl_cffi-0.17.0.dist-info/entry_points.txt",
+          "sha256": "1F34F0A14A5B88A228E6E26BAA7C4F93939DC59D0F853D1D3D34AA50FF09B3BD",
+          "probe": "",
+          "version_contains": ""
+        },
+        {
+          "archive_path": "_internal/curl_cffi-0.17.0.dist-info/licenses/LICENSE",
+          "name": "_internal/curl_cffi-0.17.0.dist-info/licenses/LICENSE",
+          "sha256": "47E6CE96C02170758C16164E66F920620DB614523D642EBA5000BA0C7AA2BE6E",
+          "probe": "",
+          "version_contains": ""
+        },
+        {
+          "archive_path": "_internal/curl_cffi-0.17.0.dist-info/top_level.txt",
+          "name": "_internal/curl_cffi-0.17.0.dist-info/top_level.txt",
+          "sha256": "6F9D58079D08FEFBBA5C06D21119AAB606987226000C203F6DA56867F4F92F3B",
+          "probe": "",
+          "version_contains": ""
+        },
+        {
+          "archive_path": "_internal/curl_cffi.libs/libcurl-impersonate-ae864b926b0a86bfa3b18a664407a1ab.dll",
+          "name": "_internal/curl_cffi.libs/libcurl-impersonate-ae864b926b0a86bfa3b18a664407a1ab.dll",
+          "sha256": "AE864B926B0A86BFA3B18A664407A1ABB71C31A30C317D938F8C88537D044E45",
+          "probe": "",
+          "version_contains": ""
+        },
+        {
+          "archive_path": "_internal/curl_cffi/_wrapper.pyd",
+          "name": "_internal/curl_cffi/_wrapper.pyd",
+          "sha256": "1D478B6EA9D7D80CC165563FF1744B5EDDDA19C0015B843CA7964A6EC879DDCA",
+          "probe": "",
+          "version_contains": ""
+        },
+        {
+          "archive_path": "_internal/libcrypto-3.dll",
+          "name": "_internal/libcrypto-3.dll",
+          "sha256": "2E9C9FC7863E9EEB8BC5A75B6E149425FE89E55BD6215928DAEEDBA495BAA01A",
+          "probe": "",
+          "version_contains": ""
+        },
+        {
+          "archive_path": "_internal/libffi-8.dll",
+          "name": "_internal/libffi-8.dll",
+          "sha256": "EFF52743773EB550FCC6CE3EFC37C85724502233B6B002A35496D828BD7B280A",
+          "probe": "",
+          "version_contains": ""
+        },
+        {
+          "archive_path": "_internal/libssl-3.dll",
+          "name": "_internal/libssl-3.dll",
+          "sha256": "BB341D208EFC9BD568EE39200C7FE590057A4FFC08F1553978E11CD740E0CAA9",
+          "probe": "",
+          "version_contains": ""
+        },
+        {
+          "archive_path": "_internal/pyexpat.pyd",
+          "name": "_internal/pyexpat.pyd",
+          "sha256": "9F8236E40300835922004375E1994400903D706021C67D0630822D02641542A2",
+          "probe": "",
+          "version_contains": ""
+        },
+        {
+          "archive_path": "_internal/python3.dll",
+          "name": "_internal/python3.dll",
+          "sha256": "8077FF03AEEE45E0C74E27BE7444D5DAAB05912072446CD6A574FC7B95D81243",
+          "probe": "",
+          "version_contains": ""
+        },
+        {
+          "archive_path": "_internal/python314.dll",
+          "name": "_internal/python314.dll",
+          "sha256": "B197419FE856549A3615D2040DE386ACA089B8C4A76905079DD2FED2BAD528B4",
+          "probe": "",
+          "version_contains": ""
+        },
+        {
+          "archive_path": "_internal/select.pyd",
+          "name": "_internal/select.pyd",
+          "sha256": "AA93F8E8BA90CDDF92D27E5462794F4EE36E0B30B112167267492C08CB49D9AF",
+          "probe": "",
+          "version_contains": ""
+        },
+        {
+          "archive_path": "_internal/sqlite3.dll",
+          "name": "_internal/sqlite3.dll",
+          "sha256": "8618DB93B03AE282C1BDEE7F28873B5A47E36B8A2AB6CE5B29DB1E77B6D2A268",
+          "probe": "",
+          "version_contains": ""
+        },
+        {
+          "archive_path": "_internal/ucrtbase.dll",
+          "name": "_internal/ucrtbase.dll",
+          "sha256": "2E5FB14B7BF8540278F3614A12F0226E56A7CC9E64B81CBD976C6FCF2F71CBFB",
+          "probe": "",
+          "version_contains": ""
+        },
+        {
+          "archive_path": "_internal/unicodedata.pyd",
+          "name": "_internal/unicodedata.pyd",
+          "sha256": "C7C354A1543D76580816ECAC6B078B282AB3146C7370EA8D58B274098B33A761",
+          "probe": "",
+          "version_contains": ""
+        },
+        {
+          "archive_path": "_internal/websockets-17.4.dist-info/INSTALLER",
+          "name": "_internal/websockets-17.4.dist-info/INSTALLER",
+          "sha256": "CEEBAE7B8927A3227E5303CF5E0F1F7B34BB542AD7250AC03FBCDE36EC2F1508",
+          "probe": "",
+          "version_contains": ""
+        },
+        {
+          "archive_path": "_internal/websockets-17.4.dist-info/METADATA",
+          "name": "_internal/websockets-17.4.dist-info/METADATA",
+          "sha256": "0F4DBBB04B659EB336BDDD7CA16901E19F9252011C1F9FE03D3002B39CF8D653",
+          "probe": "",
+          "version_contains": ""
+        },
+        {
+          "archive_path": "_internal/websockets-17.4.dist-info/RECORD",
+          "name": "_internal/websockets-17.4.dist-info/RECORD",
+          "sha256": "6CA629B9EE8D813A121007B491EA78EFC3A06CA7E97DA058BE23732AD7370F27",
+          "probe": "",
+          "version_contains": ""
+        },
+        {
+          "archive_path": "_internal/websockets-17.4.dist-info/REQUESTED",
+          "name": "_internal/websockets-17.4.dist-info/REQUESTED",
+          "sha256": "E3B0C44298FC1C149AFBF4C8996FB92427AE41E4649B934CA495991B7852B855",
+          "probe": "",
+          "version_contains": ""
+        },
+        {
+          "archive_path": "_internal/websockets-17.4.dist-info/WHEEL",
+          "name": "_internal/websockets-17.4.dist-info/WHEEL",
+          "sha256": "1A3368594293C15A983A1F8601E3AA996B3C2B9325CFF626D85DFD9BDD5753C4",
+          "probe": "",
+          "version_contains": ""
+        },
+        {
+          "archive_path": "_internal/websockets-17.4.dist-info/entry_points.txt",
+          "name": "_internal/websockets-17.4.dist-info/entry_points.txt",
+          "sha256": "0E7867E1D9B912C23864C02C1E574617A0B005766B1979D1EDC9CADBE5D1EF36",
+          "probe": "",
+          "version_contains": ""
+        },
+        {
+          "archive_path": "_internal/websockets-17.4.dist-info/licenses/LICENSE",
+          "name": "_internal/websockets-17.4.dist-info/licenses/LICENSE",
+          "sha256": "0F44514998ACA209D3482D10204A8ADF2AA4296FF157A36A5C0922F2280632D3",
+          "probe": "",
+          "version_contains": ""
+        },
+        {
+          "archive_path": "_internal/websockets-17.4.dist-info/top_level.txt",
+          "name": "_internal/websockets-17.4.dist-info/top_level.txt",
+          "sha256": "08CA5D2A49712ACBD980283296DC5458E1E26D95D9D6E60856971AF71B10F079",
+          "probe": "",
+          "version_contains": ""
+        },
+        {
+          "archive_path": "_internal/websockets/speedups.cp314-win_amd64.pyd",
+          "name": "_internal/websockets/speedups.cp314-win_amd64.pyd",
+          "sha256": "5FCFDB626C2578711CC37849F03211E7D42BB9B5C35B81668293635D8AD5DCD6",
+          "probe": "",
+          "version_contains": ""
+        },
+        {
+          "archive_path": "_internal/yt_dlp_ejs/yt/solver/core.min.js",
+          "name": "_internal/yt_dlp_ejs/yt/solver/core.min.js",
+          "sha256": "0D53402ACFB7633A0CEF0F7721A4C6AFCAF535E69B9929B3735CD91D86B4D304",
+          "probe": "",
+          "version_contains": ""
+        },
+        {
+          "archive_path": "_internal/yt_dlp_ejs/yt/solver/lib.min.js",
+          "name": "_internal/yt_dlp_ejs/yt/solver/lib.min.js",
+          "sha256": "E6FE4B2737342ACC9D89FA5F92D396327F70E4EB440502559DD10698DB4EEB92",
+          "probe": "",
+          "version_contains": ""
         }
       ]
     },
     {
       "name": "deno",
-      "version": "2.9.8",
-      "url": "https://github.com/denoland/deno/releases/download/v2.9.8/deno-x86_64-pc-windows-msvc.zip",
-      "bytes": 42917472,
-      "sha256": "CBA84B26E0DF5AE7F74FC66B86A95B866872A86292EBD84FA1E959927EDD93BF",
+      "version": "2.9.10",
+      "url": "https://github.com/denoland/deno/releases/download/v2.9.10/deno-x86_64-pc-windows-msvc.zip",
+      "bytes": 44231544,
+      "sha256": "A450F28DE01BCAD49005EB4A1963883E871C19A0A1F642292882E5D079F3482D",
       "license": "MIT",
-      "source": "https://github.com/denoland/deno/tree/v2.9.8",
+      "source": "https://github.com/denoland/deno/tree/v2.9.10",
       "files": [
         {
           "archive_path": "deno.exe",
           "name": "deno.exe",
-          "sha256": "924397800533D3EB0ED0C889B20AD70E18B970D93ACD8135BC043F425E528266",
+          "sha256": "428008EA031E5DE664A50D321E1F628BDE45D6D40D333E861868B1AF412340B2",
           "probe": "--version",
-          "version_contains": "deno 2.9.8"
+          "version_contains": "deno 2.9.10"
         }
       ]
     },
@@ -64,38 +1058,21 @@
       ]
     },
     {
-      "name": "gallery-dl",
-      "version": "1.32.21",
-      "url": "https://codeberg.org/mikf/gallery-dl/releases/download/v1.32.21/gallery-dl.exe",
-      "bytes": 22660844,
-      "sha256": "310018A5D4581A217419E30E1A55FEC4B15552687EFE4D3411A0BB42A4ADD8AE",
-      "license": "GPL-2.0-only; standalone bundled dependencies retain their licenses",
-      "source": "https://github.com/mikf/gallery-dl/tree/v1.32.21",
-      "files": [
-        {
-          "archive_path": null,
-          "name": "gallery-dl.exe",
-          "sha256": "310018A5D4581A217419E30E1A55FEC4B15552687EFE4D3411A0BB42A4ADD8AE",
-          "probe": "--version",
-          "version_contains": "1.32.21"
-        }
-      ]
-    },
-    {
       "name": "aria2",
       "version": "1.37.0",
-      "url": "https://github.com/aria2/aria2/releases/download/release-1.37.0/aria2-1.37.0-win-64bit-build1.zip",
-      "bytes": 2475379,
-      "sha256": "67D015301EEF0B612191212D564C5BB0A14B5B9C4796B76454276A4D28D9B288",
-      "license": "GPL-2.0-or-later; static dependencies retain their licenses",
+      "url": "bundle://aria2c.zip",
+      "bytes": 953929,
+      "sha256": "3B12DE141802891B686FFD71AFE1CF7426C7E14FAB7030DCF6D3A557D0732382",
+      "license": "GPL-2.0-or-later; c-ares MIT; zlib; MinGW-w64 and GCC runtime notices included",
       "source": "https://github.com/aria2/aria2/tree/02f2d0d8472b3c38c29b4dba8c75ebd5fdd2899a",
       "files": [
         {
-          "archive_path": "aria2-1.37.0-win-64bit-build1/aria2c.exe",
+          "archive_path": "aria2c.exe",
           "name": "aria2c.exe",
-          "sha256": "BE2099C214F63A3CB4954B09A0BECD6E2E34660B886D4C898D260FEBFE9D70C2",
+          "sha256": "CE4DE54BCB509A4814634135A148442D0DCB45F7B032C914546BCBD4E36BB606",
           "probe": "--version",
-          "version_contains": "aria2 version 1.37.0"
+          "version_contains": "aria2 version 1.37.0",
+          "bytes": 2369536
         }
       ]
     }

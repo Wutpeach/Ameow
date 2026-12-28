@@ -28,6 +28,7 @@ pub(crate) fn retry_inspection_cleanup_for_test(queue: &DownloadCoordinator, job
 fn isolated_server() -> Server {
     let (_, receiver) = mpsc::sync_channel(1);
     Server {
+        queries:vec![],
         instance_id: "instance_current".into(),
         receiver,
         cache: HashMap::new(),
@@ -48,11 +49,50 @@ fn request(instance: &str, id: &str, command: Command) -> Request {
 
 fn submit() -> Command {
     Command::Submit {
+        exact_short_edge:None,
         clip: None,
         url: "https://youtu.be/jNQXAC9IVRw".into(),
         quality: None,
         output_dir: None,
     }
+}
+#[test]
+fn current_page_readiness_is_instance_read_only_and_missing_component_is_not_ready(){
+    let root=tempfile::tempdir().unwrap();let queue=DownloadCoordinator::update_test_queue(root.path());let mut server=isolated_server();
+    let before=queue.snapshot();let reply=server.handle(&request("instance_current","page_ready_01",Command::CurrentPageReady{}),&queue,true).0;
+    assert!(reply.ok);assert_eq!(reply.result.unwrap()["ready"],false);assert!(server.cache.is_empty());assert_eq!(queue.snapshot().jobs.len(),before.jobs.len());
+    assert!(!Command::CurrentPageReady{}.mutation());
+}
+#[test]fn quality_options_rpc_is_read_only_and_keeps_default_on_unavailable_runtime(){
+    let root=tempfile::tempdir().unwrap();let queue=DownloadCoordinator::update_test_queue(root.path());let mut server=Server::start(root.path()).unwrap();
+    server.poll(&queue,true,false);
+    let before=queue.snapshot();let path=root.path().to_path_buf();let instance=server.instance_id.clone();
+    let client=std::thread::spawn(move||rpc(&path,&request(&instance,"quality_read_01",Command::QualityOptions{url:"https://youtu.be/jNQXAC9IVRw".into(),capture:None,cache_context:None})));
+    let deadline=Instant::now()+Duration::from_secs(5);
+    while !client.is_finished() && Instant::now()<deadline{server.poll(&queue,true,false);std::thread::sleep(Duration::from_millis(5));}
+    let reply=client.join().unwrap().unwrap();assert!(reply.ok);let result=reply.result.unwrap();assert_eq!(result["reason"],"failed");assert_eq!(result["levels"],json!([]));assert_eq!(result["default_quality"],json!(before.settings.quality));
+    server.poll(&queue,true,false);assert!(server.cache.is_empty());assert!(queue.snapshot().jobs.is_empty());assert_eq!(queue.snapshot().revision,before.revision);
+    assert!(!Command::QualityOptions{url:String::new(),capture:None,cache_context:None}.mutation());
+}
+#[cfg(all(feature="dev-tools",debug_assertions))]
+#[test]
+#[ignore="requires explicit verified offline component; real Control transport, no network"]
+fn phase5_real_control_queries_share_one_offline_parse_without_busy_or_tasks(){
+    use crate::download::current_page::{CaptureWire,WorkSite};
+    let root=tempfile::tempdir().unwrap();let queue=DownloadCoordinator::update_test_queue(root.path());
+    queue.provision_local_extractor(Path::new(&std::env::var_os("AMEOW_TEST_EXTRACTOR").unwrap()),&std::env::var("AMEOW_TEST_EXTRACTOR_SHA256").unwrap()).unwrap();
+    let mut server=Server::start(root.path()).unwrap();let before=queue.snapshot();
+    let clients:Vec<_>=(0..4).map(|index|{let path=root.path().to_path_buf();let instance=server.instance_id.clone();std::thread::spawn(move||{
+        let url="https://www.douyin.com/video/7000000000000000001".to_owned();
+        let capture=CaptureWire{site:WorkSite::Douyin,work_id:"7000000000000000001".into(),tab_id:1,document_id:"document-1".into(),page_epoch:1,url:url.clone(),document_url:url.clone(),body:json!({"aweme_detail":{"aweme_id":"7000000000000000001","video":{"width":1920,"height":1080,"play_addr":{"url_list":["https://example.com/synthetic.mp4"]}}}}).to_string()};
+        rpc(&path,&request(&instance,&format!("phase5_read_{index:02}"),Command::QualityOptions{url,capture:Some(capture),cache_context:Some("a".repeat(64))}))
+    })}).collect();
+    let until=Instant::now()+Duration::from_secs(15);
+    while clients.iter().any(|client|!client.is_finished()) && Instant::now()<until{server.poll(&queue,true,false);std::thread::sleep(Duration::from_millis(5));}
+    assert!(clients.iter().all(|client|client.is_finished()));
+    for client in clients{let result=client.join().unwrap().unwrap();assert!(result.ok);assert_eq!(result.result.unwrap()["levels"][0]["short_edge"],1080);}
+    server.poll(&queue,true,false);assert!(server.cache.is_empty());assert!(queue.snapshot().jobs.is_empty());assert_eq!(queue.snapshot().revision,before.revision);assert_eq!(queue.quality_parse_count(),1);
+    println!("phase5 real Control: four query responses, one offline parser invocation, zero queued tasks");
 }
 #[test]
 fn canonical_appearance_and_explicit_legacy_tray_writes_share_one_saved_choice() {
@@ -180,7 +220,7 @@ fn error(response: Response) -> String {
 fn fill_normal_receipts(server: &mut Server, queue: &DownloadCoordinator) {
     while server.cache.len() < MAX_MUTATIONS {
         let req = request("instance_current", &format!("ordinary_rejection_{:04}", server.cache.len()),
-            Command::Submit { url: String::new(), quality: None, output_dir: None, clip: None });
+            Command::Submit { exact_short_edge:None,url: String::new(), quality: None, output_dir: None, clip: None });
         assert_eq!(error(server.handle(&req, queue, true).0), "E_REQUEST_REJECTED");
     }
 }
@@ -623,4 +663,17 @@ fn isolated_root_rejects_production_overlap_and_divergent_overrides() {
         assert_eq!(isolated_root(&args).unwrap_err().code, "E_INSTANCE_ROOT");
         assert!(!selected.exists());
     }
+}
+
+#[test]fn page_capture_replay_keeps_only_digest_and_safe_receipts(){
+ use crate::download::current_page::{CaptureWire,PageSubmission,WorkSite};
+ let root=tempfile::tempdir().unwrap();let queue=DownloadCoordinator::update_test_queue(root.path());let mut server=isolated_server();
+ let command=Command::SubmitCurrentPage{submission:PageSubmission{cache_context:None,exact_short_edge:None,quality:None,capture:CaptureWire{site:WorkSite::Douyin,work_id:"7000000000000000001".into(),tab_id:1,document_id:"document-1".into(),page_epoch:1,url:"https://www.douyin.com/video/7000000000000000001?access=SYNTHETIC_URL_CONTEXT".into(),document_url:"https://www.douyin.com/video/7000000000000000001".into(),body:r#"{"aweme_detail":{"aweme_id":"7000000000000000001","desc":"SYNTHETIC_CAPTURE_CONTEXT"}}"#.into()}}};
+ let req=request("instance_current","capture_receipt_01",command.clone());
+ let(first,_)=server.handle(&req,&queue,true);let(replay,_)=server.handle(&req,&queue,true);
+ assert_eq!(serde_json::to_value(&first).unwrap(),serde_json::to_value(&replay).unwrap());
+ assert_eq!(server.cache["capture_receipt_01"].0.len(),32);
+ for value in [serde_json::to_string(&server.cache).unwrap(),serde_json::to_string(&first).unwrap(),serde_json::to_string(&queue.snapshot()).unwrap()]{assert!(!value.contains("SYNTHETIC_CAPTURE_CONTEXT"));assert!(!value.contains("SYNTHETIC_URL_CONTEXT"));}
+ let mut changed=command;if let Command::SubmitCurrentPage{submission}=&mut changed{submission.capture.body="{}".into();}
+ assert_eq!(error(server.handle(&request("instance_current","capture_receipt_01",changed),&queue,true).0),"E_REQUEST_CONFLICT");
 }

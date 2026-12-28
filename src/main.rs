@@ -287,6 +287,8 @@ struct Prototype {
     background_clicks: surface_actions::BackgroundClicks,
     downloads: Option<download_ui::DownloadUi>,
     settings_window: Option<WindowHandle<gpui_component::Root>>,
+    settings_open: Option<Task<()>>,
+    settings_open_intent: Option<settings_window::OpenIntent>,
     shortcut: global_shortcut::Controller,
     shortcut_allowed: bool,
     notes_shortcut: global_shortcut::Controller,
@@ -299,6 +301,7 @@ struct Prototype {
     notes_store: Option<ameow_next::notes::store::Store>,
     notes_enabled: bool,
     notes_window: Option<WindowHandle<gpui_component::Root>>,
+    notes_opening: Option<bool>,
     notes_view: Option<Entity<notes_window::NotesWindow>>,
     notes_quit: notes_window::QuitState,
     notes_notice:Option<String>,
@@ -309,6 +312,7 @@ struct Prototype {
     unknown_downloading: bool,
     tray: Option<tray::Tray>,
     tray_popup: Option<WindowHandle<tray_popup::TrayPopup>>,
+    tray_popup_opening: Option<bool>,
     tray_actions: std::rc::Rc<std::cell::RefCell<Vec<tray_popup::Action>>>,
     close_requested: std::sync::Arc<std::sync::atomic::AtomicBool>,
     _download_poll: Option<Task<()>>,
@@ -499,6 +503,8 @@ impl Prototype {
             background_clicks: surface_actions::BackgroundClicks::default(),
             downloads,
             settings_window: None,
+            settings_open: None,
+            settings_open_intent: None,
             shortcut,
             notes_shortcut,
             screens: None,
@@ -507,7 +513,7 @@ impl Prototype {
             #[cfg(all(feature = "notes-fixture", debug_assertions))]
             notes_hidden_fixture: false,
             _notes_shortcut_task: None,
-            notes_store, notes_enabled, notes_window:None, notes_view:None, notes_quit:notes_window::QuitState::Open,notes_notice,notes_permit_pending:None,
+            notes_store, notes_enabled, notes_window:None, notes_opening:None, notes_view:None, notes_quit:notes_window::QuitState::Open,notes_notice,notes_permit_pending:None,
             shortcut_allowed,
             _shortcut_task: shortcut_task,
             shortcut_reveal: Task::ready(()),
@@ -515,6 +521,7 @@ impl Prototype {
             unknown_downloading: options.unknown_downloading,
             tray,
             tray_popup: None,
+            tray_popup_opening: None,
             tray_actions: Default::default(),
             close_requested,
             _download_poll: download_poll,
@@ -1053,7 +1060,8 @@ impl Render for Prototype {
             .downloads
             .as_ref()
             .is_some_and(|ui| ui.selected_fraction.is_none());
-        let frame = self.indicator.sample(&self.model, p, now, indeterminate);
+        let finishing = self.downloads.as_ref().and_then(|ui| ui.finishing);
+        let frame = self.indicator.sample(&self.model, p, now, indeterminate, finishing);
         let stage = self.model.stage;
         let directory_feedback = self.model.directory.filter(|_| !self.surface_menu.is_open());
         let directory_hover = directory_feedback.is_some_and(model::DirectoryPresentation::receiving);
@@ -1512,6 +1520,8 @@ impl Render for Prototype {
     }
 }
 fn main() {
+    #[cfg(windows)]
+    ameow_next::download::runtime::supply_windows_aria2(include_bytes!(concat!(env!("OUT_DIR"), "/aria2c.zip")));
     let args: Vec<_> = std::env::args().collect();
     if args.iter().any(|a| matches!(a.as_str(), "--screen-exit-fixture" | "--screen-exit-source")) {
         #[cfg(all(feature="screen-tools-fixture",feature="notes-fixture",debug_assertions))]
@@ -1619,7 +1629,7 @@ fn main() {
                         .collect(),
                 )
                 .expect("bundled JetBrains Mono fonts");
-            cx.open_window(
+            let opening = cx.open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(Bounds::new(
                         point(px(504.), px(304.)),
@@ -1642,8 +1652,10 @@ fn main() {
                     ..Default::default()
                 },
                 move |window, cx| cx.new(|cx| Prototype::new(options, window, cx)),
-            )
-            .expect("GPUI native window");
-            if activate { cx.activate(true); }
+            );
+            cx.spawn(async move |cx| {
+                opening.await.expect("GPUI native window");
+                if activate { cx.update(|cx| cx.activate(true)); }
+            }).detach();
         });
 }

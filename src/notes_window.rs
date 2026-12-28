@@ -17,7 +17,7 @@ use gpui_base::text::editor_host::{
     TextMark,
 };
 use gpui_component::input::{Input, InputState};
-use std::{collections::HashMap, ops::Range, path::PathBuf, time::Duration};
+use std::{cell::RefCell, collections::HashMap, ops::Range, path::PathBuf, rc::Rc, time::Duration};
 #[path = "notes_chrome.rs"]
 mod chrome;
 #[path = "notes_editor.rs"]
@@ -573,7 +573,9 @@ impl NotesWindow {
             _subscriptions: subscriptions,
             visible: false,
         };
-        view.start_retention(cx);
+        if view.main.is_none() {
+            view.start_retention(cx);
+        }
         view
     }
     fn error_text(&self) -> Option<String> {
@@ -2602,6 +2604,10 @@ impl Prototype {
             }
         }
         let activate = self.notes_may_activate();
+        if let Some(visible) = &mut self.notes_opening {
+            *visible = !(toggle && activate && *visible);
+            return;
+        }
         if let (Some(handle), Some(view)) = (self.notes_window, self.notes_view.clone()) {
             if handle
                 .update(cx, |_, window, cx| {
@@ -2646,53 +2652,74 @@ impl Prototype {
         let language = self.language;
         let night = self.night;
         let reduced = self.model.reduced;
-        let mut editor = None;
-        let result = cx.open_window(window_options(bounds), |window, cx| {
+        let editor = Rc::new(RefCell::new(None));
+        let built_editor = editor.clone();
+        self.notes_opening = Some(true);
+        let opening = cx.open_window(window_options(bounds), move |window, cx| {
             let view = cx.new(|cx| {
                 NotesWindow::new(
-                    Some(main),
-                    store,
-                    workspace,
-                    language,
-                    night,
-                    reduced,
-                    window,
-                    cx,
+                    Some(main), store, workspace, language, night, reduced, window, cx,
                 )
             });
             #[cfg(all(feature = "notes-fixture", debug_assertions))]
             view.update(cx, |v, _| v.hidden_fixture = !activate);
-            editor = Some(view.clone());
+            *built_editor.borrow_mut() = Some(view.clone());
             cx.new(|cx| gpui_component::Root::new(view, window, cx).bg(transparent_black()))
         });
-        match result {
-            Ok(handle) => {
-                self.notes_window = Some(handle);
-                self.notes_view = editor;
-                let view = self.notes_view.clone().unwrap();
-                let _ = handle.update(cx, |_, window, cx| {
-                    native::prepare(window, bounds, cx);
-                    view.update(cx, |v, cx| {
-                        v.visible = true;
-                        v.workspace.recent = Some(v.current.envelope.note_id.clone());
-                        v.workspace_dirty = true;
-                        v.scroll
-                            .set_offset(point(px(0.), px(v.current.envelope.scroll)));
-                        if activate {
-                            native::show(window, cx);
-                            window.focus(&v.focus, cx);
+        cx.spawn(async move |this, cx| {
+            let result = opening.await;
+            let _ = cx.update(|cx| {
+                let attached = this.update(cx, |main, cx| {
+                    let visible = main.notes_opening.take();
+                    if !main.notes_enabled || main.notes_entries_closed() || visible.is_none() {
+                        if let Ok(handle) = &result {
+                            let _ = handle.update(cx, |_, window, _| window.remove_window());
                         }
-                        v.schedule_save(cx);
-                        cx.notify();
-                    })
+                        return;
+                    }
+                    match result.as_ref() {
+                        Ok(handle) => {
+                            let view = editor.borrow_mut().take().unwrap();
+                            main.notes_window = Some(*handle);
+                            main.notes_view = Some(view.clone());
+                            let activate = main.notes_may_activate();
+                            let capture_active = main.notes_capture_active(cx);
+                            let _ = handle.update(cx, |_, window, cx| {
+                                native::prepare(window, bounds, cx);
+                                view.update(cx, |v, cx| {
+                                    v.preferences(main.night, main.language, main.model.reduced, window, cx);
+                                    v.visible = visible.unwrap();
+                                    v.workspace.recent = Some(v.current.envelope.note_id.clone());
+                                    v.workspace_dirty = true;
+                                    v.scroll.set_offset(point(px(0.), px(v.current.envelope.scroll)));
+                                    if capture_active {
+                                        v.capture_visibility(true, window, cx);
+                                    }
+                                    if activate && v.visible {
+                                        native::show(window, cx);
+                                        window.focus(&v.focus, cx);
+                                    }
+                                    v.start_retention(cx);
+                                    v.schedule_save(cx);
+                                    cx.notify();
+                                });
+                            });
+                        }
+                        Err(error) => {
+                            main.notes_notice = Some(format!("无法打开 Notes / Could not open Notes: {error}"));
+                            main.open_or_focus_settings(cx);
+                        }
+                    }
                 });
-            }
-            Err(e) => {
-                self.notes_notice = Some(format!("无法打开 Notes / Could not open Notes: {e}"));
-                self.open_or_focus_settings(cx);
-            }
-        }
+                if attached.is_err() {
+                    if let Ok(handle) = result {
+                        let _ = handle.update(cx, |_, window, _| window.remove_window());
+                    }
+                }
+            });
+        }).detach();
     }
+
     pub(super) fn set_notes_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
         if self.notes_entries_closed() {
             self.notes_notice = Some(

@@ -1,6 +1,8 @@
 use std::{env, fs, path::PathBuf};
 #[path = "build_support/notices.rs"]
 mod notices;
+#[path = "build_support/aria2_windows.rs"]
+mod aria2_windows;
 
 fn main() {
     if env::var_os("CARGO_FEATURE_DEV_TOOLS").is_some() {
@@ -19,10 +21,18 @@ fn main() {
         env::var("AMEOW_FIXTURE_BUILD_VERSION").unwrap_or_else(|_| env::var("CARGO_PKG_VERSION").unwrap())
     } else { env::var("CARGO_PKG_VERSION").unwrap() };
     let text = notices::assemble(&root, &version).expect("Third-party notice material must be complete and hash-verified");
-    fs::write(out.join("third_party_notices.txt"), text).expect("Write embedded notices");
+    // Other worktrees can share Cargo's target cache. Never pick up a legacy notice file.
+    let notice_file = if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
+        "windows_bundled_notices.txt"
+    } else {
+        "third_party_notices.txt"
+    };
+    fs::write(out.join(notice_file), text).expect("Write embedded notices");
     if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
     }
+    println!("cargo:rerun-if-changed=build_support/aria2_windows.rs");
+    aria2_windows::embed(&root, &out);
     let mut rc = format!(
         "1 ICON \"{}\"\n",
         root.join("assets/brand/ameow.ico").display()

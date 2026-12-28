@@ -6,7 +6,7 @@
       "obligation": "Preserve the versioned source and checked local full texts.",
       "source": "THIRD_PARTY_NOTICES.md",
       "destination": "licenses/THIRD_PARTY_NOTICES.md",
-      "sha256": "70124FC86AA3B3335AC2EF0A86210960B2900FB95C19EFE213889F1A6E767E70"
+      "sha256": "B84DE88A3F397D3F287EE95B027C4066CE6778C6189D76D52A53CB855654625E"
     },
     {
       "kind": "Ameow-owned code",
@@ -34,7 +34,7 @@
       "obligation": "Preserve all component/copyright/NOTICE mappings and complete shared license texts offline; original sources and source hashes remain versioned in the repository.",
       "source": "distribution/notices/rust-notices.txt",
       "destination": "licenses/rust-notices.txt",
-      "sha256": "F277D4F1A5C38C4B551689BEE121859E393BE65E17CE7358CEDC433BD5E303C9"
+      "sha256": "3870cfe138114eaba333eae0ceb801df6c864c799aba9c5278c6dca94d3d80c6"
     }
   ],
   "notes": [

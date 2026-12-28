@@ -3,6 +3,7 @@ pub mod native;
 pub mod extension;
 mod protection;
 mod public_text;
+mod work_page;
 #[cfg(test)]
 mod tests;
 
@@ -513,14 +514,8 @@ impl Store {
         }
         Ok(Some(Attempt {
             path,
-            values: std::sync::Arc::new(
-                session
-                    .cookies
-                    .iter()
-                    .filter(|c| c.expires.is_none_or(|t| t > now()))
-                    .map(|c| c.value.clone())
-                    .collect(),
-            ),
+            cookies: std::sync::Arc::new(session.cookies),
+            pages: Default::default(),
             store: self.clone(),
             site: session.site,
             grant_id: session.grant_id,
@@ -539,17 +534,19 @@ fn validate(site: &str, source: &str, grant: &str, cookies: &[Cookie]) -> Result
 #[derive(Clone)]
 pub struct Attempt {
     pub path: PathBuf,
-    values: std::sync::Arc<Vec<String>>,
+    cookies: std::sync::Arc<Vec<Cookie>>,
+    pages: std::sync::Arc<std::sync::Mutex<Vec<(url::Url, u64)>>>,
     store: Store,
     site: String,
     grant_id: String,
 }
 impl Attempt {
     pub fn valid(&self) -> bool {
-        self.store.list().is_ok_and(|v| {
-            v.iter()
-                .any(|s| s.site == self.site && s.grant_id == self.grant_id)
-        })
+        self.store.locked(false, |db| {
+            Ok(db.sessions.get(&self.site).is_some_and(|session| {
+                session.grant_id == self.grant_id && self.pages_still_match(&session.cookies)
+            }))
+        }).unwrap_or(false)
     }
     pub fn arguments(&self) -> [String; 2] {
         ["--cookies".into(), self.path.display().to_string()]
@@ -578,29 +575,6 @@ impl Attempt {
             stop,
             owner: Some(owner),
         })
-    }
-}
-pub(crate) struct ParkedAttempt {
-    original: Attempt,
-    bytes: Vec<u8>,
-}
-impl ParkedAttempt {
-    pub(crate) fn capture(attempt: &Attempt) -> Result<Self> {
-        let metadata = std::fs::symlink_metadata(&attempt.path).map_err(|_| storage())?;
-        if !metadata.is_file() || metadata.file_type().is_symlink() || metadata.len() > 2 * 1024 * 1024 { return Err(storage()); }
-        let bytes = std::fs::read(&attempt.path).map_err(|_| storage())?;
-        if bytes.len() > 2 * 1024 * 1024 || !attempt.valid() { return Err(storage()); }
-        Ok(Self { original: attempt.clone(), bytes })
-    }
-    pub(crate) fn valid(&self) -> bool { self.original.valid() }
-    pub(crate) fn restore(self, workspace: &Path) -> Result<Attempt> {
-        if !self.valid() { return Err(storage()); }
-        let directory = workspace.join("authentication");
-        protection::directory(&directory)?;
-        let path = directory.join("session.cookies");
-        let mut file = OpenOptions::new().write(true).create_new(true).open(&path).map_err(|_| storage())?;
-        file.write_all(&self.bytes).map_err(|_| storage())?;
-        Ok(Attempt { path, ..self.original })
     }
 }
 pub struct Watch {

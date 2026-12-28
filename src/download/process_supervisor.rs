@@ -17,7 +17,7 @@ use std::{
 use windows_sys::Win32::{
     Foundation::*,
     Security::SECURITY_ATTRIBUTES,
-    Storage::FileSystem::ReadFile,
+    Storage::FileSystem::{ReadFile, WriteFile},
     System::{JobObjects::*, Pipes::CreatePipe, Threading::*},
 };
 
@@ -304,6 +304,9 @@ struct Owner {
     primary: Option<Handle>,
     stdout_pipe: Option<Handle>,
     stderr_pipe: Option<Handle>,
+    stdin_data: Option<super::sensitive::SensitiveBytes>,
+    stdin_writer: Option<JoinHandle<Result<(), String>>>,
+    hidden_output: bool,
     stdout_reader: Option<JoinHandle<Result<(), String>>>,
     stderr_reader: Option<JoinHandle<Result<(), String>>>,
     consumer: Option<JoinHandle<()>>,
@@ -334,6 +337,9 @@ impl Owner {
             primary: None,
             stdout_pipe: None,
             stderr_pipe: None,
+            stdin_data: None,
+            stdin_writer: None,
+            hidden_output: false,
             stdout_reader: None,
             stderr_reader: None,
             consumer: None,
@@ -483,7 +489,20 @@ impl Owner {
         drop(stdout_write);
         drop(stderr_write);
         drop(stdin_read);
-        drop(stdin_write);
+        if let Some(data) = self.stdin_data.take() {
+            self.stdin_writer = Some(thread::Builder::new().name("download-stdin".into()).spawn(move || {
+                let mut offset = 0;
+                while offset < data.0.len() {
+                    let mut written = 0;
+                    if unsafe { WriteFile(stdin_write.raw(), data.0[offset..].as_ptr(), (data.0.len()-offset).min(8192) as u32, &mut written, ptr::null_mut()) } == 0 {
+                        return Err("Sensitive stdin pipe closed".into());
+                    }
+                    if written == 0 { return Err("Sensitive stdin short write".into()); }
+                    offset += written as usize;
+                }
+                Ok(())
+            }).map_err(|_| "Sensitive stdin writer creation failed")?);
+        } else { drop(stdin_write); }
         let mut member = 0;
         if unsafe { IsProcessInJob(info.hProcess, job.raw(), &mut member) } == 0 || member == 0 {
             return Err(os_error("pre-resume Job membership"));
@@ -505,6 +524,7 @@ impl Owner {
                 pipe,
                 self.stdout.clone(),
                 spec.stdout_limit.min(STDOUT_CAP),
+                self.hidden_output,
                 sender.clone(),
                 false,
                 #[cfg(test)]
@@ -516,6 +536,7 @@ impl Owner {
                 pipe,
                 self.stderr.clone(),
                 spec.stderr_limit.min(STDERR_CAP),
+                self.hidden_output,
                 sender.clone(),
                 true,
                 #[cfg(test)]
@@ -664,6 +685,11 @@ impl Owner {
         if !self.facts.root_waited || !self.facts.job_active_zero {
             return Ok(None);
         }
+        if self.stdin_writer.as_ref().is_some_and(|writer| !writer.is_finished()) { return Ok(None); }
+        if let Some(writer) = self.stdin_writer.take() {
+            if !matches!(writer.join(), Ok(Ok(()))) { self.failure.get_or_insert("Sensitive stdin write failed".into()); }
+        }
+        self.stdin_data.take();
         // Failed reader creation can leave a parent read handle; only close after tree-zero.
         self.stdout_pipe.take();
         self.stderr_pipe.take();
@@ -771,6 +797,7 @@ fn spawn_reader(
     pipe: Handle,
     capture: Arc<Mutex<Capture>>,
     limit: usize,
+    hidden: bool,
     sender: SyncSender<ProcessObservation>,
     stderr: bool,
     #[cfg(test)] panic_hook: Arc<AtomicBool>,
@@ -822,6 +849,7 @@ fn spawn_reader(
                     let available = limit.saturating_sub(capture.bytes.len()).min(bytes.len());
                     capture.bytes.extend_from_slice(&bytes[..available]);
                 }
+                if hidden { continue; }
                 // A full/failed consumer cannot block either native pipe reader.
                 sequence = sequence.saturating_add(1);
                 match sender.try_send(ProcessObservation::Output {
@@ -910,6 +938,19 @@ fn run_internal(
     callback: Callback,
     #[cfg(test)] hooks: TestHooks,
 ) -> Result<ProcessOutcome, String> {
+    run_internal_input(spec, control, callback, None, false, #[cfg(test)] hooks)
+}
+
+pub(crate) fn run_sensitive(spec: ProcessSpec, input: super::sensitive::SensitiveBytes, control: &Control, callback: Callback) -> Result<ProcessOutcome, String> {
+    if input.0.len() > 384 * 1024 { return Err("Sensitive input exceeds bound".into()); }
+    run_internal_input(spec, control, callback, Some(input), true, #[cfg(test)] TestHooks::default())
+}
+// Only the managed engine adapter receives progress. Its observer forwards no raw output.
+pub(crate) fn run_engine_input(spec: ProcessSpec, input: super::sensitive::SensitiveBytes, control: &Control, callback: Callback) -> Result<ProcessOutcome, String> {
+    if input.0.len() > MAX_STDOUT_CAPTURE { return Err("E_METADATA_TOO_LARGE".into()); }
+    run_internal_input(spec, control, callback, Some(input), false, #[cfg(test)] TestHooks::default())
+}
+fn run_internal_input(spec: ProcessSpec, control: &Control, callback: Callback, sensitive: Option<super::sensitive::SensitiveBytes>, hide: bool, #[cfg(test)] hooks: TestHooks) -> Result<ProcessOutcome, String> {
     // Invalid caller input cannot create a Job or child.
     let input = LaunchInput::new(&spec)?;
     let owner = Arc::new(Mutex::new(Owner::new(
@@ -917,6 +958,7 @@ fn run_internal(
         #[cfg(test)]
         hooks,
     )));
+    { let mut state = lock(&owner); state.hidden_output = hide; state.stdin_data = sensitive; }
     loop {
         let input = input.clone();
         let worker_owner = owner.clone();
@@ -1051,5 +1093,37 @@ mod capture_regressions {
         assert!(outcome.facts.stdout_truncated);
         assert_eq!(outcome.facts.stdout_bytes, 7 * 1024 * 1024);
         assert!(outcome.facts.resources_releasable());
+    }
+}
+
+#[cfg(test)]
+mod sensitive_tests {
+    use super::*;
+    #[test]
+    fn sensitive_child(){
+        let Ok(mode)=std::env::var("AMEOW_SENSITIVE_CHILD")else{return;};
+        if mode=="read" {
+            use std::io::Read;
+            let mut input=Vec::new();std::io::stdin().read_to_end(&mut input).unwrap();
+            assert_eq!(input.len(),128*1024);
+            println!("SYNTHETIC_PRIVATE_OUTPUT");eprintln!("SYNTHETIC_PRIVATE_ERROR");
+        }else{std::thread::sleep(Duration::from_secs(30));}
+    }
+    fn spec(mode:&str)->ProcessSpec{
+        ProcessSpec{executable:std::env::current_exe().unwrap(),args:vec!["--exact".into(),"download::process_supervisor::sensitive_tests::sensitive_child".into(),"--nocapture".into()],cwd:std::env::current_dir().unwrap(),env:vec![("AMEOW_SENSITIVE_CHILD".into(),mode.into())],stdout_limit:4096,stderr_limit:4096,timeout:Some(Duration::from_secs(5))}
+    }
+    #[test]
+    fn sensitive_stdin_eof_is_joined_and_output_is_not_observed(){
+        let events=Arc::new(Mutex::new(Vec::new()));let seen=events.clone();
+        let result=run_sensitive(spec("read"),super::super::sensitive::SensitiveBytes(vec![b'x';128*1024]),&Control::default(),Arc::new(move|event|{if matches!(event,ProcessObservation::Output{..}){lock(&seen).push(event);}})).unwrap();
+        assert_eq!(result.exit_code,0);assert!(result.facts.resources_releasable());assert!(lock(&events).is_empty());
+        assert!(String::from_utf8_lossy(&result.stdout).contains("SYNTHETIC_PRIVATE_OUTPUT"));
+    }
+    #[test]
+    fn sensitive_stdin_nonreader_cancel_joins_writer(){
+        let control=Control::default();let cancel=control.clone();
+        let worker=std::thread::spawn(move||{std::thread::sleep(Duration::from_millis(100));cancel.cancel();});
+        let began=Instant::now();let result=run_sensitive(spec("no-read"),super::super::sensitive::SensitiveBytes(vec![b'x';256*1024]),&control,Arc::new(|_|{}));
+        worker.join().unwrap();assert!(result.is_err() || result.as_ref().is_ok_and(|r|r.facts.resources_releasable()));assert!(began.elapsed()<Duration::from_secs(10));
     }
 }

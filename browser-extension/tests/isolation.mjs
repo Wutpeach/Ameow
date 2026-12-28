@@ -41,7 +41,7 @@ export function installNativeGuard(allowedHost) {
   globalThis.ameowFixtureNativeGuard = allowedHost;
   const api = globalThis.chrome;
   if (!api?.runtime) throw Error('TEST_EXTENSION_RUNTIME_MISSING');
-  const operations = ['ping', 'list', 'authorize', 'sync', 'revoke', 'report_failure', 'submit', 'appearance', 'submit_cover', 'task_status'];
+  const operations = ['ping', 'list', 'authorize', 'sync', 'revoke', 'report_failure', 'submit', 'appearance', 'submit_cover', 'task_status', 'current_page_ready', 'submit_current_page', 'quality_options'];
   function record(method, host, payload) {
     const operation = operations.includes(payload?.operation?.operation) ? payload.operation.operation : 'connection';
     void api.storage.local.set({ ['fixture_native_audit_' + crypto.randomUUID()]: { at: Date.now(), method, host: host === allowedHost ? allowedHost : 'FORBIDDEN', operation, allowed: host === allowedHost } });

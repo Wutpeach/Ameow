@@ -388,7 +388,7 @@ pub fn run() -> anyhow::Result<()> {
     gpui_platform::application().with_assets(crate::Assets).run(move |cx| {
         gpui_component::init(cx);
         cx.text_system().add_fonts(tokens::LATIN_FONT_BYTES.into_iter().map(std::borrow::Cow::Borrowed).collect()).expect("Gallery fonts");
-        cx.open_window(WindowOptions {
+        let opening = cx.open_window(WindowOptions {
             titlebar: Some(TitlebarOptions { title: Some("Ameow Gallery".into()), ..Default::default() }),
             window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None,size(px(1024.),px(720.)),cx))),
             window_min_size: Some(size(px(840.),px(520.))),
@@ -397,8 +397,11 @@ pub fn run() -> anyhow::Result<()> {
             window.on_window_should_close(cx,|_,cx|{cx.quit();true});
             let view = cx.new(|cx|Gallery::new(output,cx));
             cx.new(|cx|Root::new(view,window,cx))
-        }).expect("Gallery native window");
-        cx.activate(true);
+        });
+        cx.spawn(async move |cx| {
+            opening.await.expect("Gallery native window");
+            cx.update(|cx| cx.activate(true));
+        }).detach();
     });
     Ok(())
 }

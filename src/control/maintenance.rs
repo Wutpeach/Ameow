@@ -167,10 +167,9 @@ fn rejected(message: impl Into<String>) -> ControlError {
 fn downloader(name: &str) -> Result<Downloader, ControlError> {
     match name {
         "yt-dlp" => Ok(Downloader::YtDlp),
-        "gallery-dl" => Ok(Downloader::GalleryDl),
         _ => Err(ControlError::new(
             "E_INVALID_REQUEST",
-            "Component must be yt-dlp or gallery-dl",
+            "Component must be yt-dlp",
         )),
     }
 }
@@ -212,7 +211,7 @@ impl Maintenance {
     }
     pub fn diagnostic(&self, text: String) -> String {
         let Some(upstream) = &self.upstream else { return text; };
-        let mut lines: Vec<_> = [Downloader::YtDlp, Downloader::GalleryDl].into_iter()
+        let mut lines: Vec<_> = [Downloader::YtDlp].into_iter()
             .map(|component| crate::download::runtime_update::check_diagnostic(component, &upstream.snapshot_for(component))).collect();
         lines.push(text);
         crate::download::runtime_update::bounded_diagnostic(lines.join("\n"))
@@ -452,7 +451,7 @@ impl Maintenance {
     }
     pub fn components(&self, queue: &DownloadCoordinator) -> Value {
         let snapshot = queue.snapshot();
-        let entries: Vec<_> = [Downloader::YtDlp, Downloader::GalleryDl].iter().map(|&component| {
+        let entries: Vec<_> = [Downloader::YtDlp].iter().map(|&component| {
             let check = self.upstream.as_ref().map(|owner| owner.snapshot_for(component));
             json!({"component":component.label(),"update":snapshot.component_update(component),
                 "check":check.map(|check| json!({"pending":check.pending,"worker_running":check.worker_running,"checked_at_ms":check.checked_at_ms,"operation_generation":check.operation_generation,"result_generation":check.result_generation,"started_at_ms":check.started_at_ms,"failure":check.failure,"result":check.result,"cooldown_remaining_ms":check.cooldown_remaining_ms,"installability":check.installability,"last_success":check.last_success,"cache_error":check.cache_error,"diagnostic":crate::download::runtime_update::check_diagnostic(component,&check)}))})
@@ -530,7 +529,7 @@ impl Maintenance {
         }
         let targets = match selected {
             Some(name) => vec![downloader(name)?],
-            None if action == "check" => vec![Downloader::YtDlp, Downloader::GalleryDl],
+            None if action == "check" => vec![Downloader::YtDlp],
             _ => return Err(ControlError::new("E_INVALID_REQUEST", "Choose a component")),
         };
         let mut rejected_targets = Vec::new();

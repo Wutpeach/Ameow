@@ -9,21 +9,14 @@ attribution review.
 ## Pinned acquired materials
 
 The acquisition URLs and SHA-256 values for executables are in
-`macos-runtime-manifest.json`; the gallery dependency wheel URLs, byte counts
-and SHA-256 values are in `macos_gallery.rs`. Pins protect the selected bytes;
-they do not by themselves establish source correspondence or redistribution
-rights.
+macos-runtime-manifest.json; they do not by themselves establish source
+correspondence or redistribution rights.
 
 | Material | Version | Observed license material |
 | --- | --- | --- |
 | aria2 | 1.37.0, Ameow source build | Optional App-bundled archive, source bundle://aria2c.tgz. The original GPL-2.0-or-later COPYING, AUTHORS and build script are inside the archive. Source is unmodified official release-1.37.0 (02f2d0d8472b3c38c29b4dba8c75ebd5fdd2899a), tar.xz SHA-256 60a420ad7085eb616cb6e2bdf0a7206d68ff3d37fb5a956dc44242eb2f79b66b. Uses AppleTLS, system zlib and system frameworks only; actual library closure is checked by scripts/build_aria2_macos.sh. See docs/aria2-runtime.md for build and source obligations. |
-| Astral python-build-standalone CPython | 3.13.18+20261110, Apple Silicon `install_only` | CPython `python/lib/python3.13/LICENSE.txt`; the archive also includes pip 26.3 and its vendored license files, preserved in the companion text. Additional bundled native library notices and complete source correspondence remain to be inventoried. |
-| gallery-dl | 1.32.21 wheel | GPL-2.0-only; `gallery_dl-1.32.21.dist-info/licenses/LICENSE`. |
-| requests | 2.34.2 wheel | Apache-2.0; `requests-2.34.2.dist-info/licenses/LICENSE` and `NOTICE`. |
-| idna | 3.20 wheel | BSD 3-Clause; `idna-3.20.dist-info/licenses/LICENSE.md`. |
-| urllib3 | 2.8.0 wheel | MIT; `urllib3-2.8.0.dist-info/licenses/LICENSE.txt`. |
-| charset-normalizer | 3.5.2 wheel | MIT; `charset_normalizer-3.5.2.dist-info/licenses/LICENSE`. |
-| certifi | 2026.10.23 wheel | MPL-2.0; `certifi-2026.10.23.dist-info/licenses/LICENSE`. |
+| Astral python-build-standalone CPython | 3.13.18+20261201, Apple Silicon `install_only` | CPython `python/lib/python3.13/LICENSE.txt`; the archive also includes pip 26.3 and its vendored license files, preserved in the companion text. Additional bundled native library notices and complete source correspondence remain to be inventoried. |
+| Deno | 2.9.10, official arm64 ZIP | MIT source license at https://github.com/denoland/deno/blob/v2.9.10/LICENSE.md, unchanged from 2.9.8; binary third-party terms remain separate. |
 | Martin Riedl FFmpeg and ffprobe | 9.0.2, macOS arm64 release created 2026-09-20 | Both report GPL-3.0-or-later; their separately downloaded ZIPs contain only the respective executable. The GPLv3 text follows in the offline notice. The publisher's build configuration enables GPL, version 3 and OpenSSL; bundled libraries have their own licenses and exact corresponding-source obligations still need review. |
 
 The fixed publisher release and dependency report are:
@@ -96,3 +89,35 @@ Before claiming complete coverage, review all native Python dependencies, the
 macOS Rust graph, yt-dlp and Deno bundled notices, the FFmpeg build's individual
 library licenses and corresponding sources, and the applicable obligations for
 the actual delivery model.
+
+## 2026-12-28 maintenance refresh
+
+The CPython version remains 3.13.18. Its fixed Astral install_only build is now
+https://github.com/astral-sh/python-build-standalone/releases/tag/20261201,
+from the same publisher and platform. The archive is 25,660,261 bytes, SHA-256
+2B0C3A141C5AF9EA19383ECFC42FD52158E9EF74CFDAF5A18050534436BF27B1.
+The interpreter SHA-256 is
+188FD7A0E7D3CEC59ADD196AAB6A69B8BE72E16CF6C8E106CA2ED6B4A8F60197;
+the complete Python directory fingerprint is
+5C3C0CB425AEA3DD47400794F32DF6DF52C4B0272218DCAFBCD479CF4D7A9B14.
+The 1,849 entries, including nine symlinks, fit the existing 4,096 entry / 512 MiB
+limits. Both archive and extracted directory match this fingerprint. The old
+archive reproduces the previous fingerprint using the same algorithm.
+
+The publisher's release notes include OpenSSL 3.5.10 and libffi 3.8.2. Native
+imports report OpenSSL 3.5.10, Expat 2.11.0 and SQLite 3.54.1. CPython, pip 26.3,
+AUTHORS and every vendored license body preserved in macos-runtime-licenses.txt
+are byte-identical in the old and new archives, so that companion text is retained.
+Native-library notice and complete source-correspondence gaps above still apply.
+
+The Python executable and its nine shared objects retain macOS 11.0 load commands;
+Deno 2.9.10 retains 12.0. System and bundled Tcl/Tk dependencies were inspected.
+The task ran on macOS 26.3 arm64, not every older supported macOS. Bundled code
+signatures verify locally, but are not asserted to authenticate publisher identity.
+Publisher API digests and published checksums agree with the downloaded archives;
+no independent binary signature is claimed for Deno or Python. yt-dlp retains its
+existing pinned-key signature verification.
+
+## Downloader recommendation
+
+yt-dlp 2026.12.12 remains the official zipapp, using the pinned managed Python. Its signed checksum and full size/hash were verified. Bundled EJS is 0.9.0; Python and Deno pins are unchanged.

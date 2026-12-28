@@ -8,6 +8,18 @@ fn main() {
         Ok(None) => {}
     }
     let mut args: Vec<_> = std::env::args().collect();
+    // Edge can reuse a running profile without inheriting the launcher's environment.
+    // The dedicated development host never routes to a default or inherited instance.
+    #[cfg(all(windows, feature = "dev-tools", debug_assertions))]
+    if let Ok(exe) = std::env::current_exe() {
+        if exe.file_name().is_some_and(|n| n == "ameow-trial-host.exe") {
+            if args.get(1).is_none_or(|a| a != native::ORIGIN) { std::process::exit(1); }
+            let owner = exe.with_file_name("owner");
+            if !owner.is_dir() { std::process::exit(1); }
+            args.truncate(2);
+            args.extend(["--instance-root".into(), owner.to_string_lossy().into_owned()]);
+        }
+    }
     #[cfg(debug_assertions)]
     if let Some(root) = std::env::var_os("AMEOW_BROWSER_TEST_INSTANCE") {
         args.extend([

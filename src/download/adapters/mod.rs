@@ -1,3 +1,4 @@
+pub(crate) mod current_page;
+pub(crate) mod anonymous;
 pub mod automatic;
-pub mod gallery_dl;
 pub mod yt_dlp;

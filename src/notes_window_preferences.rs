@@ -326,9 +326,12 @@ impl Prototype {
             _ => true,
         }
     }
-    pub(super) fn notes_capture_blocks_summon(&self, cx: &App) -> bool {
+    pub(crate) fn notes_capture_active(&self, cx: &App) -> bool {
+        cx.try_global::<CaptureState>().is_some_and(|s| s.active)
+    }
+    pub(crate) fn notes_capture_blocks_summon(&self, cx: &App) -> bool {
         self.notes_data_busy(cx)
-            || (cx.try_global::<CaptureState>().is_some_and(|s| s.active)
+            || (self.notes_capture_active(cx)
                 && self
                     .notes_store
                     .as_ref()
@@ -388,6 +391,9 @@ impl Prototype {
     ) -> notes::Result<()> {
         if self.notes_entries_closed() || self.notes_data_busy(cx) {
             return Err("Notes is finishing exit".into());
+        }
+        if self.notes_opening.is_some() {
+            return Err("Notes window is opening".into());
         }
         if let Some(view) = self.notes_view.clone() {
             return view.update(cx, |v, cx| v.begin_data_request(request, cx));

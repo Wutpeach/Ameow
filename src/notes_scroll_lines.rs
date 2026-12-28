@@ -238,14 +238,6 @@ impl TextLeaf {
     }
 }
 
-impl IntoElement for TextLeaf {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
-}
-
 impl Element for TextLeaf {
     type RequestLayoutState = AnyElement;
     type PrepaintState = ();

@@ -134,11 +134,15 @@ fn gate(d: &Drive, cx: &App) -> Arc<ameow_next::notes::lifecycle::ExitPermit> {
         .exit_permit
         .clone()
 }
-fn screenshot(d: &Drive, root: &std::path::Path, cx: &mut App) {
-    let editor = EditorOwner::exit_fixture_unhandled(root.join("capture"), root.join("output"), cx);
-    d.main
-        .update(cx, |m, _| m.screens.as_mut().unwrap().editor = Some(editor));
+fn screenshot(d: &Drive, root: &std::path::Path, cx: &mut App) -> Task<()> {
+    let opened = EditorOwner::exit_fixture_unhandled(root.join("capture"), root.join("output"), cx);
+    let main = d.main.clone();
+    cx.spawn(async move |cx| {
+        let editor = opened.await;
+        main.update(cx, |m, _| m.screens.as_mut().unwrap().editor = Some(editor));
+    })
 }
+
 fn discard(d: &Drive, cx: &mut App) {
     d.main.update(cx, |m, cx| {
         if let Some(e) = &mut m.screens.as_mut().unwrap().editor {
@@ -247,7 +251,7 @@ async fn selection(d: &mut Drive, root: &std::path::Path, cx: &mut AsyncWindowCo
         }
         foreground_phase("captureFailureSettled");
         cx.update(|_, cx| {
-            d.main.update(cx, |m, _| {
+            d.main.update(cx, |m, cx| {
                 assert_eq!(m.downloads.as_ref().unwrap().hidden, initially_hidden);
                 let s = m.screens.as_mut().unwrap();
                 assert!(s.capture.is_none());
@@ -259,18 +263,24 @@ async fn selection(d: &mut Drive, root: &std::path::Path, cx: &mut AsyncWindowCo
                         .is_some_and(|notice| notice.contains("E_SCREEN_CAPTURE_FIXTURE"))
                 );
                 s.fixture_capture_error = false;
+                assert!(!m.notes_capture_active(cx), "failed snapshot retained Notes capture mask");
             })
         })
         .unwrap();
         d.event("controlledCaptureFailure", serde_json::json!({"initialHidden":initially_hidden,"restored":true,"editorCreated":false}));
     }
     foreground_phase("beforeHiddenEditorSetup");
+    let mut editor = cx
+        .update(|_, cx| {
+            EditorOwner::exit_fixture_unhandled(
+                root.join("selection-editor"),
+                root.join("output"),
+                cx,
+            )
+        })
+        .unwrap()
+        .await;
     cx.update(|_, cx| {
-        let mut editor = EditorOwner::exit_fixture_unhandled(
-            root.join("selection-editor"),
-            root.join("output"),
-            cx,
-        );
         editor.exit_fixture_discard(cx);
         d.main
             .update(cx, |m, _| m.screens.as_mut().unwrap().editor = Some(editor));
@@ -281,11 +291,15 @@ async fn selection(d: &mut Drive, root: &std::path::Path, cx: &mut AsyncWindowCo
         [(true, false), (false, false), (true, false), (true, true)]
     {
         foreground_phase("beforeCaptureStart");
+        if show_notes {
+            cx.update(|_, cx| d.main.update(cx, |m, cx| m.summon_notes(false, cx)))
+                .unwrap();
+            crate::notes_window::fixture::opened(&d.main, cx).await;
+        }
         let serial = cx
             .update(|_, cx| {
                 d.main.update(cx, |m, cx| {
                     if show_notes {
-                        m.summon_notes(false, cx);
                         m.set_notes_capture_hidden(true, cx);
                         m.set_notes_capture_hidden(false, cx);
                     }
@@ -331,6 +345,8 @@ async fn selection(d: &mut Drive, root: &std::path::Path, cx: &mut AsyncWindowCo
             d.main.update(cx, |m, cx| {
                 let s = m.screens.as_mut().unwrap();
                 assert!(s.capture.is_none(), "snapshot did not finish");
+                assert!(!m.notes_capture_active(cx), "completed snapshot retained Notes capture mask");
+                let s = m.screens.as_mut().unwrap();
                 let visibility = s.capture_visibility.as_ref().unwrap();
                 assert_eq!(visibility.serial, serial);
                 assert_eq!(visibility.restore_main, !initially_hidden);
@@ -361,6 +377,7 @@ async fn selection(d: &mut Drive, root: &std::path::Path, cx: &mut AsyncWindowCo
             let m = d.main.read(cx);
             assert_eq!(m.downloads.as_ref().unwrap().hidden, initially_hidden);
             assert!(m.screens.as_ref().unwrap().capture_visibility.is_none());
+            assert!(!m.notes_capture_blocks_summon(cx), "finished screenshot still blocks Notes summon");
         })
         .unwrap();
         d.event(
@@ -457,12 +474,21 @@ async fn selection(d: &mut Drive, root: &std::path::Path, cx: &mut AsyncWindowCo
         serde_json::json!({"oldSerial":old,"restoredAfterExitCancelled":true}),
     );
 }
-fn attach(d: &Drive, root: PathBuf, output: PathBuf, cx: &mut App) -> Entity<RecordingWindow> {
-    let (window, view) = recording::exit_open(root, output, cx);
-    d.main.update(cx, |m, cx| {
-        m.attach_screen_recorder(window, view.clone(), cx)
-    });
-    view
+fn attach(
+    d: &Drive,
+    root: PathBuf,
+    output: PathBuf,
+    cx: &mut App,
+) -> Task<Entity<RecordingWindow>> {
+    let opened = recording::exit_open(root, output, cx);
+    let main = d.main.clone();
+    cx.spawn(async move |cx| {
+        let (window, view) = opened.await;
+        main.update(cx, |m, cx| {
+            m.attach_screen_recorder(window, view.clone(), cx)
+        });
+        view
+    })
 }
 
 #[cfg(windows)]
@@ -494,7 +520,8 @@ async fn cancelled_snapshots(d: &mut Drive, cx: &mut AsyncWindowContext) {
                     cx,
                 )
             })
-            .unwrap();
+            .unwrap()
+            .await;
         cx.update(|_, cx| {
             d.main.update(cx, |m, cx| {
                 let s = m.screens.as_mut().unwrap();
@@ -598,8 +625,8 @@ async fn cancelled_snapshots(d: &mut Drive, cx: &mut AsyncWindowContext) {
 async fn local(d: &mut Drive, root: &std::path::Path, cx: &mut AsyncWindowContext) {
     #[cfg(windows)]
     cancelled_snapshots(d, cx).await;
+    cx.update(|_, cx| screenshot(d, root, cx)).unwrap().await;
     cx.update(|_, cx| {
-        screenshot(d, root, cx);
         assert!(editable(d, cx));
         d.main
             .read(cx)
@@ -676,7 +703,7 @@ async fn local(d: &mut Drive, root: &std::path::Path, cx: &mut AsyncWindowContex
 }
 
 #[cfg(windows)]
-fn owned_target(cx: &mut App) -> (WindowHandle<Blank>, u64) {
+async fn owned_target(cx: &mut AsyncApp) -> (WindowHandle<Blank>, u64) {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     use windows::Win32::{Foundation::HWND, UI::WindowsAndMessaging::*};
     let window = cx
@@ -692,6 +719,7 @@ fn owned_target(cx: &mut App) -> (WindowHandle<Blank>, u64) {
             },
             |_, cx| cx.new(|_| Blank),
         )
+        .await
         .unwrap();
     let id = window
         .update(cx, |_, w, _| {
@@ -767,31 +795,34 @@ fn launch_source(root: PathBuf) -> OwnedSource {
 #[cfg(windows)]
 fn source_process(root: PathBuf) {
     gpui_platform::application().run(move |cx| {
-        let (window, id) = owned_target(cx);
-        std::fs::write(
-            root.join("source.json"),
-            serde_json::to_vec(
-                &serde_json::json!({"pid":std::process::id(),"hwnd":id,"noActivate":true}),
+        cx.spawn(async move |cx| {
+            let (window, id) = owned_target(cx).await;
+            std::fs::write(
+                root.join("source.json"),
+                serde_json::to_vec(
+                    &serde_json::json!({"pid":std::process::id(),"hwnd":id,"noActivate":true}),
+                )
+                .unwrap(),
             )
-            .unwrap(),
-        )
-        .unwrap();
-        window
-            .update(cx, |_, w, cx| {
-                w.spawn(cx, async move |cx| {
-                    for _ in 0..1200 {
-                        cx.background_executor()
-                            .timer(Duration::from_millis(50))
-                            .await;
-                        if root.join("stop").exists() {
-                            break;
-                        }
-                    }
-                    cx.update(|_, cx| cx.quit()).unwrap();
-                })
-                .detach();
-            })
             .unwrap();
+            window
+                .update(cx, |_, w, cx| {
+                    w.spawn(cx, async move |cx| {
+                        for _ in 0..1200 {
+                            cx.background_executor()
+                                .timer(Duration::from_millis(50))
+                                .await;
+                            if root.join("stop").exists() {
+                                break;
+                            }
+                        }
+                        cx.update(|_, cx| cx.quit()).unwrap();
+                    })
+                    .detach();
+                })
+                .unwrap();
+        })
+        .detach();
     });
 }
 
@@ -817,11 +848,10 @@ async fn control(
     #[cfg(windows)]
     {
         let view = cx
-            .update(|_, cx| {
-                let view = attach(d, runtime, root.join("recorded"), cx);
-                recording::exit_start(&view, target.window, cx);
-                view
-            })
+            .update(|_, cx| attach(d, runtime, root.join("recorded"), cx))
+            .unwrap()
+            .await;
+        cx.update(|_, cx| recording::exit_start(&view, target.window, cx))
             .unwrap();
         for _ in 0..200 {
             tick(d, cx).await;
@@ -855,7 +885,7 @@ async fn control(
             "fullHiddenNotesOpenedStillRecording",
             serde_json::json!({"ownedTarget":target.window,"ownedSourcePid":target.child.id()}),
         );
-        cx.update(|_, cx| screenshot(d, root, cx)).unwrap();
+        cx.update(|_, cx| screenshot(d, root, cx)).unwrap().await;
         let permit = cx.update(|_, cx| gate(d, cx)).unwrap();
         let mut denied = Lifecycle::notes_fixture(root, permit.clone());
         denied.request("quit", true, &d.queue).unwrap();
@@ -970,11 +1000,10 @@ async fn update(
     source.recovery_directory = state_root;
     let source_path = source.path.clone();
     let view = cx
-        .update(|_, cx| {
-            let view = attach(d, root.join("runtime-unused"), root.join("exports"), cx);
-            recording::exit_source(&view, source, runtime, cx);
-            view
-        })
+        .update(|_, cx| attach(d, root.join("runtime-unused"), root.join("exports"), cx))
+        .unwrap()
+        .await;
+    cx.update(|_, cx| recording::exit_source(&view, source, runtime, cx))
         .unwrap();
     let permit = cx.update(|_, cx| gate(d, cx)).unwrap();
     cx.update(|_, cx| recording::exit_picker_begin(&view, cx))
@@ -1114,8 +1143,11 @@ pub(crate) fn run(args: &[String]) {
         gpui_component::init(cx);crate::tokens::sync_kit_theme(false,cx);
         let queue=Arc::new(DownloadCoordinator::exit_fixture_queue(&root));
         let store=Store::new(&root);
-        let mut drive=None;
-        let window=cx.open_window(WindowOptions{show:false,focus:false,window_bounds:Some(WindowBounds::Windowed(Bounds::new(point(px(-20000.),px(-20000.)),size(px(400.),px(440.))))),..Default::default()},|w,cx| {
+        let drive=Rc::new(std::cell::RefCell::new(None));
+        let drive_for_builder=drive.clone();
+        let root_for_builder=root.clone();
+        let case_for_builder=case.clone();
+        let opened=cx.open_window(WindowOptions{show:false,focus:false,window_bounds:Some(WindowBounds::Windowed(Bounds::new(point(px(-20000.),px(-20000.)),size(px(400.),px(440.))))),..Default::default()},move |w,cx| {
             let mut options=crate::Options::from_args();options.fixture=true;options.preview=false;options.preview_session=None;options.unknown_downloading=false;
             let main=cx.new(|cx|Prototype::new(options,w,cx));
             let (mut ui,commands,replies)=crate::download_ui::DownloadUi::notes_control_transport();
@@ -1123,15 +1155,19 @@ pub(crate) fn run(args: &[String]) {
             main.update(cx,|m,cx| {
                 m.downloads=Some(ui);m.notes_store=Some(store);m.notes_enabled=true;m.notes_hidden_fixture=true;
                 m.exit_fixture_final=Some(Rc::new(Cell::new(false)));
-                let mut tools=ScreenTools::load(root.clone());tools.fixture_quiet=true;tools.registrations_valid=false;
+                let mut tools=ScreenTools::load(root_for_builder);tools.fixture_quiet=true;tools.registrations_valid=false;
                 m.screens=Some(tools);
-                if case != "capture-selection" { m.summon_notes(false,cx); }
+                if case_for_builder != "capture-selection" { m.summon_notes(false,cx); }
             });
-            drive=Some(Drive{main,queue,commands,replies,events:Vec::new()});cx.new(|_|Blank)
-        }).unwrap();
+            *drive_for_builder.borrow_mut()=Some(Drive{main,queue,commands,replies,events:Vec::new()});cx.new(|_|Blank)
+        });
+        cx.spawn(async move |cx| {
+        let window=opened.await.unwrap();
+        cx.update(|cx| {
         foreground_phase("hostAndNotesCreated");
-        let mut d=drive.unwrap();
+        let mut d=drive.borrow_mut().take().unwrap();
         window.update(cx,|_,w,cx| {w.spawn(cx,async move |cx| {
+            if case != "capture-selection" { crate::notes_window::fixture::opened(&d.main, cx).await; }
             match case.as_str() {
                 "local"=>local(&mut d,&root,cx).await,
                 "control"=>control(&mut d,&root,runtime.expect("warm isolated recording runtime"),cx).await,
@@ -1156,5 +1192,7 @@ pub(crate) fn run(args: &[String]) {
                 "buildCommit":option_env!("AMEOW_DEV_BUILD_COMMIT"),"buildSourceSha256":option_env!("AMEOW_DEV_BUILD_SOURCE_SHA256")})).unwrap()).unwrap();
             cx.update(|_,cx|cx.quit()).unwrap();
         }).detach();}).unwrap();
+        });
+        }).detach();
     });
 }
