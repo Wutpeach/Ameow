@@ -13,12 +13,59 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  discovery:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    outputs:
+      changed: ${{ steps.latest.outputs.changed }}
+      inputs: ${{ steps.inputs.outputs.artifact-id }}
+      python: ${{ steps.python.outputs.artifact-id }}
+      identity: ${{ steps.stage.outputs.identity }}
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+      - id: latest
+        env:
+          DOWNLOADER_METADATA_TOKEN: ${{ github.token }}
+        run: python -B scripts/downloader_updates.py discover
+      - if: steps.latest.outputs.changed == 'true'
+        run: |
+          python -m pip install cryptography==46.0.7 PyYAML==6.0.3
+          python -B scripts/test_downloader_updates.py
+          python -B scripts/test_pr_checks.py
+      - id: stage
+        if: steps.latest.outputs.changed == 'true'
+        run: python -B scripts/downloader_updates.py stage
+      - id: inputs
+        if: steps.latest.outputs.changed == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: downloader-staging-inputs-${{ github.run_attempt }}
+          path: evidence/downloader-inputs/
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+      - id: python
+        if: steps.latest.outputs.changed == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: downloader-staging-python-${{ github.run_attempt }}
+          path: evidence/python.tar.gz
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
   windows:
+    needs: discovery
+    if: needs.discovery.outputs.changed == 'true'
     runs-on: windows-2025
     timeout-minutes: 20
     outputs:
-      status: ${{ steps.verify.outputs.status }}
-      digest: ${{ steps.verify.outputs.digest }}
+      receipt: ${{ steps.verify.outputs.receipt }}
     steps:
       - run: git config --global core.autocrlf false
       - uses: actions/checkout@v5
@@ -27,16 +74,24 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: '3.13'
-      - run: python -m pip install cryptography==46.0.7 PyYAML==6.0.3
-      - run: python -B scripts/test_downloader_updates.py
+      - run: python -m pip install cryptography==46.0.7
+      - uses: actions/download-artifact@v4
+        with:
+          artifact-ids: ${{ needs.discovery.outputs.inputs }}
+          path: evidence/downloader-inputs
+          merge-multiple: true
       - id: verify
-        run: python -B scripts/downloader_updates.py check --platform windows
+        shell: bash
+        env:
+          IDENTITY: ${{ needs.discovery.outputs.identity }}
+        run: python -B scripts/downloader_updates.py verify --platform windows --identity "$IDENTITY"
   macos:
+    needs: discovery
+    if: needs.discovery.outputs.changed == 'true'
     runs-on: macos-15
     timeout-minutes: 20
     outputs:
-      status: ${{ steps.verify.outputs.status }}
-      digest: ${{ steps.verify.outputs.digest }}
+      receipt: ${{ steps.verify.outputs.receipt }}
     steps:
       - run: git config --global core.autocrlf false
       - uses: actions/checkout@v5
@@ -45,13 +100,24 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: '3.13'
-      - run: python -m pip install cryptography==46.0.7 PyYAML==6.0.3
-      - run: python -B scripts/test_downloader_updates.py
+      - run: python -m pip install cryptography==46.0.7
+      - uses: actions/download-artifact@v4
+        with:
+          artifact-ids: ${{ needs.discovery.outputs.inputs }}
+          path: evidence/downloader-inputs
+          merge-multiple: true
+      - uses: actions/download-artifact@v4
+        with:
+          artifact-ids: ${{ needs.discovery.outputs.python }}
+          path: evidence
+          merge-multiple: true
       - id: verify
-        run: python -B scripts/downloader_updates.py check --platform macos
+        shell: bash
+        env:
+          IDENTITY: ${{ needs.discovery.outputs.identity }}
+        run: python -B scripts/downloader_updates.py verify --platform macos --identity "$IDENTITY"
   candidate:
-    needs: [windows, macos]
-    if: needs.windows.outputs.status == 'candidate' || needs.macos.outputs.status == 'candidate'
+    needs: [discovery, windows, macos]
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     outputs:
@@ -66,14 +132,18 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: '3.13'
-      - run: python -m pip install cryptography==46.0.7 PyYAML==6.0.3
-      - run: python -B scripts/test_downloader_updates.py
-      - run: python -B scripts/test_pr_checks.py
+      - run: python -m pip install cryptography==46.0.7
+      - uses: actions/download-artifact@v4
+        with:
+          artifact-ids: ${{ needs.discovery.outputs.inputs }}
+          path: evidence/downloader-inputs
+          merge-multiple: true
       - id: finalize
         env:
-          WINDOWS_DIGEST: ${{ needs.windows.outputs.digest }}
-          MACOS_DIGEST: ${{ needs.macos.outputs.digest }}
-        run: python -B scripts/downloader_updates.py finalize --windows-digest "$WINDOWS_DIGEST" --macos-digest "$MACOS_DIGEST"
+          IDENTITY: ${{ needs.discovery.outputs.identity }}
+          WINDOWS_DIGEST: ${{ needs.windows.outputs.receipt }}
+          MACOS_DIGEST: ${{ needs.macos.outputs.receipt }}
+        run: python -B scripts/downloader_updates.py finalize --identity "$IDENTITY" --windows-digest "$WINDOWS_DIGEST" --macos-digest "$MACOS_DIGEST"
       - id: artifact
         if: steps.finalize.outputs.status == 'candidate'
         uses: actions/upload-artifact@v4

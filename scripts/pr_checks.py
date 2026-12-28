@@ -20,10 +20,10 @@ def changed_paths(base):
         'ls-files', '--others', '--exclude-standard', '-z')
 
 
-def behavior_check(paths, core):
+def behavior_check(paths):
     if sys.platform != 'win32':
         return
-    shared = core or paths & {'Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', 'build.rs'}
+    shared = paths & {'Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', 'build.rs'}
 
     def affected(*prefixes):
         return shared or any(path.startswith(prefixes) for path in paths)
@@ -124,16 +124,22 @@ def run_behavior(command):
     return 0
 
 
-def downloader_change(paths):
+def downloader_native(paths):
     return bool(paths & {
-        'scripts/pr_checks.py', 'scripts/test_pr_checks.py',
-        'scripts/downloader_updates.py', 'scripts/test_downloader_updates.py',
-        'src/download/adapters/yt_dlp/aria2.py',
-        '.github/workflows/downloader-updates.yml', '.github/workflows/pr-checks.yml',
+        'scripts/downloader_updates.py', 'src/download/adapters/yt_dlp/aria2.py',
         'assets/runtime-manifest.json', 'src/download/macos-runtime-manifest.json',
-        'src/download/runtime_archive_windows.rs', 'src/download/release_signature.rs',
+        'src/download/runtime_archive_windows.rs', 'src/download/runtime_archive_macos.rs',
+        'src/download/release_signature.rs', 'src/download/upstream.rs', 'src/download/runtime_update.rs',
         'src/download/runtime.rs', 'src/download/runtime_update_trust.rs', 'src/download/runtime_installation.rs',
-        'assets/yt-dlp-release-rsa-modulus.bin', 'distribution/notices/runtime-acquisition.md',
+        'assets/yt-dlp-release-rsa-modulus.bin',
+    })
+
+
+def downloader_change(paths):
+    return downloader_native(paths) or bool(paths & {
+        'scripts/pr_checks.py', 'scripts/test_pr_checks.py', 'scripts/test_downloader_updates.py',
+        '.github/workflows/downloader-updates.yml', '.github/workflows/pr-checks.yml',
+        'assets/runtime-notices.md', 'distribution/notices/runtime-acquisition.md',
         'src/download/macos-runtime-notice-inputs.md', 'distribution/macos-license-inputs.json',
     } or any(path.startswith('assets/test/yt-dlp-') and 'SHA2-256SUMS' in path for path in paths))
 
@@ -151,21 +157,26 @@ def checks(paths):
         'Cargo.lock', 'Cargo.toml', 'rust-toolchain.toml', 'distribution/license-inputs.json',
         'scripts/compact_licenses.py', 'scripts/test_compact_licenses.py', '.gitattributes',
     }
-    if core or paths & license_inputs or any(path.startswith((
+    if paths & license_inputs or any(path.startswith((
             'distribution/notices/', 'vendor/accesskit_windows/', '.cargo/')) for path in paths):
         yield [sys.executable, '-B', 'scripts/test_compact_licenses.py']
         yield ['cargo', 'fetch', '--locked', '--target', receipts.WINDOWS]
         yield [sys.executable, '-B', 'scripts/compact_licenses.py', '--check-graph']
-    yield from behavior_check(paths, core)
+    yield from behavior_check(paths)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--base', default='main')
     parser.add_argument('--needs-rust', action='store_true', help='print whether the selected checks use Cargo')
+    parser.add_argument('--downloader-scope', action='store_true')
     parser.add_argument('--needs-downloaders', action='store_true')
     args = parser.parse_args()
     paths = changed_paths(args.base)
+    if args.downloader_scope:
+        print('units=' + str(downloader_change(paths)).lower())
+        print('native=' + str(downloader_native(paths)).lower())
+        return 0
     if args.needs_downloaders:
         print('true' if downloader_change(paths) else 'false')
         return 0

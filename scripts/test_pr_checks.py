@@ -15,7 +15,7 @@ class PullRequestChecks(unittest.TestCase):
             ({'scripts/compact_licenses.py'}, {'licenses'}),
             ({'Cargo.lock'}, {'receipt', 'licenses'}),
             ({'Cargo.toml', 'docs/notes.md'}, {'receipt', 'licenses'}),
-            ({'.github/workflows/pr-checks.yml'}, {'receipt', 'licenses', 'routing', 'downloaders'}),
+            ({'.github/workflows/pr-checks.yml'}, {'receipt', 'routing', 'downloaders'}),
             ({'scripts/downloader_updates.py'}, {'downloaders'}),
             ({'.github/workflows/downloader-updates.yml'}, {'downloaders'}),
         ]
@@ -29,7 +29,7 @@ class PullRequestChecks(unittest.TestCase):
                                   if any(arg.endswith(marker) for arg in arguments)}, expected)
                 self.assertEqual('fetch' in arguments, 'licenses' in expected)
                 rust = sys.platform == 'win32' and bool(paths & {
-                    'Cargo.lock', 'Cargo.toml', '.github/workflows/pr-checks.yml'})
+                    'Cargo.lock', 'Cargo.toml'})
                 self.assertEqual(len(commands), len(expected) + 2 * ('licenses' in expected) + rust)
 
     def test_affected_rust_checks_select_both_targets_once(self):
@@ -97,6 +97,24 @@ class PullRequestChecks(unittest.TestCase):
         ):
             self.assertEqual(pr_checks.main(), 7)
             run.assert_called_once()
+
+    def test_light_routing_and_native_paths(self):
+        for path in ['scripts/pr_checks.py', 'scripts/test_pr_checks.py', 'scripts/test_downloader_updates.py',
+                     '.github/workflows/pr-checks.yml', '.github/workflows/downloader-updates.yml',
+                     'assets/runtime-notices.md', 'distribution/macos-license-inputs.json',
+                     'assets/test/yt-dlp-example-SHA2-256SUMS.sig']:
+            with self.subTest(path=path), patch.object(sys, 'platform', 'win32'):
+                self.assertTrue(pr_checks.downloader_change({path}))
+                self.assertFalse(pr_checks.downloader_native({path}))
+                if path.startswith(('scripts/', '.github/')):
+                    self.assertFalse(any(cmd[0] == 'cargo' for cmd in pr_checks.checks({path})))
+        for path in ['scripts/downloader_updates.py', 'assets/runtime-manifest.json',
+                     'src/download/macos-runtime-manifest.json', 'src/download/adapters/yt_dlp/aria2.py',
+                     'assets/yt-dlp-release-rsa-modulus.bin', 'src/download/release_signature.rs',
+                     'src/download/runtime_archive_macos.rs', 'src/download/runtime_update_trust.rs']:
+            with self.subTest(path=path), patch.object(sys, 'platform', 'linux'):
+                self.assertTrue(pr_checks.downloader_native({path}))
+                self.assertTrue(pr_checks.downloader_change({path}))
 
     def test_downloader_paths_select_unit_and_native_checks(self):
         for path in ['scripts/downloader_updates.py', 'scripts/test_downloader_updates.py',
