@@ -536,7 +536,7 @@ def release_asset(items, base, filename):
     return dict(name=filename, size=size, browser_download_url=url)
 
 
-def discover(root=ROOT, validate_current=False, *, mode='check', directory=None):
+def discover(root=ROOT, validate_current=False, *, mode='check', directory=None, release_metadata=None):
     versions, code = {}, 'E_METADATA'
     try:
         before = {path: (root / path).read_bytes() for path in ALLOWED}
@@ -545,11 +545,11 @@ def discover(root=ROOT, validate_current=False, *, mode='check', directory=None)
         version('yt-dlp', current['version'])
         endpoint = 'tags/' + current['version'] if validate_current else 'latest'
         online = mode in ('check', 'discover')
-        if online:
+        if online and release_metadata is None:
             raw = metadata(API + endpoint)
         else:
-            descriptor = directory / 'release.json'
-            if (directory.is_symlink() or descriptor.is_symlink() or not descriptor.is_file()
+            descriptor = release_metadata if release_metadata is not None else directory / 'release.json'
+            if (descriptor.parent.is_symlink() or descriptor.is_symlink() or not descriptor.is_file()
                     or descriptor.stat().st_size > 4096):
                 raise ValueError('Invalid release descriptor')
             raw = json.loads(descriptor.read_bytes())
@@ -570,7 +570,7 @@ def discover(root=ROOT, validate_current=False, *, mode='check', directory=None)
             if not online:
                 raise ValueError('Stale update inputs')
             return versions, None, {}
-        if mode != 'check':
+        if mode != 'check' or release_metadata is not None:
             code = 'E_METADATA'
             # Keep only public fields. Consumers require the same canonical descriptor.
             records = [release_asset(items, base, filename) for _, filename in PACKAGES]
@@ -829,6 +829,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('mode', choices=['discover', 'stage', 'verify', 'check', 'finalize', 'open-pr'])
     parser.add_argument('--platform', choices=['windows', 'macos'])
+    parser.add_argument('--release-metadata', type=Path)
     parser.add_argument('--validate-current', action='store_true')
     parser.add_argument('--candidate-dir', type=Path, default=Path('evidence/downloader-candidate'))
     parser.add_argument('--inputs', type=Path, default=Path('evidence/downloader-inputs'))
@@ -840,6 +841,8 @@ def main(argv=None):
     versions = {}
     code = 'E_METADATA'
     try:
+        if args.release_metadata is not None and (args.mode != 'check' or not args.validate_current):
+            raise ValueError('Release metadata requires check --validate-current')
         if args.mode == 'open-pr':
             code = 'E_PR'
             emit(open_pr(args.candidate_dir))
@@ -847,7 +850,8 @@ def main(argv=None):
         if args.validate_current and args.mode != 'check':
             raise ValueError('Current pin checks cannot publish')
         versions, candidate, assets = discover(validate_current=args.validate_current,
-                                                mode=args.mode, directory=args.inputs)
+                                                mode=args.mode, directory=args.inputs,
+                                                release_metadata=args.release_metadata)
         code = 'E_VALIDATION'
         if args.mode == 'discover' and assets:
             step_output('changed', 'true')

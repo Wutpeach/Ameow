@@ -324,6 +324,153 @@ class RecommendationCompatibility(unittest.TestCase):
                 self.assertTrue(all((root / name).read_bytes() == data for name, data in before.items()))
 
 
+class PullRequestMetadata(unittest.TestCase):
+    def setUp(self):
+        import yaml
+        from contextlib import chdir
+        jobs = yaml.load((u.ROOT / '.github/workflows/pr-checks.yml').read_bytes(), Loader=yaml.BaseLoader)['jobs']
+        self.scope = jobs['scope']
+        self.native = jobs['downloader-native']
+        self.steps = {step['id']: step for step in self.scope['steps'] if 'id' in step}
+        lines = self.steps['pinned']['run'].splitlines()
+        self.assertEqual(lines[0], "/usr/bin/python3 -I -B <<'PY'")
+        self.code = '\n'.join(lines[1:-1])
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(chdir(self.root))
+        self.output = self.root / 'yt-release.json'
+        self.enterContext(patch.dict(os.environ, RUNNER_TEMP=str(self.root), GITHUB_OUTPUT=str(self.root / 'output')))
+        self.tag = u.component(json.loads(snapshot()[u.WINDOWS]), 'yt-dlp')['version']
+        self.packages = assets(self.tag)
+        self.url = u.API + 'tags/' + self.tag
+        self.raw = dict(tag_name=self.tag, draft=False, prerelease=False, assets=[
+            dict(name=name, browser_download_url=self.packages['yt-dlp-' + target].url,
+                 size=len(self.packages['yt-dlp-' + target].data)) for target, name in u.PACKAGES])
+        for name, data in u.generate(snapshot(), {'yt-dlp': self.tag}, self.packages, '0.9.0').files.items():
+            path = self.root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
+        bridge = Path('src/download/adapters/yt_dlp/aria2.py')
+        bridge.parent.mkdir(parents=True)
+        bridge.write_bytes((u.ROOT / bridge).read_bytes())
+        self.opener = self.enterContext(patch('urllib.request.build_opener'))
+        self.http = self.opener.return_value.open
+        self.git = self.enterContext(patch.object(u.subprocess, 'check_output'))
+
+    def execute(self, path=u.WINDOWS):
+        def diff(command):
+            self.assertNotIn(u.TOKEN, os.environ)
+            self.assertEqual(command[0:2], ['/usr/bin/git', 'diff'])
+            return path.encode() + b'\0'
+        self.git.side_effect = diff
+        self.http.return_value = http_response(self.url, json.dumps(self.raw).encode())
+        with patch.dict(os.environ, {u.TOKEN: 'test-secret'}):
+            exec(self.code, {})
+
+    def test_trusted_step_precedes_pr_code_and_matches_native_scope(self):
+        import ast
+        import inspect
+        import pr_checks
+        self.assertEqual(list(self.steps), ['pinned', 'descriptor', 'paths'])
+        self.assertEqual(self.steps['descriptor']['with']['retention-days'], '1')
+        self.assertIn('steps.descriptor.outputs.artifact-id', self.scope['outputs']['metadata'])
+        self.assertIn('needs.scope.outputs.metadata', str(self.native))
+        self.assertIn('--validate-current --release-metadata', str(self.native))
+        self.assertNotIn(u.TOKEN, str(self.native))
+        def path_set(source):
+            values, = [node for node in ast.walk(ast.parse(source)) if isinstance(node, ast.Set)]
+            return ast.literal_eval(values)
+        self.assertEqual(path_set(self.code), path_set(inspect.getsource(pr_checks.downloader_native)))
+        with self.assertRaises(SystemExit) as skipped:
+            self.execute('docs/notes.md')
+        self.assertEqual(skipped.exception.code, 0)
+        self.http.assert_not_called()
+        self.assertFalse(self.output.exists())
+
+    def test_single_authenticated_read_and_native_checks_without_any_api_fallback(self):
+        public = json.dumps(self.raw, sort_keys=True).encode()
+        self.raw.update(body='test-secret')
+        self.raw['assets'][0]['label'] = 'test-secret'
+        self.execute()
+        self.http.assert_called_once()
+        request = self.http.call_args.args[0]
+        self.assertEqual(request.full_url, self.url)
+        self.assertEqual(request.get_header('Authorization'), 'Bearer test-secret')
+        self.assertEqual(self.output.read_bytes(), public)
+        self.assertEqual((self.root / 'output').read_text(), 'needed=true\n')
+        for destination in (self.url, 'https://github.com/elsewhere'):
+            with self.assertRaises(ValueError):
+                self.opener.call_args.args[0].redirect_request(request, None, 302, '', {}, destination)
+        payload = {'SHA2-256SUMS.sig': b'sig', 'SHA2-256SUMS': b''}
+        for target, name in u.PACKAGES:
+            asset = self.packages['yt-dlp-' + target]
+            payload[name] = asset.data
+            payload['SHA2-256SUMS'] += f'{asset.sha256}  {name}\n'.encode()
+        args = ['check', '--validate-current', '--release-metadata', str(self.output), '--platform', 'windows']
+        discover = u.discover
+        with (patch.object(u, 'discover', side_effect=lambda **kw: discover(root=self.root, **kw)),
+              patch.object(u, 'metadata') as api, patch.object(u, 'emit') as emit,
+              patch.object(u, 'fetch', side_effect=lambda url, *a, **kw: payload[url.split('/')[-1]]),
+              patch.object(u, 'verify_signature') as signature, patch.object(u, 'probe') as probe,
+              patch.object(u, 'validate_manifest_records', wraps=u.validate_manifest_records) as records):
+            self.assertEqual(u.main(args), 0)
+            signature.assert_called_once()
+            records.assert_called_once()
+            probe.assert_called_once()
+            payload['yt-dlp'] = b'!' + payload['yt-dlp'][1:]
+            self.assertEqual(u.main(args), 1)
+            self.assertIn('E_ASSET', emit.call_args.args[0].reason)
+            probe.assert_called_once()
+            api.assert_not_called()
+
+    def test_invalid_descriptor_or_mode_never_falls_back(self):
+        with (patch.object(u, 'metadata') as api, patch.object(u, 'fetch') as fetch, patch.object(u, 'emit'),
+              patch.object(u, 'open_pr') as writer):
+            args = ['--release-metadata', str(self.output)]
+            for mode in ['check', 'open-pr', 'stage', 'discover', 'finalize', 'verify']:
+                self.assertEqual(u.main([mode, *args]), 1)
+            for data in (None, b'[]', b'!' * 4097, json.dumps(dict(self.raw, draft=True)).encode()):
+                if data is not None:
+                    self.output.write_bytes(data)
+                self.assertEqual(u.main(['check', '--validate-current', *args]), 1)
+            writer.assert_not_called()
+            api.assert_not_called()
+            fetch.assert_not_called()
+
+    def test_bad_pin_or_release_fails_closed(self):
+        original = copy.deepcopy(self.raw)
+        for change in [dict(tag_name='2020.01.01'), dict(draft=True), dict(prerelease=True), dict(assets=[]),
+                       dict(assets=original['assets'] * 2),
+                       *[dict(assets=[dict(original['assets'][0], **bad), original['assets'][1]])
+                         for bad in (dict(size=True), dict(size=0), dict(size=2**30), dict(browser_download_url='bad'))]]:
+            self.raw = dict(original, **change)
+            with self.assertRaises(SystemExit) as error:
+                self.execute()
+            self.assertNotEqual(error.exception.code, 0)
+            self.assertFalse(self.output.exists())
+        self.http.reset_mock()
+        for tag in ('2026.02.30', '2026.12.12?x', '2025.01.01'):
+            for path in (u.WINDOWS, u.MAC):
+                data = json.loads(snapshot()[path])
+                if path == u.WINDOWS or tag != '2025.01.01':
+                    u.component(data, 'yt-dlp')['version'] = tag
+                Path(path).write_bytes(json.dumps(data).encode())
+            with self.assertRaises(SystemExit):
+                self.execute()
+        self.http.assert_not_called()
+
+    def test_http_denial_is_single_attempt_and_sanitized(self):
+        for status, headers, limited in [(403, {}, False), (403, {'X-RateLimit-Remaining': '0'}, True),
+                                         (429, {'Retry-After': 'test-secret'}, True)]:
+            self.http.reset_mock()
+            self.http.side_effect = HTTPError(self.url, status, 'test-secret', headers, io.BytesIO(b'test-secret'))
+            with self.assertRaises(SystemExit) as error:
+                self.execute()
+            self.http.assert_called_once()
+            self.assertEqual('rate-limited' in str(error.exception), limited)
+            self.assertNotIn('secret', str(error.exception))
+            self.assertFalse(self.output.exists())
+
+
 class Staging(unittest.TestCase):
     def test_one_discovery_reverified_offline_with_distinct_native_receipts(self):
         packages = assets()

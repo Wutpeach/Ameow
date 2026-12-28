@@ -20,9 +20,17 @@ gates must pass even when the recommended version is unchanged.
 
 Only Ubuntu runs discovery. Its metadata step may send the read-only Actions
 token to the exact official latest endpoint. The client also accepts validated
-calendar-date tag endpoints. Authenticated redirects are rejected. Local and PR
-checks can run without credentials. Public asset requests and native subprocesses
-never receive the metadata token.
+calendar-date tag endpoints. Authenticated redirects are rejected. Local checks can run without credentials.
+Public asset requests and native subprocesses never receive the metadata token.
+
+For affected pull requests, Ubuntu scope reads the matching platform pins as data
+and queries the official fixed tag once with the read-only token. Isolated system
+Python uploads no credentials. Before any repository Python runs, the workflow
+uploads only the public tag, stable flags, two exact asset URLs, names and sizes
+as a one-day artifact. Both native jobs consume its ID with --release-metadata
+and independently check signatures, packages, manifest records and native startup.
+A missing or invalid descriptor fails without a fallback API call. Unrelated
+changes skip both this request and the artifact.
 
 For an eligible update, Ubuntu keeps just the validated release fields, then a
 separate step fetches the signed checksum list, signature, both yt-dlp packages
