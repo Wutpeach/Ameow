@@ -44,7 +44,7 @@
   {"name": "queue.merging", "surface": "queue", "state": "merging", "description": "媒体合并"},
   {"name": "queue.validating", "surface": "queue", "state": "validating", "description": "校验媒体"},
   {"name": "queue.publishing", "surface": "queue", "state": "publishing", "description": "保存文件"},
-  {"name": "queue.success", "surface": "queue", "state": "success", "description": "保持成功行"},
+  {"name": "queue.success", "surface": "queue", "state": "success", "description": "成功行展示：模拟默认·均衡及1080×1920，仅预览，非成品证据"},
   {"name": "queue.failure", "surface": "queue", "state": "failure", "description": "失败行及三个操作"},
   {"name": "queue.unsupported-object", "surface": "queue", "state": "unsupported-object", "description": "暂不支持的链接内容范围"},
   {"name": "queue.partial", "surface": "queue", "state": "partial", "description": "部分完成及已保存数量"},
@@ -176,10 +176,8 @@
   {"name":"tray.app-retry","surface":"tray","state":"app-retry","description":"应用更新失败后的菜单入口"},
   {"name":"tray.app-authorization-cancelled","surface":"tray","state":"app-authorization-cancelled","description":"取消系统授权后的菜单入口"},
   {"name": "components.extension-reload", "surface": "components", "state": "extension-reload", "description": "扩展首行待重载，查看只清导航未读"},
-  {"name": "components.gallery-update", "surface": "components", "state": "gallery-update", "description": "图库下载器可更新与独立恢复入口"},
   {"name": "components.requires-ameow", "surface": "components", "state": "requires-ameow", "description": "上游新版不适配，无可更新橙点"},
   {"name": "full.extension-update-popover", "surface": "full", "state": "extension-update", "description": "应用提醒关闭时扩展待重载入口仍可见"},
-  {"name": "components.mixed-checks", "surface": "components", "state": "mixed-checks", "description": "视频下载器检查中，图库检查失败并冷却；两个结果独立"},
   {"name": "components.restore-menu", "surface": "components", "state": "restore-menu", "description": "行内更多只恢复推荐，不重复升级"},
   {"name": "settings.app-format-unsupported", "surface": "settings", "state": "app-format-unsupported", "description": "真实新版格式不支持：与签名安全失败区别，不下载旧载荷"}
 ]

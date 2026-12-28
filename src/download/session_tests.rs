@@ -1,7 +1,7 @@
 //! Tests the real Adapter recipes with path-only tool fixtures, not media delivery.
 use super::{
     adapter::ExecutionContext,
-    adapters::{gallery_dl, yt_dlp},
+    adapters::yt_dlp,
     contract::ExecutionRequest,
     process_supervisor::Control,
     request::{Accepted, DownloadIntent, Quality},
@@ -57,7 +57,7 @@ fn both_native_adapters_share_the_frozen_jar_and_keep_anonymous_arguments() -> R
         &[("deno.exe", &["--version"]), ("ffmpeg.exe", &["-version"])],
         &[],
     );
-    let context = ExecutionContext { bandwidth: None, connections_per_task: 4,
+    let context = ExecutionContext { extractor: None, current_page: None, bandwidth: None, connections_per_task: 4,
         media_observations: &Default::default(),
         authentication: Some(&auth),
         workspace: work.path(),
@@ -78,7 +78,7 @@ fn both_native_adapters_share_the_frozen_jar_and_keep_anonymous_arguments() -> R
     };
     let observed = Arc::new(std::sync::Mutex::new(Vec::new()));
     let captured = observed.clone();
-    let protected = ExecutionContext { bandwidth: None, connections_per_task: 4, admission: Arc::new(move |proof| { captured.lock().unwrap().push(proof.identity.clone()); Ok(()) }), ..context };
+    let protected = ExecutionContext { extractor: None, current_page: None, bandwidth: None, connections_per_task: 4, admission: Arc::new(move |proof| { captured.lock().unwrap().push(proof.identity.clone()); Ok(()) }), ..context };
     let raw = yt_dlp::identity::proof(&request.accepted, &serde_json::json!({"title":"clip SYNTHETIC_V1 episode"}))?;
     protected.admit(&raw).map_err(|_| "admission failed")?;
     let public = protected.public_identity(&raw.identity)?;
@@ -97,7 +97,7 @@ fn both_native_adapters_share_the_frozen_jar_and_keep_anonymous_arguments() -> R
     })?;
     let transfer = yt_dlp::engine_args(&context, &super::network::Route::Direct, Quality::Highest)?;
     assert_eq!(resolve, transfer);
-    for args in [resolve, gallery_dl::engine_args(&context, &request, &super::network::Route::Direct)] {
+    for args in [resolve] {
         assert!(args.windows(2).any(|p| p == auth.arguments()));
         assert!(!args.join(" ").contains("SYNTHETIC"));
         assert!(
@@ -124,7 +124,7 @@ fn both_native_adapters_share_the_frozen_jar_and_keep_anonymous_arguments() -> R
             .unwrap()
             .contains("SYNTHETIC")
     );
-    let anonymous = ExecutionContext { bandwidth: None, connections_per_task: 4,
+    let anonymous = ExecutionContext { extractor: None, current_page: None, bandwidth: None, connections_per_task: 4,
         authentication: None,
         ..context
     };
@@ -133,10 +133,6 @@ fn both_native_adapters_share_the_frozen_jar_and_keep_anonymous_arguments() -> R
             .iter()
             .any(|p| p == "--cookies")
     );
-    assert!(
-        !gallery_dl::engine_args(&anonymous, &request, &super::network::Route::Direct)
-            .iter()
-            .any(|p| p == "--cookies")
-    );
+
     Ok(())
 }

@@ -1,5 +1,12 @@
 use super::*;
 use crate::download::{composition, process_supervisor::Control, request::{ClipRange, Quality}, runtime::RuntimeManager};
+#[test]fn quality_exact_checks_actual_output_before_generic_source_dimension_conflict(){
+ let root=tempfile::tempdir().unwrap();let mut accepted=Accepted::new(crate::download::request::DownloadIntent{url:"https://youtu.be/jNQXAC9IVRw".into(),output_dir:root.path().into(),quality:Quality::Saver,encoding:Default::default(),clip:None}).unwrap();accepted.exact_short_edge=Some(1080);
+ let actual=serde_json::json!({"width":1920,"height":1080,"vcodec":"avc1","acodec":"aac","_ameow_output":{"compatible_mp4":true,"width":1280,"height":720,"audio_channels":[2]}});
+ assert!(output_expectation(&actual).unwrap_err().starts_with("E_MEDIA_INVALID"));
+ assert_eq!(check_output_quality(&accepted,&actual).unwrap_err(),"E_QUALITY_MISMATCH");
+ assert_eq!(crate::download::diagnostics::Failure::from_error(&Phase::Validating,"E_QUALITY_MISMATCH").code,"E_QUALITY_MISMATCH");
+}
 
 #[test]
 fn output_receipt_is_separate_from_source_codec_and_rejects_dimension_changes() {
@@ -82,7 +89,7 @@ fn native_compatible_outputs_use_production_verifier_and_processing_cancel_settl
     let control = Control::default();
     let settled = Arc::new(Mutex::new(Vec::new()));
     let observed = settled.clone();
-    let context = ExecutionContext { bandwidth: None, connections_per_task: 4, media_observations:&Default::default(), authentication:None, workspace:&workspace, lease:&lease, requirements:&requirements, control:&control,
+    let context = ExecutionContext { extractor: None, current_page: None, bandwidth: None, connections_per_task: 4, media_observations:&Default::default(), authentication:None, workspace:&workspace, lease:&lease, requirements:&requirements, control:&control,
         observer:Arc::new(move |event| if let ProcessObservation::Settled(facts) = event { lock_facts(&observed).push(facts); }),
         admission:Arc::new(|_| Ok(())), events:Arc::new(|_| {}) };
     let source = media_root.join("vp9.mkv");

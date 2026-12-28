@@ -34,7 +34,7 @@ unsafe extern "C" {
     fn CFRunLoopGetCurrent() -> Native;
     fn CFRunLoopAddSource(run_loop: Native, source: Native, mode: Native);
     fn CFRunLoopRemoveSource(run_loop: Native, source: Native, mode: Native);
-    fn CFRunLoopRunInMode(mode: Native, seconds: f64, return_after_source: bool) -> i32;
+    fn CFRunLoopRunInMode(mode: Native, seconds: f64, return_after_source: u8) -> i32;
     fn CFRelease(value: Native);
 }
 
@@ -118,7 +118,7 @@ impl ClickOwner {
             let _ = ready.send(Ok(()));
             let mut buttons = 0;
             while !done.load(Ordering::Acquire) && !sink.is_stopping() {
-                unsafe { CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.01, true); }
+                unsafe { CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.01, 1); }
                 while let Ok(event) = events.try_recv() {
                     if event.down { buttons |= event.button; } else { buttons &= !event.button; }
                     if let Err(error) = super::sample_pointer_at(&sink, &geometry, event.location, Some(buttons)) { sink.fail(error); }

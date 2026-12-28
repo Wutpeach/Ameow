@@ -5,6 +5,19 @@ use ameow_next::{
 };
 use gpui_component::input::Input;
 
+#[cfg(test)]
+mod quality_tests {
+use super::{PreferenceKind, Language};
+#[test]
+fn quality_descriptions_explain_all_three_default_policies() {
+    for (option, chinese, english) in [(0, "最佳可用", "Best available"), (1, "最高 1080p", "Up to 1080p"), (2, "最高 480p", "Up to 480p")] {
+        assert_eq!(PreferenceKind::Quality.option_detail(option, Language::Chinese), Some(chinese));
+        assert_eq!(PreferenceKind::Quality.option_detail(option, Language::English), Some(english));
+    }
+    assert_eq!(PreferenceKind::Theme.option_detail(0, Language::Chinese), None);
+}
+}
+
 #[derive(Clone, Copy)]
 pub(super) enum PreferenceKind {
     Theme,
@@ -24,6 +37,15 @@ pub(super) enum PreferenceKind {
     RecordingCountdown,
 }
 impl PreferenceKind {
+    pub fn option_detail(self, option: usize, l: Language) -> Option<&'static str> {
+        if !matches!(self, Self::Quality) { return None; }
+        match option {
+            0 => Some(l.text("最佳可用", "Best available")),
+            1 => Some(l.text("最高 1080p", "Up to 1080p")),
+            2 => Some(l.text("最高 480p", "Up to 480p")),
+            _ => None,
+        }
+    }
     pub const ALL: [Self; 15] = [
         Self::Theme,
         Self::Language,

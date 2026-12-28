@@ -13,6 +13,12 @@ Use the repository root for Rust work. `rust-toolchain.toml` pins Rust 1.100.1. 
 
 ## Daily checks and validation before a tag
 
+For every application iteration, review managed downloader dependencies using
+[the runtime refresh procedure](docs/downloader-updates.md#per-iteration-runtime-review).
+Record both upgrades and justified retentions, and validate the actual paired
+platform assets before changing recommendations. The daily yt-dlp workflow keeps
+its narrower scope.
+
 Windows builds use the Windows SDK's `fxc.exe` to compile GPUI shaders at build time, including the ordinary development profile. GPUI finds the installed SDK automatically or accepts `GPUI_FXC_PATH` for a specific SDK compiler.
 
 Run `python -B scripts/pr_checks.py --base main` with Python 3.11+ to check your changes, including untracked files. The PR workflow uses the same command against the merge commit's first parent. License checks fetch locked Windows dependencies without compiling them.

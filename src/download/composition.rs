@@ -15,7 +15,6 @@ pub fn requirements() -> TrustedRuntimeRequirements {
                 "yt-dlp.exe",
                 &["--ignore-config", "--no-plugin-dirs", "--version"],
             ),
-            ("gallery-dl.exe", &["--ignore-config", "--version"]),
             ("deno.exe", &["--version"]),
             ("ffmpeg.exe", &["-version"]),
             ("ffprobe.exe", &["-version"]),
@@ -35,8 +34,8 @@ pub fn requirements() -> TrustedRuntimeRequirements {
 pub(crate) fn preparation_groups(all: &TrustedRuntimeRequirements) -> Vec<TrustedRuntimeRequirements> {
     if all.names().is_empty() { return vec![all.clone()]; }
     let mut groups = vec![all.subset(&["yt-dlp.exe"]),
-        all.subset(&["yt-dlp.exe", "ffmpeg.exe", "ffprobe.exe"]),
-        all.subset(&["gallery-dl.exe", "ffmpeg.exe", "ffprobe.exe"]), all.subset(&["deno.exe"])];
+        all.subset(super::request::VIDEO_TOOLS),
+        all.subset(&["deno.exe"])];
     if all.contains("aria2c.exe") { groups.push(all.subset(&["aria2c.exe"])); }
     groups
 }

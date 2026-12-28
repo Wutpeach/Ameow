@@ -657,7 +657,7 @@
         "menuInset": 4,
         "menuRowHeight": 31,
         "geometrySource": "components.settings-window / components.settings-field",
-        "maintenance": {"components": ["extension", "yt-dlp", "gallery-dl"], "extensionHelpSteps": 4, "source": "src/settings_maintenance.rs"}
+        "maintenance": {"components": ["extension", "yt-dlp"], "extensionHelpSteps": 4, "source": "src/settings_maintenance.rs"}
       },
       "settingsFilm": {
         "light": [
@@ -742,6 +742,12 @@
     },
     "componentDetails": {
       "compact-crayon-mascot": {"source": "src/mascot.rs", "appearances": ["milk", "ginger", "soot"], "artSizePx": 44, "surfacePx": 60, "alignment": "center", "motion": "static"},
+      "download-quality": {
+        "menuWidth": "216px", "menuWidthWithSize": "274px", "primaryLevels": ["highest", 1080, 720, 480], "estimatedPrefix": "≈", "menuPadding": "6px", "menuRadius": "14px", "itemMinHeight": "36px",
+        "defaultAction": "immediate", "lookup": "on menu open only", "oneShotExact": "short edge",
+        "audioHint": "mixed only", "queueDimensions": "verified file width × height",
+        "fullSegments": {"size": "176x32", "labels": ["最高", "均衡", "省流"], "maxShortEdge": [null, 1080, 480]}
+      },
       "page-video-toolbar": {
         "expandedWidth": "177px",
         "primaryHitSize": "36px",
@@ -1055,7 +1061,7 @@
       "name": "页面视频胶囊与 Peek",
       "kind": "toolbar",
       "refersTo": "page-video-toolbar / page-video-controls",
-      "description": "32px高剪刀/猫图文胶囊，图标16px，展开156px且内容固定布局。固定播放器右上角top/right各10px，闲置整体60%、hover/focus100%。仅显示期间隐藏已核实的绑定播放器反馈按钮，Peek/离屏/关闭/解绑恢复；不匹配不动，不做避让/拖拽/位置记忆。当前仅确认Bilibili .bpx-player-top-issue；YouTube样本未确认，保留原样。Peek为预览→64px全宽轨道→32px图标栏，8px 10px边距，系统UI字。右侧保留Ameow纯色图标+下载胶囊，高32px、图标16px、间距6px、横向内边距12px；左邻为固定64×32px、与下载共用胶囊外轮廓的精确勾选按钮，默认关闭/中性透明底，开启实心勾选与轻微底色。hover/focus说明点击后开启/关闭精确及关键帧偏差、重新编码更慢，Tab/Space可用。同作品关开和清标记保留，换视频/分P重置；提交等待禁用、拒绝保留。等待/受理与禁用态继续辨识。右下不设关闭按钮，点浮窗外或Esc回到原播放器，保留胶囊、草稿和页面工具偏好。单Marker空时添加/有标记时清空，左右边缘直接拉入/出端，不设独立清理按钮；不设时间编辑入口，保留标记拖动及方向键；F与按钮共用单点/选区聚焦与完整时间轴切换。播放头为中性色顶部小三角与向下22px细线，无独立抓手或悬停底；刻度区单击/连续拖动共用当前完整或聚焦视窗定位，标记与平移独立命中且不改选区。左下键盘图标按需展示中英快捷键帮助，Esc先关闭帮助并返回按钮焦点；按钮tooltip只说明动作，锚于上方6px、不额外抬入视频。320px下左侧图标命中28px，右侧动作保持32px高并紧凑排布。进度键盘焦点只突出播放头，不描边全宽输入；页面胶囊键盘焦点只描边当前按钮内侧，不再同时描边整个胶囊。单点完整Marker、有效双端相向端帽；Peek展示禁选而编辑保持原生。现值见browser-extension/src/page-ui.css，正式行为见page-video-tools。小红书单视频笔记复用同一胶囊和Peek；访问按需申请，不新增必需安装权限或自动Cookie授权。笔记ID/类型/单播放器/时长对应才显示，关闭帖子撤下，换笔记清除选区与精确模式。复用原XGPlayer节点和视频固有比例，仅在Peek内隐藏已核实controls/start/replay/loading层，保留错误层，退出恢复原样。"
+      "description": "32px高剪刀/猫图文胶囊，图标16px，展开156px且内容固定布局。固定播放器右上角top/right各10px，闲置整体60%、hover/focus100%。仅显示期间隐藏已核实的绑定播放器反馈按钮，Peek/离屏/关闭/解绑恢复；不匹配不动，不做避让/拖拽/位置记忆。当前仅确认Bilibili .bpx-player-top-issue；YouTube样本未确认，保留原样。Peek为预览→64px全宽轨道→32px图标栏，8px 10px边距，系统UI字。右侧保留Ameow纯色图标+下载胶囊，高32px、图标16px、间距6px、横向内边距12px；左邻为固定64×32px、与下载共用胶囊外轮廓的精确勾选按钮，默认关闭/中性透明底，开启实心勾选与轻微底色。hover/focus说明点击后开启/关闭精确及关键帧偏差、重新编码更慢，Tab/Space可用。同作品关开和清标记保留，换视频/分P重置；提交等待禁用、拒绝保留。等待/受理与禁用态继续辨识。右下不设关闭按钮，点浮窗外或Esc回到原播放器，保留胶囊、草稿和页面工具偏好。单Marker空时添加/有标记时清空，左右边缘直接拉入/出端，不设独立清理按钮；不设时间编辑入口，保留标记拖动及方向键；F与按钮共用单点/选区聚焦与完整时间轴切换。播放头为中性色顶部小三角与向下22px细线，无独立抓手或悬停底；刻度区单击/连续拖动共用当前完整或聚焦视窗定位，标记与平移独立命中且不改选区。左下键盘图标按需展示中英快捷键帮助，Esc先关闭帮助并返回按钮焦点；按钮tooltip只说明动作，锚于上方6px、不额外抬入视频。320px下左侧图标命中28px，右侧动作保持32px高并紧凑排布。进度键盘焦点只突出播放头，不描边全宽输入；页面胶囊键盘焦点只描边当前按钮内侧，不再同时描边整个胶囊。单点完整Marker、有效双端相向端帽；Peek展示禁选而编辑保持原生。现值见browser-extension/src/page-ui.css，正式行为见page-video-tools。小红书单视频笔记复用同一胶囊和Peek；安装或更新时，Ameow 请求所有 HTTP 和 HTTPS 网站的访问权限，不含本地文件和浏览器内部页面。请按浏览器提示确认。扩展只向已适配的六个 HTTPS 主机注册工具，不扫描其他网页。网站访问不等于登录态授权。笔记ID/类型/单播放器/时长对应才显示，关闭帖子撤下，换笔记清除选区与精确模式。复用原XGPlayer节点和视频固有比例，仅在Peek内隐藏已核实controls/start/replay/loading层，保留错误层，退出恢复原样。"
     },
     {
       "name": "标准操作",
@@ -1141,7 +1147,7 @@
       "name": "浏览器 Popup",
       "kind": "panel",
       "refersTo": "browser-popup",
-      "description": "工具开关为“切片/下载 工具条”／“Clip/download toolbar”，右侧14px info、24px命中复用popover，显示“在支持的视频页面显示下载与切片入口。”／“Show download and clip actions on supported video pages.”；Tab和Enter/Space可达、Esc关闭，不增加常驻说明或设置，标签可自然换行而开关不压缩。Popup采用2026-11-22用户验收的紧凑界面：宽240px、内边距12px，普通场景内容高约217px。按当前站点→页面工具→登录态同步→诊断复制排列。系统sans正文13px、品牌13px/600、站点15px/600，普通行标签13px/400、行高36px。登录态只保留一个88×32px主按钮：未授权点击授权，已授权显示已授权，hover或键盘焦点显示同步，点击直接同步；真实处理中禁用，成功只在原按钮短暂反馈。移除授权放站点菜单，不常驻来源浏览器说明。诊断只保留名称与有可访问名称的复制图标，不展开日志。已知失败通过可点击且键盘可达的小提示提供安全原因和恢复方向，不把失败当作失去授权。右上角读取期间显示连接中，收敛后用就绪/未连接/未知短标签及6px语义色圆点，完整可访问名称继续标识扩展连接，不表示桌面在线。长域默认省略，鼠标title及不改变布局的键盘全文提示可读，不因失焦移动按钮或吞首点；内部页面直接显示请在网站打开。图标14px、复制命中32px，开关轨道36×20px、命中36×32px；普通ON往返不追加说明。2026-11-24起首开先显示中性结构与读取中状态，页面工具和登录态各自收敛，未确认前不显示授权、OFF或就绪；查询5秒内收敛或提供独立重试，迟到响应不覆盖新结果；授权记录变化后重新读取真实状态，持续未完成也提供恢复入口。初始开关赋值不播放过渡，不缓存旧成功冒充本次连接。浅深对比度覆盖hover状态，普通复制/重试使用中性色，局部授权动作和开启旋钮继续复用popup-action及其前景。"
+      "description": "工具开关为“切片/下载 工具条”／“Clip/download toolbar”，右侧14px info、24px命中复用popover，显示“支持的单视频页默认显示，无需同步登录态。”／“Shown by default on supported video pages. Session sync is optional.”；Tab和Enter/Space可达、Esc关闭，不增加常驻说明或设置，标签可自然换行而开关不压缩。Popup采用2026-11-22用户验收的紧凑界面：宽240px、内边距12px，普通场景内容高约217px。按当前站点→页面工具→登录态同步→诊断复制排列。系统sans正文13px、品牌13px/600、站点15px/600，普通行标签13px/400、行高36px。登录态只保留一个88×32px主按钮：未授权点击授权，已授权显示已授权，hover或键盘焦点显示同步，点击直接同步；真实处理中禁用，成功只在原按钮短暂反馈。移除授权放站点菜单，不常驻来源浏览器说明。诊断只保留名称与有可访问名称的复制图标，不展开日志。已知失败通过可点击且键盘可达的小提示提供安全原因和恢复方向，不把失败当作失去授权。右上角读取期间显示连接中，收敛后用就绪/未连接/未知短标签及6px语义色圆点，完整可访问名称继续标识扩展连接，不表示桌面在线。长域默认省略，鼠标title及不改变布局的键盘全文提示可读，不因失焦移动按钮或吞首点；内部页面直接显示请在网站打开。图标14px、复制命中32px，开关轨道36×20px、命中36×32px；普通ON往返不追加说明。2026-11-24起首开先显示中性结构与读取中状态，页面工具和登录态各自收敛，未确认前不显示授权、OFF或就绪；查询5秒内收敛或提供独立重试，迟到响应不覆盖新结果；授权记录变化后重新读取真实状态，持续未完成也提供恢复入口。初始开关赋值不播放过渡，不缓存旧成功冒充本次连接。浅深对比度覆盖hover状态，普通复制/重试使用中性色，局部授权动作和开启旋钮继续复用popup-action及其前景。"
     },
     {
       "name": "桌面文字字段",

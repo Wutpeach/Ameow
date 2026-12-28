@@ -12,6 +12,8 @@ use std::{
 
 const BACKUP: &str = ".ameow-legacy-backup";
 const UNINSTALL: &str = ".ameow-uninstall.json";
+const MAX_RECEIPTS: usize = 32;
+const MAX_METADATA: usize = 2 * 1024 * 1024;
 const HOST: &str = "org.ameow.browser_sessions";
 
 #[derive(Default, Serialize)]
@@ -71,19 +73,22 @@ fn read_migration(backup: &Path) -> Result<Migration, String> {
     }
     Ok(migration)
 }
-fn local_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T, String> {
+fn local_bytes(path: &Path) -> Result<Vec<u8>, String> {
     use std::io::Read;
     store::plain(path)?;
     let mut bytes = Vec::new();
     File::open(path)
         .map_err(|e| e.to_string())?
-        .take(2 * 1024 * 1024 + 1)
+        .take(MAX_METADATA as u64 + 1)
         .read_to_end(&mut bytes)
         .map_err(|e| e.to_string())?;
-    if bytes.len() > 2 * 1024 * 1024 {
+    if bytes.len() > MAX_METADATA {
         return Err(format!("E_INSTALLER_METADATA_SIZE: {}", path.display()));
     }
-    serde_json::from_slice(&bytes)
+    Ok(bytes)
+}
+fn local_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T, String> {
+    serde_json::from_slice(&local_bytes(path)?)
         .map_err(|e| format!("E_INSTALLER_METADATA: {}: {e}", path.display()))
 }
 
@@ -111,7 +116,26 @@ pub fn dispatch(args: &[String]) -> Option<Result<(), String>> {
             action: args[1].clone(),
             ..Default::default()
         };
-        let result = if args[1] == "restore-registration" {
+        let setup_entry = report_path.with_file_name("ameow-setup-entry.json");
+        let result = if matches!(args[1].as_str(), "inspect" | "migrate-legacy")
+            && setup_entry.is_file()
+            && root
+                .join(UNINSTALL)
+                .try_exists()
+                .map_err(|e| e.to_string())?
+            && args.len() == 4
+        {
+            repair_preflight(&root, &trust, &setup_entry, &mut report).and_then(|_| {
+                if args[1] == "inspect" {
+                    registry::snapshot_other_registration(
+                        &root,
+                        &report_path.with_extension("arp.json"),
+                        &mut report,
+                    )?;
+                }
+                Ok(())
+            })
+        } else if args[1] == "restore-registration" {
             registry::restore_registration(
                 &root,
                 &report_path.with_extension("arp.json"),
@@ -139,9 +163,9 @@ pub fn dispatch(args: &[String]) -> Option<Result<(), String>> {
         );
         text.push_str(&format!("layout: {}\r\n", report.layout));
         for (label, lines) in [
-            ("completed", &report.completed),
-            ("retained", &report.retained),
             ("remaining", &report.remaining),
+            ("retained", &report.retained),
+            ("completed", &report.completed),
         ] {
             for line in lines {
                 text.push_str(&format!("{label}: {line}\r\n"));
@@ -185,7 +209,7 @@ fn uninstall_receipts(root: &Path, trust: &Trust) -> Result<Vec<SignedManifest>,
         return Ok(Vec::new());
     }
     let receipts: Vec<SignedManifest> = local_json(&root.join(UNINSTALL))?;
-    if receipts.is_empty() || receipts.len() > 32 {
+    if receipts.is_empty() || receipts.len() > MAX_RECEIPTS {
         return Err("E_INSTALLER_UNINSTALL_RECEIPTS".into());
     }
     for receipt in &receipts {
@@ -413,6 +437,126 @@ fn execute(
     }
     result
 }
+// The new full installer supplies its signed entry beside the extracted maintenance
+// executable. Do not remove the old journal or fabricate state before Inno succeeds.
+fn repair_preflight(
+    root: &Path,
+    trust: &Trust,
+    entry: &Path,
+    report: &mut Report,
+) -> Result<(), String> {
+    #[cfg(not(any(test, all(feature = "app-update-fixture", debug_assertions))))]
+    let _instance = match crate::login_startup::InstanceGuard::acquire_with_restore(false)? {
+        crate::login_startup::InstanceAcquire::Duplicate => {
+            return Err("E_INSTALLER_RUNNING".into());
+        }
+        crate::login_startup::InstanceAcquire::Primary(guard) => guard,
+    };
+    let _running = store::exclusive(&root.join("running.lock"))?;
+    let _state_lock = store::exclusive(&root.join("state.lock"))?;
+    let (incoming, bundle) = trust.verify_bundle(&local_bytes(entry)?, Some(store::now()))?;
+    verify_file(
+        &entry.with_file_name("ameow-setup-maintenance.exe"),
+        &bundle.launcher,
+    )?;
+    let receipts = uninstall_receipts(root, trust)?;
+    if receipts.is_empty() {
+        return Err("E_INSTALLER_REPAIR_OWNERSHIP".into());
+    }
+    let backup = root.join(BACKUP);
+    if backup.try_exists().map_err(|e| e.to_string())? {
+        let saved = read_migration(&backup)?;
+        if digest(&backup.join("state.json"))? != saved.state_hash {
+            return Err("E_INSTALLER_BACKUP_CHANGED".into());
+        }
+        for member in saved.files {
+            verify_file(&backup.join("files").join(&member.path), &member)?;
+        }
+    }
+    let mut previous = Vec::new();
+    for receipt in &receipts {
+        let (_, old) = owned_bundle(
+            trust,
+            &serde_json::to_vec(receipt).map_err(|e| e.to_string())?,
+        )?;
+        if old.sequence > bundle.sequence
+            || Version::parse(&old.version)? > Version::parse(&bundle.version)?
+            || old.sequence == bundle.sequence && receipt.payload != incoming.payload
+        {
+            return Err("E_INSTALLER_REPAIR_DOWNGRADE".into());
+        }
+        previous.push(old);
+    }
+    if let Some(state) = read_state(root)? {
+        if state.trial.is_some()
+            || state.highest_sequence > bundle.sequence
+            || (state.highest_sequence == bundle.sequence
+                && state.highest_manifest != super::hash(incoming.payload.as_bytes()))
+            || state
+                .failed
+                .contains(&super::hash(incoming.payload.as_bytes()))
+        {
+            return Err("E_INSTALLER_REPAIR_STATE".into());
+        }
+        for release in [&state.current, &state.pending, &state.previous]
+            .into_iter()
+            .flatten()
+        {
+            if !receipts
+                .iter()
+                .zip(&previous)
+                .chain([(&incoming, &bundle)])
+                .any(|(r, b)| {
+                    super::hash(r.payload.as_bytes()) == release.manifest_hash
+                        && b.sequence == release.sequence
+                        && b.version == release.version
+                })
+            {
+                return Err("E_INSTALLER_REPAIR_STATE".into());
+            }
+        }
+    }
+    let existing = root.join("entry.json");
+    store::plain(&existing)?;
+    if existing.try_exists().map_err(|e| e.to_string())? {
+        let (signed, _) = owned_bundle(trust, &local_bytes(&existing)?)?;
+        if !receipts
+            .iter()
+            .chain([&incoming])
+            .any(|r| r.payload == signed.payload)
+        {
+            return Err("E_INSTALLER_REPAIR_ENTRY".into());
+        }
+    }
+    for record in bundle
+        .files
+        .iter()
+        .filter(|f| f.path != "Ameow.exe")
+        .chain([&bundle.launcher])
+    {
+        let path = root.join(&record.path);
+        store::plain(&path)?;
+        if !path.try_exists().map_err(|e| e.to_string())? {
+            continue;
+        }
+        let file = checked_delete_handle(&path, None, None, 0)?;
+        let (size, hash) = hash_reader(&mut &file)?;
+        if !std::iter::once(record)
+            .chain(previous.iter().filter_map(|b| {
+                if record.path == "Ameow.exe" {
+                    Some(&b.launcher)
+                } else {
+                    b.files.iter().find(|f| f.path == record.path)
+                }
+            }))
+            .any(|f| f.bytes == size && f.sha256 == hash)
+        {
+            return Err(format!("E_INSTALLER_REPAIR_CHANGED: {}", path.display()));
+        }
+    }
+    report.layout = "verified-uninstall-repair".into();
+    Ok(())
+}
 fn migrate(root: &Path, trust: &Trust, report: &mut Report) -> Result<(), String> {
     let legacy = inspect(root, trust, report)?;
     if report.layout == "uninstall-in-progress" {
@@ -479,6 +623,14 @@ fn migrate(root: &Path, trust: &Trust, report: &mut Report) -> Result<(), String
     Ok(())
 }
 fn rollback(root: &Path, report: &mut Report) -> Result<(), String> {
+    // A previous legacy backup belongs to a different transaction.
+    if root
+        .join(UNINSTALL)
+        .try_exists()
+        .map_err(|e| e.to_string())?
+    {
+        return Ok(());
+    }
     let backup = root.join(BACKUP);
     if !backup.exists() {
         return Ok(());
@@ -546,7 +698,67 @@ fn commit(root: &Path, trust: &Trust, report: &mut Report) -> Result<(), String>
         ));
     }
     prune_license_mirrors(root, trust, report)?;
-    registry::rebind(root, report)
+    registry::rebind(root, report)?;
+    let journal = root.join(UNINSTALL);
+    if journal.try_exists().map_err(|e| e.to_string())? {
+        let hash = digest(&journal)?;
+        uninstall_receipts(root, trust)?;
+        let (signed, bundle) =
+            trust.verify_bundle(&local_bytes(&root.join("entry.json"))?, Some(store::now()))?;
+        verify_file(&root.join("Ameow.exe"), &bundle.launcher)?;
+        let mut state = read_state(root)?.ok_or("E_INSTALLER_REPAIR_STATE")?;
+        let incoming = super::hash(signed.payload.as_bytes());
+        if ![&state.current, &state.pending]
+            .into_iter()
+            .flatten()
+            .any(|r| {
+                r.manifest_hash == incoming
+                    && r.version == bundle.version
+                    && r.sequence == bundle.sequence
+            })
+        {
+            return Err("E_INSTALLER_REPAIR_STATE".into());
+        }
+        // Uninstall can remove a slot before reaching state.json. Never roll back to a
+        // missing executable. Keep replay/failed history and any intact fallback.
+        for slot in [&mut state.current, &mut state.previous] {
+            let Some(release) = slot.as_ref() else {
+                continue;
+            };
+            if release.manifest_hash == incoming {
+                continue;
+            }
+            let dir = root.join("versions").join(&release.version);
+            Version::parse(&release.version)?;
+            store::plain(&dir)?;
+            let receipt = dir.join("bundle.json");
+            if !receipt.try_exists().map_err(|e| e.to_string())? {
+                *slot = None;
+                continue;
+            }
+            let (old, records) = owned_bundle(trust, &local_bytes(&receipt)?)?;
+            if super::hash(old.payload.as_bytes()) != release.manifest_hash
+                || records.version != release.version
+                || records.sequence != release.sequence
+            {
+                return Err("E_INSTALLER_REPAIR_STATE".into());
+            }
+            for f in records.files {
+                let path = dir.join(&f.path);
+                if !path.try_exists().map_err(|e| e.to_string())? {
+                    *slot = None;
+                    break;
+                }
+                verify_file(&path, &f)?;
+            }
+        }
+        if state.current.is_none() {
+            state.current = state.previous.take();
+        }
+        store::atomic_json(&root.join("state.json"), &state)?;
+        remove_file(&journal, Some(&hash))?;
+    }
+    Ok(())
 }
 fn prune_license_mirrors(root: &Path, trust: &Trust, report: &mut Report) -> Result<(), String> {
     let versions = root.join("versions");
@@ -695,22 +907,28 @@ fn inventory(root: &Path, path: &Path, files: &mut Vec<BundleFile>) -> Result<()
     Ok(())
 }
 fn remove_file(path: &Path, expected: Option<&str>) -> Result<(), String> {
-    use std::os::windows::{
-        fs::{MetadataExt, OpenOptionsExt},
-        io::AsRawHandle,
-    };
-    use windows_sys::Win32::Storage::FileSystem::{
-        FILE_DISPOSITION_INFO, FileDispositionInfo, SetFileInformationByHandle,
-    };
+    remove_checked(path, expected, None)
+}
+fn remove_checked(path: &Path, expected: Option<&str>, size: Option<u64>) -> Result<(), String> {
     store::plain(path)?;
     if !path.try_exists().map_err(|e| e.to_string())? {
         return Ok(());
     }
     let _ancestors = guard_ancestors(path)?;
+    let file = checked_delete_handle(path, expected, size, 1 | 4)?;
+    dispose(path, &file, true)
+}
+fn checked_delete_handle(
+    path: &Path,
+    expected: Option<&str>,
+    size: Option<u64>,
+    share: u32,
+) -> Result<File, String> {
+    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
     let mut file = OpenOptions::new()
         .read(true)
         .access_mode(0x80000000 | 0x00010000)
-        .share_mode(1 | 4)
+        .share_mode(share)
         .custom_flags(0x00200000)
         .open(path)
         .map_err(|e| format!("{}: {e}", path.display()))?;
@@ -719,11 +937,19 @@ fn remove_file(path: &Path, expected: Option<&str>) -> Result<(), String> {
         return Err(format!("E_INSTALLER_NOT_FILE: {}", path.display()));
     }
     if let Some(expected) = expected {
-        if hash_reader(&mut file)?.1 != expected {
+        let (bytes, hash) = hash_reader(&mut file)?;
+        if hash != expected || size.is_some_and(|n| n != bytes) {
             return Err(format!("E_INSTALLER_CHANGED_FILE: {}", path.display()));
         }
     }
-    let disposition = FILE_DISPOSITION_INFO { DeleteFile: true };
+    Ok(file)
+}
+fn dispose(path: &Path, file: &File, delete: bool) -> Result<(), String> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_DISPOSITION_INFO, FileDispositionInfo, SetFileInformationByHandle,
+    };
+    let disposition = FILE_DISPOSITION_INFO { DeleteFile: delete };
     if unsafe {
         SetFileInformationByHandle(
             file.as_raw_handle().cast(),
@@ -745,7 +971,8 @@ fn remove_record(path: &Path, record: &BundleFile, report: &mut Report) {
     if !path.exists() {
         return;
     }
-    match verify_file(path, record).and_then(|_| remove_file(path, Some(&record.sha256))) {
+    // Verify size and digest on the guarded handle that sets delete disposition.
+    match remove_checked(path, Some(&record.sha256), Some(record.bytes)) {
         Ok(()) => report.completed.push(path.display().to_string()),
         Err(error) => report.remaining.push(error),
     }
@@ -812,13 +1039,27 @@ fn cleanup(
                 continue;
             }
             let receipt = directory.join("bundle.json");
+            let mut controls = Vec::new();
+            let manifest_path = directory.join("manifest.json");
             let files = if receipt.is_file() {
-                match fs::read(&receipt)
-                    .map_err(|e| e.to_string())
-                    .and_then(|b| owned_bundle(trust, &b))
-                {
-                    Ok((_, bundle)) if bundle.version == version => {
-                        receipts.push(store::read_json(&receipt)?);
+                let receipt_bytes = local_bytes(&receipt)?;
+                match owned_bundle(trust, &receipt_bytes) {
+                    Ok((signed, bundle)) if bundle.version == version => {
+                        if manifest_path.try_exists().map_err(|e| e.to_string())? {
+                            let bytes = local_bytes(&manifest_path)?;
+                            let id = super::hash(signed.payload.as_bytes());
+                            if legacy_identity(trust, &bytes).is_ok_and(|(_, m)| {
+                                m.version == version
+                                    && m.sequence == bundle.sequence
+                                    && m.bundle_sha256.as_ref() == Some(&id)
+                            }) {
+                                controls.push((manifest_path, super::hash(&bytes)));
+                            } else {
+                                report.retained.push(manifest_path.display().to_string());
+                            }
+                        }
+                        controls.push((receipt, super::hash(&receipt_bytes)));
+                        receipts.push(signed);
                         mirrors.push(bundle.launcher.clone());
                         mirrors.extend(
                             bundle
@@ -838,12 +1079,12 @@ fn cleanup(
                     }
                 }
             } else {
-                let manifest: Result<SignedManifest, _> =
-                    store::read_json(&directory.join("manifest.json"));
-                match manifest.and_then(|e| {
-                    legacy_identity(trust, &serde_json::to_vec(&e).map_err(|e| e.to_string())?)
-                        .map(|(e, m)| (e, m))
-                }) {
+                let manifest = local_bytes(&manifest_path).and_then(|bytes| {
+                    let signed = legacy_identity(trust, &bytes)?;
+                    controls.push((manifest_path, super::hash(&bytes)));
+                    Ok(signed)
+                });
+                match manifest {
                     Ok((envelope, manifest)) => {
                         let release = Release {
                             version: manifest.version,
@@ -867,14 +1108,14 @@ fn cleanup(
                     }
                 }
             };
-            slots.push((directory, files));
+            slots.push((directory, files, controls));
         }
     }
     if !report.remaining.is_empty() {
         return Err("E_INSTALLER_UNVERIFIED_OWNERSHIP".into());
     }
     // Validate all known slots before deleting the first member or registration.
-    for (directory, files) in &slots {
+    for (directory, files, _) in &slots {
         for file in files {
             let path = directory.join(&file.path);
             if path.exists() {
@@ -889,6 +1130,25 @@ fn cleanup(
                 .then(a.signature.cmp(&b.signature))
         });
         receipts.dedup_by(|a, b| a.payload == b.payload && a.signature == b.signature);
+        // Slot receipts survive until all non-launcher mirrors have been handled.
+        // Beyond the journal limit, retain the signed proof for the last file only.
+        if receipts.len() > MAX_RECEIPTS
+            || serde_json::to_vec(&receipts)
+                .map_err(|e| e.to_string())?
+                .len()
+                > MAX_METADATA
+        {
+            let launcher = digest(&root.join("Ameow.exe"))?;
+            let mut proof = None;
+            for receipt in receipts {
+                let bytes = serde_json::to_vec(&receipt).map_err(|e| e.to_string())?;
+                if owned_bundle(trust, &bytes)?.1.launcher.sha256 == launcher {
+                    proof = Some(receipt);
+                    break;
+                }
+            }
+            receipts = vec![proof.ok_or("E_INSTALLER_UNVERIFIED_LAUNCHER")?];
+        }
         store::atomic_json(&root.join(UNINSTALL), &receipts)?;
     }
     // A failed optional data purge leaves all program files available for retry.
@@ -900,8 +1160,12 @@ fn cleanup(
     if !report.remaining.is_empty() {
         return Err("E_INSTALLER_DATA_CLEANUP_INCOMPLETE".into());
     }
+    // Only unregister may consume the host manifest proving ownership.
     registry::unregister(root, &data, report)?;
-    for (directory, files) in &slots {
+    if delete_data {
+        let _ = fs::remove_dir(&data);
+    }
+    for (directory, files, _) in &slots {
         for file in files {
             remove_record(&directory.join(&file.path), file, report);
         }
@@ -920,13 +1184,10 @@ fn cleanup(
     }
     if report.remaining.is_empty() {
         cleanup_backup(root, report)?;
-        for (directory, files) in &slots {
+        for (directory, files, controls) in &slots {
             if files.iter().all(|f| !directory.join(&f.path).exists()) {
-                for control in ["manifest.json", "bundle.json"] {
-                    let path = directory.join(control);
-                    if path.exists() {
-                        remove_file(&path, Some(&digest(&path)?))?;
-                    }
+                for (path, hash) in controls {
+                    remove_file(path, Some(hash))?;
                 }
             }
             empty_directories(directory);
@@ -999,36 +1260,28 @@ fn purge_data(data: &Path, report: &mut Report) -> Result<(), String> {
         "lifecycle-receipt.lock",
         "runtime-selection.json",
         "preparation-history.json",
-        "prepare.lock",
-        "browser-bridge",
         "browser-sessions",
         "jobs",
         "diagnostics",
-        "runtime-updates",
-        "component-checks",
         "extension-update",
         "ui-settings.downloaders.json",
         "ui-settings.downloaders.invalid",
         "upstream-checks.json",
         "release-proofs",
     ];
-    let _prepare = store::exclusive(&data.join("prepare.lock"))?;
+    let prepare =
+        store::exclusive(&data.join("prepare.lock")).map_err(|e| format!("prepare.lock: {e}"))?;
+    // A busy cache must not cost the user their settings or browser sessions.
+    let mut pending = Vec::new();
     for entry in fs::read_dir(data).map_err(|e| e.to_string())? {
         let path = entry.map_err(|e| e.to_string())?.path();
         let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
             continue;
         };
-        let runtime = name.strip_prefix("runtime-").is_some_and(|s| {
-            s.as_bytes()
-                .get(..64)
-                .is_some_and(|b| b.iter().all(u8::is_ascii_hexdigit))
-                && (s.len() == 64
-                    || s.get(64..)
-                        .is_some_and(|suffix| suffix.starts_with("-recovered-")))
-        });
-        if name == "prepare.lock" {
+        if matches!(name, "prepare.lock" | "browser-bridge") {
             continue;
         }
+        let runtime = crate::download::runtime::managed_candidate_name(name.as_ref());
         let isolated_runtime = cfg!(any(
             test,
             all(feature = "app-update-fixture", debug_assertions)
@@ -1043,42 +1296,69 @@ fn purge_data(data: &Path, report: &mut Report) -> Result<(), String> {
                 .push(format!("{} (download output)", path.display()));
             continue;
         }
-        if name == "jobs" || name == "diagnostics" {
-            purge_jobs(&path, report)?;
-        } else if runtime {
-            purge_runtime(&path, report)?;
-        } else if name == "browser-sessions" {
-            purge_named(&path, &["sessions.bin", "store.lock"], report)?;
-        } else if name == "extension-update" {
-            purge_named(&path, &["state.json", "state.lock"], report)?;
-        } else if name == "browser-bridge" {
-            purge_named(&path, &[&format!("{HOST}.json")], report)?;
-        } else if name == "release-proofs" {
-            purge_proofs(&path, report)?;
+        if runtime {
+            purge_runtime(&path, report).map_err(|e| format!("{}: {e}", path.display()))?;
         } else {
-            purge_tree(&path, report);
+            pending.push((name.to_owned(), path));
         }
     }
-    drop(_prepare);
-    remove_file(&data.join("prepare.lock"), None)?;
-    empty_directories(data);
-    Ok(())
-}
-fn purge_named(path: &Path, names: &[&str], report: &mut Report) -> Result<(), String> {
-    store::plain(path)?;
-    for entry in fs::read_dir(path).map_err(|e| e.to_string())? {
-        let path = entry.map_err(|e| e.to_string())?.path();
-        if path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .is_some_and(|n| names.contains(&n))
+    if !report.remaining.is_empty() {
+        return Ok(());
+    }
+    pending.sort_by_key(|(name, _)| name.ends_with("settings.json"));
+    for (name, path) in pending {
+        if !report.remaining.is_empty() {
+            break;
+        }
+        if name == "jobs" || name == "diagnostics" {
+            purge_jobs(&path, report)?;
+        } else if name == "browser-sessions" {
+            purge_named(
+                &path,
+                |n| matches!(n, "sessions.bin" | "store.lock"),
+                report,
+            )?;
+        } else if name == "extension-update" {
+            purge_named(&path, |n| matches!(n, "state.json" | "state.lock"), report)?;
+        } else if name == "release-proofs" {
+            purge_proofs(&path, report)?;
+        } else if cfg!(any(
+            test,
+            all(feature = "app-update-fixture", debug_assertions)
+        )) && name == "runtime"
         {
             purge_tree(&path, report);
+        } else if path.is_file() {
+            purge_file(&path, report);
         } else {
             report.retained.push(path.display().to_string());
         }
     }
-    empty_directories(path);
+    drop(prepare);
+    remove_file(&data.join("prepare.lock"), None)?;
+    let _ = fs::remove_dir(data);
+    Ok(())
+}
+fn purge_named(
+    path: &Path,
+    owned: impl Fn(&str) -> bool,
+    report: &mut Report,
+) -> Result<(), String> {
+    store::plain(path)?;
+    for entry in fs::read_dir(path).map_err(|e| e.to_string())? {
+        let path = entry.map_err(|e| e.to_string())?.path();
+        if path.is_file()
+            && path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(&owned)
+        {
+            purge_file(&path, report);
+        } else {
+            report.retained.push(path.display().to_string());
+        }
+    }
+    let _ = fs::remove_dir(path);
     Ok(())
 }
 fn purge_proofs(path: &Path, report: &mut Report) -> Result<(), String> {
@@ -1092,12 +1372,12 @@ fn purge_proofs(path: &Path, report: &mut Report) -> Result<(), String> {
                         .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
             })
         {
-            purge_tree(&path, report);
+            purge_file(&path, report);
         } else {
             report.retained.push(path.display().to_string());
         }
     }
-    empty_directories(path);
+    let _ = fs::remove_dir(path);
     Ok(())
 }
 fn overlaps(a: &Path, b: &Path) -> bool {
@@ -1130,69 +1410,187 @@ fn purge_jobs(path: &Path, report: &mut Report) -> Result<(), String> {
                     && suffix.bytes().all(|b| b.is_ascii_alphanumeric())
             });
         if owned && path.is_dir() {
-            purge_tree(&path, report);
+            // A job-shaped directory can also contain published or user-added files.
+            purge_named(
+                &path,
+                |name| {
+                    let name = name.strip_suffix(".omitted.txt").unwrap_or(name);
+                    let name = name.strip_prefix("primary-").unwrap_or(name);
+                    matches!(
+                        name,
+                        "partial-media.part"
+                            | "runtime-events.log"
+                            | "attempt-error.log"
+                            | "adapter-error.log"
+                            | "resolve-stdout.log"
+                            | "resolve-stderr.log"
+                            | "transfer-stdout.log"
+                            | "transfer-stderr.log"
+                            | "resolve-command.json"
+                            | "transfer-command.json"
+                            | "resolve-settlement.log"
+                            | "transfer-settlement.log"
+                            | "resolve-settlement.txt"
+                            | "transfer-settlement.txt"
+                            | "final-object.txt"
+                            | "gallery-after.jsonl"
+                            | "gallery-skip.jsonl"
+                            | "resolve-media.json"
+                            | "transfer-media.json"
+                    )
+                },
+                report,
+            )?;
         } else {
             report.retained.push(path.display().to_string());
         }
     }
-    empty_directories(path);
+    let _ = fs::remove_dir(path);
     Ok(())
 }
+fn known_runtime_component(
+    component: &crate::download::runtime::Component,
+    catalog: &crate::download::runtime::Manifest,
+) -> bool {
+    if component.name == "yt-dlp"
+        && (component.url.ends_with("/yt-dlp_win.zip")
+            || component.files.iter().any(|f| f.name.contains('/')))
+    {
+        return crate::download::runtime::onedir::validate_inventory(component).is_ok();
+    }
+    !component.files.is_empty() && component.files.iter().all(|file| {
+        (component.name == "gallery-dl" && file.name == "gallery-dl.exe")
+            || catalog.components.iter().any(|known| {
+                known.name == component.name && known.files.iter().any(|f| {
+                    !file.name.contains('/') && f.name == file.name
+                })
+            })
+    })
+}
+
 fn purge_runtime(path: &Path, report: &mut Report) -> Result<(), String> {
+    use crate::download::runtime;
     store::plain(path)?;
     let marker = if path.join("complete.json").is_file() {
         path.join("complete.json")
     } else {
         path.join("complete.pending")
     };
-    if !marker.is_file() {
-        report
-            .retained
-            .push(format!("{} (unrecognized component cache)", path.display()));
-        return Ok(());
-    }
-    let manifest: crate::download::runtime::Manifest = local_json(&marker)?;
     let expected = path
         .file_name()
         .and_then(|p| p.to_str())
         .and_then(|p| p.strip_prefix("runtime-"))
         .and_then(|p| p.get(..64))
         .ok_or("E_INSTALLER_RUNTIME_IDENTITY")?;
-    if !digest(&marker)?.eq_ignore_ascii_case(expected) {
-        report.retained.push(format!(
-            "{} (component cache identity changed)",
-            path.display()
-        ));
-        return Ok(());
-    }
-    let mut files = Vec::new();
-    for component in manifest.components {
-        if !["yt-dlp", "gallery-dl", "deno", "ffmpeg"].contains(&component.name.as_str()) {
-            return Err("E_INSTALLER_RUNTIME_COMPONENT".into());
+    let catalog = runtime::manifest()?;
+    // Keep the retired gallery-dl layout recognizable after catalog changes.
+    let known: Vec<_> = catalog
+        .components
+        .iter()
+        .flat_map(|c| {
+            c.files
+                .iter()
+                .map(move |f| (c.name.as_str(), f.name.as_str()))
+        })
+        .chain([("gallery-dl", "gallery-dl.exe")])
+        .collect();
+    let mut names: Vec<String> = known.iter().filter(|(_, name)| !name.contains('/'))
+        .map(|(_, name)| (*name).into()).collect();
+    let mut parents = std::collections::BTreeSet::new();
+    let before = report.remaining.len();
+    let mut marker_hash = None;
+    if marker.is_file() {
+        let bytes = local_bytes(&marker)?;
+        let hash = super::hash(&bytes);
+        let manifest = serde_json::from_slice::<runtime::Manifest>(&bytes)
+            .ok()
+            .filter(|m| {
+                hash.eq_ignore_ascii_case(expected)
+                    && m.schema == catalog.schema
+                    && m.platform == catalog.platform
+                    && !m.components.is_empty()
+                    && m.components.iter().all(|c| known_runtime_component(c, &catalog))
+            });
+        let Some(manifest) = manifest else {
+            report
+                .retained
+                .push(format!("{} (unrecognized component cache)", path.display()));
+            return Ok(());
+        };
+        for component in &manifest.components {
+            names.extend(component.files.iter().map(|f| f.name.clone()));
+            if component.name == "yt-dlp" && component.url.ends_with("/yt-dlp_win.zip") {
+                parents.extend(runtime::onedir::validate_inventory(component)
+                    .map_err(|_| "E_INSTALLER_RUNTIME_INVENTORY")?);
+            }
         }
-        files.push(format!("{}.artifact", component.name));
-        for file in component.files {
-            files.push(file.name);
+        for c in manifest.components {
+            let artifact = (format!("{}.artifact", c.name), c.sha256);
+            for (name, digest) in c
+                .files
+                .into_iter()
+                .map(|f| (f.name, f.sha256))
+                .chain([artifact])
+            {
+                let file = path.join(name);
+                match remove_file(&file, Some(&digest.to_ascii_lowercase())) {
+                    Ok(()) => (),
+                    Err(e) if e.starts_with("E_INSTALLER_CHANGED_FILE") => report.retained.push(e),
+                    Err(e) => report.remaining.push(format!("{}: {e}", file.display())),
+                }
+            }
+        }
+        marker_hash = Some(hash);
+    }
+    // A larger cache may have receipts for several subsets. Never use their paths to delete files.
+    if report.remaining.len() == before && path.is_dir() {
+        // Prune only declared parents, deepest first. Unknown contents stay untouched.
+        let mut parents: Vec<_> = parents.into_iter().collect();
+        parents.sort_by_key(|name| std::cmp::Reverse(name.matches('/').count()));
+        for name in parents {
+            let directory = path.join(name);
+            if !directory.try_exists().map_err(|e| e.to_string())? { continue; }
+            store::plain(&directory)?;
+            let _ancestors = guard_ancestors(&directory)?;
+            if let Err(error) = fs::remove_dir(&directory) {
+                if error.kind() != std::io::ErrorKind::DirectoryNotEmpty {
+                    report.remaining.push(format!("{}: {error}", directory.display()));
+                }
+            }
+        }
+        if report.remaining.len() != before { return Ok(()); }
+        let names: Vec<_> = names.iter().map(String::as_str).collect();
+        let mut removed_receipt = false;
+        for entry in fs::read_dir(path).map_err(|e| e.to_string())? {
+            let file = entry.map_err(|e| e.to_string())?.path();
+            let Some(id) = file
+                .file_name()
+                .and_then(|n| n.to_str())
+                .and_then(|n| n.strip_prefix("installed-"))
+                .and_then(|n| n.strip_suffix(".json"))
+            else {
+                continue;
+            };
+            if id.len() != 64
+                || !id.bytes().all(|b| b.is_ascii_hexdigit())
+                || !file.is_file()
+                || (marker_hash.is_none() && id != expected)
+            {
+                continue;
+            }
+            let bytes = local_bytes(&file)?;
+            if runtime::matches_receipt(&bytes, id, &names) {
+                remove_file(&file, Some(&super::hash(&bytes)))?;
+                removed_receipt = true;
+            }
+        }
+        if let Some(hash) = &marker_hash {
+            remove_file(&marker, Some(hash))?;
+        }
+        if removed_receipt || marker_hash.is_some() {
+            let _ = fs::remove_dir(path);
         }
     }
-    for name in files {
-        let relative = Path::new(&name);
-        if relative.is_absolute()
-            || relative
-                .components()
-                .any(|p| !matches!(p, Component::Normal(_)))
-        {
-            return Err("E_INSTALLER_RUNTIME_PATH".into());
-        }
-        let file = path.join(relative);
-        if file.is_file() {
-            purge_tree(&file, report);
-        }
-    }
-    if report.remaining.is_empty() {
-        purge_tree(&marker, report);
-    }
-    empty_directories(path);
     if path.exists() {
         report
             .retained
@@ -1304,6 +1702,12 @@ pub fn recover_legacy_launch(root: &Path, args: &[String]) -> Result<bool, Strin
         Ok(true)
     }
 }
+fn purge_file(path: &Path, report: &mut Report) {
+    match remove_file(path, None) {
+        Ok(()) => report.completed.push(path.display().to_string()),
+        Err(e) => report.remaining.push(format!("{}: {e}", path.display())),
+    }
+}
 fn purge_tree(path: &Path, report: &mut Report) {
     if let Err(e) = store::plain(path) {
         report.remaining.push(format!("{}: {e}", path.display()));
@@ -1331,8 +1735,15 @@ fn purge_tree(path: &Path, report: &mut Report) {
     }
 }
 
+#[path = "installer_reclaim.rs"]
+pub(super) mod reclaim;
+#[cfg(test)]
+#[path = "installer_onedir_tests.rs"]
+mod onedir_tests;
 #[path = "installer_registry.rs"]
 mod registry;
+#[cfg(test)]
+pub(in crate::app_update) use registry::tests::TestRegistry;
 #[cfg(test)]
 #[path = "installer_tests.rs"]
 mod tests;

@@ -298,7 +298,7 @@ fn genuine_cache_corruption_is_preserved_and_repaired_without_executing_tampered
         let copy = tempfile::tempdir_in(&root).map_err(|e| e.to_string())?;
         let target = copy.path().join(format!("runtime-{digest}"));
         fs::create_dir(&target).map_err(|e| e.to_string())?;
-        for file in ["yt-dlp.exe", "deno.exe", "ffmpeg.exe", "ffprobe.exe", "gallery-dl.exe", "complete.json"] {
+        for file in ["yt-dlp.exe", "deno.exe", "ffmpeg.exe", "ffprobe.exe", "complete.json"] {
             fs::copy(lease.directory.join(file), target.join(file)).map_err(|e| e.to_string())?;
         }
         let corrupted = b"tampered bytes not to execute";

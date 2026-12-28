@@ -33,6 +33,9 @@ impl AttemptResolution {
         input.validate()?;
         Ok(input)
     }
+    pub fn append_to(&self, args: &mut Vec<String>) {
+        args.extend(["--abort-on-error".into(), "--load-info-json".into(), self.path.display().to_string()]);
+    }
     pub fn validate(&self) -> Result<(), String> {
         #[cfg(target_os = "macos")]
         self.identity.validate_handle(&self.guard).map_err(|_| "E_IDENTITY: native input identity changed".to_string())?;
@@ -44,7 +47,7 @@ impl AttemptResolution {
 
 pub(super) fn append_input(args: &mut Vec<String>, input: Option<&AttemptResolution>, canonical: &str) {
     if let Some(input) = input {
-        args.extend(["--abort-on-error".into(), "--load-info-json".into(), input.path.display().to_string()]);
+        input.append_to(args);
     } else {
         args.extend(["--".into(), canonical.into()]);
     }

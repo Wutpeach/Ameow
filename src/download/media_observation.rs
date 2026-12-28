@@ -168,6 +168,10 @@ mod tests {
     const PRIMARY: &str = "primary-resolve-media.json";
     const SAFE: &[u8] = br#"{"formats":[],"selected":[]}"#;
 
+    fn preserve_primary(source:&Path,target:&Path,files:&[(&str,u64)],observations:&Observations)->Result<(),String>{
+        for &(name,limit) in files { observations.preserve(source,target,name,&format!("primary-{name}"),limit); }
+        Ok(())
+    }
     #[test]
     fn complete_observation_reaches_primary_and_final_archive() {
         let root = tempfile::tempdir().unwrap();
@@ -175,7 +179,7 @@ mod tests {
         fs::create_dir(&source).unwrap();
         let observations = Observations::default();
         observations.save(&source, RESOLVE, Some(SAFE.to_vec()));
-        crate::download::adapters::automatic::preserve_primary(
+        preserve_primary(
             &source,
             root.path(),
             &[(RESOLVE, 65536)],
@@ -216,7 +220,7 @@ mod tests {
                 "copy" => fs::create_dir(root.path().join(PRIMARY)).unwrap(),
                 _ => {}
             }
-            crate::download::adapters::automatic::preserve_primary(
+            preserve_primary(
                 &source,
                 root.path(),
                 &[(RESOLVE, 65536)],
@@ -287,17 +291,6 @@ mod tests {
                 )
                 .is_err()
             );
-            let primary_observations = Observations::default();
-            crate::download::adapters::automatic::preserve_primary(
-                root.path(),
-                root.path(),
-                &[("media.info.json", 65536)],
-                &primary_observations,
-            )
-            .unwrap();
-            assert!(root.path().join("media.info.json").is_dir());
-            assert!(!root.path().join("primary-media.info.json").exists());
-            assert!(primary_observations.summary().contains("status=unavailable"));
         }
     }
 

@@ -16,7 +16,8 @@ MAC = 'aarch64-apple-darwin'
 SOURCE_ROOTS = ('Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', 'vendor/accesskit_windows',
                 'build.rs', 'build_support', 'THIRD_PARTY_NOTICES.md', 'LICENSE', 'src',
                 'assets', 'browser-extension', 'distribution/notices', 'distribution/license-inputs.json')
-WINDOWS_SOURCE_ROOTS = SOURCE_ROOTS + ('distribution/legacy-windows-0.5.1.json',)
+WINDOWS_SOURCE_ROOTS = SOURCE_ROOTS + ('distribution/legacy-windows-0.5.1.json', 'scripts/aria2-slim.conf',
+                                      'scripts/aria2_windows', 'scripts/build_aria2_macos.sh')
 MAC_SOURCE_ROOTS = ('Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', 'build.rs', 'build_support',
                     'src', 'assets', 'browser-extension', 'distribution/macos-license-inputs.json')
 EXTRA_INPUTS = ('scripts/package_portable.ps1', 'scripts/package_windows.ps1',

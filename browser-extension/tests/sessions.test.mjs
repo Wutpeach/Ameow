@@ -47,7 +47,7 @@ test('explicit authorization, changes, deletions and worker restart use monotoni
 for (const code of ['E_SESSION_REVOKED', 'E_SESSION_SOURCE_CHANGED']) test(`${code} cannot be recreated by automatic synchronization`, async () => {
   const f = fixture(); await f.sessions.authorize('example.com', null, 'Isolated Edge');
   f.error(code); await f.sessions.sync();
-  assert.deepEqual(f.saved.grants, {}); assert.deepEqual(f.removed, [{ origins: ['https://*.example.com/*', 'http://*.example.com/*'] }]);
+  assert.deepEqual(f.saved.grants, {}); assert.deepEqual(f.removed, []);
   f.messages.length = 0; await f.sessions.sync(); assert.equal(f.messages.length, 0);
 });
 

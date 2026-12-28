@@ -66,15 +66,11 @@ test('Xiaohongshu binds the current single video and keeps the complete sharing 
   assert.equal(pageHost('https://www.xiaohongshu.com.evil.test/explore/'+id),null);
 });
 
-test('Xiaohongshu optional access is retained only while tools or a session still need it', async () => {
+test('toolbar toggles never remove required access or alter login grants', async () => {
   const saved={page_tools:{'www.xiaohongshu.com':true},grants:{}},removed=[];
   const api={storage:{local:{get:async()=>structuredClone(saved),set:async value=>Object.assign(saved,value)}},permissions:{remove:async ({origins})=>removed.push(...origins)}};
-  const sessions=new Sessions(api);
-  await sessions.releasePermission('xiaohongshu.com');assert.deepEqual(removed,['http://*.xiaohongshu.com/*']);
-  removed.length=0;saved.page_tools['www.xiaohongshu.com']=false;
-  await sessions.releasePermission('xiaohongshu.com');assert.deepEqual(removed,['https://*.xiaohongshu.com/*','http://*.xiaohongshu.com/*']);
   const pages=new PageTools(api);pages.reconcile=async()=>{};api.tabs={query:async()=>[]};removed.length=0;
-  await pages.set('www.xiaohongshu.com',false);assert.deepEqual(removed,['https://www.xiaohongshu.com/*']);
+  await pages.set('www.xiaohongshu.com',false);assert.deepEqual(removed,[]);
   saved.grants['xiaohongshu.com']={grant_id:'retained'};removed.length=0;
   await pages.set('www.xiaohongshu.com',false);assert.deepEqual(removed,[]);
 });
@@ -114,7 +110,7 @@ test('cookie revocation survives a bridge outage without collecting or disabling
   const sessions = new Sessions(api, () => ({ request: async op => { calls.push(op.operation); if (unavailable) throw Error('E_BRIDGE'); return []; }, close() {} }));
   sessions.collect = async () => { throw Error('COOKIE_READ_MUST_NOT_HAPPEN'); };
   await sessions.revoke('youtube.com'); assert(saved.grants['youtube.com'].revoking);
-  assert.deepEqual(removed, ['http://*.youtube.com/*']); assert(saved.page_tools['www.youtube.com']);
+  assert.deepEqual(removed, []); assert(saved.page_tools['www.youtube.com']);
   unavailable = false; await sessions.sync(); assert.deepEqual(saved.grants, {}); assert(calls.includes('revoke'));
 });
 
@@ -127,8 +123,8 @@ test('default registration injects open tabs once, retains explicit off and resp
     scripting: { getRegisteredContentScripts: async () => [...registered.values()],
       registerContentScripts: async rows => rows.forEach(x => registered.set(x.id, x)),
       unregisterContentScripts: async ({ ids }) => ids.forEach(id => registered.delete(id)),
-      executeScript: async ({ target, func }) => func ? [{ result: attached.has(target.tabId) }] : (attached.add(target.tabId), []),
-      insertCSS: async ({ target }) => { assert(!attached.has(target.tabId)); } } };
+      executeScript: async ({ target, func }) => func ? [{ documentId: String(target.tabId), result: !attached.has(target.tabId) }] : (attached.add(target.tabId), []),
+      insertCSS: async ({ target }) => { assert.deepEqual(target.documentIds,[String(target.tabId)]); assert(!attached.has(target.tabId)); } } };
   const pages = new PageTools(api);
   await pages.reconcile(); assert.equal(registered.size, 2); assert.deepEqual([...attached], [1, 2]); assert(saved.grants['youtube.com']);
   await pages.reconcile(); assert.equal(registered.size, 2); assert.deepEqual([...attached], [1, 2]);
@@ -139,11 +135,13 @@ test('default registration injects open tabs once, retains explicit off and resp
   await pages.set('www.youtube.com', true); assert.equal(await pages.enabled('www.youtube.com'), true); assert(attached.has(1));
 });
 
-test('session permission release keeps required page host even when page tools are off', async () => {
-  const removed = [], api = { storage: { local: { get: async () => ({ page_tools: { 'www.youtube.com': false } }) } }, permissions: { remove: async ({ origins }) => removed.push(...origins) } };
-  const sessions = new Sessions(api);
-  await sessions.releasePermission('youtube.com');
-  assert.deepEqual(removed, ['http://*.youtube.com/*']);
-  await sessions.releasePermission('example.com');
-  assert(removed.includes('https://*.example.com/*'));
+test('only explicit grants match cookie changes, revocation retains browser host access', async () => {
+  const saved={source_id:'fixture',grants:{'weibo.com':{grant_id:'owned',sequence:0}}};
+  const api={storage:{local:{get:async()=>structuredClone(saved),set:async v=>Object.assign(saved,v)}}};
+  const sessions=new Sessions(api,()=>({request:async()=>[],close(){}}));
+  assert.equal(await sessions.matchingGrant('other.example'),undefined);
+  assert.equal(await sessions.matchingGrant('www.weibo.com'),'weibo.com');
+  await sessions.revoke('weibo.com');
+  assert.equal(await sessions.matchingGrant('weibo.com'),undefined);
+  assert.deepEqual(saved.grants,{});
 });

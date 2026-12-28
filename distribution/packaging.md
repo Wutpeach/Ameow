@@ -2,8 +2,10 @@
 
 The single build entry is scripts/package_portable.ps1. It builds Ameow.exe, AmeowLauncher.exe, ameow-cli.exe, ameow-browser-host.exe and the offline ameow-release.exe, then prepares verified unsigned build inputs and an unsigned plan. Windows 0.5.2 introduced the current layout: signing creates one complete portable ZIP which is also the application-update payload; it no longer creates a single-EXE update ZIP. It never signs or uploads.
 
+Supply the Windows ZIP produced by the [locked aria2 recipe](../scripts/aria2_windows/README.md) with `-Aria2Zip` or the process variable `AMEOW_WINDOWS_ARIA2_ZIP`. The explicit argument takes precedence. Python 3.11+ checks the built application and its notices before unsigned preparation. The input receipt records the archive size and digest without the machine path. The manual Windows workflow cross-compiles on Ubuntu and packages that same run's verified executable with Python 3.12 on Windows.
+
 ~~~powershell
-./scripts/package_portable.ps1 -TargetDirectory D:/AmeowRelease/target -OutputDirectory D:/AmeowRelease/candidate/build
+./scripts/package_portable.ps1 -Aria2Zip D:/aria2-build/out/aria2c.zip -TargetDirectory D:/AmeowRelease/target -OutputDirectory D:/AmeowRelease/candidate/build
 ~~~
 
 Use Rust 1.100.1 / Windows x64 MSVC and prepare the locked dependencies for the offline build. The build uses static CRT, separate target/output directories and a fresh output directory. Existing evidence and output are never overwritten.
@@ -17,6 +19,10 @@ The installer verifies every ZIP member but installs only the signed version-slo
 Use the existing offline sign and verify-signed commands, then scripts/package_windows.ps1 for Inno and portable delivery. Empty production roots, test roots, mismatched compiled version/roots, unclean or synthetic production source identity, invalid signatures, altered ZIP/EXE/notices and invalid members remain rejected. The public RFC fixture root is usable only in explicit debug/test builds and yields visibly marked fixture artifacts. It cannot authorize normal Windows delivery.
 
 Production private keys stay outside Git and candidate directories, under the publisher's custody; CI cannot generate or use them. No Authenticode certificate is required by these tools. Actual third-party license/source/attribution and publisher eligibility obligations remain the publisher's responsibility; the inventory records source and material integrity, not license approval.
+
+## Additional Offline delivery
+
+See [Offline inputs, recovery and the separate delivery path](offline.md). The original portable ZIP and application-update assets remain unchanged.
 
 ## Signing and delivery
 

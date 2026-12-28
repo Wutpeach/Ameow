@@ -244,7 +244,7 @@ if (-not $Install.ok) { throw $Install.error.message }
 & $Cli --json --instance-id $Install.instance_id --operation-id $Install.result.operation.id app wait --timeout 300
 ~~~
 
-这些维护命令可能改变偏好、下载或安装组件及应用，请按需要逐项执行。`settings set` 保存默认值；提交选项只改变单次任务。`sessions` 只显示状态和缺失条件，站点授权仍在浏览器完成。组件可指定 `yt-dlp` 或 `gallery-dl`；再次运行 `components` 查看每项真实结果，运行 `app status` 查看应用更新阶段。`app quit` 和 `app restart` 遵循桌面停止规则，进行中的任务不会被强杀。受理或失联不代表操作已完成。
+这些维护命令可能改变偏好、下载或安装组件及应用，请按需要逐项执行。`settings set` 保存默认值；提交选项只改变单次任务。`sessions` 只显示状态和缺失条件，站点授权仍在浏览器完成。组件可指定 `yt-dlp`；再次运行 `components` 查看每项真实结果，运行 `app status` 查看应用更新阶段。`app quit` 和 `app restart` 遵循桌面停止规则，进行中的任务不会被强杀。受理或失联不代表操作已完成。
 
 查看 `ameow-cli --help`、`ameow-cli help submit` 和 `ameow-cli components --help` 以发现完整参数、结果及恢复方式。
 

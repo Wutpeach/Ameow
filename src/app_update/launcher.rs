@@ -489,3 +489,7 @@ mod tests {
         assert_eq!(install.state().unwrap().failed, vec![new.manifest_hash]);
     }
 }
+
+#[cfg(all(test, windows))]
+#[path = "launcher_lifecycle_tests.rs"]
+mod lifecycle_tests;

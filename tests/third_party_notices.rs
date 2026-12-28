@@ -16,10 +16,12 @@ fn fixture() -> tempfile::TempDir {
         notices::SOURCE,
         notices::INVENTORY,
         notices::MACOS_INVENTORY,
+        notices::WINDOWS_INVENTORY,
     ]
     .into_iter()
     .chain(notices::TEXTS.iter().copied())
     .chain(notices::MACOS_TEXTS.iter().copied())
+    .chain(notices::WINDOWS_TEXTS.iter().copied())
     {
         let dest = dir.path().join(path);
         fs::create_dir_all(dest.parent().unwrap()).unwrap();
@@ -35,12 +37,21 @@ fn macos_runtime_notices_are_checked_and_do_not_change_windows_output() {
     let windows = notices::assemble_for_target(root.path(), "0.1.0", "windows").unwrap();
     assert!(mac.contains("Martin Riedl FFmpeg and ffprobe"));
     assert!(mac.contains("GNU GENERAL PUBLIC LICENSE"));
-    assert!(mac.contains("gallery_dl-1.32.21.dist-info/licenses/LICENSE"));
+    assert!(mac.contains("aria2 1.37.0: GPL-2.0-or-later COPYING"));
+    assert!(mac.contains("CPython 3.13.18 bundled pip"));
+    assert!(!mac.contains("requests wheel:"));
     assert!(!windows.contains("Martin Riedl FFmpeg and ffprobe"));
+    assert!(windows.contains("aria2 version 1.37.0 slim2"));
+    assert!(windows.contains("GCC RUNTIME LIBRARY EXCEPTION"));
+    assert!(!mac.contains("slim2 for Windows"));
+    fs::write(root.path().join(notices::WINDOWS_TEXTS[0]), "changed").unwrap();
+    assert!(notices::assemble_for_target(root.path(), "0.1.0", "windows").is_err());
+    assert_eq!(notices::assemble_for_target(root.path(), "0.1.0", "macos").unwrap(), mac);
     for path in notices::MACOS_TEXTS {
         let modified = fixture();
         fs::write(modified.path().join(path), b"tampered").unwrap();
         assert!(notices::assemble_for_target(modified.path(), "0.1.0", "macos").is_err());
+        if notices::WINDOWS_TEXTS.contains(path) { continue; }
         assert_eq!(
             notices::assemble_for_target(modified.path(), "0.1.0", "windows").unwrap(),
             windows

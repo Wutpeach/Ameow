@@ -1,8 +1,8 @@
 #!/bin/bash
 set -euo pipefail
 
-if [[ $# -lt 2 || $# -gt 3 ]]; then
-    printf 'Usage: %s <arm64 executable> <new Ameow.app path> [pinned aria2 archive]\n' "$0" >&2
+if [[ $# -lt 2 || $# -gt 4 ]]; then
+    printf 'Usage: %s <arm64 executable> <new Ameow.app path> [pinned aria2 archive [offline inputs]]\n' "$0" >&2
     exit 2
 fi
 
@@ -10,6 +10,7 @@ repository=$(cd "$(dirname "$0")/.." && pwd -P)
 executable=$1
 destination=$2
 aria_archive=${3:-}
+offline=${4:-}
 updater="$(dirname "$executable")/ameow-updater"
 cli="$(dirname "$executable")/ameow-cli"
 browser_host="$(dirname "$executable")/ameow-browser-host"
@@ -74,6 +75,13 @@ if [[ -n $aria_archive ]]; then
 else
     printf 'Optional aria2 archive was not supplied; this development App uses native transfer until aria2 is available.\n'
 fi
+if [[ -n $offline ]]; then
+    [[ -n $aria_archive ]] || { echo 'Offline requires bundled aria2.' >&2; exit 1; }
+    archive="$parent/Ameow_${version}_macos_arm64_offline.zip"
+    [[ ! -e $archive && ! -L $archive && ! -e $archive.json && ! -L $archive.json ]] || exit 1
+    inputs="$bundle/Contents/Resources/AmeowOffline/$version"
+    python3 -I -B "$repository/scripts/stage_offline.py" macos "$offline" "$inputs" "$version" > "$staging/offline.json"
+fi
 cp "$repository/site/public/ameow-logo.png" "$staging/ameow.iconset/icon_256x256.png"
 cp "$repository/site/public/ameow-logo.png" "$staging/ameow.iconset/icon_128x128@2x.png"
 iconutil -c icns "$staging/ameow.iconset" -o "$bundle/Contents/Resources/ameow.icns"
@@ -101,5 +109,12 @@ codesign --force --sign - "$bundle/Contents/MacOS/ameow-cli"
 codesign --force --sign - "$bundle/Contents/MacOS/ameow-browser-host"
 codesign --force --sign - "$bundle"
 codesign --verify --deep --strict "$bundle"
+if [[ -n $offline ]]; then
+    # Preserve the already-signed extractor verbatim. Never recursively sign resources.
+    ditto -c -k --keepParent "$bundle" "$staging/offline.zip"
+    python3 -I -B "$repository/scripts/stage_offline.py" --verify-zip "$staging/offline.zip" "$staging/offline.json"
+    mv "$staging/offline.zip" "$archive"
+    mv "$staging/offline.json" "$archive.json"
+fi
 mv "$bundle" "$destination"
 printf 'Created %s (arm64, executable minimum macOS %s, ad-hoc signed)\n' "$destination" "$minimum"

@@ -1,6 +1,6 @@
 use crate::download::{
     contract::{MediaKind, VerifiedFacts, VideoCodec, VideoExpectation},
-    output::{VerifiedMedia, verify_data},
+    output::VerifiedMedia,
     process_supervisor::{self, Control, ProcessObservation, ProcessSpec},
     runtime::RuntimeLease,
 };
@@ -11,6 +11,29 @@ pub(crate) const EVIDENCE: &[(&str, u64)] = &[
     ("ffprobe-stderr.log", 1024 * 1024),
     ("media-decode-stderr.log", 65536),
 ];
+// A Windows read lease excludes both replacement and writes. Keep it across
+// admission and compare the opened file IDs before reusing probe evidence.
+#[cfg(windows)]
+#[derive(Debug)]
+pub struct LockedProbe {
+    pub(in crate::download) file: fs::File,
+    pub(in crate::download) info: Value,
+}
+#[cfg(windows)]
+impl LockedProbe {
+    pub(super) fn verify(&self, path: &Path, workspace: &Path, expected: &VideoExpectation) -> Result<VerifiedMedia, String> {
+        use crate::download::output::file_id as id;
+        let mut media = crate::download::output::verify_data(path, workspace)?;
+        if id(&self.file)? != id(media.identity_guard.as_deref().ok_or("Missing media lease")?)? {
+            return Err("E_MEDIA_INVALID: probe input changed".into());
+        }
+        fs::write(workspace.join("ffprobe.json"), self.info.to_string()).map_err(|e| e.to_string())?;
+        media.facts = facts(&self.info, expected)?;
+        media.kind = MediaKind::Video;
+        Ok(media)
+    }
+}
+
 pub fn verify(
     path: &Path,
     workspace: &Path,
@@ -138,26 +161,30 @@ fn inspect(
     observer: Arc<dyn Fn(ProcessObservation) + Send + Sync>,
     probe_tool: &str,
 ) -> Result<VerifiedMedia, String> {
-    let mut media = verify_data(path, workspace)?;
-    // Native image2 probing can prefer a misleading suffix over video bytes. Probe the
-    // same guarded object through an extension-free owned alias, retained until workspace cleanup.
-    let probe_dir = tempfile::Builder::new()
-        .prefix("media-probe-")
-        .tempdir_in(workspace)
-        .map_err(|e| e.to_string())?
-        .keep();
-    #[cfg(target_os = "macos")]
-    let probe_path = crate::download::output::probe_input(&media, &probe_dir)?;
-    #[cfg(not(target_os = "macos"))]
-    let probe_path = probe_dir.join("media");
-    #[cfg(not(target_os = "macos"))]
-    if fs::hard_link(&media.path, &probe_path).is_err() {
-        let copied = fs::copy(&media.path, &probe_path)
-            .map_err(|e| format!("E_MEDIA_UNVERIFIED: probe input: {e}"))?;
-        if copied != media.bytes {
-            return Err("E_MEDIA_UNVERIFIED: incomplete probe input".into());
+    let mut media = crate::download::output::verify_workspace_data(path, workspace)?;
+    // A trusted MP4 output name cannot trigger image2 suffix guessing. Avoid
+    // creating a second link that would prevent exclusive file handoff.
+    let probe_path = if cfg!(windows) && !allow_image
+        && expected.output.as_ref().is_some_and(|o| o.compatible_mp4)
+        && media.path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("mp4"))
+    {
+        media.path.clone()
+    } else {
+        let dir = tempfile::Builder::new().prefix("media-probe-").tempdir_in(workspace)
+            .map_err(|e| e.to_string())?.keep();
+        #[cfg(target_os = "macos")]
+        { crate::download::output::probe_input(&media, &dir)? }
+        #[cfg(windows)]
+        {
+            let alias = dir.join("media");
+            if fs::hard_link(&media.path, &alias).is_err()
+                && fs::copy(&media.path, &alias).map_err(|e| format!("E_MEDIA_UNVERIFIED: probe input: {e}"))? != media.bytes
+            {
+                return Err("E_MEDIA_UNVERIFIED: incomplete probe input".into());
+            }
+            alias
         }
-    }
+    };
     let recovery = Control::default();
     let probe_control = if control.is_cancelled() {
         &recovery
@@ -230,7 +257,7 @@ fn ratio(value: &Value) -> Option<f64> {
     let value = a.parse::<f64>().ok()? / b.parse::<f64>().ok()?;
     (value.is_finite() && value > 0.).then_some(value)
 }
-pub(super) fn facts(info: &Value, expected: &VideoExpectation) -> Result<VerifiedFacts, String> {
+pub(in crate::download) fn facts(info: &Value, expected: &VideoExpectation) -> Result<VerifiedFacts, String> {
     let streams = info["streams"]
         .as_array()
         .ok_or("E_MEDIA_UNVERIFIED: missing stream evidence")?;
@@ -246,7 +273,7 @@ pub(super) fn facts(info: &Value, expected: &VideoExpectation) -> Result<Verifie
         .as_u64()
         .filter(|n| *n > 0)
         .ok_or("E_MEDIA_UNVERIFIED: missing actual height")?;
-    if height > expected.height_cap {
+    if width.min(height) > expected.height_cap {
         return Err("E_MEDIA_INVALID: delivered video exceeds frozen quality cap".into());
     }
     if expected.height.is_some_and(|h| h != height) {
@@ -438,6 +465,11 @@ fn actual_extension(info: &Value) -> Option<String> {
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]fn quality_portrait_cap_uses_short_edge_and_measured_facts(){
+        let mut info=video();info["streams"][0]["width"]=json!(1080);info["streams"][0]["height"]=json!(1920);
+        let facts=facts(&info,&expected()).unwrap();assert_eq!(facts.video_width,Some(1080));assert_eq!(facts.video_height,Some(1920));
+        info["streams"][0]["width"]=json!(1440);info["streams"][0]["height"]=json!(2560);assert!(super::facts(&info,&expected()).is_err());
+    }
     fn expected() -> VideoExpectation {
         VideoExpectation {
             height: None,

@@ -12,7 +12,28 @@ concurrency:
   cancel-in-progress: ${{ github.ref_type != 'tag' }}
 
 jobs:
+  aria2:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Cross-compile the pinned Windows accelerator
+        run: |
+          work="$RUNNER_TEMP/aria2"
+          python3 -I -B scripts/aria2_windows/recipe.py stage "$work"
+          bash "$work/setup.sh"
+          bash "$work/build.sh"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: aria2-windows-x64
+          path: ${{ runner.temp }}/aria2/out/aria2c.exe
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
   check:
+    needs: aria2
     runs-on: windows-2025
     timeout-minutes: 60
     steps:
@@ -54,10 +75,29 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Fetch locked release dependencies before the offline build
         run: cargo +1.100.1 fetch --locked --target x86_64-pc-windows-msvc
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v4
+        with:
+          name: aria2-windows-x64
+          path: ${{ runner.temp }}/aria2/out
+      - name: Verify the same-run executable and create the pinned ZIP
+        shell: pwsh
+        run: |
+          $work = Join-Path $env:RUNNER_TEMP 'aria2'
+          $exe = Get-Item -LiteralPath (Join-Path $work 'out/aria2c.exe')
+          $manifest = Get-Content assets/runtime-manifest.json -Raw | ConvertFrom-Json
+          $pin = ($manifest.components | Where-Object name -CEQ 'aria2').files[0]
+          if ($exe.Length -ne $pin.bytes -or (Get-FileHash -LiteralPath $exe.FullName).Hash -ine $pin.sha256) {
+            throw 'Cross-compiled aria2c.exe does not match the pinned Windows member.'
+          }
+          python -I -B scripts/aria2_windows/recipe.py package $work
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Build and verify unsigned release inputs
         shell: pwsh
         run: |
-          ./scripts/package_portable.ps1 -TargetDirectory (Join-Path $env:RUNNER_TEMP 'ameow-c1-target') -OutputDirectory (Join-Path $env:RUNNER_TEMP 'ameow-c1-build')
+          ./scripts/package_portable.ps1 -Aria2Zip (Join-Path $env:RUNNER_TEMP 'aria2/out/aria2c.zip') -TargetDirectory (Join-Path $env:RUNNER_TEMP 'ameow-c1-target') -OutputDirectory (Join-Path $env:RUNNER_TEMP 'ameow-c1-build')
       - name: Run browser session regressions
         # The ordinary package step installed the locked extension dependencies.
         shell: pwsh
@@ -78,7 +118,7 @@ jobs:
           ./target/debug/examples/release_fixture.exe (Join-Path $env:RUNNER_TEMP 'ameow-c1-build/Ameow.exe') ./target/debug/ameow-launcher.exe $version $fixture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           ./scripts/test_windows_delivery.ps1 -SignedDirectory (Join-Path $fixture 'signed') -ReleaseTool (Resolve-Path ./target/debug/ameow-release.exe) -TrustedPublicRoots (Join-Path $fixture 'fixture-public-roots.json') -EvidenceDirectory (Join-Path $env:RUNNER_TEMP 'ameow-c5-checks')
-      # No executable/ZIP uploads, secrets, signing, draft, tag creation or release job.
+      # Only build evidence leaves the Windows job. No application upload, signing, tag or release.
       - name: Retain public build evidence only
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:

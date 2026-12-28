@@ -1,6 +1,6 @@
 //! One stable presentation slot. Ring continuity is sampled here; lifecycle belongs to Model.
 use crate::{
-    model::{Model, PROGRESS_MS, Stage},
+    model::{Model, PROGRESS_MS, ROTATION_MS, Stage},
     ring_glow,
     tokens::{self, Palette},
 };
@@ -25,7 +25,7 @@ impl DirectoryFeedback {
         Frame { stage, previous: stage, color, previous_color: p.neutral, palette: p,
             start: 0., sweep: if reduced { 1. } else { progress.sample(now) }, blue_trace: 0., symbol: 0.,
             mix: if self == Self::Saved { motion.label_mix } else { crate::model::label_mix_at(stage, at, now, reduced) },
-            percent: 0., center_alpha: 0., symbol_scale: if self == Self::Saved { motion.scale } else { 1. } }
+            percent: 0., center_alpha: 0., icon: None, shade: 0., symbol_scale: if self == Self::Saved { motion.scale } else { 1. } }
     }
     fn ring_frame(self, p: Palette, at:u64, now:u64, reduced:bool) -> Option<Frame> {
         (self == Self::Saved).then(|| self.frame(p, at, now, reduced))
@@ -65,6 +65,17 @@ fn success_motion(elapsed:u64, reduced:bool) -> SuccessMotion {
 }
 
 #[derive(Clone, Copy)]
+pub struct Finishing {
+    pub since: u64,
+    pub icon: &'static str,
+}
+impl Finishing {
+    pub fn show_detail(self, now: u64) -> bool {
+        now.saturating_sub(self.since) >= 300
+    }
+}
+
+#[derive(Clone, Copy)]
 pub struct Frame {
     stage: Stage,
     previous: Stage,
@@ -78,6 +89,8 @@ pub struct Frame {
     mix: f32,
     percent: f32,
     center_alpha: f32,
+    icon: Option<&'static str>,
+    shade: f32,
     symbol_scale: f32,
 }
 impl Frame {
@@ -94,11 +107,13 @@ impl Frame {
 #[derive(Default)]
 pub struct Indicator {
     last: Option<Frame>,
+    holding: bool,
+    spin: Option<(f32, u64)>,
     unknown: bool,
     transition: Option<(Frame, u64, f32)>,
 }
 impl Indicator {
-    pub fn sample(&mut self, m: &Model, p: Palette, now: u64, unknown: bool) -> Frame {
+    pub fn sample(&mut self, m: &Model, p: Palette, now: u64, unknown: bool, finishing: Option<Finishing>) -> Frame {
         let percent_available = !unknown;
         let unknown = unknown && matches!(m.stage, Stage::Downloading | Stage::Transcoding);
         let (start, sweep) = m.arc(now);
@@ -162,15 +177,35 @@ impl Indicator {
             mix,
             percent: if m.reduced { m.progress.target } else { m.progress.sample(now) },
             center_alpha,
+            icon: None,
+            shade: 0.,
             symbol_scale,
         };
         let mut frame = if unknown { frame.indeterminate(now, m.reduced) } else { frame };
         if !percent_available { frame.center_alpha = 0.; }
+        let finishing = finishing.filter(|_| m.stage == Stage::Downloading);
+        if let Some(finish) = finishing {
+            // Keep the visible length, even halfway through a progress correction.
+            if let Some(last) = self.last.filter(|f| f.stage.active()) {
+                (frame.start, frame.sweep) = (last.start, last.sweep);
+            } else {
+                frame.start = 0.;
+            }
+            frame.center_alpha = 0.;
+            frame.icon = finish.show_detail(now).then_some(finish.icon);
+            if !m.reduced {
+                self.spin.get_or_insert((frame.start.rem_euclid(1.), now));
+                frame.shade = 1.;
+            }
+        }
+        // A short processing event can lead straight back to audio transfer.
+        // Keep the same clock through that retarget and across all finishing icons.
+        if !unknown || m.reduced { self.spin = None; }
         if m.reduced || m.stage == Stage::Idle {
             self.transition = None;
         } else if let Some(last) = self.last
             && last.stage != Stage::Idle
-            && (last.stage != m.stage || self.unknown != unknown)
+            && (last.stage != m.stage || self.unknown != unknown || self.holding != finishing.is_some())
         {
             self.transition = Some((last, now, (last.start - frame.start).round()));
         }
@@ -183,9 +218,15 @@ impl Indicator {
             frame.start = from.start + (frame.start + turns - from.start) * eased;
             frame.sweep = from.sweep + (target_sweep - from.sweep) * eased;
             frame.color = from.color.blend(frame.color.opacity(eased));
+            frame.shade = from.shade + (frame.shade - from.shade) * eased;
+            if from.shade > 0. && m.stage.terminal() { frame.start = from.start; }
             if t == 1. { self.transition = None; }
         }
+        if let Some((start, at)) = self.spin {
+            frame.start = (start + (now.saturating_sub(at) % ROTATION_MS) as f32 / ROTATION_MS as f32).fract();
+        }
         self.last = Some(frame);
+        self.holding = finishing.is_some();
         self.unknown = unknown;
         frame
     }
@@ -198,7 +239,59 @@ impl Indicator {
 mod tests {
     use super::{Indicator, Model, Palette, Stage};
     fn display(indicator: &mut Indicator, model: &Model, now: u64, unknown: bool) -> super::Frame {
-        indicator.sample(model, Palette::new(false), now, unknown)
+        indicator.sample(model, Palette::new(false), now, unknown, None)
+    }
+    #[test]
+    fn finishing_holds_the_drawn_arc_and_never_delays_terminal_feedback() {
+        for reduced in [false, true] {
+            for unknown in [false, true] {
+                for terminal in [Stage::Success, Stage::Failure, Stage::Cancelled] {
+                    let mut model = Model::new(0, reduced);
+                    let mut indicator = Indicator::default();
+                    model.observed_state(Stage::Downloading, 0.91, 0);
+                    model.progress.retarget(0.99, 960);
+                    let before = display(&mut indicator, &model, 1000, unknown);
+                    let finish = super::Finishing { since: 1001, icon: "icons/save.svg" };
+                    let mut last = before;
+                    for dt in [0, 149, 299, 300, 900, 1250, 1700] {
+                        let f = indicator.sample(&model, Palette::new(false), 1001 + dt, true, Some(finish));
+                        let turns = if reduced { 0. } else { dt as f32 / super::ROTATION_MS as f32 };
+                        let offset = f.start - before.start - turns;
+                        assert!((offset - offset.round()).abs() < 0.00001);
+                        assert_eq!(f.sweep, before.sweep);
+                        assert_eq!((f.symbol, f.center_alpha), (0., 0.));
+                        assert_eq!(f.icon.is_some(), dt >= 300);
+                        if dt >= 300 { assert_eq!(f.shade > 0., !reduced); }
+                        last = f;
+                    }
+                    model.observed_state(terminal, 1., 2702);
+                    let after = display(&mut indicator, &model, 2702, true);
+                    assert_eq!((after.stage, after.icon, after.center_alpha), (terminal, None, 0.));
+                    if !reduced { assert_eq!((after.start, after.sweep), (last.start, last.sweep)); }
+                    assert_eq!(display(&mut indicator, &model, 3200, true).sweep, 1.);
+                }
+            }
+        }
+    }
+    #[test]
+    fn finishing_keeps_phase_through_audio_and_detail_changes() {
+        let mut model = Model::new(0, false);
+        model.observed_state(Stage::Downloading, 0.99, 0);
+        let mut indicator = Indicator::default();
+        display(&mut indicator, &model, 500, false);
+        for dt in [0, 16, 38, 60, 120, 230, 280, 300, 417, 580, 1000, 1250, 1900] {
+            let audio = (38..280).contains(&dt);
+            let finish = (!audio).then_some(super::Finishing {
+                since: if dt < 38 { 500 } else { 780 },
+                icon: if dt < 1000 { "icons/clock.svg" } else { "icons/save.svg" },
+            });
+            let f = indicator.sample(&model, Palette::new(false), 500 + dt, true, finish);
+            assert!((f.start - (dt % 1250) as f32 / 1250.).abs() < 0.00001);
+            assert_eq!(f.icon.is_some(), dt >= 580);
+            assert_eq!((f.symbol, f.center_alpha), (0., 0.));
+            if dt <= 38 { assert_eq!(f.sweep, 0.99); }
+            if dt >= 230 { assert_eq!(f.sweep, 0.72); }
+        }
     }
     #[test]
     fn observed_encoding_keeps_the_visible_arc_at_the_phase_boundary() {
@@ -265,7 +358,7 @@ mod tests {
                 let mut model = Model::new(0, reduced);
                 model.observed_state(Stage::Transcoding, 0.9, 0);
                 let p = Palette::new(night);
-                let frame = Indicator::default().sample(&model, p, 1000, true);
+                let frame = Indicator::default().sample(&model, p, 1000, true, None);
                 assert_eq!(frame.color, p.orange);
                 assert_eq!(frame.sweep, 0.72);
                 assert_eq!(frame.center_alpha, 0.);
@@ -278,11 +371,11 @@ mod tests {
         let mut model = Model::new(0, true);
         model.state(Stage::Downloading, 0.2, 0);
         model.progress.retarget(0.8, 100);
-        let frame = Indicator::default().sample(&model, Palette::new(false), 100, false);
+        let frame = Indicator::default().sample(&model, Palette::new(false), 100, false, None);
         assert_eq!(frame.percent, 0.8);
         assert_eq!(frame.sweep, 0.8);
         model.set_reduced(false, 100);
-        let frame = Indicator::default().sample(&model, Palette::new(false), 100, false);
+        let frame = Indicator::default().sample(&model, Palette::new(false), 100, false, None);
         assert_eq!(frame.percent, model.progress.sample(100));
         assert_eq!(frame.percent, frame.sweep);
     }
@@ -320,7 +413,7 @@ mod tests {
         let mut indicator = Indicator::default();
         for elapsed in [0, 80, 219, 220, 270, 330, 400, 500, 700] {
             let folder = DirectoryFeedback::Saved.frame(p, 10, 10 + elapsed, false);
-            let download = indicator.sample(&model, p, 10 + elapsed, false);
+            let download = indicator.sample(&model, p, 10 + elapsed, false, None);
             assert_eq!(folder.sweep, download.sweep);
             assert_eq!(folder.mix, download.mix);
             assert_eq!(folder.symbol_scale, download.symbol_scale);
@@ -410,6 +503,9 @@ pub fn preparation_ring(
     .size(px(24.))
 }
 fn arc(window: &mut Window, origin: Point<Pixels>, start: f32, sweep: f32, color: Hsla) {
+    shaded_arc(window, origin, start, sweep, color, 0.);
+}
+fn shaded_arc(window: &mut Window, origin: Point<Pixels>, start: f32, sweep: f32, color: Hsla, shade: f32) {
     if sweep <= 0.0001 {
         return;
     }
@@ -424,7 +520,19 @@ fn arc(window: &mut Window, origin: Point<Pixels>, start: f32, sweep: f32, color
             )
         })
         .collect::<Vec<_>>();
-    stroke(window, &points, 5., color, sweep == 1.);
+    if shade <= 0. {
+        stroke(window, &points, 5., color, sweep == 1.);
+        return;
+    }
+    // Round caps can cover the last few percent. Turn a soft, lower-opacity
+    // section with the stroke so its direction remains visible at native size.
+    let mut path = PathBuilder::stroke(px(5.));
+    if let PathStyle::Stroke(options) = &mut path.style { options.line_cap = LineCap::Round; }
+    path.add_polygon(&points, false);
+    if let Ok(path) = path.build() {
+        window.paint_path(path, linear_gradient(start.rem_euclid(1.) * 360.,
+            linear_color_stop(color, 0.55), linear_color_stop(color.opacity(1. - 0.82 * shade), 0.94)));
+    }
 }
 fn draw_symbol(
     window: &mut Window,
@@ -553,7 +661,7 @@ pub fn ring(f: Frame) -> impl IntoElement {
                     if matches!(f.stage, Stage::Downloading | Stage::Transcoding) {
                         arc(window, b.origin, f.start, 1., f.color.opacity(0.3));
                     }
-                    arc(window, b.origin, f.start, f.sweep, f.color);
+                    shaded_arc(window, b.origin, f.start, f.sweep, f.color, f.shade);
                     draw_symbol(window, b.origin, f.stage, f.symbol, f.color, f.symbol_scale);
                 },
             )
@@ -574,8 +682,9 @@ pub fn center(f: Frame) -> impl IntoElement {
         .text_size(px(14.))
         .font_weight(FontWeight::MEDIUM)
         .text_color(f.color)
-        .opacity(f.center_alpha)
-        .child(format!("{}%", (f.percent * 100.).round() as u32))
+        .when_some(f.icon, |s, icon| s.child(svg().path(icon).size(px(18.)).text_color(f.color)))
+        .when(f.center_alpha > 0., |s| s.opacity(f.center_alpha)
+            .child(format!("{}%", (f.percent * 100.).round() as u32)))
 }
 pub fn label(f: Frame) -> impl IntoElement {
     label_with_text(f, None)

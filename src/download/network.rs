@@ -136,6 +136,7 @@ fn bypass(host: &str, patterns: &str) -> Result<bool, String> {
 }
 #[cfg(windows)]
 pub fn resolve(input: &str) -> Result<Route, String> {
+    #[cfg(test)] if let Some(route)=test_support::managed_route(input){return route;}
     resolve_windows(input).map_err(|error| error.message)
 }
 #[cfg(windows)]
@@ -266,9 +267,40 @@ pub(crate) const FIXTURE_MEDIA_URLS: [&str; 3] = [
     "http://example.com/ameow-issue33-2.mp4",
     "http://example.com/ameow-issue33-3.mp4",
 ];
+#[cfg(all(feature="dev-tools",debug_assertions))]
+pub(crate) fn current_page_fixture_route(input:&str)->Option<Result<Route,String>>{
+    current_page_fixture_route_args(input,&std::env::args().collect::<Vec<_>>())
+}
+#[cfg(all(feature="dev-tools",debug_assertions))]
+fn current_page_fixture_route_args(input:&str,args:&[String])->Option<Result<Route,String>>{
+    let cli = args.windows(2).any(|pair|pair[0]=="dev" && pair[1]=="current-page-host")
+        && args.windows(2).any(|pair|pair[0]=="--root");
+    let desktop = cfg!(windows) && ["--instance-root", "--dev-extractor", "--dev-extractor-sha256"]
+        .iter().all(|flag| args.windows(2).any(|pair| pair[0] == *flag));
+    if !cli && !desktop { return None; }
+    let port=args.windows(2).find(|pair|pair[0]=="--fixture-media-port")?.get(1)?.parse::<u16>().ok().filter(|port|*port>0)?;
+    let fixed=(1..=8).any(|index|input==format!("http://example.com/ameow-quality-{index}.mp4"));
+    Some(if fixed{Ok(Route::Proxy(format!("http://127.0.0.1:{port}")))}else{Err("E_URL_UNSAFE".into())})
+}
+#[cfg(all(test,feature="dev-tools",debug_assertions))]
+#[test]fn quality_fixture_route_is_explicit_owner_fixed_and_never_page_controlled(){
+    let args=vec!["ameow-cli","dev","current-page-host","--root","owned","--fixture-media-port","12345"].into_iter().map(String::from).collect::<Vec<_>>();
+    assert_eq!(current_page_fixture_route_args("http://example.com/ameow-quality-1.mp4",&args).unwrap().unwrap(),Route::Proxy("http://127.0.0.1:12345".into()));
+    for url in ["http://127.0.0.1/ameow-quality-1.mp4","http://example.com/ameow-quality-1.mp4?port=9","http://example.com:12345/ameow-quality-1.mp4","http://example.com/ameow-quality-9.mp4","https://example.com/ameow-quality-1.mp4","http://example.com.evil/ameow-quality-1.mp4"] {assert_eq!(current_page_fixture_route_args(url,&args).unwrap().unwrap_err(),"E_URL_UNSAFE");}
+    assert!(current_page_fixture_route_args("http://example.com/ameow-quality-1.mp4",&args[..5]).is_none());
+    #[cfg(windows)] {
+        let gui = ["ameow", "--instance-root", "owned", "--dev-extractor", "component", "--dev-extractor-sha256", "digest", "--fixture-media-port", "12345"].map(String::from);
+        let media = "http://example.com/ameow-quality-1.mp4";
+        assert!(current_page_fixture_route_args(media, &gui[..7]).is_none());
+        assert!(current_page_fixture_route_args(media, &gui[3..]).is_none());
+        assert_eq!(current_page_fixture_route_args(media, &gui).unwrap().unwrap(), Route::Proxy("http://127.0.0.1:12345".into()));
+        assert!(current_page_fixture_route_args("https://example.org/other", &gui).unwrap().is_err());
+    }
+}
 pub fn engine_route(input: &str) -> Result<Route, String> {
     #[cfg(test)]
     if let Some(result) = test_support::engine_route(input) { return result; }
+    #[cfg(test)] if let Some(route)=test_support::managed_route(input){return route;}
     // Local media evidence only: keep production URL checks and real engines, while
     // an explicit debug update fixture serves these fixed public-origin test paths.
     #[cfg(all(any(feature = "app-update-fixture", feature = "dev-tools"), debug_assertions))]
@@ -292,6 +324,26 @@ pub(crate) mod test_support {
     use super::Route;
     use std::{cell::RefCell, collections::VecDeque, net::IpAddr};
 
+    type FixtureRoute = Vec<(String,String)>;
+    static MANAGED:std::sync::Mutex<Option<FixtureRoute>>=std::sync::Mutex::new(None);
+    static MANAGED_GATE:std::sync::Mutex<()>=std::sync::Mutex::new(());
+    pub(crate) struct ManagedFixture{_guard:std::sync::MutexGuard<'static,()>}
+    impl Drop for ManagedFixture{fn drop(&mut self){*MANAGED.lock().unwrap()=None;}}
+    pub(crate) fn managed_fixture(urls:Vec<String>,proxy:String)->ManagedFixture{
+        managed_routes(urls.into_iter().map(|url| (url,proxy.clone())).collect())
+    }
+    pub(crate) fn managed_routes(routes: FixtureRoute) -> ManagedFixture {
+        let guard = MANAGED_GATE.lock().unwrap();
+        *MANAGED.lock().unwrap() = Some(routes);
+        ManagedFixture { _guard:guard }
+    }
+    pub(crate) fn managed_route(input:&str)->Option<Result<Route,String>>{
+        MANAGED.lock().unwrap().as_ref().map(|routes| {
+            routes.iter().find(|(url,_)| url == input)
+                .map(|(_,proxy)| Route::Proxy(proxy.clone()))
+                .ok_or_else(|| "Unlisted fixture request refused".into())
+        })
+    }
     pub(crate) struct Policy {
         routes: VecDeque<Result<Route, String>>,
         addresses: Result<Vec<IpAddr>, String>,
@@ -361,6 +413,7 @@ fn platform_engine_route(input: &str) -> Result<Route, String> {
 }
 #[cfg(target_os = "macos")]
 pub fn resolve(input: &str) -> Result<Route, String> {
+    #[cfg(test)] if let Some(route)=test_support::managed_route(input){return route;}
     macos::resolve(input, false)
 }
 #[cfg(target_os = "macos")]

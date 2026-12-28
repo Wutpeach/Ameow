@@ -19,6 +19,36 @@ fn err(e: impl std::fmt::Display) -> String {
     e.to_string()
 }
 
+pub const BROWSER_FILES: &[&str] = &[
+    "ameow-browser-host.exe",
+    "browser-extension/manifest.json",
+    "browser-extension/background.js",
+    "browser-extension/popup.js",
+    "browser-extension/popup.html",
+    "browser-extension/popup.css",
+    "browser-extension/build.json",
+    "browser-extension/LICENSES.txt",
+    "browser-extension/page.js",
+    "browser-extension/page.css",
+    "browser-extension/ameow-cat.svg",
+    "browser-extension/icons/16.png",
+    "browser-extension/icons/24.png",
+    "browser-extension/icons/32.png",
+    "browser-extension/icons/48.png",
+    "browser-extension/icons/128.png",
+    "browser-extension/cats/ameow_blue.png",
+    "browser-extension/cats/apricot.png",
+    "browser-extension/cats/classic-dark.png",
+    "browser-extension/cats/classic-light.png",
+    "browser-extension/cats/ginger.png",
+    "browser-extension/cats/icon-ameow_blue.png",
+    "browser-extension/cats/icon-apricot.png",
+    "browser-extension/cats/icon-classic-dark.png",
+    "browser-extension/cats/icon-classic-light.png",
+    "browser-extension/cats/milk.png",
+    "browser-extension/cats/soot.png",
+];
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FileRecord {
@@ -128,7 +158,7 @@ impl Build {
         }
         self.trust.trust()?;
         if self.schema == 3 {
-            let required = BTreeSet::from(["ameow-browser-host.exe", "browser-extension/manifest.json", "browser-extension/background.js", "browser-extension/popup.js", "browser-extension/popup.html", "browser-extension/popup.css", "browser-extension/build.json", "browser-extension/LICENSES.txt", "browser-extension/page.js", "browser-extension/page.css", "browser-extension/ameow-cat.svg", "browser-extension/icons/16.png", "browser-extension/icons/24.png", "browser-extension/icons/32.png", "browser-extension/icons/48.png", "browser-extension/icons/128.png"]);
+            let required: BTreeSet<_> = BROWSER_FILES.iter().copied().collect();
             let names: BTreeSet<_> = self.browser.iter().map(|r| r.path.as_str()).collect();
             if names != required || self.browser.len() != required.len() { return Err("E_RELEASE_BROWSER_ASSETS".into()); }
             for record in &self.browser { unhex(&record.sha256, 32)?; }

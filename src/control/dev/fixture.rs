@@ -34,9 +34,8 @@ impl DownloaderAdapter for Fixture {
     ) -> Result<crate::download::contract::ProducedBatch, Failure> {
         use crate::download::{
             contract::ProducedBatch,
-            request::{Identity, Object},
         };
-        if !self.case.starts_with("gallery-") {
+        if !self.case.starts_with("collection-") {
             return self
                 .execute(request, context)
                 .map(|artifact| ProducedBatch {
@@ -47,15 +46,9 @@ impl DownloaderAdapter for Fixture {
                     expected_paths: Vec::new(),
                 });
         }
-        let Object::Gallery { site, id } = &request.accepted.object else {
-            panic!("Gallery fixture input");
-        };
-        let identity = Identity {
-            id: id.clone(),
-            site: *site,
-            title: "Ameow gallery fixture".into(),
-            part: None,
-        };
+        let identity=crate::download::adapters::yt_dlp::identity::attest(&request.accepted,
+            &serde_json::json!({"id":"owned-collection","extractor_key":"Fixture","title":"Ameow collection fixture"}))
+            .map_err(|_|Failure::new(FailureCode::Identity,"admission"))?;
         context.admit(&IdentityAttestation {
             aliases: vec![identity.canonical_key()],
             identity: identity.clone(),
@@ -73,7 +66,7 @@ impl DownloaderAdapter for Fixture {
             }
         }
         let count = if first {
-            usize::from(self.case == "gallery-partial")
+            usize::from(self.case == "collection-partial")
         } else {
             2
         };
@@ -82,7 +75,7 @@ impl DownloaderAdapter for Fixture {
             let relative_path = PathBuf::from(format!("image-{n}.bin"));
             fs::write(
                 context.workspace().join(&relative_path),
-                format!("Ameow gallery fixture {n}"),
+                format!("Ameow collection fixture {n}"),
             )
             .unwrap();
             artifacts.push(ProducedArtifact {
@@ -119,6 +112,14 @@ impl DownloaderAdapter for Fixture {
             identity: identity.clone(),
         })?;
         context.emit(AdapterEvent::Transferring);
+        #[cfg(test)]
+        if self.case == "current-page-diagnostics" {
+            let mut failure = crate::download::diagnostics::known("E_PAGE_CANDIDATES_EXHAUSTED", "transfer");
+            failure.candidate_failure = Some(crate::download::diagnostics::CurrentPageCandidateFailure::LocalOutput);
+            failure.reason = "SECRET https://private.invalid".into();
+            failure.suggestion = "Authorization: SECRET".into();
+            return Err(failure);
+        }
         if self.case == "held" {
             panic!("Explicit offline dev fixture: owner panic after admission");
         }

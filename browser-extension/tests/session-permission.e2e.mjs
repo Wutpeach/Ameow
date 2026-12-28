@@ -9,7 +9,7 @@ const root=resolve(process.argv[2]), extension=join(root,'extension');
 await mkdir(root); await mkdir(extension);
 await copyFile(new URL(import.meta.url),join(root,'executed-script.mjs'));
 await writeFile(join(extension,'manifest.json'),JSON.stringify({manifest_version:3,name:'Owned session permission regression',version:'1.0',
-  permissions:['storage','alarms','scripting','cookies'],optional_host_permissions:['https://*/*','http://*/*'],
+  permissions:['storage','alarms','scripting','cookies'],host_permissions:['https://*/*','http://*/*'],
   background:{service_worker:'background.js',type:'module'},action:{default_popup:'popup.html'}}));
 // No nativeMessaging permission, no native connection, no actual Cookie reads or website visits.
 const setup=`
@@ -25,14 +25,16 @@ Sessions.prototype.withClient=async function(action){return action({request:asyn
   if(op.operation==='sync')rows[0].last_result={at:2,error:null};
   return rows;
 }});};
-const request=chrome.permissions.request.bind(chrome.permissions);
-chrome.permissions.request=options=>{
-  globalThis.permissionStarted=true;
-  return request(options).then(allowed=>new Promise(resolve=>{globalThis.releasePermission=()=>resolve(allowed);}));
+const contains=chrome.permissions.contains.bind(chrome.permissions);
+chrome.permissions.contains=async options=>{
+  const allowed=await contains(options);
+  if(globalThis.releaseAccess || !options.origins?.includes('https://*.example.com/*')) return allowed;
+  return new Promise(resolve=>{globalThis.releaseAccess=()=>resolve(allowed);});
 };
 import './src/background.mjs';
 `;
 await build({stdin:{contents:setup,resolveDir:resolve('browser-extension')},bundle:true,format:'esm',outfile:join(extension,'background.js')});
+for(const file of ['page.js','page.css'])await writeFile(join(extension,file),'');
 const popup=await readFile(resolve('browser-extension/dist/popup.js'),'utf8');
 await writeFile(join(extension,'popup.js'),`chrome.tabs.query=async()=>[{id:1,url:'https://example.com/'}];\n`+popup);
 for(const name of ['popup.html','popup.css','ameow-cat.svg'])await copyFile(resolve('browser-extension/dist',name),join(extension,name));
@@ -73,7 +75,7 @@ try{
       const response=await send('Runtime.evaluate',{expression,returnByValue:true});
       assert(!response.exceptionDetails); return response.result.value;
     }
-    const ready='!!document.querySelector("#authorize") && !document.documentElement.hasAttribute("data-initializing")';
+    const ready='!!document.querySelector("#authorize:not([hidden]):enabled,#sync:not([hidden]):enabled")';
     for(let n=0;n<100&&!await evaluate(ready);n++)await new Promise(resolve=>setTimeout(resolve,50));
     assert(await evaluate(ready));
     return {evaluate,
@@ -89,16 +91,12 @@ try{
       }
     };
   }
-  const id=new URL(worker.url()).host;
-  const manager=await context.newPage(); await manager.goto('chrome://extensions/');
-  await manager.evaluate(async id=>{for(const origin of ['https://*.example.com/*','http://*.example.com/*'])await chrome.developerPrivate.addHostPermission(id,origin);},id);
-  await manager.close();
-  const page=await openPopup(); await page.click();
-  await until(()=>globalThis.permissionStarted);
-  await until(()=>typeof globalThis.releasePermission==='function');
+  const page=await openPopup();
+  await page.click();
+  await until(()=>typeof globalThis.releaseAccess==='function');
   assert.equal(await worker.evaluate(()=>operations.includes('authorize')),false);
   await page.close(); // Destroy the requester before the permission result reaches the continuation.
-  await worker.evaluate(()=>releasePermission());
+  await worker.evaluate(()=>releaseAccess());
   await until(()=>operations.includes('sync'));
   const state=await worker.evaluate(async()=>({operations,storage:await chrome.storage.local.get(['grants'])}));
   assert.equal(state.operations.filter(op=>op==='authorize').length,1);
@@ -110,11 +108,11 @@ try{
   assert.equal(await reopened.evaluate('document.querySelector("#authorize").hidden'),true);
   assert.equal(await reopened.evaluate('innerWidth'),240);
   await reopened.screenshot(); await reopened.close();
-  report.checks.push('Popup click forwards real user gesture to worker permissions.request',
+  report.checks.push('Popup authorizes sync independently of install access',
     'already-granted permission completes authorize and sync once after the real action Popup closes',
     'reopen shows persisted authorization with an enabled sync button at 240px');
   report.operations=state.operations; report.browserVersion=context.browser().version();
-  report.limitation='Native prompt accept/deny is covered by synthetic decisions; no CDP native extension-dialog control is used.';
+  report.limitation='Installation prompts and real account data not tested.';
   report.result='PASS';
 }catch(error){report.result='FAIL';report.error=error.stack;throw error;}
 finally{await context.close();await writeFile(join(root,'report.json'),JSON.stringify(report,null,2));}

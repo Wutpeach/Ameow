@@ -1,4 +1,10 @@
-use super::{lock, network::Route, process_supervisor::Control};
+use super::{
+    lock,
+    network::{self, Route},
+    process_supervisor::Control,
+    public_transfer,
+    work_identity::WorkSite,
+};
 use std::{
     collections::{BTreeMap, VecDeque},
     io::{self, Read, Write},
@@ -113,7 +119,24 @@ impl Drop for ConnectionCleanup<'_> {
     }
 }
 
+enum ProxyMode {
+    Engine(Route),
+    Media {
+        site: WorkSite,
+        https_only: AtomicBool,
+        observed: Mutex<MediaRoute>,
+    },
+}
+
+#[derive(Default)]
+struct MediaRoute {
+    direct: bool,
+    proxy: bool,
+    rejected: Option<&'static str>,
+}
+
 pub(crate) struct Proxy {
+    mode: Arc<ProxyMode>,
     url: String,
     stopped: Arc<AtomicBool>,
     sockets: Arc<Mutex<BTreeMap<u64, Vec<TcpStream>>>>,
@@ -126,7 +149,31 @@ impl Proxy {
         route: Route,
         control: Control,
     ) -> Result<Self, String> {
-        if let Route::Proxy(proxy) = &route {
+        Self::validate_route(&route)?;
+        Self::listen(bandwidth, task, ProxyMode::Engine(route), control)
+    }
+
+    pub(crate) fn start_media(
+        bandwidth: Arc<Bandwidth>,
+        task: u64,
+        site: WorkSite,
+        https_only: bool,
+        control: Control,
+    ) -> Result<Self, String> {
+        Self::listen(
+            bandwidth,
+            task,
+            ProxyMode::Media {
+                site,
+                https_only: AtomicBool::new(https_only),
+                observed: Mutex::default(),
+            },
+            control,
+        )
+    }
+
+    fn validate_route(route: &Route) -> Result<(), String> {
+        if let Route::Proxy(proxy) = route {
             let parsed =
                 url::Url::parse(proxy).map_err(|_| "E_BANDWIDTH: Invalid upstream proxy")?;
             if !matches!(parsed.scheme(), "http" | "https")
@@ -140,6 +187,17 @@ impl Proxy {
                 return Err("E_BANDWIDTH: Unsupported upstream proxy; no direct fallback".into());
             }
         }
+        Ok(())
+    }
+
+    fn listen(
+        bandwidth: Arc<Bandwidth>,
+        task: u64,
+        mode: ProxyMode,
+        control: Control,
+    ) -> Result<Self, String> {
+        let mode = Arc::new(mode);
+        let receipt = mode.clone();
         let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
             .map_err(|e| format!("E_BANDWIDTH: {e}"))?;
         listener
@@ -175,9 +233,9 @@ impl Proxy {
                             if owners.len() >= 128 {
                                 continue;
                             }
-                            let (bandwidth, route, stop, control) = (
+                            let (bandwidth, mode, stop, control) = (
                                 bandwidth.clone(),
-                                route.clone(),
+                                mode.clone(),
                                 stop.clone(),
                                 control.clone(),
                             );
@@ -203,7 +261,7 @@ impl Proxy {
                                         &bandwidth,
                                         task,
                                         connection,
-                                        &route,
+                                        &mode,
                                         &stop,
                                         &control,
                                         &authorization,
@@ -243,11 +301,28 @@ impl Proxy {
             })
             .map_err(|e| format!("E_BANDWIDTH: {e}"))?;
         Ok(Self {
+            mode: receipt,
             url,
             stopped,
             sockets,
             owner: Some(owner),
         })
+    }
+    pub(crate) fn media_receipt(&self) -> Result<&'static str, String> {
+        let ProxyMode::Media { observed, .. } = &*self.mode else {
+            return Err("E_RUNTIME".into());
+        };
+        let state = lock(observed);
+        if let Some(reason) = state.rejected {
+            return Err(reason.into());
+        }
+        if state.proxy {
+            Ok("system_proxy_trusted_routing")
+        } else if state.direct {
+            Ok("direct_pinned")
+        } else {
+            Err("E_MEDIA_HTTP".into())
+        }
     }
     pub(crate) fn url(&self) -> &str {
         &self.url
@@ -331,9 +406,36 @@ impl Upstream {
         }
     }
 }
-fn connect(host: &str, port: u16, stop: &AtomicBool, control: &Control) -> io::Result<TcpStream> {
+fn connect(
+    host: &str,
+    port: u16,
+    public_only: bool,
+    stop: &AtomicBool,
+    control: &Control,
+) -> io::Result<TcpStream> {
     let mut last = io::Error::new(io::ErrorKind::AddrNotAvailable, "no destination address");
-    for address in (host, port).to_socket_addrs()? {
+    let began = Instant::now();
+    #[cfg(all(test, windows))]
+    let addresses = tests::resolve(host, port)?;
+    #[cfg(not(all(test, windows)))]
+    let addresses: Vec<_> = (host, port).to_socket_addrs()?.collect();
+    if public_only {
+        if began.elapsed() >= Duration::from_secs(5) {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "media DNS timed out",
+            ));
+        }
+        public_transfer::validate_addresses(
+            &addresses
+                .iter()
+                .map(|address| address.ip())
+                .collect::<Vec<_>>(),
+        )
+        .map_err(io::Error::other)?;
+    }
+    // Connect only to members of this exact batch, never to a newly resolved hostname.
+    for address in addresses {
         if cancelled(stop, control) {
             return Err(interrupted());
         }
@@ -350,6 +452,7 @@ fn connect(host: &str, port: u16, stop: &AtomicBool, control: &Control) -> io::R
 fn upstream(
     route: &Route,
     destination: &url::Url,
+    media: bool,
     stop: &AtomicBool,
     control: &Control,
 ) -> io::Result<Upstream> {
@@ -366,6 +469,7 @@ fn upstream(
         target
             .port_or_known_default()
             .ok_or_else(|| io::Error::other("missing port"))?,
+        media && matches!(route, Route::Direct),
         stop,
         control,
     )?;
@@ -468,12 +572,82 @@ fn write_all(
     }
     Ok(())
 }
+fn media_route(destination: &url::Url, site: WorkSite) -> io::Result<Route> {
+    #[cfg(all(feature = "dev-tools", debug_assertions))]
+    if let Some(fixture) = network::current_page_fixture_route(destination.as_str()) {
+        return fixture.map_err(io::Error::other);
+    }
+    let route = network::resolve(destination.as_str())
+        .map_err(|_| io::Error::other("E_MEDIA_PROXY_UNSUPPORTED"))?;
+    if let Route::Proxy(proxy) = &route {
+        if !public_transfer::proxy_media_host(destination, site) {
+            return Err(io::Error::other("E_MEDIA_PROXY_HOST"));
+        }
+        network::parse_proxy(proxy, destination.scheme()).map_err(io::Error::other)?;
+        Proxy::validate_route(&route).map_err(io::Error::other)?;
+    }
+    Ok(route)
+}
+
+fn check_media_request(
+    method: &str,
+    target: &str,
+    destination: &url::Url,
+    headers: &[&str],
+    https_only: &AtomicBool,
+) -> io::Result<()> {
+    let host = destination
+        .host_str()
+        .ok_or_else(|| io::Error::other("missing media host"))?;
+    let authority = format!("{host}:{}", destination.port_or_known_default().unwrap());
+    let mut has_host = false;
+    for line in headers {
+        let (name, value) = line
+            .split_once(':')
+            .ok_or_else(|| io::Error::other("invalid media header"))?;
+        if name.is_empty()
+            || !name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')
+            || value.bytes().any(|c| c.is_ascii_control() && c != b'\t')
+        {
+            return Err(io::Error::other("invalid media header"));
+        }
+        match name.to_ascii_lowercase().as_str() {
+            "host" => {
+                if has_host
+                    || !(value.trim().eq_ignore_ascii_case(host)
+                        || value.trim().eq_ignore_ascii_case(&authority))
+                {
+                    return Err(io::Error::other("invalid media Host"));
+                }
+                has_host = true;
+            }
+            "cookie" | "cookie2" | "authorization" | "transfer-encoding" | "upgrade" | "expect"
+            | "trailer" => {
+                return Err(io::Error::other("forbidden media header"));
+            }
+            "content-length" if value.trim() != "0" => {
+                return Err(io::Error::other("unexpected media body"));
+            }
+            _ => {}
+        }
+    }
+    match method {
+        "CONNECT" if target.eq_ignore_ascii_case(&authority) => {
+            // If an HTTP download upgrades to HTTPS, later hops cannot downgrade.
+            https_only.store(true, Ordering::Release);
+        }
+        "GET" | "HEAD" if has_host && !https_only.load(Ordering::Acquire) => {}
+        _ => return Err(io::Error::other("invalid media proxy target")),
+    }
+    Ok(())
+}
+
 fn forward(
     mut client: TcpStream,
     bandwidth: &Bandwidth,
     task: u64,
     connection: u64,
-    route: &Route,
+    mode: &ProxyMode,
     stop: &AtomicBool,
     control: &Control,
     authorization: &str,
@@ -502,12 +676,25 @@ fn forward(
         return Ok(());
     }
     let tunnel = fields[0] == "CONNECT";
-    let destination = url::Url::parse(&if tunnel {
+    let target = if tunnel {
         format!("https://{}/", fields[1])
     } else {
         fields[1].to_owned()
-    })
-    .map_err(io::Error::other)?;
+    };
+    let media = matches!(mode, ProxyMode::Media { .. });
+    let destination = if media {
+        if first.chars().any(char::is_control) {
+            return Err(io::Error::other("invalid media request line"));
+        }
+        public_transfer::public_url(&target).map_err(|error| {
+            if let ProxyMode::Media { observed, .. } = mode {
+                lock(observed).rejected = Some("E_URL_UNSAFE");
+            }
+            io::Error::other(error)
+        })?
+    } else {
+        url::Url::parse(&target).map_err(io::Error::other)?
+    };
     if !matches!(destination.scheme(), "http" | "https")
         || destination.host_str().is_none()
         || !destination.username().is_empty()
@@ -532,7 +719,31 @@ fn forward(
             return Err(io::Error::other("proxy target and Host differ"));
         }
     }
-    let mut remote = upstream(route, &destination, stop, control)?;
+    let resolved;
+    let route = match mode {
+        ProxyMode::Engine(route) => route,
+        ProxyMode::Media {
+            site,
+            https_only,
+            observed,
+        } => {
+            check_media_request(fields[0], fields[1], &destination, &headers, https_only)?;
+            resolved = media_route(&destination, *site).inspect_err(|error| {
+                lock(observed).rejected = Some(if error.to_string() == "E_MEDIA_PROXY_HOST" {
+                    "E_MEDIA_PROXY_HOST"
+                } else {
+                    "E_MEDIA_PROXY_UNSUPPORTED"
+                });
+            })?;
+            let mut state = lock(observed);
+            match &resolved {
+                Route::Direct => state.direct = true,
+                Route::Proxy(_) => state.proxy = true,
+            }
+            &resolved
+        }
+    };
+    let mut remote = upstream(route, &destination, media, stop, control)?;
     lock(sockets)
         .entry(connection)
         .or_default()
@@ -540,12 +751,16 @@ fn forward(
     if tunnel {
         if matches!(route, Route::Proxy(_)) {
             let mut request = format!("{first}\r\n");
+            if media {
+                request = format!("CONNECT {} HTTP/1.1\r\nHost: {}\r\n", fields[1], fields[1]);
+            }
             for line in &headers {
-                if !line
-                    .split(':')
-                    .next()
-                    .unwrap_or_default()
-                    .eq_ignore_ascii_case("Proxy-Authorization")
+                if !media
+                    && !line
+                        .split(':')
+                        .next()
+                        .unwrap_or_default()
+                        .eq_ignore_ascii_case("Proxy-Authorization")
                 {
                     request.push_str(line);
                     request.push_str("\r\n");
@@ -580,6 +795,8 @@ fn forward(
                     .map(|q| format!("?{q}"))
                     .unwrap_or_default()
             )
+        } else if media {
+            destination.as_str().to_owned()
         } else {
             fields[1].to_owned()
         };
@@ -603,6 +820,7 @@ fn forward(
         bandwidth,
         task,
         connection,
+        !media || tunnel,
         stop,
         control,
     )?;
@@ -616,6 +834,7 @@ fn relay(
     bandwidth: &Bandwidth,
     task: u64,
     connection: u64,
+    allow_upload: bool,
     stop: &AtomicBool,
     control: &Control,
 ) -> io::Result<()> {
@@ -628,7 +847,9 @@ fn relay(
             return Err(interrupted());
         }
         let mut changed = false;
-        if !client_closed && up_len == up_pos {
+        // A restricted HTTP connection carries one bodyless request. Never pass
+        // pipelined bytes or a second request to an already authorized route.
+        if allow_upload && !client_closed && up_len == up_pos {
             match client.read(&mut upload) {
                 Ok(0) => client_closed = true,
                 Ok(n) => {

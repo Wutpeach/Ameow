@@ -58,14 +58,14 @@ Starting with 0.5.2, Windows launches a complete new version through the root Am
 
 ## Manage download components
 
-Ameow prepares components on first use. The check icon at the top of Components checks both yt-dlp and gallery-dl. When an installable update is available, use that row’s update arrow to download, verify and switch; hover to see the target version. Each downloader’s more menu can restore Ameow’s recommended version. Checking or opening the page does not install anything.
+Ameow prepares components on first use. The check icon at the top of Components checks yt-dlp. When an installable update is available, use that row’s update arrow to download, verify and switch; hover to see the target version. The yt-dlp row’s menu can restore Ameow’s recommended version. Checking or opening the page does not install anything.
 
 The navigation dot marks an unseen version and clears after viewing; a component-row dot means an update is still available. Optional downloader updates appear only in Settings. Other runtime components follow Ameow updates. The browser extension is the first row. After its files update, reload it in the browser and refresh your pages as prompted; Full’s extension entry opens that row directly.
 
 <details>
 <summary>Component preparation and recovery</summary>
 
-Components are prepared for the current task's needs. Videos can run when their required components are healthy, even if gallery preparation fails. Tasks waiting for required components keep their quality, folder, and clip range, then continue after preparation succeeds. Preparation does not occupy the three media execution slots.
+Components are prepared for the current task's needs. Videos can run when their required components are healthy. Tasks waiting for required components keep their quality, folder, and clip range, then continue after preparation succeeds. Preparation does not occupy the three media execution slots.
 
 Healthy installations receive lightweight checks. Problems trigger verification and repair of the affected components. Temporary network failures receive up to three attempts per round, waiting 15 seconds after the first failure and 60 seconds after the second. After those attempts stop, manual retry remains available. Tasks share the attempt budget during one run; restarting can begin a new round. Follow the prompt for local permission, disk, or copy problems instead of repeatedly downloading. Media tasks that have already failed still need explicit retry.
 
@@ -79,7 +79,6 @@ If preparation fails, follow the prompt to retry or confirm restoring the recomm
 | Component | Purpose |
 | --- | --- |
 | yt-dlp | Parse and download videos. |
-| gallery-dl | Download images and galleries. |
 | Deno | Optional JavaScript support. Basic video downloads can still be attempted without it; the downloader determines available formats. |
 | aria2 | Optional transfer over multiple connections for eligible ordinary HTTP(S) files. Native downloading remains available without it. |
 | FFmpeg / ffprobe | Process, merge, and inspect media. |

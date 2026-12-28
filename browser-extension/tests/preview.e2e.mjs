@@ -41,7 +41,7 @@ try {
     assert.equal(await frame.locator('html').evaluate(node=>node.scrollWidth),240);
     await info.focus();await info.press('Enter');
     assert(await frame.locator('#tools-help').isVisible());
-    assert.equal(await frame.locator('#tools-help').innerText(),language==='zh'?'在支持的视频页面显示下载与切片入口。':'Show download and clip actions on supported video pages.');
+    assert.equal(await frame.locator('#tools-help').innerText(),language==='zh'?'支持的单视频页默认显示，无需同步登录态。':'Shown by default on supported video pages. Session sync is optional.');
     if(evidence && site==='bilibili')await page.locator('#popup').screenshot({path:resolve(evidence,`tools-help-${theme}-${language}.png`)});
     await page.keyboard.press('Escape');
     assert.equal(await frame.locator('#tools-help').isVisible(),false);

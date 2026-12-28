@@ -10,7 +10,8 @@ for a release candidate without disturbing the development checkout.
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string]$TargetDirectory,
-    [Parameter(Mandatory)][string]$OutputDirectory
+    [Parameter(Mandatory)][string]$OutputDirectory,
+    [string]$Aria2Zip = $env:AMEOW_WINDOWS_ARIA2_ZIP
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -43,7 +44,7 @@ function File-Record([string]$RelativePath) {
     return [ordered]@{path=$RelativePath;bytes=$item.Length;sha256=(Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash}
 }
 function Source-Inventory {
-    $paths = @(Invoke-Native git @('-C', $packageRoot, 'ls-files', '--cached', '--others', '--exclude-standard', '--', 'Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', 'vendor/accesskit_windows', 'build.rs', 'build_support', 'THIRD_PARTY_NOTICES.md', 'LICENSE', 'src', 'assets', 'browser-extension', 'distribution/notices', 'distribution/legacy-windows-0.5.1.json', $requirementsPath))
+    $paths = @(Invoke-Native git @('-C', $packageRoot, 'ls-files', '--cached', '--others', '--exclude-standard', '--', 'Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', 'vendor/accesskit_windows', 'build.rs', 'build_support', 'scripts/aria2-slim.conf', 'scripts/aria2_windows', 'scripts/build_aria2_macos.sh', 'THIRD_PARTY_NOTICES.md', 'LICENSE', 'src', 'assets', 'browser-extension', 'distribution/notices', 'distribution/legacy-windows-0.5.1.json', $requirementsPath))
     return @($paths | Sort-Object -Unique | ForEach-Object { File-Record $_ })
 }
 function Inventory-Digest($Inputs) {
@@ -65,6 +66,18 @@ if (Test-Path -LiteralPath $outputRoot) { throw 'Output directory already exists
 if ($env:RUSTFLAGS -or $env:CARGO_ENCODED_RUSTFLAGS -or $env:RUSTC_WRAPPER -or $env:RUSTC_WORKSPACE_WRAPPER -or $env:CARGO_BUILD_TARGET) {
     throw 'Unexpected compiler flags/wrapper/target environment.'
 }
+if (-not $Aria2Zip -or -not (Test-Path -LiteralPath $Aria2Zip -PathType Leaf)) {
+    throw 'E_RELEASE_ARIA2_INPUT: supply the pinned aria2c.zip with -Aria2Zip or AMEOW_WINDOWS_ARIA2_ZIP.'
+}
+$archive = Get-Item -LiteralPath $Aria2Zip
+$manifest = Get-Content -LiteralPath (Join-Path $packageRoot 'assets/runtime-manifest.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+$pin = @($manifest.components | Where-Object name -CEQ 'aria2')
+if ($manifest.platform -cne 'windows-x86_64' -or $pin.Count -ne 1 -or $pin[0].url -cne 'bundle://aria2c.zip' -or
+    $archive.Length -ne $pin[0].bytes -or (Get-FileHash -Algorithm SHA256 -LiteralPath $archive.FullName).Hash -ine $pin[0].sha256) {
+    throw 'E_RELEASE_ARIA2_INPUT: Windows aria2 archive does not match assets/runtime-manifest.json.'
+}
+$aria2Input = [ordered]@{source=$pin[0].url;bytes=$archive.Length;sha256=$pin[0].sha256}
+$previousAria2 = $env:AMEOW_WINDOWS_ARIA2_ZIP
 $previousTarget = $env:CARGO_TARGET_DIR
 $previousFlags = $env:RUSTFLAGS
 Push-Location -LiteralPath $packageRoot
@@ -119,6 +132,7 @@ try {
     & npm --prefix (Join-Path $packageRoot 'browser-extension') run build *>> (Join-Path $outputRoot 'extension-build.log')
     if ($LASTEXITCODE -ne 0) { throw 'Extension build failed.' }
     $buildArguments = @('build','--locked','--offline','--release','--jobs','4','--target',$platform,'--bin','ameow','--bin','ameow-launcher','--bin','ameow-cli','--bin','ameow-browser-host','--bin','ameow-release')
+    $env:AMEOW_WINDOWS_ARIA2_ZIP = $archive.FullName
     & cargo @buildArguments *> (Join-Path $outputRoot 'build.log')
     if ($LASTEXITCODE -ne 0) { throw "Release build failed; see $outputRoot/build.log" }
     if ((Inventory-Digest @(Source-Inventory)) -cne (Inventory-Digest $before)) { throw 'Build inputs changed during compilation.' }
@@ -130,13 +144,18 @@ try {
     foreach ($binary in @(@('ameow','Ameow'),@('ameow-launcher','AmeowLauncher'),@('ameow-cli','ameow-cli'),@('ameow-browser-host','ameow-browser-host'),@('ameow-release','ameow-release'))) {
         Copy-Item -LiteralPath (Join-Path $targetRoot "$platform/release/$($binary[0]).exe") -Destination (Join-Path $outputRoot "$($binary[1]).exe")
     }
+    & python -I -B (Join-Path $PSScriptRoot 'aria2_windows/check_app.py') $outputRoot
+    if ($LASTEXITCODE -ne 0) { throw 'E_RELEASE_ARIA2_BUNDLE: expected one pinned archive and notices in Ameow.exe.' }
     $appPath = Join-Path $outputRoot 'Ameow.exe'
     if ([Diagnostics.FileVersionInfo]::GetVersionInfo($appPath).ProductVersion -cne $version) { throw 'PE product version differs from Cargo version.' }
     $materials = @()
     $browser = @((& $recordFile (Join-Path $outputRoot 'ameow-browser-host.exe') 'ameow-browser-host.exe'))
     $extensionOutput = Join-Path $outputRoot 'browser-extension'
     New-Item -ItemType Directory -Path $extensionOutput | Out-Null
-    foreach ($asset in @('manifest.json','background.js','popup.js','popup.html','popup.css','build.json','LICENSES.txt','page.js','page.css','ameow-cat.svg','icons/16.png','icons/24.png','icons/32.png','icons/48.png','icons/128.png')) {
+    foreach ($asset in @('manifest.json','background.js','popup.js','popup.html','popup.css','build.json','LICENSES.txt','page.js','page.css','ameow-cat.svg','icons/16.png','icons/24.png','icons/32.png','icons/48.png','icons/128.png',
+        'cats/ameow_blue.png','cats/apricot.png','cats/classic-dark.png','cats/classic-light.png',
+        'cats/ginger.png','cats/icon-ameow_blue.png','cats/icon-apricot.png','cats/icon-classic-dark.png',
+        'cats/icon-classic-light.png','cats/milk.png','cats/soot.png')) {
         $destination = Join-Path $extensionOutput $asset
         New-Item -ItemType Directory -Path ([IO.Path]::GetDirectoryName($destination)) -Force | Out-Null
         Copy-Item -LiteralPath (Join-Path $packageRoot "browser-extension/dist/$asset") -Destination $destination
@@ -156,7 +175,7 @@ try {
     $indexRecord = & $recordFile $licenseIndex 'licenses/license-inputs.json'
     $materials += $indexRecord
     $materialAudit += [ordered]@{source=$requirementsPath;destination=$indexRecord.path;sha256=$indexRecord.sha256;generatedFromSha256=(File-Record $requirementsPath).sha256}
-    Write-Json (Join-Path $outputRoot 'input-manifest.json') ([ordered]@{schema=2;baselineHead=$head;baselineTree=$tree;dirty=$dirty;sourceAndResources=$before;sourceInventorySha256=(Inventory-Digest $before);packagingInputs=$implementationInputs;toolchain=$rustc;command=('cargo '+($buildArguments -join ' '))})
+    Write-Json (Join-Path $outputRoot 'input-manifest.json') ([ordered]@{schema=2;baselineHead=$head;baselineTree=$tree;dirty=$dirty;sourceAndResources=$before;sourceInventorySha256=(Inventory-Digest $before);packagingInputs=$implementationInputs;aria2Archive=$aria2Input;toolchain=$rustc;command=('cargo '+($buildArguments -join ' '))})
     Write-Json (Join-Path $outputRoot 'material-audit.json') ([ordered]@{materials=$materialAudit})
     $build = [ordered]@{schema=3;version=$version;target=$platform;commit=$head;tree=$tree;tag=$tag;dirty=$dirty;source_sha256=(Inventory-Digest $before).ToLowerInvariant();cargo_lock_sha256=(File-Record 'Cargo.lock').sha256.ToLowerInvariant();toolchain='1.100.1';trust=(Get-Content -LiteralPath (Join-Path $packageRoot 'assets/app-update-trust.json') -Raw | ConvertFrom-Json);app=(& $recordFile $appPath 'Ameow.exe');launcher=(& $recordFile (Join-Path $outputRoot 'AmeowLauncher.exe') 'AmeowLauncher.exe');cli=(& $recordFile (Join-Path $outputRoot 'ameow-cli.exe') 'ameow-cli.exe');browser=$browser;notices=$materials}
     Write-Json (Join-Path $outputRoot 'release-build.json') $build
@@ -169,6 +188,7 @@ try {
     if ((Inventory-Digest @(Source-Inventory)) -cne (Inventory-Digest $before)) { throw 'Inputs changed during release preparation.' }
     Write-Output "Unsigned release inputs: $outputRoot/prepared (nothing signed or uploaded)"
 } finally {
+    $env:AMEOW_WINDOWS_ARIA2_ZIP = $previousAria2
     $env:CARGO_TARGET_DIR = $previousTarget
     $env:RUSTFLAGS = $previousFlags
     Pop-Location

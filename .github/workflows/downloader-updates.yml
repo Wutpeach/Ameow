@@ -1,0 +1,113 @@
+name: Downloader Updates
+
+on:
+  schedule:
+    - cron: '23 0 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: downloader-updates
+  cancel-in-progress: false
+
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    outputs:
+      status: ${{ steps.verify.outputs.status }}
+      digest: ${{ steps.verify.outputs.digest }}
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+      - run: python -m pip install cryptography==46.0.7 PyYAML==6.0.3
+      - run: python -B scripts/test_downloader_updates.py
+      - id: verify
+        run: python -B scripts/downloader_updates.py check --platform windows
+  macos:
+    runs-on: macos-15
+    timeout-minutes: 20
+    outputs:
+      status: ${{ steps.verify.outputs.status }}
+      digest: ${{ steps.verify.outputs.digest }}
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+      - run: python -m pip install cryptography==46.0.7 PyYAML==6.0.3
+      - run: python -B scripts/test_downloader_updates.py
+      - id: verify
+        run: python -B scripts/downloader_updates.py check --platform macos
+  candidate:
+    needs: [windows, macos]
+    if: needs.windows.outputs.status == 'candidate' || needs.macos.outputs.status == 'candidate'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    outputs:
+      status: ${{ steps.finalize.outputs.status }}
+      artifact: ${{ steps.artifact.outputs.artifact-id }}
+      name: downloader-candidate-${{ steps.finalize.outputs.yt_version }}
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+      - run: python -m pip install cryptography==46.0.7 PyYAML==6.0.3
+      - run: python -B scripts/test_downloader_updates.py
+      - run: python -B scripts/test_pr_checks.py
+      - id: finalize
+        env:
+          WINDOWS_DIGEST: ${{ needs.windows.outputs.digest }}
+          MACOS_DIGEST: ${{ needs.macos.outputs.digest }}
+        run: python -B scripts/downloader_updates.py finalize --windows-digest "$WINDOWS_DIGEST" --macos-digest "$MACOS_DIGEST"
+      - id: artifact
+        if: steps.finalize.outputs.status == 'candidate'
+        uses: actions/upload-artifact@v4
+        with:
+          name: downloader-candidate-${{ steps.finalize.outputs.yt_version }}
+          path: evidence/downloader-candidate/
+          if-no-files-found: error
+          retention-days: 30
+  pull-request:
+    needs: candidate
+    if: needs.candidate.outputs.status == 'candidate' && github.ref == 'refs/heads/main' && github.repository == 'Wutpeach/Ameow'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      pull-requests: write
+    outputs:
+      status: ${{ steps.writer.outputs.status }}
+      notification_key: ${{ steps.writer.outputs.notification_key }}
+      versions: ${{ steps.writer.outputs.versions }}
+      pr_url: ${{ steps.writer.outputs.pr_url }}
+      result_json: ${{ steps.writer.outputs.result_json }}
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@v4
+        with:
+          artifact-ids: ${{ needs.candidate.outputs.artifact }}
+          path: evidence/downloader-candidate
+          merge-multiple: true
+      - name: Create or reuse the downloader upgrade pull request
+        id: writer
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python -B scripts/downloader_updates.py open-pr

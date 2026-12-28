@@ -48,7 +48,7 @@ fn source(root: &Path) -> Build {
             FileRecord::of("licenses/license-inputs.json", &inventory),
         ],
     };
-    for name in ["ameow-browser-host.exe", "browser-extension/manifest.json", "browser-extension/background.js", "browser-extension/popup.js", "browser-extension/popup.html", "browser-extension/popup.css", "browser-extension/build.json", "browser-extension/LICENSES.txt", "browser-extension/page.js", "browser-extension/page.css", "browser-extension/ameow-cat.svg", "browser-extension/icons/16.png", "browser-extension/icons/24.png", "browser-extension/icons/32.png", "browser-extension/icons/48.png", "browser-extension/icons/128.png"] {
+    for &name in BROWSER_FILES {
         let bytes = format!("synthetic package member {name}").into_bytes();
         let path = root.join(name);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -388,6 +388,9 @@ fn missing_or_modified_extension_is_rejected_before_preparation() {
     let asset = input.join("browser-extension/background.js");
     fs::write(&asset, b"substituted").unwrap();
     assert!(prepare(&input, &tmp.path().join("modified")).is_err());
+    let mut missing_icon = build.clone();
+    missing_icon.browser.retain(|item| item.path != "browser-extension/cats/icon-classic-light.png");
+    assert_eq!(missing_icon.validate().unwrap_err(), "E_RELEASE_BROWSER_ASSETS");
     let mut incomplete = build;
     incomplete.browser.retain(|item| item.path != "browser-extension/background.js");
     save_build(&input, &incomplete);

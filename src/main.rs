@@ -1060,7 +1060,8 @@ impl Render for Prototype {
             .downloads
             .as_ref()
             .is_some_and(|ui| ui.selected_fraction.is_none());
-        let frame = self.indicator.sample(&self.model, p, now, indeterminate);
+        let finishing = self.downloads.as_ref().and_then(|ui| ui.finishing);
+        let frame = self.indicator.sample(&self.model, p, now, indeterminate, finishing);
         let stage = self.model.stage;
         let directory_feedback = self.model.directory.filter(|_| !self.surface_menu.is_open());
         let directory_hover = directory_feedback.is_some_and(model::DirectoryPresentation::receiving);
@@ -1519,6 +1520,8 @@ impl Render for Prototype {
     }
 }
 fn main() {
+    #[cfg(windows)]
+    ameow_next::download::runtime::supply_windows_aria2(include_bytes!(concat!(env!("OUT_DIR"), "/aria2c.zip")));
     let args: Vec<_> = std::env::args().collect();
     if args.iter().any(|a| matches!(a.as_str(), "--screen-exit-fixture" | "--screen-exit-source")) {
         #[cfg(all(feature="screen-tools-fixture",feature="notes-fixture",debug_assertions))]

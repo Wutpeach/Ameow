@@ -1,8 +1,13 @@
-export const REQUIRED_PAGE_HOSTS = ["www.youtube.com", "www.bilibili.com"];
+import {xHost,xTarget} from './x-player.mjs';
 export const PAGE_ORIGINS = {
+  'x.com': 'https://x.com/*',
+  'twitter.com': 'https://twitter.com/*',
   "www.youtube.com": "https://www.youtube.com/*",
   "www.bilibili.com": "https://www.bilibili.com/*",
   "www.xiaohongshu.com": "https://www.xiaohongshu.com/*",
+  "www.douyin.com": "https://www.douyin.com/*",
+  "weibo.com": "https://weibo.com/*",
+  "www.weibo.com": "https://www.weibo.com/*",
 };
 export function pageHost(value) {
   try { const u = new URL(value); return u.protocol === "https:" && !u.username && !u.password && Object.hasOwn(PAGE_ORIGINS, u.hostname) ? u.hostname : null; } catch { return null; }
@@ -34,12 +39,37 @@ export function formatTime(ms) {
 export function canonicalTarget(url, evidence) {
   const host = pageHost(url), u = new URL(url);
   if (!host || !evidence || evidence.ad || evidence.live || !Number.isFinite(evidence.duration) || evidence.duration <= 0 || evidence.count !== 1) return null;
+  if (xHost(host)) return xTarget(u,evidence);
   if (host === "www.youtube.com") {
     const id = u.searchParams.get("v");
     if (u.pathname !== "/watch" || u.searchParams.getAll("v").length !== 1 || !/^[\w-]{11}$/.test(id || "") || id !== evidence.id) return null;
     return { key: `youtube:${id}`, url: `https://www.youtube.com/watch?v=${id}`, duration: evidence.duration };
   }
+  if (host === 'www.douyin.com' || host === 'weibo.com' || host === 'www.weibo.com') {
+    if (u.port || u.hash || !evidence.bound || evidence.ordinary_vod !== true || !/^[1-9][0-9]{0,23}$/.test(evidence.id || '')) return null;
+    if (host === 'www.douyin.com') {
+      const ids=u.searchParams.getAll('modal_id');
+      if (ids.length>1 || ids.length && ids[0]!==evidence.id) return null;
+      if (u.pathname==='/jingxuan' ? ids.length!==1 : u.pathname.replace(/[/]$/,'')!=='/video/'+evidence.id) return null;
+      return {key:'douyin:'+evidence.id,url:u.origin+'/video/'+evidence.id,duration:evidence.duration};
+    }
+    const ids=u.searchParams.getAll('layerid');
+    if (ids.length && (ids.length!==1 || !/^[1-9][0-9]{15}$/.test(ids[0]) || ids[0]!==evidence.id)) return null;
+    if (u.pathname==='/') {
+      if (evidence.articleId!==evidence.id || !/^[1-9][0-9]{15}$/.test(evidence.id)) return null;
+      return {key:'weibo:'+evidence.id,url:u.origin+'/detail/'+evidence.id,duration:evidence.duration};
+    }
+    if (u.pathname==='/newlogin') {
+      if (!ids.length) return null;
+      return {key:'weibo:'+evidence.id,url:'https://weibo.com/detail/'+evidence.id,duration:evidence.duration};
+    }
+    return {key:'weibo:'+evidence.id,url:u.href,duration:evidence.duration};
+  }
   if (host === "www.xiaohongshu.com") {
+    if (/^\/explore\/?$/.test(u.pathname) && /^[a-f0-9]{24}$/.test(evidence.id || '') && evidence.ordinary_vod===true) {
+      u.pathname='/explore/'+evidence.id;
+      u.search='';
+    }
     const match = u.pathname.match(/^\/(?:explore|discovery\/item)\/([a-f0-9]{24})\/?$/);
     if (u.port || !match || match[1] !== evidence.id || match[1] !== evidence.currentId || evidence.noteType !== "video" || !evidence.bound) return null;
     u.hash = "";
@@ -51,4 +81,37 @@ export function canonicalTarget(url, evidence) {
     || part !== evidence.part || !/^BV[A-Za-z0-9]{10}$/.test(evidence.id || "")
     || match[1] !== evidence.id && match[1] !== `av${evidence.aid}`) return null;
   return { key: `bilibili:${evidence.id}:${part}:${evidence.cid}`, url: `https://www.bilibili.com/video/${evidence.id}/?p=${part}`, duration: evidence.duration };
+}
+
+export function mediaDelivery(task,exact) {
+  if (!task?.resources_released) return 'running';
+  if (task.phase==='Cancelled') return 'cancelled';
+  if (['Failure','Partial'].includes(task.phase)) return 'failed';
+  if (task.phase!=='Success') return 'running';
+  const file=task.files?.[0];
+  if (exact && (!Number.isInteger(file?.width) || !Number.isInteger(file?.height) || Math.min(file.width,file.height)!==exact)) return 'unverified';
+  const accepted=task.accepted;
+  const media=accepted && typeof accepted==='object' && !Array.isArray(accepted) && (!Object.hasOwn(accepted,'artifact') || accepted.artifact==='media');
+  return media && task.files?.length===1 && task.files.every(file=>/\.(mp4|mkv)$/i.test(file.path || '') && Number.isSafeInteger(file.bytes) && file.bytes>0 && /^[a-f0-9]{64}$/i.test(file.sha256 || '')) ? 'saved' : 'unverified';
+}
+
+// Select existing short edges only. The full list and fallback streams stay on the host.
+export function qualityMenuLevels(levels) {
+  const unique = new Map();
+  for (const row of levels) {
+    const edge = row.short_edge;
+    if (!Number.isSafeInteger(edge) || edge < 1 || Math.min(row.width,row.height) !== edge) continue;
+    if (!unique.has(edge)) unique.set(edge,row);
+  }
+  const all = [...unique.values()].sort((a,b)=>b.short_edge-a.short_edge);
+  const primary = [...new Set([Infinity,1080,720,480].map(cap=>all.find(row=>row.short_edge<=cap)).filter(Boolean))];
+  return {primary,all};
+}
+
+export function qualitySize({size_bytes: bytes, size_estimated: estimated}) {
+  if (!Number.isSafeInteger(bytes) || bytes <= 0) return '';
+  const units = ['B','KB','MB','GB','TB','PB'];
+  let unit=0, value=bytes;
+  while (value>=1000) { value/=1000; unit++; }
+  return (estimated?'≈':'')+Number(value.toFixed(value<100?1:0))+' '+units[unit];
 }

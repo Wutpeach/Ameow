@@ -114,6 +114,8 @@ pub struct DownloadUi {
     pub selected_job: Option<u64>,
     selected_presentation: Option<(u64, u32, JobPhase)>,
     pub selected_fraction: Option<f32>,
+    pub(super) finishing: Option<indicator::Finishing>,
+    last_primary: Option<ameow_next::download::progress::TransferProgress>,
     presentation: crate::queue_presentation::Presentation,
     queue_scroll: gpui::ScrollHandle,
     fixture: bool,
@@ -204,6 +206,16 @@ impl DownloadUi {
                     return ameow_next::download::queue::DownloadCoordinator::new(services, settings_path, defaults);
                 }
                 let services = ameow_next::download::composition::services_with_root_source(root, root_source);
+                #[cfg(all(windows, feature = "dev-tools", debug_assertions))]
+                if args.iter().any(|a| matches!(a.as_str(), "--dev-extractor" | "--dev-extractor-sha256")) {
+                    if isolated.is_none() { return Err("E_INSTANCE_ROOT".into()); }
+                    let path = value("--dev-extractor").ok_or("E_EXTRACTOR_INPUT")?;
+                    let expected = value("--dev-extractor-sha256").ok_or("E_EXTRACTOR_INPUT")?;
+                    services.runtime.provision_local_extractor(
+                        std::path::Path::new(&path), &expected,
+                        &ameow_next::download::process_supervisor::Control::default(),
+                    )?;
+                }
                 ameow_next::download::queue::DownloadCoordinator::new(services, settings_path, defaults)
             })();
             let coordinator = match setup {
@@ -398,6 +410,7 @@ impl DownloadUi {
         self.snapshot = Some(Arc::new(crate::preview::snapshot(scene)));
         self.presentation = Default::default();
         self.selected_presentation = None;
+        self.finishing = None;
         self.selected_job = None;
         self.queue_open = scene.surface == "queue";
         self.exit_open = false;
@@ -497,6 +510,8 @@ impl DownloadUi {
             selected_job: None,
             selected_presentation: None,
             selected_fraction: None,
+            finishing: None,
+            last_primary: None,
             presentation: Default::default(),
             queue_scroll: gpui::ScrollHandle::new(),
             fixture: false,
@@ -641,7 +656,7 @@ impl DownloadUi {
     pub fn request_component_checks(&mut self) {
         self.checks_when_ready = true;
         if self.component_root.is_none() || !self.upstream_check_available() { return; }
-        for downloader in [ameow_next::download::contract::Downloader::YtDlp, ameow_next::download::contract::Downloader::GalleryDl] {
+        for downloader in [ameow_next::download::contract::Downloader::YtDlp] {
             self.upstream.request_for(downloader, false);
         }
     }
@@ -665,6 +680,7 @@ impl DownloadUi {
         self.engine_command_pending
     }
     pub fn extension_pending(&self) -> bool { self.extension.pending }
+    pub fn component_root(&self) -> Option<PathBuf> { self.component_root.clone() }
     pub fn component_locations(&self) -> Option<(PathBuf, PathBuf)> { Some((self.component_root.clone()?, self.extension_directory.clone()?)) }
     pub fn retry_preparation(&mut self, now: u64) {
         if !self.preparation_retry_available() { return; }
@@ -819,7 +835,7 @@ impl DownloadUi {
         self.exit_issue = issue;
     }
     fn dismiss_exit_issue(&mut self) { self.exit_open = false; }
-    fn present(
+    pub(super) fn present(
         &mut self,
         model: &mut crate::model::Model,
         indicator: &mut indicator::Indicator,
@@ -865,6 +881,8 @@ impl DownloadUi {
             {
                 // Reset only presentation continuity; accepted shell geometry and hover stay intact.
                 *indicator = indicator::Indicator::default();
+                self.finishing = None;
+                self.last_primary = None;
                 model.state(Stage::Idle, 0., now);
                 model.previous = Stage::Idle;
                 model.previous_progress = 0.;
@@ -872,8 +890,21 @@ impl DownloadUi {
                 self.selected_job = Some(job.job_id);
             }
             self.selected_presentation = Some(presentation);
-            let fraction = if job.phase == JobPhase::Downloading && job.gallery_progress.is_none()
-                && self.cancel_feedback(&job).is_none() && !snapshot.stopping && !snapshot.stopped {
+            let active = self.cancel_feedback(&job).is_none() && !snapshot.stopping && !snapshot.stopped
+                && !job.owner_lost && job.gallery_progress.is_none();
+            // Only explicit phases count. Missing or stale byte estimates are still transfers.
+            self.finishing = finish_icon(&job).filter(|_| active).map(|icon| indicator::Finishing {
+                since: self.finishing.map_or(now, |previous| previous.since), icon,
+            });
+            // Keep only the previous primary caption through a short tail. Never
+            // carry an audio, clip or encoding label into another operation.
+            if self.finishing.is_none() {
+                self.last_primary = job.transfer_progress.as_ref().filter(|sample| {
+                    active && job.phase == JobPhase::Downloading
+                        && sample.phase == ameow_next::download::progress::TransferPhase::Primary
+                }).cloned();
+            }
+            let fraction = if job.phase == JobPhase::Downloading && active {
                 presentation_fraction(
                     job.transfer_progress.as_ref(),
                     ameow_next::download::progress::now_ms(),
@@ -898,6 +929,7 @@ impl DownloadUi {
             self.selected_job = None;
             self.selected_presentation = None;
             self.selected_fraction = None;
+            self.finishing = None;
             model.state(Stage::Idle, 0., now);
         }
     }
@@ -917,6 +949,7 @@ impl DownloadUi {
         let _ = scenes.try_send(scene);
         self.presentation = Default::default();
         self.selected_presentation = None;
+        self.finishing = None;
         self.queue_open = matches!(scene, "8" | "9");
         self.title_browse = None;
         self.hovered_action = None;
@@ -1050,6 +1083,10 @@ impl DownloadUi {
             "取消未受理，请重试" | "文件已保存，无法取消" | "任务已结束" | "执行异常，清理未确认" | "任务不存在")) {
             return notice.into();
         }
+        if self.finishing.is_some_and(|finish| !finish.show_detail(now)) {
+            return self.last_primary.as_ref().map_or_else(|| "处理中".into(), |sample|
+                transfer_label(Some(sample), ameow_next::download::progress::now_ms()));
+        }
         if job.phase == JobPhase::Downloading {
             if let Some((count, total)) = job.gallery_progress { gallery_progress_label(count, total) }
             else { transfer_label(job.transfer_progress.as_ref(), ameow_next::download::progress::now_ms()) }
@@ -1131,6 +1168,8 @@ fn local_text(language: crate::ui_text::Language, text: &str) -> String {
         "下载完成" => "Done",
         "下载失败" => "Failed",
         "画质不可用" => "No format",
+        "画质不符" => "Quality mismatch",
+        "画质未确认" => "Quality unverified",
         "暂不支持" => "Unsupported",
         "链接不可用" => "Invalid link",
         "尝试备用组件" => "Trying alternate",
@@ -1221,6 +1260,7 @@ fn local_text(language: crate::ui_text::Language, text: &str) -> String {
         "正在保存默认设置，请稍后再试" => "Saving settings. Try again shortly.",
         "请拖入一个可写文件夹" => "Drop a writable folder",
         _ => {
+            if let Some(resolution)=text.strip_prefix("下载完成 · "){return format!("Done · {resolution}");}
             if let Some(count) = text.strip_prefix("已保存 ") { return format!("Saved {count}"); }
             if let Some(count) = text.strip_prefix("已下载 ") { return format!("Downloaded {}", count.trim_end_matches('个')); }
             if let Some(rate) = text.strip_prefix("下载 ") { return format!("Downloading {rate}"); }
@@ -1256,10 +1296,15 @@ pub fn phase_label(job: &JobSnapshot) -> String {
         JobPhase::Publishing => "保存文件".into(),
         JobPhase::Held => "清理待确认".into(),
         JobPhase::Inspected => "解析完成".into(),
-        JobPhase::Success => "下载完成".into(),
+        JobPhase::Success => job.delivered.as_ref().and_then(|file|file.width.zip(file.height)).map(|(width,height)|format!("下载完成 · {width}×{height}")).unwrap_or_else(||"下载完成".into()),
         JobPhase::Failure => match job.failure.as_ref().map(|f| f.code.as_str()) {
             Some("E_FORMAT_UNAVAILABLE") => "画质不可用".into(),
+            Some("E_QUALITY_UNAVAILABLE") => "画质不可用".into(),
+            Some("E_QUALITY_MISMATCH") => "画质不符".into(),
+            Some("E_QUALITY_UNVERIFIED") => "画质未确认".into(),
             Some("E_OBJECT_UNSUPPORTED" | "E_UNSUPPORTED_URL") => "暂不支持".into(),
+            Some("E_SITE_COOKIES_REQUIRED") => "请更新本站登录态".into(),
+            Some("E_LOGIN_REQUIRED") => "请同步登录态后用详情链接重试".into(),
             Some("E_URL_UNSAFE") => "链接不可用".into(),
             _ => "下载失败".into(),
         },
@@ -1325,9 +1370,25 @@ fn presentation_fraction(
         .and_then(|sample| sample.fraction_at(now))
         .map(|fraction| fraction.min(0.99))
 }
+fn finish_icon(job: &JobSnapshot) -> Option<&'static str> {
+    use ameow_next::download::progress::TransferPhase;
+    match job.phase {
+        JobPhase::Validating => Some("icons/search.svg"),
+        JobPhase::Publishing => Some("icons/save.svg"),
+        JobPhase::Downloading => {
+            let sample = job.transfer_progress.as_ref()?;
+            match sample.phase {
+                _ if sample.merging => Some("icons/layers.svg"),
+                TransferPhase::Processing => Some("icons/clock.svg"),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
 fn is_transcoding(job: &JobSnapshot) -> bool {
     job.phase == JobPhase::Downloading && !job.cancellation_requested
-        && job.transfer_progress.as_ref().is_some_and(|sample| matches!(sample.phase,
+        && job.transfer_progress.as_ref().is_some_and(|sample| !sample.merging && matches!(sample.phase,
             ameow_next::download::progress::TransferPhase::Transcoding
                 | ameow_next::download::progress::TransferPhase::ClipTranscoding))
 }
@@ -1406,6 +1467,30 @@ const QUEUE_ICON_GAP: f32 = 2.;
 const QUEUE_LINE_GAP: f32 = 4.;
 const QUEUE_TRACK_WIDTH: f32 = 122.;
 const QUEUE_STATUS_WIDTH: f32 = QUEUE_CONTENT_WIDTH - QUEUE_TRACK_WIDTH - QUEUE_LINE_GAP;
+fn queue_quality_preference(job: &JobSnapshot, language: crate::ui_text::Language) -> String {
+    use ameow_next::download::{quality::QualitySource, request::RequestedArtifact};
+    if job.accepted.artifact == RequestedArtifact::Cover { return language.text("封面", "Cover").into(); }
+    let policy = match job.accepted.intent.quality {
+        Quality::Highest => language.text("最高", "Best"),
+        Quality::Balanced => language.text("均衡", "Balanced"),
+        Quality::Saver => language.text("省流", "Saver"),
+    };
+    match job.accepted.quality_source {
+        Some(QualitySource::DesktopDefault) => format!("{}·{policy}", language.text("默认", "Default")),
+        Some(QualitySource::PolicyOverride) => format!("{}·{policy}", language.text("本次", "Once")),
+        Some(QualitySource::Exact) => job.accepted.exact_short_edge.map(|edge| format!("{}·{edge}p", language.text("本次", "Once")))
+            .unwrap_or_else(|| language.text("来源未知", "Origin unknown").into()),
+        None => language.text("来源未知", "Origin unknown").into(),
+    }
+}
+fn queue_verified_pixels(job: &JobSnapshot, language: crate::ui_text::Language) -> String {
+    if job.phase == JobPhase::Success {
+        if let Some((width, height)) = job.delivered.as_ref().and_then(|file| file.width.zip(file.height))
+            .filter(|(width, height)| *width > 0 && *height > 0)
+        { return format!("{width}×{height}"); }
+    }
+    language.text("实得未知", "Pixels unknown").into()
+}
 fn queue_action_width(count: usize) -> f32 {
     count as f32 * QUEUE_ICON_SIZE + count.saturating_sub(1) as f32 * QUEUE_ICON_GAP
 }
@@ -1530,6 +1615,8 @@ fn queue_row_status(job: &JobSnapshot, snapshot: &QueueSnapshot, fraction: Optio
         }
     } else if job.phase == JobPhase::Failure {
         phase_label(job)
+    } else if job.phase == JobPhase::Success {
+        "下载完成".into()
     } else {
         queue_progress_label(job, fraction, now)
     }
@@ -1961,7 +2048,7 @@ impl Prototype {
                 UiReply::Diagnostic { job, text } => {
                     let text = if job == 0 {
                         use ameow_next::download::{contract::Downloader, runtime_update::{bounded_diagnostic, check_diagnostic}};
-                        let checks = [Downloader::YtDlp, Downloader::GalleryDl].map(|downloader|
+                        let checks = [Downloader::YtDlp].map(|downloader|
                             check_diagnostic(downloader, &ui.upstream.snapshot_for(downloader))).join("\n");
                         bounded_diagnostic(format!("{checks}\n{text}"))
                     } else { text };
@@ -2360,7 +2447,7 @@ impl Prototype {
             .when(selected.is_some(), |s| s.child(div().absolute().left(px(2. + segment_x * (170. / 3.)))
                 .top(px(2.)).w(px(164. / 3.)).h(px(26.)).rounded(px(13.)).bg(material.selected_segment())));
         for (index, (value, label, help)) in [
-            (Quality::Highest, language.text("最高", "Best"), language.text("最高可得", "Best available")),
+            (Quality::Highest, language.text("最高", "Best"), language.text("最佳可用", "Best available")),
             (Quality::Balanced, language.text("均衡", "Balanced"), language.text("最高 1080p", "Up to 1080p")),
             (Quality::Saver, language.text("省流", "Saver"), language.text("最高 480p", "Up to 480p")),
         ].into_iter().enumerate() {
@@ -2611,6 +2698,10 @@ impl Prototype {
                     .border_b_1().border_color(p.border)
                     .hover(move |s| s.bg(p.badge.opacity(0.45)))
                     .child(first_line)
+                    .child(div().h(px(10.)).w_full().flex_none().flex().items_center().justify_between()
+                        .text_size(px(8.)).line_height(px(10.)).text_color(p.neutral)
+                        .child(queue_quality_preference(job, ui.language))
+                        .child(queue_verified_pixels(job, ui.language)))
                     .child(div().h(px(14.)).w_full().flex_none().flex().items_center().gap(px(QUEUE_LINE_GAP))
                         .child(div().h(px(3.)).w(px(QUEUE_TRACK_WIDTH)).flex_none().rounded(px(2.)).bg(p.border.opacity(0.7))
                             .when_some(fraction, |track, f| track.child(div().h_full().w(relative(f)).rounded(px(2.)).bg(color))))
@@ -3068,6 +3159,82 @@ impl ExitIssue {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn full_finish_tracks_one_attempt_and_only_explicit_phases() {
+        use super::*;
+        use ameow_next::download::progress::{TransferPhase, now_ms};
+        let mut ui = DownloadUi::controlled_preview();
+        let mut model = crate::model::Model::new(0, false);
+        let mut indicator = indicator::Indicator::default();
+        let mut job = crate::queue_fixture::job(1, JobPhase::Downloading, Some(1), Some(0.99));
+        let mut show = |job: &JobSnapshot, now| {
+            let snapshot = Arc::new(crate::queue_fixture::snapshot(vec![job.clone()]));
+            ui.snapshot = Some(snapshot.clone());
+            ui.present(&mut model, &mut indicator, now);
+            (ui.finishing.map(|f| f.since), ui.main_label(job, &snapshot, now), model.stage)
+        };
+        let caption = show(&job, 0).1;
+        job.transfer_progress.as_mut().unwrap().phase = TransferPhase::Processing;
+        assert_eq!(show(&job, 1), (Some(1), caption.clone(), Stage::Downloading));
+        job.transfer_progress.as_mut().unwrap().phase = TransferPhase::Audio;
+        assert_eq!(show(&job, 39), (None, "音频下载中".into(), Stage::Downloading));
+        job.transfer_progress.as_mut().unwrap().phase = TransferPhase::Processing;
+        assert_eq!(show(&job, 50), (Some(50), "处理中".into(), Stage::Downloading));
+        job.transfer_progress.as_mut().unwrap().phase = TransferPhase::Primary;
+        assert_eq!(show(&job, 51).0, None);
+        job.phase = JobPhase::Publishing;
+        assert_eq!(show(&job, 52).1, caption);
+        job.phase = JobPhase::Downloading;
+        job.transfer_progress.as_mut().unwrap().observed_at_ms = now_ms() - 2000;
+        assert_eq!(show(&job, 53).0, None);
+        job.phase = JobPhase::Validating;
+        assert_eq!(show(&job, 54).1, "下载中");
+        job.phase = JobPhase::Downloading;
+        job.transfer_progress = None;
+        assert_eq!(show(&job, 55).0, None);
+        job.transfer_progress = Some(ameow_next::download::progress::TransferProgress {
+            phase: TransferPhase::Audio, ..Default::default()
+        });
+        assert_eq!(show(&job, 56), (None, "音频下载中".into(), Stage::Downloading));
+        job.transfer_progress.as_mut().unwrap().phase = TransferPhase::Processing;
+        assert_eq!(show(&job, 100).0, Some(100));
+        job.transfer_progress.as_mut().unwrap().merging = true;
+        assert_eq!(show(&job, 399).1, "处理中");
+        assert_eq!(show(&job, 400).1, "合并中");
+        job.phase = JobPhase::Validating;
+        assert_eq!(show(&job, 401).1, "校验媒体");
+        job.phase = JobPhase::Publishing;
+        assert_eq!(show(&job, 402), (Some(100), "保存文件".into(), Stage::Downloading));
+        job.attempt += 1;
+        assert_eq!(show(&job, 403).0, Some(403));
+        job.job_id += 1;
+        assert_eq!(show(&job, 404).0, Some(404));
+        job.cancellation_requested = true;
+        assert_eq!(show(&job, 405).0, None);
+        job.phase = JobPhase::Held;
+        assert_eq!(show(&job, 406).1, "清理待确认");
+    }
+
+    #[test]
+    fn full_finish_short_tail_does_not_gate_any_result() {
+        use super::*;
+        for reduced in [false, true] {
+            for (phase, stage) in [(JobPhase::Success, Stage::Success), (JobPhase::Failure, Stage::Failure),
+                (JobPhase::Cancelled, Stage::Cancelled)] {
+                let mut ui = DownloadUi::controlled_preview();
+                let mut model = crate::model::Model::new(0, reduced);
+                let mut indicator = indicator::Indicator::default();
+                for (now, phase) in [(100, JobPhase::Validating), (250, phase)] {
+                    ui.snapshot = Some(Arc::new(crate::queue_fixture::snapshot(vec![
+                        crate::queue_fixture::job(1, phase, Some(1), None)])));
+                    ui.present(&mut model, &mut indicator, now);
+                    assert_eq!(ui.finishing.is_some(), now == 100);
+                }
+                assert_eq!((model.stage, model.stage_at), (stage, 250));
+            }
+        }
+    }
+
+    #[test]
     fn encoding_projection_preserves_precise_values_and_lifecycle_precedence() {
         use super::*;
         use crate::ui_text::Language;
@@ -3138,6 +3305,30 @@ mod tests {
         assert_eq!(queue_row_status(job, &snapshot, None, 0), "画质不可用");
         assert_eq!(local_text(crate::ui_text::Language::English, &phase_label(job)), "No format");
         assert_eq!(queue_row_icons(job, false), queue_row_icons(&crate::queue_fixture::job(5, JobPhase::Failure, Some(5), None), false));
+    }
+    #[test]
+    fn quality_origin_and_verified_pixels_are_independent_and_legacy_is_unknown() {
+        use super::*;
+        use crate::ui_text::Language;
+        use ameow_next::download::quality::QualitySource;
+        let mut job=crate::queue_fixture::job(1,JobPhase::Success,Some(1),None);
+        assert_eq!(queue_quality_preference(&job,Language::Chinese),"来源未知");
+        assert_eq!(queue_verified_pixels(&job,Language::Chinese),"实得未知");
+        job.accepted.quality_source=Some(QualitySource::DesktopDefault);
+        assert_eq!(queue_quality_preference(&job,Language::Chinese),"默认·均衡");
+        job.accepted.quality_source=Some(QualitySource::PolicyOverride);
+        assert_eq!(queue_quality_preference(&job,Language::Chinese),"本次·均衡");
+        assert_eq!(queue_quality_preference(&job,Language::English),"Once·Balanced");
+        job.accepted.quality_source=Some(QualitySource::Exact);job.accepted.exact_short_edge=Some(1080);
+        assert_eq!(queue_quality_preference(&job,Language::Chinese),"本次·1080p");
+        job.delivered=Some(ameow_next::download::queue::DeliveredFile{path:PathBuf::new(),bytes:1,sha256:String::new(),width:Some(1080),height:Some(1920)});
+        assert_eq!(queue_verified_pixels(&job,Language::English),"1080×1920");
+        job.phase=JobPhase::Failure;
+        assert_eq!(queue_verified_pixels(&job,Language::English),"Pixels unknown");
+        let scene=crate::preview::snapshot(&crate::preview::find("queue.success").unwrap());
+        assert_eq!(queue_quality_preference(&scene.jobs[0],Language::Chinese),"默认·均衡");
+        assert_eq!(queue_verified_pixels(&scene.jobs[0],Language::Chinese),"1080×1920");
+        assert!(scene.jobs[0].delivered.as_ref().unwrap().path.as_os_str().is_empty());
     }
     use super::{ErrorCategory, PreparationPhase, PreparationStage};
     #[test]
@@ -3298,6 +3489,7 @@ mod tests {
         let path = root.path().join("settings.json");
         let defaults = Settings { output_dir: root.path().into(), ..exit_snapshot().settings };
         let backend = composition::download_coordinator(root.path().join("runtime"), path.clone(), defaults.clone()).unwrap();
+        let defaults = backend.snapshot().settings;
         let (commands, receiver) = mpsc::sync_channel(2);
         let (evidence, _) = mpsc::sync_channel(1);
         let (_, replies) = mpsc::channel();
@@ -4629,7 +4821,7 @@ mod tests {
             message: "raw HTTP 404 backend detail".into(), suggestion: "raw suggestion".into(),
         });
         for (component, label) in [(RuntimeComponent::Ffmpeg, "FFmpeg"),
-            (RuntimeComponent::YtDlp, "yt-dlp"), (RuntimeComponent::GalleryDl, "gallery-dl"), (RuntimeComponent::Deno, "Deno")] {
+            (RuntimeComponent::YtDlp, "yt-dlp"), (RuntimeComponent::Deno, "Deno")] {
             snapshot.preparation.failure.as_mut().unwrap().component = component;
             assert_eq!(preparation_popup_copy(&snapshot, Language::Chinese),
                 (format!("{label} 准备失败"), Some("未找到组件下载文件。")));
@@ -4659,6 +4851,7 @@ mod tests {
             message: String::new(), suggestion: String::new(),
         });
         for (operation, chinese, english) in [
+            (PreparationOperation::OfflineInput, "离线组件缺失或损坏，请重新安装同版本完整版。", "Offline files missing or damaged. Reinstall the same Offline version."),
             (PreparationOperation::CandidateLimit, "组件缓存已达保留上限。", "The component cache has reached its retention limit."),
             (PreparationOperation::CandidateDiscoveryBudget, "本次组件缓存搜索已达上限。", "This component cache search reached its limit."),
             (PreparationOperation::CandidateCountIncomplete, "未能完成组件缓存统计。", "The component cache count could not be completed."),

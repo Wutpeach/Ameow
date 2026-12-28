@@ -16,6 +16,7 @@ pub fn candidate_failure_text(failure: &ameow_next::download::preparation::Prepa
     use ameow_next::download::preparation::{ErrorCategory, PreparationOperation};
     if failure.category == ErrorCategory::Cancelled { return None; }
     Some(match failure.operation {
+        Some(PreparationOperation::OfflineInput) => l.text("离线组件缺失或损坏，请重新安装同版本完整版。", "Offline files missing or damaged. Reinstall the same Offline version."),
         Some(PreparationOperation::CandidateLimit) => l.text("组件缓存已达保留上限。", "The component cache has reached its retention limit."),
         Some(PreparationOperation::CandidateDiscoveryBudget) => l.text("本次组件缓存搜索已达上限。", "This component cache search reached its limit."),
         Some(PreparationOperation::CandidateCountIncomplete) => l.text("未能完成组件缓存统计。", "The component cache count could not be completed."),
@@ -75,8 +76,6 @@ impl Language {
             | "Playlist/series URLs do not identify one media object" => {
                 Some(("请使用公开的单个媒体或作品链接。", message))
             }
-            "Use a supported single video, Imgur image/album, or Bluesky image post URL" => Some((
-                "请使用 YouTube/Bilibili 单视频、Imgur 图片/相册或 Bluesky 单帖图片链接。", message)),
             "Invalid known site URL" => Some(("请复制该作品的完整详情链接。", "Copy the full work-detail link.")),
             "Non-public host" => Some(("请使用公开网页链接，本机和内网地址不可用。", "Use a public link. Local-network addresses are unavailable.")),
             "URL is too long" => Some(("链接过长，请复制作品的直接详情链接。", "This link is too long. Copy the direct work-detail link.")),
@@ -103,6 +102,14 @@ impl Language {
                 "E_URL_UNSAFE" => Some((
                     "请使用不含账号密码的公开网页链接，本机和内网地址不可用。",
                     "Use a public link without credentials. Local-network addresses are unavailable.",
+                )),
+                "E_SITE_COOKIES_REQUIRED" => Some((
+                    "网站要求更新 Cookie。请访问原站，在扩展中更新本站登录态，再手动重试。",
+                    "The site needs fresh cookies. Visit it and refresh its session in the extension, then retry manually.",
+                )),
+                "E_LOGIN_REQUIRED" => Some((
+                    "此作品需要有效登录态。请登录原站，在扩展中同步本站登录态，再用作品详情链接重试。",
+                    "Sign in and sync this site in the extension, then retry with the work detail link.",
                 )),
                 "E_UNSUPPORTED_URL" => Some((
                     "下载组件暂不能提取此链接，请检查作品详情链接。",

@@ -410,7 +410,11 @@ impl Native {
         if let Some(pointer) = FIXTURE_POINTER.get() { return pointer; }
         let mut p = POINT::default();
         unsafe {
-            GetCursorPos(&mut p).expect("cursor");
+            let result = GetCursorPos(&mut p);
+            // Windows denies cursor access when the development desktop is inactive.
+            #[cfg(all(feature = "dev-tools", debug_assertions))]
+            if result.is_err() { return [-100_000., -100_000.]; }
+            result.expect("cursor");
         }
         [p.x as f32, p.y as f32]
     }

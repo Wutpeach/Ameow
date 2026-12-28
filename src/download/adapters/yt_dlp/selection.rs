@@ -1,16 +1,39 @@
 //! Native product mapping and selected-result attestation, never candidate ranking.
 use crate::download::{
     contract::{VideoCodec, VideoExpectation},
+    current_page::SourceAudio,
     request::Quality,
 };
 use serde_json::Value;
 
 pub fn expression(quality: Quality) -> &'static str {
     match quality {
-        Quality::Highest => "bv*+ba/bv*/b",
-        Quality::Balanced => "bv*[height<=?1080]+ba/bv*[height<=?1080]/b[height<=?1080]",
-        Quality::Saver => "bv*[height<=?480]+ba/bv*[height<=?480]/b[height<=?480]",
+        Quality::Highest => "bv*[_ameow_audio_viable!=?no]+ba/bv*[_ameow_audio_viable!=?no]/b[_ameow_audio_viable!=?no]",
+        Quality::Balanced => "bv*[_ameow_balanced=yes][_ameow_audio_viable!=?no]+ba/bv*[_ameow_balanced=yes][_ameow_audio_viable!=?no]/b[_ameow_balanced=yes][_ameow_audio_viable!=?no]",
+        Quality::Saver => "bv*[_ameow_saver=yes][_ameow_audio_viable!=?no]+ba/bv*[_ameow_saver=yes][_ameow_audio_viable!=?no]/b[_ameow_saver=yes][_ameow_audio_viable!=?no]",
     }
+}
+pub(super) fn prepare(args:&mut Vec<String>,accepted:&crate::download::request::Accepted,workspace:&std::path::Path,phase:&str)->Result<std::fs::File,String>{
+    use std::io::Write;
+    let root=workspace.join(format!("quality-plugins-{phase}"));let directory=root.join("ameow/yt_dlp_plugins/postprocessor");
+    std::fs::create_dir_all(&directory).map_err(|_|"E_STORAGE")?;
+    let mut options=std::fs::OpenOptions::new();options.read(true).write(true).create_new(true);
+    #[cfg(windows)]{use std::os::windows::fs::OpenOptionsExt;options.share_mode(windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ);}
+    let mut source=options.open(directory.join("ameow_quality.py")).map_err(|_|"E_STORAGE")?;
+    source.write_all(include_bytes!("quality.py")).map_err(|_|"E_STORAGE")?;source.flush().map_err(|_|"E_STORAGE")?;
+    args.extend(["--plugin-dirs".into(),root.display().to_string(),"--use-postprocessor".into(),"AmeowQuality:when=pre_process".into()]);
+    let expression=if let Some(edge)=accepted.exact_short_edge {format!("bv*[_ameow_short_edge=edge{edge}][_ameow_audio_viable!=?no]+ba/bv*[_ameow_short_edge=edge{edge}][_ameow_audio_viable!=?no]/b[_ameow_short_edge=edge{edge}][_ameow_audio_viable!=?no]")}else{expression(accepted.intent.quality).into()};
+    if let Some(index)=args.iter().position(|value|value=="--format"){args[index+1]=expression;}
+    if accepted.exact_short_edge.is_some(){if let Some(index)=args.iter().position(|value|value=="--format-sort"){args[index+1]="res,hasaud,+vcodec:avc".into();}}
+    Ok(source)
+}
+fn requires_audio(row: &Value) -> bool {
+    SourceAudio::codec(&row["acodec"]) == SourceAudio::Required
+}
+
+pub(super) fn source_requires_audio(metadata: &Value) -> bool {
+    metadata["formats"].as_array().filter(|rows| !rows.is_empty())
+        .map_or_else(|| requires_audio(metadata), |rows| rows.iter().any(requires_audio))
 }
 pub fn codec(value: &str) -> Result<VideoCodec, String> {
     if value.starts_with("avc") || value.starts_with("h264") {
@@ -67,11 +90,7 @@ pub fn expectation(metadata: &Value, quality: Quality) -> VideoExpectation {
         codec: video
             .and_then(|v| v["vcodec"].as_str())
             .and_then(|s| codec(s).ok()),
-        requires_audio: selected.iter().any(|s| {
-            s["acodec"]
-                .as_str()
-                .is_some_and(|s| !matches!(s, "" | "none" | "unknown" | "N/A" | "?"))
-        }),
+        requires_audio: selected.into_iter().any(requires_audio),
         height_cap: quality.cap(),
         output: None,
     }
@@ -92,6 +111,17 @@ pub fn consistent(left: &VideoExpectation, right: &VideoExpectation) -> bool {
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn unknown_audio_is_not_proof_of_a_required_track() {
+        for codec in [json!(null), json!("n/a"), json!(" ? "), json!("none"), json!("invalid codec")] {
+            let row = json!({"width":1920,"height":1080,"acodec":codec});
+            assert!(!expectation(&row, Quality::Balanced).requires_audio);
+            assert!(!source_requires_audio(&row));
+        }
+        let metadata = json!({"formats":[{"acodec":"n/a"},{"acodec":"mp4a.40.2"}]});
+        assert!(source_requires_audio(&metadata));
+        assert!(source_requires_audio(&json!({"formats":[],"acodec":"aac"})));
+    }
     #[test]
     fn native_combined_separate_and_nested_observations_agree() {
         let video = json!({"height":480,"vcodec":"avc1.64001e","acodec":"none"});

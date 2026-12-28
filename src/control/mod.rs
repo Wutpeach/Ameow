@@ -35,6 +35,7 @@ use std::{
 
 pub const PROTOCOL_VERSION: u32 = 1;
 const MAX_REQUEST: usize = 16 * 1024;
+const MAX_PAGE_REQUEST: usize = crate::download::current_page::MAX_WIRE;
 const MAX_RESPONSE: usize = 4 * 1024 * 1024;
 const MAX_CONNECTIONS: usize = 8;
 const MAX_MUTATIONS: usize = 1024;
@@ -68,7 +69,7 @@ fn io_error(error: io::Error) -> ControlError {
         io::ErrorKind::InvalidData | io::ErrorKind::InvalidInput => "E_PROTOCOL",
         _ => "E_DISCONNECTED",
     };
-    ControlError::new(code, error.to_string())
+    ControlError::new(&code, error.to_string())
 }
 fn valid_nonce(id: &str) -> bool {
     id.len() == 32 && id.bytes().all(|byte| byte.is_ascii_hexdigit())
@@ -92,6 +93,13 @@ pub fn root(path: Option<PathBuf>) -> Result<PathBuf, ControlError> {
 }
 /// Isolation selects the complete data domain, never just a second mutex.
 pub fn isolated_root(args: &[String]) -> Result<Option<PathBuf>, ControlError> {
+    let Some(isolated) = isolated_path(args)? else { return Ok(None); };
+    root(Some(isolated.clone()))?;
+    std::fs::create_dir_all(isolated.join("output")).map_err(io_error)?;
+    Ok(Some(isolated))
+}
+/// Validate the same instance boundary without provisioning directories for a read.
+fn isolated_path(args: &[String]) -> Result<Option<PathBuf>, ControlError> {
     let Some(at) = args.iter().position(|arg| arg == "--instance-root") else {
         return Ok(None);
     };
@@ -132,8 +140,6 @@ pub fn isolated_root(args: &[String]) -> Result<Option<PathBuf>, ControlError> {
             }
         }
     }
-    root(Some(isolated.clone()))?;
-    std::fs::create_dir_all(isolated.join("output")).map_err(io_error)?;
     Ok(Some(isolated))
 }
 /// Isolated packaged fixtures keep the real Windows Ready gate without a production session.
@@ -221,7 +227,12 @@ pub enum Command {
         task_id: String,
         after: usize,
     },
+    SubmitCurrentPage { submission: crate::download::current_page::PageSubmission },
+    CurrentPageReady {},
+    QualityOptions {url:String, capture:Option<crate::download::current_page::CaptureWire>,cache_context:Option<String>},
     Submit {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        exact_short_edge: Option<u64>,
         url: String,
         quality: Option<Quality>,
         output_dir: Option<PathBuf>,
@@ -255,7 +266,7 @@ impl Command {
     fn mutation(&self) -> bool {
         matches!(
             self,
-            Self::Inspect { .. } | Self::Submit { .. } | Self::SubmitCover { .. } | Self::Cancel { .. } | Self::Retry { .. }
+            Self::Inspect { .. } | Self::Submit { .. } | Self::SubmitCover { .. } | Self::SubmitCurrentPage { .. } | Self::Cancel { .. } | Self::Retry { .. }
                 | Self::SetPreference { .. } | Self::ComponentAction { .. }
         ) || matches!(self, Self::AppAction { action } if action != "status")
     }
@@ -372,10 +383,10 @@ fn write_frame(
 }
 pub fn rpc(root: &Path, request: &Request) -> Result<Response, ControlError> {
     let mut stream = transport::connect(root).map_err(io_error)?;
-    let deadline = Instant::now() + DEADLINE;
+    let deadline = Instant::now() + if matches!(request.command,Command::QualityOptions{..}){Duration::from_secs(60)}else{DEADLINE};
     let bytes =
         serde_json::to_vec(request).map_err(|e| ControlError::new("E_PROTOCOL", e.to_string()))?;
-    write_frame(&mut stream, &bytes, MAX_REQUEST, deadline).map_err(io_error)?;
+    write_frame(&mut stream, &bytes, request_limit(request), deadline).map_err(io_error)?;
     let bytes = read_frame(&mut stream, MAX_RESPONSE, deadline).map_err(io_error)?;
     let response: Response = serde_json::from_slice(&bytes)
         .map_err(|e| ControlError::new("E_PROTOCOL", e.to_string()))?;
@@ -441,8 +452,8 @@ fn serve_connection(
         stream,
         stop: stopping.clone(),
     };
-    let deadline = Instant::now() + DEADLINE;
-    let bytes = match read_frame(&mut stream, MAX_REQUEST, deadline) {
+    let mut deadline = Instant::now() + DEADLINE;
+    let bytes = match read_frame(&mut stream, MAX_PAGE_REQUEST, deadline) {
         Ok(bytes) => bytes,
         Err(_) => return,
     };
@@ -464,6 +475,8 @@ fn serve_connection(
             return;
         }
     };
+    if bytes.len()>request_limit(&request) { return; }
+    if matches!(request.command,Command::QualityOptions{..}){deadline=Instant::now()+Duration::from_secs(60);}
     let (reply, result) = mpsc::sync_channel(1);
     let fallback = request.clone();
     let response = match sender.try_send(Envelope {
@@ -519,6 +532,7 @@ fn serve_connection(
     );
 }
 pub struct Server {
+    queries: Vec<(crate::download::process_supervisor::Control,std::thread::JoinHandle<()>)>,
     pub instance_id: String,
     receiver: mpsc::Receiver<Envelope>,
     cache: HashMap<String, (Vec<u8>, Response)>,
@@ -529,6 +543,8 @@ pub struct Server {
 impl Drop for Server {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Release);
+        for (control,_) in &self.queries{control.cancel();}
+        for (_,worker) in self.queries.drain(..){let _=worker.join();}
         if let Some(worker) = self.worker.take() {
             let _ = worker.join();
         }
@@ -595,6 +611,7 @@ impl Server {
             })
             .map_err(io_error)?;
         Ok(Self {
+            queries:vec![],
             instance_id,
             receiver,
             cache: HashMap::new(),
@@ -611,12 +628,33 @@ impl Server {
         startup_pending: bool,
     ) -> Vec<(Option<u64>, CommandReply)> {
         self.maintenance.poll(queue);
+        let mut at=0;
+        while at<self.queries.len(){
+            if !commands_allowed || self.lifecycle_pending() || queue.snapshot().stopping{self.queries[at].0.cancel();}
+            if self.queries[at].1.is_finished(){let(_,worker)=self.queries.swap_remove(at);let _=worker.join();}else{at+=1;}
+        }
         let mut notices = Vec::new();
         for _ in 0..16 {
             let Ok(envelope) = self.receiver.try_recv() else {
                 break;
             };
             let allowed = commands_allowed && !self.lifecycle_pending();
+            if let Command::QualityOptions{url,capture,cache_context}=&envelope.request.command {
+                if let Err(error)=self.validate(&envelope.request){let _=envelope.response.send(Response::from_result(&envelope.request,&self.instance_id,Err(error)));continue;}
+                if !allowed || self.queries.len()>=4{let _=envelope.response.send(Response::from_result(&envelope.request,&self.instance_id,Err(ControlError::new("E_BUSY","Quality query unavailable"))));continue;}
+                let control=crate::download::process_supervisor::Control::default();let run_control=control.clone();
+                let Some(owner) = queue.quality_query_handle() else {
+                    let _ = envelope.response.send(Response::from_result(&envelope.request, &self.instance_id,
+                        Err(ControlError::new("E_BUSY", "Quality query unavailable during shutdown"))));
+                    continue;
+                };
+                let url=url.clone();let capture=capture.clone();let cache_context=cache_context.clone();let identity=self.instance_id.clone();
+                match std::thread::Builder::new().name("quality-options".into()).spawn(move||{
+                    let result=owner.quality_options(url,capture,cache_context,&run_control).map(|value|json!(value)).map_err(|code|ControlError::new(&code,"Quality query did not complete"));
+                    let _=envelope.response.send(Response::from_result(&envelope.request,&identity,result));
+                }){Ok(worker)=>self.queries.push((control,worker)),Err(_)=>{}}
+                continue;
+            }
             let (mut response, notice) = self.handle(&envelope.request, queue, allowed);
             if matches!(envelope.request.command, Command::Hello {})
                 && let Some(result) = &mut response.result
@@ -671,7 +709,11 @@ impl Server {
                 None,
             );
         }
-        let fingerprint = serde_json::to_vec(&request.command).unwrap();
+        use sha2::{Digest,Sha256};
+        let encoded=serde_json::to_vec(&request.command).unwrap();
+        if encoded.len()>request_limit(request) {return (Response::from_result(request,&self.instance_id,Err(ControlError::new("E_INVALID_REQUEST","Request exceeds operation limits"))),None);}
+        let fingerprint = Sha256::digest(&encoded).to_vec();
+        drop(encoded);
         if let Some((previous, reply)) = self.cache.get(&request.request_id) {
             return if *previous == fingerprint {
                 (reply.clone(), None)
@@ -762,7 +804,7 @@ impl Server {
         };
         match command {
             Command::Hello {} => Ok(
-                json!({"pid":std::process::id(),"app_version":crate::app_update::BUILD_VERSION,"installed_version":self.maintenance.installed_version(),"commands_allowed":allowed,"startup_pending":false,"clip_v1":true,"precise_clip_v1":true,"cover_v1":true,"inspection_v1":true,"task_recovery_v1":true,"browser_sessions_v1":true,"preferences_write_v1":true,"component_maintenance_v1":self.maintenance.available(),"app_maintenance_v1":self.maintenance.available()}),
+                json!({"pid":std::process::id(),"app_version":crate::app_update::BUILD_VERSION,"installed_version":self.maintenance.installed_version(),"commands_allowed":allowed,"startup_pending":false,"clip_v1":true,"precise_clip_v1":true,"indexed_x_video_v1":true,"current_page_video_v1":true,"quality_options_v1":true,"quality_context_v1":true,"exact_quality_v1":true,"cover_v1":true,"inspection_v1":true,"task_recovery_v1":true,"browser_sessions_v1":true,"preferences_write_v1":true,"component_maintenance_v1":self.maintenance.available(),"app_maintenance_v1":self.maintenance.available()}),
             ),
             Command::List {} | Command::ListPage { .. } => {
                 let after = match command {
@@ -794,6 +836,8 @@ impl Server {
                 Ok(file_page(&self.instance_id, job, *after))
             }
             Command::Settings {} => Ok(self.maintenance.settings(queue)),
+            Command::CurrentPageReady {} => Ok(json!({"ready":queue.current_page_ready()})),
+            Command::QualityOptions {url,capture,cache_context} => queue.quality_options_context(url.clone(),capture.clone(),cache_context.clone(),&crate::download::process_supervisor::Control::default()).map(|v|json!(v)).map_err(|code|ControlError::new(&code,"Quality query could not complete")),
             Command::SetPreference { key, value } => {
                 if !allowed { return Err(ControlError::new("E_APP_UPDATE_BUSY", "Ameow is draining or updating")); }
                 self.maintenance.set_preference(queue, key, value)
@@ -826,6 +870,12 @@ impl Server {
                 };
                 Ok(json!({"task_id":format!("{}:{id}",self.instance_id),"job_id":id,"inspect_only":true}))
             }
+            Command::SubmitCurrentPage { submission } => {
+                if !allowed {return Err(ControlError::new("E_APP_UPDATE_BUSY","Ameow is draining or updating"));}
+                let id=queue.submit_current_page(submission.clone()).map_err(|_|ControlError::new("E_PAGE_REJECTED","Current-page input or optional component is unavailable"))?;
+                *notice=Some((None,CommandReply::Accepted(id)));
+                Ok(json!({"task_id":format!("{}:{id}",self.instance_id),"job_id":id}))
+            }
             Command::SubmitCover { url } => {
                 if !allowed { return Err(ControlError::new("E_APP_UPDATE_BUSY", "Ameow is draining or updating")); }
                 if url.len() > 8192 { return Err(ControlError::new("E_INVALID_REQUEST", "URL exceeds boundary limits")); }
@@ -834,6 +884,7 @@ impl Server {
                 Ok(json!({"task_id":format!("{}:{id}",self.instance_id),"job_id":id,"artifact":"cover"}))
             }
             Command::Submit {
+                exact_short_edge,
                 url,
                 quality,
                 output_dir,
@@ -849,12 +900,9 @@ impl Server {
                         "URL or absolute output directory exceeds boundary limits",
                     ));
                 }
-                let reply = apply(QueueCommand::SubmitWithOptions {
-                    url: url.clone(),
-                    quality: *quality,
-                    output_dir: output_dir.clone(),
-                    clip: *clip,
-                })?;
+                if !allowed {return Err(ControlError::new("E_APP_UPDATE_BUSY","Ameow is draining or updating"));}
+                let id=queue.submit_exact(url.clone(),*quality,output_dir.clone(),*clip,*exact_short_edge).map_err(|code|ControlError::new(if code.starts_with("E_QUALITY_") || code=="E_INVALID_REQUEST" {code.as_str()}else{"E_REQUEST_REJECTED"},"Submission was not accepted"))?;
+                let reply=CommandReply::Accepted(id);
                 let CommandReply::Accepted(id) = reply else {
                     return Err(ControlError::new(
                         "E_REQUEST_REJECTED",
@@ -937,9 +985,9 @@ fn file_page(instance: &str, job: &JobSnapshot, after: usize) -> Value {
     let single = job
         .delivered
         .iter()
-        .map(|f| json!({"path":f.path,"bytes":f.bytes,"sha256":f.sha256}));
+        .map(|f| json!({"path":f.path,"bytes":f.bytes,"sha256":f.sha256,"width":f.width,"height":f.height}));
     let collection = job.collection.iter().flat_map(|c| c.files.iter()).map(
-        |f| json!({"path":f.delivered.path,"bytes":f.delivered.bytes,"sha256":f.delivered.sha256}),
+        |f| json!({"path":f.delivered.path,"bytes":f.delivered.bytes,"sha256":f.delivered.sha256,"width":f.delivered.facts.video_width,"height":f.delivered.facts.video_height}),
     );
     let total = job.delivered.iter().count() + job.collection.as_ref().map_or(0, |c| c.files.len());
     let files: Vec<_> = single.chain(collection).skip(after).take(100).collect();
@@ -969,4 +1017,8 @@ mod tests {
             serde_json::from_value::<Command>(json!({"command":"settings","write":true})).is_err()
         );
     }
+}
+
+fn request_limit(request:&Request)->usize{
+    if matches!(request.command,Command::SubmitCurrentPage{..}|Command::QualityOptions{..}){MAX_PAGE_REQUEST}else{MAX_REQUEST}
 }

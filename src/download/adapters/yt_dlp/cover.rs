@@ -1,7 +1,8 @@
 //! One thumbnail from one admitted video. No media fallback and no caller-supplied image URL.
 use super::*;
 use crate::download::{contract::Downloader, request::RequestedArtifact};
-use std::{io::Read, time::Duration};
+use std::time::Duration;
+use crate::download::verification::image_extension;
 
 const IDENTITY_FILE: &str = "cover-identity.json";
 
@@ -16,7 +17,7 @@ pub(super) fn execute(request: &ExecutionRequest, context: &ExecutionContext<'_>
             return Failure {
                 downloader: Some(Downloader::YtDlp), code: if missing { "E_COVER_MISSING" } else { "E_COVER_DOWNLOAD" }.into(), stage: if missing { "resolve" } else { "transfer" }.into(),
                 reason: if missing { "This video did not provide a usable cover image" } else { "The video's cover could not be downloaded" }.into(),
-                suggestion: if missing { "Try another supported video; no video file was downloaded" } else { "Retry the cover download; no video file was downloaded" }.into(), engine, context: None,
+                suggestion: if missing { "Try another supported video; no video file was downloaded" } else { "Retry the cover download; no video file was downloaded" }.into(), engine, context: None, candidate_failure: None,
             };
         }
         let mut failure = diagnostics::classify(&Phase::Downloading, &error);
@@ -39,6 +40,7 @@ fn execute_inner(request: &ExecutionRequest, context: &ExecutionContext<'_>, eng
     let mut args = engine_args(context, &route, accepted.intent.quality)?;
     #[cfg(all(feature = "app-update-fixture", debug_assertions))]
     append_fixture_tls(&mut args, &accepted.intent.url, &route, &std::env::args().collect::<Vec<_>>());
+    let _resolve_quality = selection::prepare(&mut args, accepted, context.workspace(), "resolve")?;
     resolve_args(&mut args, accepted);
     let bytes = invoke(context, args, None, engine, InvocationPhase::Resolve, #[cfg(target_os = "macos")] None)?;
     let metadata = parse_metadata(&bytes)?;
@@ -59,6 +61,7 @@ fn execute_inner(request: &ExecutionRequest, context: &ExecutionContext<'_>, eng
     generic_args(&mut args, accepted, false);
     #[cfg(all(feature = "app-update-fixture", debug_assertions))]
     append_fixture_tls(&mut args, &accepted.intent.url, &route, &std::env::args().collect::<Vec<_>>());
+    let _transfer_quality = selection::prepare(&mut args, accepted, context.workspace(), "transfer")?;
     append_cover_args(&mut args, context.workspace());
     attempt_resolution::append_input(&mut args, input.as_ref(), &canonical);
     if let Some(input) = &input { input.validate()?; }
@@ -74,7 +77,7 @@ fn execute_inner(request: &ExecutionRequest, context: &ExecutionContext<'_>, eng
     validate_engine_outcome(&outcome, "transfer")?;
     if let Some(input) = &input { input.validate()?; }
     let actual = read_metadata_file(&context.workspace().join(IDENTITY_FILE))?;
-    let final_proof = identity::proof(accepted, &actual).map_err(|error| format!("E_IDENTITY: {error}"))?;
+    let final_proof = identity::transfer_proof(accepted, &metadata, &actual).map_err(|error| format!("E_IDENTITY: {error}"))?;
     if final_proof.identity.canonical_key() != proof.identity.canonical_key() {
         return Err("E_IDENTITY: downloaded cover belongs to a changed work".into());
     }
@@ -105,22 +108,6 @@ fn append_cover_args(args: &mut Vec<String>, workspace: &Path) {
         "--print-to-file".into(), "after_video:%(.{id,extractor_key,_type,_old_archive_ids})j".into(),
         workspace.join(IDENTITY_FILE).display().to_string(),
     ]);
-}
-
-pub(crate) fn image_extension(path: &Path) -> Result<&'static str, String> {
-    let metadata = fs::symlink_metadata(path).map_err(|error| error.to_string())?;
-    if !crate::download::is_plain_file(&metadata) || metadata.len() == 0 {
-        return Err("E_MEDIA_INVALID: cover is not one regular nonempty image".into());
-    }
-    let mut prefix = [0u8; 32];
-    let count = File::open(path).and_then(|mut file| file.read(&mut prefix)).map_err(|error| error.to_string())?;
-    match image::guess_format(&prefix[..count]) {
-        Ok(image::ImageFormat::Png) => Ok("png"),
-        Ok(image::ImageFormat::Jpeg) => Ok("jpg"),
-        Ok(image::ImageFormat::WebP) => Ok("webp"),
-        Ok(image::ImageFormat::Avif) => Ok("avif"),
-        _ => Err("E_MEDIA_INVALID: cover bytes are not a supported still image".into()),
-    }
 }
 
 #[cfg(test)]

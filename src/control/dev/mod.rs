@@ -16,14 +16,14 @@ use serde_json::{Value, json};
 use std::{
     collections::{HashMap, HashSet},
     fs::{self, File, OpenOptions},
-    io::Write,
+    io::{Read,Write},
     path::{Path, PathBuf},
     thread,
     time::{Duration, Instant},
 };
 
 const HELP: &str = "ameow-cli dev (debug + dev-tools only)\n\n  run --root DIR --url URL [--url URL ...] [--quality highest|balanced|saver]\n      [--cancel-job N --cancel-after-ms MS] [--stop-after-ms MS]\n      [--retry-failed] [--duplicate-first] [--timeout SECONDS] [--settle-timeout SECONDS]
-      [--fixture-media-port PORT] (three fixed local media URLs only)\n  scenario --root DIR --case success|retry|cancel|stop|held|timeout\n  inspect URL --instance-id ID [--instance-root DIR] [--quality highest|balanced|saver]\n\nrun/scenario own a finite isolated invocation; new root per run, no GUI or attach service.\ninspect connects an explicitly identified existing owner; no auto-start. Observe with show/wait, cancel explicitly, retry a Held inspection to retry cleanup.\nInspection may use network and temporary files; Inspected is metadata only, never a delivered download.\nWrites evidence/identity.json, events.jsonl, result.json. stdout is one JSON result.\nTimeout requests Stop; unconfirmed cleanup returns 6 with stopped=false, never a settlement claim.\n";
+      [--fixture-media-port PORT] (three fixed local media URLs only)\n  current-page-host --root DIR --extractor FILE --extractor-sha256 HEX [--fixture-media-port PORT] (finite isolated Control owner; only example.com/ameow-quality-1.mp4 through -8.mp4 when fixture port is set)\n  current-page --root DIR --extractor FILE --extractor-sha256 HEX (PageSubmission JSON on stdin only)\n  scenario --root DIR --case success|retry|cancel|stop|held|timeout\n  inspect URL --instance-id ID [--instance-root DIR] [--quality highest|balanced|saver]\n\nrun/scenario own a finite isolated invocation; new root per run, no GUI or attach service.\ninspect connects an explicitly identified existing owner; no auto-start. Observe with show/wait, cancel explicitly, retry a Held inspection to retry cleanup.\nInspection may use network and temporary files; Inspected is metadata only, never a delivered download.\nWrites evidence/identity.json, events.jsonl, result.json. stdout is one JSON result.\nTimeout requests Stop; unconfirmed cleanup returns 6 with stopped=false, never a settlement claim.\n";
 
 #[derive(Debug)]
 struct Options {
@@ -39,6 +39,10 @@ struct Options {
     duplicate_first: bool,
     scenario: Option<String>,
     fixture_media_port: Option<u16>,
+    current_page: Option<crate::download::current_page::PageSubmission>,
+    extractor: Option<PathBuf>,
+    extractor_sha256: Option<String>,
+    listen_current_page: bool,
 }
 
 fn error(code: &str, message: &str) -> ControlError {
@@ -61,7 +65,7 @@ fn parse(args: Vec<String>) -> Result<Options, ControlError> {
     };
     let mut args = args.into_iter();
     let command = args.next().ok_or_else(invalid)?;
-    if !matches!(command.as_str(), "run" | "scenario") {
+    if !matches!(command.as_str(), "run" | "scenario" | "current-page" | "current-page-host") {
         return Err(invalid());
     }
     let mut root = None;
@@ -76,6 +80,9 @@ fn parse(args: Vec<String>) -> Result<Options, ControlError> {
     let mut duplicate_first = false;
     let mut scenario = None;
     let mut fixture_media_port = None;
+    let mut extractor=None;
+    let mut extractor_sha256=None;
+    let mut current_page=None;
     let mut seen = HashSet::new();
     while let Some(flag) = args.next() {
         if flag != "--url" && !seen.insert(flag.clone()) {
@@ -97,6 +104,8 @@ fn parse(args: Vec<String>) -> Result<Options, ControlError> {
                         .ok_or_else(invalid)
                 };
                 match flag.as_str() {
+                    "--extractor" if matches!(command.as_str(),"current-page"|"current-page-host")=>extractor=Some(PathBuf::from(value)),
+                    "--extractor-sha256" if matches!(command.as_str(),"current-page"|"current-page-host")=>extractor_sha256=Some(value),
                     "--root" => root = Some(PathBuf::from(value)),
                     "--url" if urls.len() < 16 => {
                         crate::download::request::validate_public_url(&value)
@@ -116,7 +125,7 @@ fn parse(args: Vec<String>) -> Result<Options, ControlError> {
                     }
                     "--cancel-after-ms" => cancel_after = Duration::from_millis(number()?),
                     "--stop-after-ms" => stop_after = Some(Duration::from_millis(number()?)),
-                    "--fixture-media-port" if command == "run" => {
+                    "--fixture-media-port" if matches!(command.as_str(),"run"|"current-page-host") => {
                         let port = number()?;
                         if !(1..=65535).contains(&port) {
                             return Err(invalid());
@@ -147,6 +156,16 @@ fn parse(args: Vec<String>) -> Result<Options, ControlError> {
             }
         }
     }
+    if command=="current-page-host" && (!urls.is_empty() || extractor.is_none() || extractor_sha256.as_ref().is_none_or(|v:&String|v.len()!=64 || !v.bytes().all(|b|b.is_ascii_hexdigit())) || scenario.is_some() || retry_failed || duplicate_first) {return Err(invalid());}
+    if command=="current-page" {
+        if !urls.is_empty() || extractor.is_none() || extractor_sha256.as_ref().is_none_or(|v:&String|v.len()!=64 || !v.bytes().all(|b|b.is_ascii_hexdigit())) || scenario.is_some() || retry_failed || duplicate_first || fixture_media_port.is_some(){return Err(invalid());}
+        let mut bytes=Vec::new();
+        std::io::stdin().lock().take(crate::download::current_page::MAX_WIRE as u64+1).read_to_end(&mut bytes).map_err(|_|invalid())?;
+        if bytes.len()>crate::download::current_page::MAX_WIRE{return Err(invalid());}
+        let submission:crate::download::current_page::PageSubmission=serde_json::from_slice(&bytes).map_err(|_|invalid())?;
+        let (canonical,_)=crate::download::current_page::CurrentPageContext::validate(submission.capture.clone()).map_err(|_|invalid())?;
+        urls.push(canonical);current_page=Some(submission);
+    }
     if command == "scenario" {
         if scenario.is_none()
             || seen
@@ -173,7 +192,7 @@ fn parse(args: Vec<String>) -> Result<Options, ControlError> {
             Some("timeout") => timeout = Duration::from_millis(150),
             _ => duplicate_first = true,
         }
-    } else if scenario.is_some() || urls.is_empty() {
+    } else if scenario.is_some() || urls.is_empty() && command!="current-page-host" {
         return Err(invalid());
     }
     if cancel_job.is_some_and(|n| n == 0 || n > urls.len())
@@ -198,6 +217,7 @@ fn parse(args: Vec<String>) -> Result<Options, ControlError> {
         duplicate_first,
         scenario,
         fixture_media_port,
+        current_page,extractor,extractor_sha256,listen_current_page:command=="current-page-host",
     })
 }
 
@@ -314,7 +334,7 @@ impl Evidence {
             "preparation_failure":snapshot.preparation.failure.as_ref().map(|f|json!({"component":f.component,"stage":f.stage,"category":f.category,"http_status":f.http_status})),
             "verified_runtime_versions":snapshot.verified_runtime_versions,
             "tasks":snapshot.jobs.iter().map(|j| json!({"task_id":format!("{}:{}",self.instance,j.job_id),"request_id":self.requests.get(&j.job_id),
-                "job_id":j.job_id,"revision":j.revision,"attempt":j.attempt,"phase":j.phase,"failure":j.failure.as_ref().map(|f|json!({"code":f.code,"stage":f.stage})),
+                "job_id":j.job_id,"revision":j.revision,"attempt":j.attempt,"phase":j.phase,"failure":j.failure.as_ref().map(|f|{let safe=f.safe();json!({"code":safe.code,"stage":safe.stage,"reason":safe.reason,"candidate_failure":safe.candidate_failure})}),
                 "slot_owned":j.slot_owned,"resources_released":j.resources_released,"terminal_count":j.terminal_count,"start_order":j.start_order,
                 "progress":j.transfer_progress})).collect::<Vec<_>>()})
     }
@@ -458,14 +478,17 @@ fn execute(options: Options) -> Result<Value, ControlError> {
             return Ok(result);
         }
     };
+    if options.listen_current_page {return execute_current_page_host(&options,backend,evidence);}
     let mut ids = Vec::new();
     let work = (|| -> Result<(i32, Option<&'static str>), ControlError> {
         backend
             .save_settings(defaults)
             .map_err(|_| error("E_DEV_SETTINGS", "Cannot persist isolated settings"))?;
+        if let (Some(path),Some(hash))=(&options.extractor,&options.extractor_sha256){
+            backend.provision_local_extractor(path,hash).map_err(|_|error("E_EXTRACTOR_PROVISION","Local component identity or protocol check failed"))?;
+        }
         for url in &options.urls {
-            let id = backend
-                .submit(url.clone())
+            let id = if let Some(submission)=&options.current_page {backend.submit_current_page(submission.clone())}else{backend.submit(url.clone())}
                 .map_err(|_| error("E_DEV_SUBMIT", "Queue rejected development input"))?;
             let request =
                 evidence.mutation("submitted", Some(id), json!({"input_index":ids.len()+1}))?;
@@ -568,7 +591,7 @@ fn execute(options: Options) -> Result<Value, ControlError> {
                         }
                     }
                 }
-                // Gallery retries keep their ID; this snapshot still describes the previous attempt.
+                // A collection retry keeps its ID; this snapshot is the prior attempt.
                 let done = !retry_queued
                     && ids.iter().all(|id| {
                         view.jobs
@@ -641,4 +664,37 @@ pub(super) fn run(args: Vec<String>) -> i32 {
             code
         }
     }
+}
+
+struct TerminalRetention { terminal:Option<(Vec<(u64,u32)>,Duration)> }
+impl TerminalRetention {
+    fn new()->Self{Self{terminal:None}}
+    fn finished(&mut self,elapsed:Duration,hard_timeout:Duration,signature:Option<Vec<(u64,u32)>>)->bool{
+        if elapsed>=hard_timeout{return true;}
+        let Some(signature)=signature else{self.terminal=None;return false;};
+        if self.terminal.as_ref().is_none_or(|(previous,_)|previous!=&signature){self.terminal=Some((signature,elapsed));}
+        self.terminal.as_ref().is_some_and(|(_,since)|elapsed.saturating_sub(*since)>=Duration::from_secs(5))
+    }
+}
+fn execute_current_page_host(options:&Options,backend:DownloadCoordinator,mut evidence:Evidence)->Result<Value,ControlError>{
+    backend.provision_local_extractor(options.extractor.as_ref().ok_or_else(||error("E_EXTRACTOR_INPUT","Explicit component is required"))?,options.extractor_sha256.as_deref().unwrap_or("")).map_err(|_|error("E_EXTRACTOR_PROVISION","Local component identity or protocol check failed"))?;
+    let mut server=super::Server::start(&evidence.root)?;
+    evidence.instance=server.instance_id.clone();
+    evidence.identity["instance_id"]=json!(evidence.instance);
+    io_result(fs::write(evidence.root.join("evidence/identity.json"),serde_json::to_vec_pretty(&evidence.identity).unwrap()))?;
+    let began=Instant::now();let mut saw_job=false;let mut revision=None;let mut retention=TerminalRetention::new();
+    loop{
+        server.poll(&backend,true,false);
+        let view=backend.snapshot();
+        if !view.jobs.is_empty(){saw_job=true;}
+        if revision!=Some(view.revision){evidence.event("state",evidence.state(&view))?;revision=Some(view.revision);}
+        let terminal=if saw_job && view.jobs.iter().all(|job|job.phase.terminal()&&job.resources_released){Some(view.jobs.iter().map(|job|(job.job_id,job.attempt)).collect())}else{None};
+        if retention.finished(began.elapsed(),options.timeout,terminal){break;}
+        thread::sleep(Duration::from_millis(25));
+    }
+    backend.stop();let until=Instant::now()+options.settle_timeout;
+    while !backend.snapshot().stopped && Instant::now()<until{server.poll(&backend,false,false);thread::sleep(Duration::from_millis(25));}
+    let view=backend.snapshot();let ids:Vec<_>=view.jobs.iter().map(|job|job.job_id).collect();
+    let code=if !view.stopped {6}else if !saw_job {4}else{outcome(&view,&ids)};
+    evidence.finish(&view,code,if code==6{Some("E_STOP_TIMEOUT")}else{None})
 }

@@ -53,6 +53,9 @@ english.VersionConflict=This version directory contains different files. Choose 
 chinesesimplified.VersionConflict=此版本目录中存在不同的文件。%n请选择新文件夹；已有版本和更新状态均已保留。
 chinesetraditional.VersionConflict=此版本目錄中存在不同的檔案。%n請選擇新資料夾；既有版本和更新狀態均已保留。
 english.RegistrationFailed=The signed version could not be registered. Existing update state was preserved. Close Ameow and retry with a trusted current package.
+english.RepairFailed=Setup could not verify the remaining files after uninstall. Close programs using this folder and retry with the latest full installer. If it still fails, keep the folder and contact support. Details:
+chinesesimplified.RepairFailed=无法确认卸载后剩余文件的归属或占用情况。请关闭正在使用此目录的程序，用最新完整安装包重试。若仍失败，请保留原目录并联系支持。详情：
+chinesetraditional.RepairFailed=無法確認解除安裝後剩餘檔案的歸屬或使用狀態。請關閉使用此資料夾的程式，以最新完整安裝套件重試。若仍失敗，請保留原資料夾並聯絡支援。詳情：
 english.MaintenanceFailed=The installation could not be completed safely. Keep this folder, close Ameow, and retry with the current trusted installer. Details:
 chinesesimplified.MaintenanceFailed=无法安全完成此安装。请保留此文件夹，退出 Ameow 后使用当前可信安装包重试。详情：
 chinesetraditional.MaintenanceFailed=無法安全完成此安裝。請保留此資料夾，結束 Ameow 後使用目前可信安裝套件重試。詳細資訊：
@@ -116,7 +119,7 @@ Filename: "{app}\Ameow.exe"; Description: "{cm:LaunchProgram,{#ApplicationName}}
 [Code]
 var
   MaintenanceExe, MaintenanceDetails: String;
-  MigrationPrepared, InstallCompleted, DeleteUserData: Boolean;
+  MigrationPrepared, InstallCompleted, DeleteUserData, Repairing: Boolean;
   UninstallBackupFiles: TArrayOfString;
 
 function CanLaunchAmeow: Boolean;
@@ -178,8 +181,33 @@ procedure PrepareMaintenanceExe;
 begin
   if MaintenanceExe = '' then begin
     ExtractTemporaryFile('ameow-setup-maintenance.exe');
+    ExtractTemporaryFile('ameow-setup-entry.json');
     MaintenanceExe := ExpandConstant('{tmp}\ameow-setup-maintenance.exe');
   end;
+end;
+
+procedure SaveRepairEntry(const Name: String);
+var Original, Backup: String;
+begin
+  Original := ExpandConstant('{app}\') + Name;
+  if not FileExists(Original) then exit;
+  Backup := ExpandConstant('{tmp}\repair-') + Name;
+  if not PlainDestination(Original) or not FileCopy(Original, Backup, True) or
+     (CompareText(GetSHA256OfFile(Original), GetSHA256OfFile(Backup)) <> 0) then
+    RaiseException(CustomMessage('RepairFailed') + #13#10 + Original);
+end;
+
+procedure RestoreRepairEntry(const Name, Incoming: String);
+var Backup, Target: String;
+begin
+  Backup := ExpandConstant('{tmp}\repair-') + Name;
+  if not FileExists(Backup) then exit;
+  Target := ExpandConstant('{app}\') + Name;
+  if not PlainDestination(Target) then exit;
+  if FileExists(Target) and (CompareText(GetSHA256OfFile(Target), GetSHA256OfFile(Incoming)) <> 0) then exit;
+  if not FileCopy(Backup, Target, False) or
+     (CompareText(GetSHA256OfFile(Target), GetSHA256OfFile(Backup)) <> 0) then
+    MsgBox(CustomMessage('RollbackFailed') + #13#10 + Target, mbError, MB_OK);
 end;
 
 procedure BackupUninstallLogs;
@@ -258,7 +286,10 @@ begin
   end;
   PrepareMaintenanceExe;
   if not RunMaintenance('inspect', False) then begin
-    Result := CustomMessage('MaintenanceFailed') + #13#10 + MaintenanceDetails;
+    if FileExists(ExpandConstant('{app}\.ameow-uninstall.json')) then
+      Result := CustomMessage('RepairFailed') + #13#10 + MaintenanceDetails
+    else
+      Result := CustomMessage('MaintenanceFailed') + #13#10 + MaintenanceDetails;
     exit;
   end;
   { Version directories are immutable, including during an installer retry. }
@@ -272,11 +303,19 @@ var ExitCode: Integer;
 begin
   if CurStep = ssInstall then begin
     PrepareMaintenanceExe;
+    Repairing := FileExists(ExpandConstant('{app}\.ameow-uninstall.json'));
+    if Repairing then begin
+      SaveRepairEntry('Ameow.exe');
+      SaveRepairEntry('entry.json');
+    end;
     MigrationPrepared := True;
     if not RunMaintenance('migrate-legacy', False) then
       RaiseException(CustomMessage('MaintenanceFailed') + #13#10 + MaintenanceDetails);
   end;
   if CurStep = ssPostInstall then begin
+#ifdef OfflineBuild
+    VerifyOffline;
+#endif
     if not Exec(ExpandConstant('{app}\Ameow.exe'),
         '--register-installed-version {#ApplicationVersion}', ExpandConstant('{app}'),
         SW_HIDE, ewWaitUntilTerminated, ExitCode) or (ExitCode <> 0) then
@@ -306,7 +345,10 @@ end;
 procedure DeinitializeSetup;
 begin
   if MigrationPrepared and not InstallCompleted then begin
-    if not RunMaintenance('rollback-migration', False) then
+    if Repairing then begin
+      RestoreRepairEntry('Ameow.exe', MaintenanceExe);
+      RestoreRepairEntry('entry.json', ExpandConstant('{tmp}\ameow-setup-entry.json'));
+    end else if not RunMaintenance('rollback-migration', False) then
       MsgBox(CustomMessage('RollbackFailed') + #13#10 + MaintenanceDetails, mbError, MB_OK);
     RestoreUninstallLogs;
   end;
@@ -410,6 +452,9 @@ begin
       RaiseException(CustomMessage('CleanupFailed') + #13#10 + MaintenanceDetails);
     if DeleteUserData and (Pos('E_INSTALLER_SHARED_', MaintenanceDetails) > 0) then
       MsgBox(CustomMessage('SharedDataKept'), mbInformation, MB_OK);
+#ifdef OfflineBuild
+    RemoveOffline;
+#endif
     RemoveOwnedShortcut(ExpandConstant('{group}\{#ApplicationName}.lnk'));
     RemoveOwnedShortcut(ExpandConstant('{autodesktop}\{#ApplicationName}.lnk'));
     RemoveDir(ExpandConstant('{group}'));

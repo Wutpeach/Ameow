@@ -23,9 +23,8 @@ During actual re-encoding, Full and the queue show orange Transcoding status. Or
 Eligible ordinary HTTP(S) files can use multiple connections through aria2, and native on-demand fragments can download in parallel. Speed depends on the source and network. Native chunked requests, some proxy combinations, clips, and ineligible sources keep their existing paths, so not every site will be faster. Available native downloads continue when aria2 is not ready.
 
 <details>
-<summary>Retrying galleries and short links</summary>
+<summary>Retrying videos and short links</summary>
 
-- Image tasks created from Imgur image/album or Bluesky post entries retry in the same task, keeping verified files and attempting remaining content in the original work folder.
 - Manual retries for videos and other generic entries create a new task with the original link, quality, and folder. Direct image links from these sites may also use the generic entry.
 - If a Bilibili short link fails before its work is identified, Retry can resolve it again with the original link, quality, folder, clip range, and encoding preference. An already identified work is still checked on retry. If resolution keeps failing, you can also submit the corresponding BV or av link.
 

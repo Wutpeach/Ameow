@@ -3,7 +3,7 @@ use crate::download::{
     process_supervisor::{self, Control, ProcessObservation, ProcessSpec},
     runtime::{self, RuntimeLease},
 };
-use std::{fs, path::Path, sync::Arc, time::Duration};
+use std::{fs, io::Read, path::Path, sync::Arc, time::Duration};
 pub fn verify(
     path: &Path,
     workspace: &Path,
@@ -11,7 +11,7 @@ pub fn verify(
     control: &Control,
     observer: Arc<dyn Fn(ProcessObservation) + Send + Sync>,
 ) -> Result<VerifiedMedia, String> {
-    let media = output::verify_data(path, workspace)?;
+    let media = output::verify_workspace_data(path, workspace)?;
     decode(&media.path, workspace, lease, control, observer)?;
     Ok(media)
 }
@@ -54,4 +54,20 @@ pub(super) fn decode(path: &Path, workspace: &Path, lease: &RuntimeLease, contro
         return Err("E_MEDIA_INVALID: image could not be completely decoded".into());
     }
     Ok(())
+}
+
+pub(crate) fn image_extension(path: &Path) -> Result<&'static str, String> {
+    let metadata = fs::symlink_metadata(path).map_err(|error| error.to_string())?;
+    if !crate::download::is_plain_file(&metadata) || metadata.len() == 0 {
+        return Err("E_MEDIA_INVALID: cover is not one regular nonempty image".into());
+    }
+    let mut prefix = [0u8; 32];
+    let count = fs::File::open(path).and_then(|mut file| file.read(&mut prefix)).map_err(|error| error.to_string())?;
+    match image::guess_format(&prefix[..count]) {
+        Ok(image::ImageFormat::Png) => Ok("png"),
+        Ok(image::ImageFormat::Jpeg) => Ok("jpg"),
+        Ok(image::ImageFormat::WebP) => Ok("webp"),
+        Ok(image::ImageFormat::Avif) => Ok("avif"),
+        _ => Err("E_MEDIA_INVALID: cover bytes are not a supported still image".into()),
+    }
 }

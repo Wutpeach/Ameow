@@ -1,5 +1,4 @@
 import { getDomain } from 'tldts';
-import { PAGE_ORIGINS, REQUIRED_PAGE_HOSTS } from './page-core.mjs';
 export const HOST = 'org.ameow.browser_sessions';
 export const SYNC_ERRORS = Object.freeze({
   E_COOKIE_READ: '浏览器会话读取失败', E_BRIDGE: '浏览器连接失败',
@@ -49,7 +48,7 @@ export function nativeClient(api) {
     if (response.version !== 1) { entry.reject(Error('E_SESSION_PROTOCOL')); close('E_SESSION_PROTOCOL'); }
     else if (!response.ok) entry.reject(Error(response.error || 'E_SESSION_PROTOCOL'));
     else if (!Array.isArray(response.sites)) { entry.reject(Error('E_SESSION_PROTOCOL')); close('E_SESSION_PROTOCOL'); }
-    else entry.resolve(response.sites);
+    else entry.resolve(entry.reload ? response.reload : response.sites);
   });
   port.onDisconnect.addListener(() => {
     // Reading lastError acknowledges it; its vendor text is never persisted.
@@ -66,7 +65,7 @@ export function nativeClient(api) {
         const message = { version: 1, request_id, operation };
         if (new TextEncoder().encode(JSON.stringify(message)).length > 512 * 1024) { reject(Error('E_SESSION_LIMIT')); return; }
         const timer = setTimeout(() => close(), 10000);
-        pending.set(request_id, { resolve, reject, timer });
+        pending.set(request_id, { resolve, reject, timer, reload: operation.operation === 'check_extension_reload' });
         try { port.postMessage(message); } catch { close(); }
       });
     },
@@ -75,6 +74,19 @@ export function nativeClient(api) {
 }
 export class Sessions {
   constructor(api, connect = () => nativeClient(api)) { this.api = api; this.connect = connect; }
+  async saveGrants(grants) {
+    await this.api.storage.local.set({ grants });
+    this.grantedSites = Object.keys(grants).filter(site=>!grants[site].revoking);
+  }
+  async matchingGrant(domain) {
+    if (!this.grantedSites) {
+      this.loadingSites ||= this.api.storage.local.get('grants').then(({grants={}})=>{
+        this.grantedSites ??= Object.keys(grants).filter(site=>!grants[site].revoking);
+      }).finally(()=>{this.loadingSites=null;});
+      await this.loadingSites;
+    }
+    return this.grantedSites.find(site=>within(domain,site));
+  }
   async state() {
     const state = await this.api.storage.local.get(['source_id', 'grants']);
     if (!state.source_id) {
@@ -146,16 +158,8 @@ export class Sessions {
     if (siteFromUrl(`https://${site}/`) !== site) throw Error('E_PAGE');
     const state = await this.state();
     state.grants[site] = { grant_id: crypto.randomUUID().replaceAll('-', ''), sequence: 0, pending: true, replaces, source_name };
-    await this.api.storage.local.set({ grants: state.grants });
+    await this.saveGrants(state.grants);
     return this.sync(site);
-  }
-  async releasePermission(site) {
-    // Chromium removes a narrower grant with its encompassing origin. Keep the
-    // HTTPS permission for required or enabled page tools; never request it again.
-    const state = await this.api.storage.local.get('page_tools');
-    const keepHttps = Object.keys(PAGE_ORIGINS).some(host => within(host, site) && (REQUIRED_PAGE_HOSTS.includes(host) || state.page_tools?.[host] !== false));
-    const origins = scope(site).filter(origin => !keepHttps || !origin.startsWith('https:'));
-    if (origins.length) await this.api.permissions.remove({ origins });
   }
   async sync(onlySite) {
     const state = await this.state();
@@ -164,7 +168,7 @@ export class Sessions {
     if (!selected.length) return results;
     // Reserve even failed attempts before I/O, so a later success supersedes their status.
     for (const [, grant] of selected) { grant.sequence += 1; grant.attempted_at = Date.now(); }
-    await this.api.storage.local.set({ grants: state.grants });
+    await this.saveGrants(state.grants);
     const remember = (site, grant, error) => { grant.error = safeError(error); grant.error_sequence = grant.sequence; results[site] = grant.error; };
     try { await this.withClient(async client => {
       for (const [site, grant] of selected) {
@@ -190,19 +194,18 @@ export class Sessions {
         } catch (error) {
           remember(site, grant, error);
           if (['E_SESSION_REVOKED', 'E_SESSION_SOURCE_CHANGED'].includes(grant.error)) {
-            delete state.grants[site]; await this.releasePermission(site);
+            delete state.grants[site];
           } else { try { await this.reportFailure(client, state, site, grant); } catch {} }
         }
       }
     }); } catch (error) { for (const [site, grant] of selected) remember(site, grant, error); }
-    await this.api.storage.local.set({ grants: state.grants });
+    await this.saveGrants(state.grants);
     return results;
   }
   async revoke(site) {
     // Persist revocation before I/O. Retries must never collect another snapshot.
     const state = await this.state();
-    if (state.grants[site]) { state.grants[site].revoking = true; await this.api.storage.local.set({ grants: state.grants }); }
-    await this.releasePermission(site);
+    if (state.grants[site]) { state.grants[site].revoking = true; await this.saveGrants(state.grants); }
     return this.sync(site);
   }
 }

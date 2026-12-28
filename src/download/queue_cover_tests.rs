@@ -22,13 +22,14 @@ fn cover_and_video_have_independent_admission_and_cover_never_changes_quality_de
 }
 
 #[test]
-fn cover_rejects_collection_and_private_urls_before_job_admission() {
+fn cover_rejects_private_urls_without_guessing_former_gallery_content() {
     let root = tempfile::tempdir().unwrap();
     let queue = DownloadCoordinator::update_test_queue(root.path());
-    for url in ["https://imgur.com/a/abc1234", "http://localhost/image.jpg", "file:///image.jpg"] {
+    for url in ["http://localhost/image.jpg", "file:///image.jpg"] {
         assert!(queue.submit_cover(url.into()).is_err(), "unexpected admission: {url}");
     }
     assert!(queue.snapshot().jobs.is_empty());
+    assert!(queue.submit_cover("https://imgur.com/a/abc1234".into()).is_ok());
 }
 
 #[test]

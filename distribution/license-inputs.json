@@ -6,7 +6,7 @@
       "obligation": "Preserve the versioned source and checked local full texts.",
       "source": "THIRD_PARTY_NOTICES.md",
       "destination": "licenses/THIRD_PARTY_NOTICES.md",
-      "sha256": "70124FC86AA3B3335AC2EF0A86210960B2900FB95C19EFE213889F1A6E767E70"
+      "sha256": "B84DE88A3F397D3F287EE95B027C4066CE6778C6189D76D52A53CB855654625E"
     },
     {
       "kind": "Ameow-owned code",

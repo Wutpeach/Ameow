@@ -1,6 +1,7 @@
 """Observe the pinned official aria2 downloader without replacing its transfer policy."""
 import re
 import subprocess
+import sys
 import threading
 import time
 from urllib.parse import urlsplit
@@ -20,6 +21,10 @@ _SUMMARY = re.compile(
 _MAX_BYTES = 1 << 53
 _MAX_LINE = 1024
 _STDERR_LIMIT = 65536
+# Exact releases reviewed independently on Windows and Apple Silicon macOS.
+# Unknown engines keep their native HTTP path.
+_WINDOWS_VERSIONS = ("2026.11.23", "2026.12.12")
+_MACOS_VERSIONS = ("2026.11.23", "2026.12.12")
 
 
 def _eligible(info, params):
@@ -124,7 +129,10 @@ class AmeowAria2PP(PostProcessor):
         # until this bridge has been verified against that version.
         base = getattr(external, "Aria2cFD", None)
         registry = getattr(external, "_BY_NAME", None)
-        compatible = (__version__ == "2026.11.23" and base is not None
+        approved = (__version__ in _WINDOWS_VERSIONS if sys.platform == "win32"
+                    else __version__ in _MACOS_VERSIONS if sys.platform == "darwin"
+                    else __version__ == "2026.11.23")
+        compatible = (approved and base is not None
                       and isinstance(registry, dict) and registry.get("aria2c") is not None
                       and callable(getattr(base, "_call_process", None))
                       and callable(getattr(base, "_hook_progress", None)))

@@ -2,7 +2,7 @@
 
 <p align="center">Your little desktop download cat. Just paste a link.</p>
 
-Ameow is a desktop media downloader for editors and content creators. Collect videos, images and galleries, mark clips on supported video pages, and reuse browser sessions you authorize. Follow progress, manage the queue and check saved results from the floating window.
+Ameow is a desktop media downloader for editors and content creators. Collect videos and cover images, mark clips on supported video pages, and reuse browser sessions you authorize. Follow progress, manage the queue and check saved results from the floating window.
 
 <p align="center">
   <a href="https://github.com/Wutpeach/Ameow/releases/latest"><strong>Download Ameow</strong></a> ·
@@ -21,12 +21,12 @@ Ameow is a desktop media downloader for editors and content creators. Collect vi
 
 ## What you can do
 
-- **Collect media links:** resolve video, image and gallery links and save results to your chosen folder.
+- **Collect media links:** resolve video links and save results to your chosen folder.
 - **Download a clip:** use Peek and Marker on supported video pages to select the part you want.
 - **Manage progress and quality:** follow the queue, cancel tasks, retry failures, and choose Highest, Balanced or Data saver.
 - **Use a browser or scripts:** the optional extension adds page tools and session sync; the CLI shares the desktop queue.
 
-Check the [yt-dlp site list](https://github.com/yt-dlp/yt-dlp/blob/master/supportedsites.md) for video and the [gallery-dl site list](https://github.com/mikf/gallery-dl/blob/master/docs/supportedsites.md) for images and galleries. Websites change; actual support depends on whether the link can be resolved and downloaded.
+Check the [yt-dlp site list](https://github.com/yt-dlp/yt-dlp/blob/master/supportedsites.md) for video support. Use a link to a single video when possible. Websites change; actual support depends on whether the link can be resolved and downloaded.
 
 ## Download and get started
 
@@ -57,7 +57,7 @@ Move closer to the desktop cat to expand the floating window, paste a link or ch
 
 Copy a media link and paste it into the floating window. Up to three tasks run at once while the rest wait. Follow progress, cancel a task or retry a failure in the queue. Completed files go to the folder chosen when the task was submitted.
 
-Eligible ordinary HTTP(S) files can use multiple connections; speed depends on the source and network. Components are prepared as needed, so gallery component problems do not block ready video downloads. When video needs encoding, Ameow prefers an available GPU by default. Choose Automatic, GPU, or CPU under Video encoding in Download settings. Full and the queue show actual encoding in orange; compatible tracks are still copied.
+Eligible ordinary HTTP(S) files can use multiple connections; speed depends on the source and network. Components are prepared as needed. When video needs encoding, Ameow prefers an available GPU by default. Choose Automatic, GPU, or CPU under Video encoding in Download settings. Full and the queue show actual encoding in orange; compatible tracks are still copied.
 
 <p align="center">
   <img src="docs/images/readme/paste-link.gif" alt="After a link is pasted into Ameow, the same example task moves from accepted to downloading." width="400">

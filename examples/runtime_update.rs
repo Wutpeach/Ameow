@@ -7,7 +7,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let value = |key: &str| args.iter().position(|a| a == key).and_then(|i| args.get(i + 1)).cloned();
     let downloader = match value("--downloader").as_deref().unwrap_or("yt-dlp") {
         "yt-dlp" => Downloader::YtDlp,
-        "gallery-dl" => Downloader::GalleryDl,
         _ => return Err("Unknown --downloader".into()),
     };
     if args.iter().any(|arg| arg == "--query") {

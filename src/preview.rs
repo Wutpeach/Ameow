@@ -133,7 +133,15 @@ pub fn snapshot(scene: &Scene) -> QueueSnapshot {
             p.merging = scene.state == "merging";
             snapshot(vec![j])
         }
-        "success" => snapshot(vec![job(1, JobPhase::Success, Some(1), None)]),
+        "success" => {
+            // Presentation-only facts; this scene never verifies or publishes a file.
+            let mut j = job(1, JobPhase::Success, Some(1), None);
+            j.accepted.quality_source = Some(ameow_next::download::quality::QualitySource::DesktopDefault);
+            j.delivered = Some(ameow_next::download::queue::DeliveredFile {
+                path: PathBuf::new(), bytes: 0, sha256: String::new(), width: Some(1080), height: Some(1920),
+            });
+            snapshot(vec![j])
+        },
         "partial" | "partial-retry-pending" => snapshot(vec![crate::queue_fixture::partial(Some(5))]),
         "partial-unknown" => snapshot(vec![crate::queue_fixture::partial(None)]),
         "failure" | "copy-failed" | "copied" | "retry-pending" | "retry-refused" => snapshot(vec![job(5, JobPhase::Failure, Some(5), None)]),

@@ -1,7 +1,6 @@
 .trellis/workspace/*/journal-*.md merge=union
 # Signed release fixtures must retain their exact upstream bytes on checkout.
 assets/test/yt-dlp-2026.10.26-SHA2-256SUMS* -text
-assets/test/gallery-dl-*-SHA256SUMS* -text
 # The packaged-provider gate hashes this test entry before staging it.
 /tests/assets/ejs_probe.py text eol=lf
 # Keep the bilingual documentation entry points consistent on Windows checkout.
@@ -23,3 +22,6 @@ assets/test/gallery-dl-*-SHA256SUMS* -text
 /distribution/macos-license-inputs.json -text
 /src/download/macos-runtime-notice-inputs.md -text
 /src/download/macos-runtime-licenses.txt -text
+/scripts/aria2_windows/** text eol=lf
+/scripts/aria2-slim.conf text eol=lf
+/scripts/build_aria2_macos.sh text eol=lf

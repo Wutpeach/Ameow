@@ -5,16 +5,16 @@
     {
       "name": "python",
       "version": "3.13.18",
-      "url": "https://github.com/astral-sh/python-build-standalone/releases/download/20261110/cpython-3.13.18%2B20261110-aarch64-apple-darwin-install_only.tar.gz",
-      "bytes": 25598083,
-      "sha256": "1AFD3983237C2A10277345F235BE730E9CB49A123E0574ED252DBF3A841A24E4",
+      "url": "https://github.com/astral-sh/python-build-standalone/releases/download/20261201/cpython-3.13.18%2B20261201-aarch64-apple-darwin-install_only.tar.gz",
+      "bytes": 25660261,
+      "sha256": "2B0C3A141C5AF9EA19383ECFC42FD52158E9EF74CFDAF5A18050534436BF27B1",
       "license": "Python-2.0 and bundled dependency licenses",
-      "source": "https://github.com/astral-sh/python-build-standalone/releases/tag/20261110",
+      "source": "https://github.com/astral-sh/python-build-standalone/releases/tag/20261201",
       "files": [
         {
           "archive_path": "python/bin/python3.13",
           "name": "python/bin/python3.13",
-          "sha256": "5A1F8E0BAE93B411608B7EDAD162865EE66E28EF4D6075B14A0096E6A6BE8F4F",
+          "sha256": "188FD7A0E7D3CEC59ADD196AAB6A69B8BE72E16CF6C8E106CA2ED6B4A8F60197",
           "probe": "--version",
           "version_contains": "Python 3.13.18"
         }
@@ -22,37 +22,37 @@
     },
     {
       "name": "yt-dlp",
-      "version": "2026.11.23",
-      "url": "https://github.com/yt-dlp/yt-dlp/releases/download/2026.11.23/yt-dlp",
-      "bytes": 3073120,
-      "sha256": "E8665ED64D6B9172773E812F891FB707A0CB1EE8D9EF4FC1ACB00CABEE4C5256",
+      "version": "2026.12.12",
+      "url": "https://github.com/yt-dlp/yt-dlp/releases/download/2026.12.12/yt-dlp",
+      "bytes": 3080686,
+      "sha256": "64DC23FCD1838B1C085D20B4E60C63ADD7D8847F93348F58F28DC91DDF9A07CF",
       "license": "Unlicense; bundled EJS and dependencies retain their licenses",
-      "source": "https://github.com/yt-dlp/yt-dlp/tree/2026.11.23",
+      "source": "https://github.com/yt-dlp/yt-dlp/tree/2026.12.12",
       "files": [
         {
           "archive_path": null,
           "name": "yt-dlp",
-          "sha256": "E8665ED64D6B9172773E812F891FB707A0CB1EE8D9EF4FC1ACB00CABEE4C5256",
+          "sha256": "64DC23FCD1838B1C085D20B4E60C63ADD7D8847F93348F58F28DC91DDF9A07CF",
           "probe": "--version",
-          "version_contains": "2026.11.23"
+          "version_contains": "2026.12.12"
         }
       ]
     },
     {
       "name": "deno",
-      "version": "2.9.8",
-      "url": "https://github.com/denoland/deno/releases/download/v2.9.8/deno-aarch64-apple-darwin.zip",
-      "bytes": 38770795,
-      "sha256": "9F0BF660393DA2EAFF044CDC7444CB08C73F235849B61D224D825A194CE7C98E",
+      "version": "2.9.10",
+      "url": "https://github.com/denoland/deno/releases/download/v2.9.10/deno-aarch64-apple-darwin.zip",
+      "bytes": 39611127,
+      "sha256": "CA251CC3A3E5372D6E3E45FE897F618B85B810996D23397D5C07C2581E7D0B85",
       "license": "MIT",
-      "source": "https://github.com/denoland/deno/tree/v2.9.8",
+      "source": "https://github.com/denoland/deno/tree/v2.9.10",
       "files": [
         {
           "archive_path": "deno",
           "name": "deno",
-          "sha256": "D1E99265E5E6EE096C5780D88FF7D3E6CFDF33B1953A118B4889CAB8CA6980BA",
+          "sha256": "90B73E204E819C4ACDC3EE8BE3CBFF1730C42A64789DBD0914B6F92523D81C4D",
           "probe": "--version",
-          "version_contains": "deno 2.9.8"
+          "version_contains": "deno 2.9.10"
         }
       ]
     },
@@ -89,24 +89,6 @@
           "sha256": "2738AA46A7F9ACBC8AB09A6715554C90F7DE603171AC403726765685DF6A0059",
           "probe": "-version",
           "version_contains": "ffprobe version 9.0.2"
-        }
-      ]
-    },
-    {
-      "name": "gallery-dl",
-      "version": "1.32.21",
-      "url": "https://files.pythonhosted.org/packages/80/e3/889fb3ac6dabd28ff432763e0414ddb7d0d6a3b38df88d6e602e185548c8/gallery_dl-1.32.21-py3-none-any.whl",
-      "bytes": 957131,
-      "sha256": "F3F3E62BF3863CAE6E1635045748C50FC51D52C111CA64B068D618E9334E8811",
-      "license": "GPL-2.0-only; wheel dependencies have separate licenses",
-      "source": "https://github.com/mikf/gallery-dl/tree/v1.32.21",
-      "files": [
-        {
-          "archive_path": null,
-          "name": "gallery-dl",
-          "sha256": "006B2522083767789CFE0F1D9B4E5A8BEEC14C319642F348A06FC0786AB5C20C",
-          "probe": "--version",
-          "version_contains": "1.32.21"
         }
       ]
     },

@@ -1,11 +1,28 @@
 use super::*;
 
 #[test]
-fn gallery_same_id_retry_waits_for_new_attempt_after_failure_or_partial() {
+fn current_page_finite_result_retains_safe_candidate_failure_without_raw_text() {
+    let parent = tempfile::tempdir().unwrap();
+    let root = parent.path().join("safe-page-diagnostics");
+    let mut options = parse(vec!["scenario".into(), "--case".into(), "success".into(), "--root".into(), root.to_str().unwrap().into()]).unwrap();
+    options.scenario = Some("current-page-diagnostics".into());
+    let result = execute(options).unwrap();
+    assert_eq!(result["exit_code"], 4);
+    assert_eq!(result["owner_settled"], true);
+    let failure = &result["state"]["tasks"][0]["failure"];
+    assert_eq!(failure["code"], "E_PAGE_CANDIDATES_EXHAUSTED");
+    assert_eq!(failure["stage"], "transfer");
+    assert_eq!(failure["candidate_failure"], "E_MEDIA_LOCAL_OUTPUT");
+    assert!(!result.to_string().contains("SECRET"));
+    assert!(!fs::read_to_string(root.join("evidence/events.jsonl")).unwrap().contains("SECRET"));
+}
+
+#[test]
+fn collection_same_id_retry_waits_for_new_attempt_after_failure_or_partial() {
     let parent = tempfile::tempdir().unwrap();
     for (case, prior_phase) in [
-        ("gallery-failure", "Failure"),
-        ("gallery-partial", "Partial"),
+        ("collection-failure", "Failure"),
+        ("collection-partial", "Partial"),
     ] {
         let root = parent.path().join(case);
         let mut options = parse(vec![
@@ -219,4 +236,20 @@ fn held_is_never_cancelled_or_settled_and_log_is_bounded() {
         thread::sleep(Duration::from_millis(10));
     }
     assert!(backend.snapshot().stopped);
+}
+
+#[test]fn current_page_host_retains_completion_before_first_poll(){
+ let mut retention=TerminalRetention::new();let hard=Duration::from_secs(180);let signature=Some(vec![(1,1)]);
+ assert!(!retention.finished(Duration::from_millis(50),hard,signature.clone()));
+ for millis in [1200,2700,4200]{assert!(!retention.finished(Duration::from_millis(millis),hard,signature.clone()));}
+ assert!(retention.finished(Duration::from_millis(5050),hard,signature));
+}
+#[test]fn current_page_host_retains_inter_poll_completion_and_respects_hard_timeout(){
+ let mut retention=TerminalRetention::new();let hard=Duration::from_secs(10);let signature=Some(vec![(1,1)]);
+ assert!(!retention.finished(Duration::from_millis(1200),hard,None));
+ assert!(!retention.finished(Duration::from_millis(1900),hard,signature.clone()));
+ for millis in [2700,4200,5700]{assert!(!retention.finished(Duration::from_millis(millis),hard,signature.clone()));}
+ assert!(retention.finished(Duration::from_millis(6900),hard,signature));
+ assert!(!retention.finished(Duration::from_millis(9000),hard,Some(vec![(1,1),(2,1)])));
+ assert!(retention.finished(Duration::from_secs(10),hard,Some(vec![(1,1),(2,1)])));
 }
