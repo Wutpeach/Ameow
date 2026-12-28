@@ -455,8 +455,10 @@ impl Render for PinMenu {
 
 impl CaptureEditor {
     pub(super) fn dismiss_pin_menu(&mut self, cx: &mut Context<Self>) -> bool {
+        self.pin_menu_serial = self.pin_menu_serial.wrapping_add(1);
+        let pending = std::mem::take(&mut self.pin_menu_opening);
         let Some(handle) = self.pin_menu.take() else {
-            return false;
+            return pending;
         };
         let editor = cx.weak_entity();
         cx.defer(move |cx| {
@@ -510,6 +512,9 @@ impl CaptureEditor {
         let parent = self.handle;
         let (language, night) = (self.language, self.night);
         let hint = view_hint(language, self.pin_thumbnail());
+        self.pin_menu_opening = true;
+        let serial = self.pin_menu_serial;
+        let editor_for_builder = editor.clone();
         let opened = cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(place.bounds)),
@@ -523,10 +528,10 @@ impl CaptureEditor {
                 window_background: WindowBackgroundAppearance::Transparent,
                 ..Default::default()
             },
-            |popup, cx| {
+            move |popup, cx| {
                 cx.new(|cx| {
                     PinMenu::new(
-                        editor.clone(),
+                        editor_for_builder,
                         parent,
                         language,
                         night,
@@ -539,14 +544,19 @@ impl CaptureEditor {
                 })
             },
         );
-        match opened {
-            Ok(handle) => {
-                let popup: AnyWindowHandle = handle.into();
-                self.pin_menu = Some(popup);
-                cx.spawn(async move |_, cx| {
+        cx.spawn(async move |_, cx| {
+            match opened.await {
+                Ok(handle) => {
+                    let popup: AnyWindowHandle = handle.into();
                     let live = editor
-                        .update(cx, |v, _| {
-                            !v.closed && v.pin.is_some() && v.pin_menu == Some(popup)
+                        .update(cx, |v, cx| {
+                            if v.closed || v.pin.is_none() || v.pin_menu_serial != serial {
+                                return false;
+                            }
+                            v.pin_menu_opening = false;
+                            v.pin_menu = Some(popup);
+                            cx.notify();
+                            true
                         })
                         .unwrap_or(false);
                     if !live {
@@ -589,15 +599,19 @@ impl CaptureEditor {
                     if !result {
                         let _ = handle.update(cx, |menu, w, cx| menu.finish(None, w, cx));
                     }
-                })
-                .detach();
-                cx.notify();
+                }
+                Err(error) => {
+                    let _ = editor.update(cx, |v, cx| {
+                        if v.pin_menu_serial == serial {
+                            v.pin_menu_opening = false;
+                            v.message = Some(error.to_string());
+                            cx.notify();
+                        }
+                    });
+                }
             }
-            Err(error) => {
-                self.message = Some(error.to_string());
-                cx.notify();
-            }
-        }
+        })
+        .detach();
     }
 }
 

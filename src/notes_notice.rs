@@ -130,32 +130,67 @@ impl NotesWindow {
         w.defer(cx, move |parent, cx| {
             let Some(editor) = owner.upgrade() else { return; };
             if editor.read(cx).deletion_notice.epoch != epoch { return; }
-            editor.update(cx, |v, _| v.deletion_notice.opening = false);
-            if !editor.read(cx).visible || !editor.read(cx).deletion_notice.presence.visible() { return; }
+            if !editor.read(cx).visible || !editor.read(cx).deletion_notice.presence.visible() {
+                editor.update(cx, |v, _| v.deletion_notice.opening = false);
+                return;
+            }
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(place.bounds)), kind: WindowKind::PopUp,
                 titlebar: None, show: false, focus: false, is_movable: false, is_resizable: false,
                 is_minimizable: false, window_background: WindowBackgroundAppearance::Transparent,
                 ..Default::default()
             };
-            let result = cx.open_window(options, |popup, cx| {
-                let view = cx.new(|cx| Notice { owner,
-                    _changes: cx.observe(&editor, |_, _, cx| cx.notify()) });
+            let observed_editor = editor.clone();
+            let notice_owner = owner.clone();
+            let opening = cx.open_window(options, move |popup, cx| {
+                let view = cx.new(|cx| Notice { owner: notice_owner,
+                    _changes: cx.observe(&observed_editor, |_, _, cx| cx.notify()) });
                 cx.new(|cx| gpui_component::Root::new(view, popup, cx).bg(transparent_black()))
             });
-            if let Ok(handle) = result {
-                editor.update(cx, |v, _| {
-                    v.deletion_notice.native = Some(handle.into());
-                    v.deletion_notice.place = Some(place);
+            parent.spawn(cx, async move |cx| {
+                let result = opening.await;
+                let completed = cx.update(|parent, cx| {
+                    let Some(editor) = owner.upgrade() else {
+                        if let Ok(handle) = &result {
+                            let _ = handle.update(cx, |_, popup, _| popup.remove_window());
+                        }
+                        return;
+                    };
+                    let current = editor.read(cx);
+                    if current.deletion_notice.epoch != epoch {
+                        if let Ok(handle) = &result {
+                            let _ = handle.update(cx, |_, popup, _| popup.remove_window());
+                        }
+                        return;
+                    }
+                    let visible = current.visible && current.deletion_notice.presence.visible();
+                    let show = current.show_native_windows();
+                    editor.update(cx, |v, _| v.deletion_notice.opening = false);
+                    if !visible {
+                        if let Ok(handle) = &result {
+                            let _ = handle.update(cx, |_, popup, _| popup.remove_window());
+                        }
+                        return;
+                    }
+                    if let Ok(handle) = &result {
+                        editor.update(cx, |v, _| {
+                            v.deletion_notice.native = Some((*handle).into());
+                            v.deletion_notice.place = Some(place);
+                        });
+                        let _ = handle.update(cx, |_, popup, cx| {
+                            native::place_popup(popup, place, cx);
+                            native::configure_popup(parent, popup, true, false, cx);
+                            native::retire_popup(popup);
+                            if show { native::show_popup(popup, false); }
+                        });
+                    }
                 });
-                let show = editor.read(cx).show_native_windows();
-                let _ = handle.update(cx, |_, popup, cx| {
-                    native::place_popup(popup, place, cx);
-                    native::configure_popup(parent, popup, true, false, cx);
-                    native::retire_popup(popup);
-                    if show { native::show_popup(popup, false); }
-                });
-            }
+                if completed.is_err() {
+                    if let Ok(handle) = result {
+                        let _ = handle.update(cx, |_, popup, _| popup.remove_window());
+                    }
+                }
+            }).detach();
         });
     }
 }

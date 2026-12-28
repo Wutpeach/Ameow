@@ -132,7 +132,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         dirty: true,
         source_sha256: hash(b"synthetic first-boot layout fixture"),
         cargo_lock_sha256: hash(&fs::read(repository.join("Cargo.lock"))?),
-        toolchain: "1.98.1".into(),
+        toolchain: "1.100.1".into(),
         trust: trust.clone(),
         app: FileRecord::of("Ameow.exe", &app),
         launcher: FileRecord::of("AmeowLauncher.exe", &launcher),

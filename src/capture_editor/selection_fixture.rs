@@ -15,7 +15,10 @@ pub(super) fn run_recording(output: PathBuf, night: bool) {
                 height: 640,
                 rgba: [224, 232, 238, 255].repeat(900 * 640),
             });
-            let view = open_group_fixture(&mut owner, source, &output, night, None, cx);
+            let opened = open_group_fixture(&mut owner, source, &output, night, None, cx);
+            cx.spawn(async move |cx| {
+            let view = opened.await;
+            cx.update(|cx| {
             if let Some(cache)=std::env::var_os("AMEOW_TEST_FINDER_RUNTIME") {
                 verify_recording_finder(view,output,PathBuf::from(cache),cx);
                 return;
@@ -82,7 +85,7 @@ pub(super) fn run_recording(output: PathBuf, night: bool) {
                     *started_record.borrow_mut() = Some((target, bounds, preferences));
                     Ok(())
                 },
-                |_, _| panic!("unexpected recovery"),
+                |_, _, _| panic!("unexpected recovery"),
             );
             view.update(cx, |v, cx| {
                 v.doc.selection = Rect {
@@ -343,6 +346,8 @@ pub(super) fn run_recording(output: PathBuf, night: bool) {
                 })
                 .unwrap();
             cx.quit();
+            });
+            }).detach();
         });
 }
 
@@ -366,10 +371,10 @@ fn verify_recording_finder(view: Entity<CaptureEditor>, out: PathBuf, root: Path
         folder.clone(),
         |_, _| Ok(()),
         |_, _, _, _, _| panic!("unexpected begin"),
-        move |_, cx| {
+        move |_, _, cx| {
             std::fs::write(&callback, "opened").unwrap();
             cx.defer(|cx| cx.quit());
-            Ok(())
+            Task::ready(Ok(()))
         },
     );
     let region = Rect {
@@ -824,12 +829,15 @@ fn open_group_fixture(
     night: bool,
     complete: Option<SharedSelection>,
     cx: &mut App,
-) -> Entity<CaptureEditor> {
+) -> Task<Entity<CaptureEditor>> {
     let (peers, closed) = owner.begin_overlay(complete.is_some());
     let editor_peers = peers.clone();
     let store = owner.store.clone();
-    let mut view = None;
-    cx.open_window(
+    let created = Rc::new(RefCell::new(None));
+    let created_for_builder = created.clone();
+    let output = output.to_path_buf();
+    let windows = owner.windows.clone();
+    let opened = cx.open_window(
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds::new(
                 position([-20000., -20000.]),
@@ -840,7 +848,7 @@ fn open_group_fixture(
             titlebar: None,
             ..Default::default()
         },
-        |w, cx| {
+        move |w, cx| {
             let editor = cx.new(|cx| {
                 let mut editor = CaptureEditor::new(
                     Document::new(source).unwrap(),
@@ -872,15 +880,17 @@ fn open_group_fixture(
                 editor.selection_controls.pointer = false;
                 editor
             });
-            view = Some(editor.clone());
+            *created_for_builder.borrow_mut() = Some(editor.clone());
             cx.new(|cx| gpui_component::Root::new(editor, w, cx))
         },
-    )
-    .unwrap();
-    let view = view.unwrap();
-    owner.windows.push(view.downgrade());
-    peers.borrow_mut().push(view.downgrade());
-    view
+    );
+    cx.spawn(async move |_| {
+        opened.await.unwrap();
+        let view = created.borrow_mut().take().unwrap();
+        windows.borrow_mut().push(view.downgrade());
+        peers.borrow_mut().push(view.downgrade());
+        view
+    })
 }
 
 pub(super) fn run(output: PathBuf, night: bool) {
@@ -916,24 +926,29 @@ pub(super) fn run(output: PathBuf, night: bool) {
         tokens::sync_kit_theme(night, cx);
         let mut owner = EditorOwner::new(output.clone()).unwrap();
         let store = owner.store.clone();
-        let mut view = None;
+        let created = Rc::new(RefCell::new(None));
+        let created_for_builder = created.clone();
+        let output_for_builder = output.clone();
         let new_started = Instant::now();
-        let handle = cx.open_window(WindowOptions {
+        let opened = cx.open_window(WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds::new(position([-20000., -20000.]), size(px(900.), px(640.))))),
             show: false, focus: false, titlebar: None, app_owns_titlebar_drag: true,
             ..Default::default()
-        }, |w, cx| {
+        }, move |w, cx| {
             let entity = cx.new(|cx| CaptureEditor::new(
                 Document::new(source).unwrap(), PixelRect { x: -900, y: 0, width: 900, height: 640 },
-                output.clone(), store, Language::Chinese, night, false, None, None,
+                output_for_builder, store, Language::Chinese, night, false, None, None,
                 Rect { x: 0., y: 0., width: 900., height: 640. }, Rc::default(), Arc::new(targets()), w, cx,
             ));
-            view = Some(entity.clone());
+            *created_for_builder.borrow_mut() = Some(entity.clone());
             cx.new(|cx| gpui_component::Root::new(entity, w, cx))
-        }).unwrap();
+        });
+        cx.spawn(async move |cx| {
+        let handle = opened.await.unwrap();
+        cx.update(|cx| {
         let new_ms = new_started.elapsed().as_millis();
-        let view = view.unwrap();
-        owner.windows.push(view.downgrade());
+        let view = created.borrow_mut().take().unwrap();
+        owner.windows.borrow_mut().push(view.downgrade());
         let closed_count = Rc::new(std::cell::Cell::new(0));
         let count = closed_count.clone();
         owner.set_close_handler(move |_| count.set(count.get() + 1), cx);
@@ -1272,11 +1287,14 @@ pub(super) fn run(output: PathBuf, night: bool) {
                 let old_count = Rc::new(std::cell::Cell::new(0));
                 let new_handler_count = Rc::new(std::cell::Cell::new(0));
                 let region_count = Rc::new(std::cell::Cell::new(0));
-                let (old, region) = cx.update(|_, cx| {
+                let old = cx.update(|_, cx| {
                     let count = old_count.clone();
                     owner.set_close_handler(move |_| count.set(count.get() + 1), cx);
                     let source = view.read(cx).doc.source.clone();
-                    let old = open_group_fixture(&mut owner, source.clone(), &output, night, None, cx);
+                    open_group_fixture(&mut owner, source, &output, night, None, cx)
+                }).unwrap().await;
+                let region = cx.update(|_, cx| {
+                    let source = view.read(cx).doc.source.clone();
                     let old_handle = old.read(cx).handle;
                     old_handle.update(cx, |_, w, cx| old.update(cx, |v, cx| {
                         move_to(v, [230., 200.], false, w, cx);
@@ -1292,7 +1310,10 @@ pub(super) fn run(output: PathBuf, night: bool) {
                     owner.set_close_handler(move |_| count.set(count.get() + 1), cx);
                     let count = region_count.clone();
                     let complete: SharedSelection = Rc::new(RefCell::new(Some(Box::new(move |_, _| count.set(count.get() + 1)))));
-                    let region = open_group_fixture(&mut owner, source, &output, night, Some(complete), cx);
+                    open_group_fixture(&mut owner, source, &output, night, Some(complete), cx)
+                }).unwrap().await;
+                cx.update(|_, cx| {
+                    let old_handle = old.read(cx).handle;
                     let region_handle = region.read(cx).handle;
                     region_handle.update(cx, |_, w, cx| region.update(cx, |v, cx| move_to(v, [230., 200.], false, w, cx))).unwrap();
                     let mut cumulative = targets();
@@ -1305,7 +1326,6 @@ pub(super) fn run(output: PathBuf, night: bool) {
                     old_handle.update(cx, |_, w, cx| old.update(cx, |v, cx| v.close(w, cx))).unwrap();
                     assert!(!region.read(cx).closed);
                     assert!(region.read(cx).selection_complete.is_some());
-                    (old, region)
                 }).unwrap();
                 cx.background_executor().timer(Duration::from_millis(20)).await;
                 assert_eq!(old_count.get(), 1);
@@ -1349,6 +1369,9 @@ pub(super) fn run(output: PathBuf, night: bool) {
                             None,
                             cx,
                         );
+                        edge
+                    }).unwrap().await;
+                cx.update(|_, cx| {
                         let preferences_root = output.clone();
                         edge.update(cx, |v, _| {
                             v.language = if night {
@@ -1371,9 +1394,7 @@ pub(super) fn run(output: PathBuf, night: bool) {
                             v.pointer_stamp =
                                 Some(Arc::new(pointer::PointerStamp::generated_fixture(400, 300)));
                         });
-                        edge
-                    })
-                    .unwrap();
+                    }).unwrap();
                 let edge_window = cx.update(|_, cx| edge.read(cx).handle).unwrap();
                 let narrow = Rect {
                     x: 887.,
@@ -1682,6 +1703,8 @@ pub(super) fn run(output: PathBuf, night: bool) {
                 cx.update(|_, cx| cx.quit()).unwrap();
             }).detach();
         }).unwrap();
+        });
+        }).detach();
     });
 }
 
@@ -2147,9 +2170,14 @@ async fn compact_proof(
         })
         .unwrap();
     let region = received.get().unwrap();
+    let (language, night) = cx
+        .update(|_, cx| {
+            let v = view.read(cx);
+            (v.language, v.night)
+        })
+        .unwrap();
+    crate::recording_window::fixture::capture_region(output, region, language, night, cx).await;
     cx.update(|w, cx| {
-        let v = view.read(cx);
-        crate::recording_window::fixture::capture_region(output, region, v.language, v.night, cx);
         view.update(cx, |v, cx| {
             v.doc = original;
             v.overlay_closed = closed;

@@ -354,7 +354,7 @@ mod tests {
             cx.text_system()
                 .add_fonts(LATIN_FONT_BYTES.into_iter().map(Cow::Borrowed).collect())
                 .unwrap();
-            cx.open_window(
+            let opening = cx.open_window(
                 WindowOptions {
                     show: false,
                     focus: false,
@@ -421,9 +421,11 @@ mod tests {
                     }
                     cx.new(|_| FontCheck)
                 },
-            )
-            .unwrap();
-            cx.quit();
+            );
+            cx.spawn(async move |cx| {
+                opening.await.unwrap();
+                cx.update(|cx| cx.quit());
+            }).detach();
         });
     }
 }

@@ -454,7 +454,7 @@ type Begin = Rc<
         &mut App,
     ) -> Result<(), String>,
 >;
-type Recover = Rc<dyn Fn(Recovered, &mut App) -> Result<(), String>>;
+type Recover = Rc<dyn Fn(Recovered, Control, &mut App) -> Task<Result<(), String>>>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Menu {
@@ -510,7 +510,7 @@ impl Session {
             &mut App,
         ) -> Result<(), String>
         + 'static,
-        recover: impl Fn(Recovered, &mut App) -> Result<(), String> + 'static,
+        recover: impl Fn(Recovered, Control, &mut App) -> Task<Result<(), String>> + 'static,
     ) -> Self {
         Self {
             setup,
@@ -934,6 +934,24 @@ impl CaptureEditor {
                 .background_executor()
                 .spawn(async move { recording_window::prepare_recovery(root, entry, &control) })
                 .await;
+            let opening = this
+                .update_in(cx, |v, _, cx| {
+                    let session = v.recording.as_ref()?;
+                    let control = session.preparing.as_ref()?;
+                    if v.closed || control.is_cancelled() {
+                        return None;
+                    }
+                    Some(result.map(|value| (session.recover)(value, control.clone(), cx)))
+                })
+                .ok()
+                .flatten();
+            let Some(opening) = opening else {
+                return;
+            };
+            let result = match opening {
+                Ok(task) => task.await,
+                Err(error) => Err(error),
+            };
             let _ = this.update_in(cx, |v, w, cx| {
                 let Some(session) = &mut v.recording else {
                     return;
@@ -943,7 +961,7 @@ impl CaptureEditor {
                 };
                 v.message = None;
                 if !v.closed && !control.is_cancelled() {
-                    match result.and_then(|value| (session.recover)(value, cx)) {
+                    match result {
                         Ok(()) => {
                             v.close(w, cx);
                         }

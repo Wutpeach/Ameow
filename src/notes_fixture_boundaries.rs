@@ -61,8 +61,10 @@ pub(super) fn run(store: Store, output: PathBuf, case: String) {
                 std::fs::create_dir_all(&dir).unwrap();
                 std::fs::write(dir.join("note.json"), b"{broken document").unwrap();
             }
-            let mut owner = None;
-            let host = cx
+            let owner = Rc::new(RefCell::new(None));
+            let built_owner = owner.clone();
+            let window_store = store.clone();
+            let opening = cx
                 .open_window(
                     WindowOptions {
                         show: false,
@@ -73,7 +75,7 @@ pub(super) fn run(store: Store, output: PathBuf, case: String) {
                         ))),
                         ..Default::default()
                     },
-                    |w, cx| {
+                    move |w, cx| {
                         let mut options = crate::Options::from_args();
                         options.fixture = true;
                         options.preview = false;
@@ -82,20 +84,24 @@ pub(super) fn run(store: Store, output: PathBuf, case: String) {
                         let (ui, commands) = crate::download_ui::DownloadUi::notes_test_transport();
                         main.update(cx, |m, cx| {
                             m.notes_hidden_fixture = true;
-                            m.notes_store = Some(store.clone());
+                            m.notes_store = Some(window_store);
                             m.notes_enabled = true;
                             m.downloads = Some(ui);
                             m.start_notes_listener(cx);
                         });
-                        owner = Some((main, commands));
+                        *built_owner.borrow_mut() = Some((main, commands));
                         cx.new(|_| Blank)
                     },
-                )
-                .unwrap();
-            let (main, commands) = owner.unwrap();
+                );
+            cx.spawn(async move |cx| {
+            let host = opening.await.expect("open Notes boundary host");
+            cx.update(|cx| {
+            let (main, commands) = owner.borrow_mut().take().unwrap();
             host.update(cx, |_, w, cx| {
                 w.spawn(cx, async move |cx| {
-                    if case.starts_with("a-") {
+                    if case == "opening" {
+                        opening_lifecycle(&main, &store, &output, cx).await;
+                    } else if case.starts_with("a-") {
                         cold_quit(&main, &commands, &store, &output, &case, cx).await;
                     } else if case == "b" || case == "b-disable-first" {
                         settle_overlap(&main, &commands, &store, &output, &case, cx).await;
@@ -113,8 +119,87 @@ pub(super) fn run(store: Store, output: PathBuf, case: String) {
                 .detach();
             })
             .unwrap();
+            });
+            }).detach();
         });
 }
+async fn opening_lifecycle(
+    main: &Entity<Prototype>, store: &Store, output: &std::path::Path,
+    cx: &mut AsyncWindowContext,
+) {
+    let before = cx.update(|_, cx| cx.windows().len()).unwrap();
+    cx.update(|_, cx| main.update(cx, |m, cx| {
+        m.summon_notes(false, cx);
+        m.summon_notes(true, cx);
+        assert_eq!(m.notes_opening, Some(true));
+        assert!(m.notes_view.is_none());
+    })).unwrap();
+    super::opened(main, cx).await;
+    let (handle, view) = cx.update(|_, cx| note(main, cx)).unwrap();
+    assert_eq!(cx.update(|_, cx| cx.windows().len()).unwrap(), before + 1);
+    handle.update(cx, |_, w, cx| {
+        view.update(cx, |v, cx| {
+            v.native_popup_fixture = true;
+            v.panel(Panel::Browse, w, cx);
+        });
+        w.refresh();
+        let _ = w.draw(cx);
+    }).unwrap();
+    handle.update(cx, |_, w, cx| view.update(cx, |v, cx| v.panel(Panel::Editor, w, cx))).unwrap();
+    cx.background_executor().timer(Duration::from_millis(30)).await;
+    assert!(cx.update(|_, cx| view.read(cx).fixture_popup().is_none()).unwrap());
+    assert_eq!(cx.update(|_, cx| cx.windows().len()).unwrap(), before + 1);
+    cx.update(|_, cx| main.update(cx, |m, cx| {
+        m.summon_notes(false, cx);
+        let current: AnyWindowHandle = m.notes_window.unwrap().into();
+        assert_eq!(current, handle);
+        m.set_notes_enabled(false, cx);
+    })).unwrap();
+    saved(&view, cx).await;
+    for _ in 0..100 {
+        if cx.update(|_, cx| main.read(cx).notes_view.is_none()).unwrap() { break; }
+        cx.background_executor().timer(Duration::from_millis(10)).await;
+    }
+    assert!(!store.workspace().unwrap().enabled);
+    cx.update(|_, cx| main.update(cx, |m, cx| {
+        m.set_notes_enabled(true, cx);
+        m.summon_notes(false, cx);
+        assert!(m.notes_opening.is_some() && m.notes_view.is_none());
+        m.set_notes_enabled(false, cx);
+    })).unwrap();
+    for _ in 0..100 {
+        if cx.update(|_, cx| main.read(cx).notes_opening.is_none()).unwrap() { break; }
+        cx.background_executor().timer(Duration::from_millis(10)).await;
+    }
+    cx.update(|_, cx| {
+        let m = main.read(cx);
+        assert!(m.notes_opening.is_none() && m.notes_view.is_none());
+        assert_eq!(cx.windows().len(), before);
+    }).unwrap();
+    let gate = cx.update(|_, cx| main.read(cx).downloads.as_ref().unwrap().exit_permit.clone()).unwrap();
+    cx.update(|_, cx| main.update(cx, |m, cx| {
+        m.set_notes_enabled(true, cx);
+        m.summon_notes(false, cx);
+        let request = gate.request(ExitKind::Update { interactive: true });
+        m.poll_notes_exit(cx);
+        assert_eq!(gate.current().unwrap().id, request.id);
+        assert_eq!(gate.current().unwrap().status, ExitStatus::Granted);
+    })).unwrap();
+    for _ in 0..100 {
+        if cx.update(|_, cx| main.read(cx).notes_opening.is_none()).unwrap() { break; }
+        cx.background_executor().timer(Duration::from_millis(10)).await;
+    }
+    cx.update(|_, cx| {
+        let m = main.read(cx);
+        assert!(m.notes_opening.is_none() && m.notes_view.is_none());
+        assert_eq!(cx.windows().len(), before);
+    }).unwrap();
+    receipt(output, serde_json::json!({"case":"opening", "duplicateSummonCreatesOneWindow":true,
+        "disableDuringOpeningRemovesWindow":true,"exitDuringOpeningRemovesWindow":true,
+        "dismissDuringPopupOpeningRemovesWindow":true,
+        "mode":"owned hidden windows; no OS input"}));
+}
+
 async fn cold_quit(
     main: &Entity<Prototype>,
     commands: &Receiver<QueueCommand>,
@@ -219,6 +304,7 @@ async fn settle_overlap(
 ) {
     cx.update(|_, cx| main.update(cx, |m, cx| m.summon_notes(false, cx)))
         .unwrap();
+    super::opened(main, cx).await;
     let (handle, view) = cx.update(|_, cx| note(main, cx)).unwrap();
     saved(&view, cx).await;
     let (target, document, id) = cx
@@ -326,6 +412,7 @@ async fn composition_error(
 ) {
     cx.update(|_, cx| main.update(cx, |m, cx| m.summon_notes(false, cx)))
         .unwrap();
+    super::opened(main, cx).await;
     let (handle, view) = cx.update(|_, cx| note(main, cx)).unwrap();
     let before = cx
         .update(|_, cx| {
@@ -387,6 +474,7 @@ async fn neighbours(
 ) {
     cx.update(|_, cx| main.update(cx, |m, cx| m.summon_notes(false, cx)))
         .unwrap();
+    super::opened(main, cx).await;
     let (handle, view) = cx.update(|_, cx| note(main, cx)).unwrap();
     saved(&view, cx).await;
     let gate = cx
@@ -440,6 +528,7 @@ async fn neighbours(
         })
     })
     .unwrap();
+    super::opened(main, cx).await;
     let (_, view) = cx.update(|_, cx| note(main, cx)).unwrap();
     saved(&view, cx).await;
     let granted = gate.request(ExitKind::Update { interactive: true });
@@ -462,6 +551,7 @@ async fn neighbours(
         !cx.update(|_, cx| view.read(cx).current.editor.is_locked())
             .unwrap()
     );
+    super::opened(main, cx).await;
     let (handle, view) = cx.update(|_, cx| note(main, cx)).unwrap();
     handle
         .update(cx, |_, _, cx| view.update(cx, |v, _| v.imports += 1))
@@ -522,6 +612,7 @@ async fn degraded_host(
         })
     })
     .unwrap();
+    super::opened(main, cx).await;
     let (handle, view) = cx.update(|_, cx| note(main, cx)).unwrap();
     handle
         .update(cx, |_, w, cx| {
@@ -557,6 +648,7 @@ async fn degraded_host(
 
 async fn chrome_host(main:&Entity<Prototype>,output:&std::path::Path,cx:&mut AsyncWindowContext) {
     cx.update(|_,cx|main.update(cx,|m,cx|m.summon_notes(false,cx))).unwrap();
+    super::opened(main, cx).await;
     let(handle,view)=cx.update(|_,cx|note(main,cx)).unwrap();
     handle.update(cx,|_,w,cx|{w.refresh();let _=w.draw(cx);super::capture_header(&view,w,cx,output);}).unwrap();
     for _ in 0..130 {cx.background_executor().timer(Duration::from_millis(50)).await;handle.update(cx,|_,w,cx|{w.refresh();let _=w.draw(cx);}).unwrap();}

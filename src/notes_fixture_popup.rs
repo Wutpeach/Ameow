@@ -764,7 +764,7 @@ pub(super) async fn run(
         })
         .unwrap();
     cx.update(|w, cx| key(w, cx, "f", true)).unwrap();
-    cx.update(|w, cx| draw(w, cx)).unwrap();
+    draw_parent(cx).await;
     let (browse, browse_rect) = cx
         .update(|parent, cx| {
             let handle = view.read(cx).fixture_popup().expect("native Browse window");
@@ -1066,7 +1066,7 @@ pub(super) async fn run(
         key(w, cx, "f", true);
     })
     .unwrap();
-    cx.update(|w, cx| draw(w, cx)).unwrap();
+    draw_parent(cx).await;
     let edge_first = cx.update(|_, cx| {
         view.read(cx).fixture_popup().unwrap().update(cx, |_, popup, cx| {
             capture(popup, cx, output, "above-opening")
@@ -1122,6 +1122,7 @@ pub(super) async fn run(
         draw(w, cx);
     })
     .unwrap();
+    draw_parent(cx).await;
     cx.update(|w, cx| {
         let reopened = view.read(cx).fixture_popup().expect("reopened Browse");
         assert_ne!(reopened, edge_handle);

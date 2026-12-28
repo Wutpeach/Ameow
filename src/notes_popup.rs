@@ -73,6 +73,7 @@ struct OpenPopup {
 #[derive(Default)]
 pub(super) struct Owner {
     requested: Option<(Kind, Placement)>,
+    generation: u64,
     opened: Option<OpenPopup>,
     closing: Option<(OpenPopup, std::time::Instant)>,
     parked: bool,
@@ -215,6 +216,7 @@ impl NotesWindow {
                     .unwrap_or(false)
         });
         self.popup.requested = None;
+        self.popup.generation = self.popup.generation.wrapping_add(1);
         self.popup.parked = false;
         self.remove_closing_popup(cx);
         if was_active && self.visible && self.show_native_windows() {
@@ -377,13 +379,15 @@ impl NotesWindow {
             return;
         }
         self.popup.requested = desired;
+        self.popup.generation = self.popup.generation.wrapping_add(1);
+        let generation = self.popup.generation;
         let owner = cx.weak_entity();
         w.defer(cx, move |w, cx| {
             let Some(editor) = owner.upgrade() else {
                 return;
             };
             let current = editor.read(cx);
-            if current.popup.requested != desired || !current.visible {
+            if current.popup.generation != generation || current.popup.requested != desired || !current.visible {
                 return;
             }
             let Some((kind, place)) = desired else {
@@ -392,7 +396,6 @@ impl NotesWindow {
             };
             let parked = current.popup.parked;
             let show = current.show_native_windows();
-            let animate_entry = kind.animated() && !parked && !current.reduced;
             if let Some(previous) = current.popup.opened {
                 if previous.kind == kind
                     && previous.handle
@@ -426,61 +429,89 @@ impl NotesWindow {
                 window_background: WindowBackgroundAppearance::Transparent,
                 ..Default::default()
             };
-            let result = cx.open_window(options, |popup, cx| {
+            let observed_editor = editor.clone();
+            let popup_owner = owner.clone();
+            let opening = cx.open_window(options, move |popup, cx| {
                 let surface = cx.new(|cx| Popup {
-                    owner: owner.clone(),
+                    owner: popup_owner,
                     kind,
                     clock: std::time::Instant::now(),
                     progress: crate::ui_motion::Scalar::new(0.),
                     opacity: crate::ui_motion::Scalar::new(if kind.slides() { 0.8 } else { 0.2 }),
                     last_position: None,
-                    _changes: cx.observe(&editor, |_, _, cx| cx.notify()),
+                    _changes: cx.observe(&observed_editor, |_, _, cx| cx.notify()),
                 });
                 cx.new(|cx| gpui_component::Root::new(surface, popup, cx).bg(transparent_black()))
             });
-            match result {
-                Ok(handle) => {
-                    editor.update(cx, |v, _| {
-                        v.popup.opened = Some(OpenPopup { kind, handle: handle.into(), place, animate_entry });
-                        v.popup.parked = false;
-                    });
-                    let field = editor.read(cx).field.clone();
-                    let _ = handle.update(cx, |_, popup, cx| {
-                        native::place_popup(popup, place.at_progress(if animate_entry { 0. } else { 1. }), cx);
-                        native::configure_popup(w, popup, passive, kind.slides(), cx);
-                        popup.on_window_should_close(cx, move |popup, cx| {
-                            let _ = owner.update(cx, |v, cx| {
-                                if kind.takes_keys() && v.query_composing(popup, cx) {
-                                    return;
-                                }
-                                v.on_editor(popup, cx, move |v, w, cx| {
-                                    if kind == Kind::Slash {
-                                        v.cancel_slash();
-                                        cx.notify();
-                                    } else {
-                                        v.panel(Panel::Editor, w, cx);
-                                    }
-                                });
-                            });
-                            false
-                        });
-                        if !passive {
-                            popup.focus(&field.read(cx).focus_handle(cx), cx);
+            w.spawn(cx, async move |cx| {
+                let result = opening.await;
+                let completed = cx.update(|w, cx| {
+                    let Some(editor) = owner.upgrade() else {
+                        if let Ok(handle) = &result {
+                            remove_popup((*handle).into(), cx);
                         }
-                        if show {
-                            native::show_popup(popup, !parked && !passive);
+                        return;
+                    };
+                    let current = editor.read(cx);
+                    if current.popup.generation != generation || current.popup.requested != desired || !current.visible {
+                        if let Ok(handle) = &result {
+                            remove_popup((*handle).into(), cx);
                         }
-                    });
-                }
-                Err(_) => editor.update(cx, |v, cx| {
-                    if kind == Kind::Slash {
-                        v.cancel_slash();
-                        cx.notify();
-                    } else {
-                        v.panel(Panel::Editor, w, cx);
+                        return;
                     }
-                }),
-            }
+                    let show = current.show_native_windows();
+                    let parked = current.popup.parked;
+                    let animate_entry = kind.animated() && !parked && !current.reduced;
+                    match result.as_ref() {
+                        Ok(handle) => {
+                            editor.update(cx, |v, _| {
+                                v.popup.opened = Some(OpenPopup { kind, handle: (*handle).into(), place, animate_entry });
+                                v.popup.parked = false;
+                            });
+                            let field = editor.read(cx).field.clone();
+                            let _ = handle.update(cx, |_, popup, cx| {
+                                native::place_popup(popup, place.at_progress(if animate_entry { 0. } else { 1. }), cx);
+                                native::configure_popup(w, popup, passive, kind.slides(), cx);
+                                popup.on_window_should_close(cx, move |popup, cx| {
+                                    let _ = owner.update(cx, |v, cx| {
+                                        if kind.takes_keys() && v.query_composing(popup, cx) {
+                                            return;
+                                        }
+                                        v.on_editor(popup, cx, move |v, w, cx| {
+                                            if kind == Kind::Slash {
+                                                v.cancel_slash();
+                                                cx.notify();
+                                            } else {
+                                                v.panel(Panel::Editor, w, cx);
+                                            }
+                                        });
+                                    });
+                                    false
+                                });
+                                if !passive {
+                                    popup.focus(&field.read(cx).focus_handle(cx), cx);
+                                }
+                                if show {
+                                    native::show_popup(popup, !parked && !passive);
+                                }
+                            });
+                        }
+                        Err(_) => editor.update(cx, |v, cx| {
+                            if kind == Kind::Slash {
+                                v.cancel_slash();
+                                cx.notify();
+                            } else {
+                                v.panel(Panel::Editor, w, cx);
+                            }
+                        }),
+                    }
+                });
+                if completed.is_err() {
+                    if let Ok(handle) = result {
+                        let _ = handle.update(cx, |_, popup, _| popup.remove_window());
+                    }
+                }
+            }).detach();
         });
     }
 
@@ -510,6 +541,7 @@ impl NotesWindow {
 
     pub(super) fn dismiss_popup(&mut self, cx: &mut App) {
         self.popup.requested = None;
+        self.popup.generation = self.popup.generation.wrapping_add(1);
         self.popup.parked = false;
         self.remove_closing_popup(cx);
         self.close_popup_window(cx);
@@ -517,6 +549,7 @@ impl NotesWindow {
 
     pub(super) fn suspend_popup(&mut self, cx: &mut App) {
         self.popup.requested = None;
+        self.popup.generation = self.popup.generation.wrapping_add(1);
         self.popup.parked = true;
         self.remove_closing_popup(cx);
         if let Some(popup) = self.popup.opened {

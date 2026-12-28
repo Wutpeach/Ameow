@@ -579,6 +579,7 @@ impl Prototype {
         self.toggle_tray_popup(cx);
     }
     pub(super) fn close_tray_popup(&mut self, cx: &mut Context<Self>) {
+        if let Some(visible) = &mut self.tray_popup_opening { *visible = false; }
         if let Some(handle) = self.tray_popup {
             if handle
                 .update(cx, |view, _, cx| view.dismiss(Action::Closed, cx))
@@ -591,6 +592,10 @@ impl Prototype {
         }
     }
     pub(super) fn toggle_tray_popup(&mut self, cx: &mut Context<Self>) {
+        if let Some(visible) = &mut self.tray_popup_opening {
+            *visible = !*visible;
+            return;
+        }
         #[cfg(target_os = "macos")]
         if self.preview.is_none() { return; }
         if let Some(handle) = self.tray_popup {
@@ -654,68 +659,86 @@ impl Prototype {
                 cx.new(|cx| TrayPopup::new(main, projection, actions, anchor, window, cx))
             },
         );
-        if let Ok(handle) = opened {
-            if let Some(ui) = &self.downloads {
-                ui.evidence(summary_evidence);
-            }
-            self.tray_popup = Some(handle);
-            #[cfg(target_os = "windows")]
-            cx.defer(move |cx| {
-                let Ok(hwnd) = handle.update(cx, |view, window, cx| {
-                    window.focus(&view.focus, cx);
-                    let RawWindowHandle::Win32(raw) = HasWindowHandle::window_handle(window)
-                        .expect("tray popup HWND")
-                        .as_raw()
-                    else {
-                        unreachable!()
-                    };
-                    HWND(raw.hwnd.get() as *mut _)
-                }) else {
+        self.tray_popup_opening = Some(true);
+        cx.spawn(async move |owner, cx| {
+            let opened = opened.await;
+            let cleanup = opened.as_ref().ok().copied();
+            let attached = owner.update(cx, |this, cx| {
+                if !this.tray_popup_opening.take().unwrap_or(false) {
+                    if let Some(handle) = cleanup {
+                        let _ = handle.update(cx, |_, window, _| window.remove_window());
+                    }
                     return;
-                };
-                cx.foreground_executor()
-                    .spawn(async move {
-                        unsafe {
-                            // GPUI draws this popup's edge and shadow inside its fixed hit bounds.
-                            let policy = DWMNCRP_DISABLED;
-                            let _ = DwmSetWindowAttribute(
-                                hwnd,
-                                DWMWA_NCRENDERING_POLICY,
-                                &policy as *const _ as _,
-                                std::mem::size_of_val(&policy) as u32,
-                            );
-                            let _ = SetWindowPos(
-                                hwnd,
-                                Some(HWND_TOPMOST),
-                                pos.x,
-                                pos.y,
-                                (width * scale).round() as i32,
-                                (height * scale).round() as i32,
-                                SWP_SHOWWINDOW | SWP_NOOWNERZORDER | if preview { SWP_NOACTIVATE } else { Default::default() },
-                            );
-                            if !preview { let _ = SetForegroundWindow(hwnd); }
-                        }
-                    })
-                    .detach();
+                }
+                if let Ok(handle) = opened {
+                    if let Some(ui) = &this.downloads {
+                        ui.evidence(summary_evidence);
+                    }
+                    this.tray_popup = Some(handle);
+                    #[cfg(target_os = "windows")]
+                    cx.defer(move |cx| {
+                        let Ok(hwnd) = handle.update(cx, |view, window, cx| {
+                            window.focus(&view.focus, cx);
+                            let RawWindowHandle::Win32(raw) = HasWindowHandle::window_handle(window)
+                                .expect("tray popup HWND")
+                                .as_raw()
+                            else {
+                                unreachable!()
+                            };
+                            HWND(raw.hwnd.get() as *mut _)
+                        }) else {
+                            return;
+                        };
+                        cx.foreground_executor()
+                            .spawn(async move {
+                                unsafe {
+                                    // GPUI draws this popup's edge and shadow inside its fixed hit bounds.
+                                    let policy = DWMNCRP_DISABLED;
+                                    let _ = DwmSetWindowAttribute(
+                                        hwnd,
+                                        DWMWA_NCRENDERING_POLICY,
+                                        &policy as *const _ as _,
+                                        std::mem::size_of_val(&policy) as u32,
+                                    );
+                                    let _ = SetWindowPos(
+                                        hwnd,
+                                        Some(HWND_TOPMOST),
+                                        pos.x,
+                                        pos.y,
+                                        (width * scale).round() as i32,
+                                        (height * scale).round() as i32,
+                                        SWP_SHOWWINDOW | SWP_NOOWNERZORDER | if preview { SWP_NOACTIVATE } else { Default::default() },
+                                    );
+                                    if !preview { let _ = SetForegroundWindow(hwnd); }
+                                }
+                            })
+                            .detach();
+                    });
+                    #[cfg(target_os = "macos")]
+                    cx.defer(move |cx| {
+                        let Ok(target) = handle.update(cx, |view, window, cx| {
+                            window.focus(&view.focus, cx);
+                            let native = crate::native::handle(window);
+                            native.window()
+                        }) else { return; };
+                        let Some(target) = target else { return; };
+                        cx.foreground_executor().spawn(async move {
+                            target.setStyleMask(objc2_app_kit::NSWindowStyleMask::Borderless);
+                            crate::native::configure_overlay(&target);
+                            crate::native::set_bounds(&target, [pos.x, pos.y, width.round() as i32, height.round() as i32]);
+                            target.makeKeyAndOrderFront(None);
+                        }).detach();
+                    });
+                } else if let Some(ui) = &mut this.downloads {
+                    ui.evidence(serde_json::json!({"type":"tray-popup-error"}));
+                }
             });
-            #[cfg(target_os = "macos")]
-            cx.defer(move |cx| {
-                let Ok(target) = handle.update(cx, |view, window, cx| {
-                    window.focus(&view.focus, cx);
-                    let native = crate::native::handle(window);
-                    native.window()
-                }) else { return; };
-                let Some(target) = target else { return; };
-                cx.foreground_executor().spawn(async move {
-                    target.setStyleMask(objc2_app_kit::NSWindowStyleMask::Borderless);
-                    crate::native::configure_overlay(&target);
-                    crate::native::set_bounds(&target, [pos.x, pos.y, width.round() as i32, height.round() as i32]);
-                    target.makeKeyAndOrderFront(None);
-                }).detach();
-            });
-        } else if let Some(ui) = &mut self.downloads {
-            ui.evidence(serde_json::json!({"type":"tray-popup-error"}));
-        }
+            if attached.is_err() {
+                if let Some(handle) = cleanup {
+                    let _ = handle.update(cx, |_, window, _| window.remove_window());
+                }
+            }
+        }).detach();
     }
 }
 

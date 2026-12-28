@@ -20,7 +20,7 @@ pub(super) fn run(root: PathBuf) {
         cx.text_system().add_fonts(tokens::LATIN_FONT_BYTES.into_iter().map(Cow::Borrowed).collect()).unwrap();
         let view_root=root.clone();
         let view_preferences_root=preferences_root.clone();
-        let handle = cx.open_window(WindowOptions {
+        let opening = cx.open_window(WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds::new(point(px(-3200.), px(200.)), size(px(228.), px(228.))))),
             kind: WindowKind::PopUp, show: false, focus: false,
             window_background: WindowBackgroundAppearance::Transparent,
@@ -51,8 +51,9 @@ pub(super) fn run(root: PathBuf) {
             let scale=view.native.as_ref().unwrap().scale();
             native::fixture_pointer(Some([view.anchor[0]+10.*scale, view.anchor[1]+10.*scale]));
             view
-        })).unwrap();
+        }));
         cx.spawn(async move |cx| {
+            let handle = opening.await.unwrap();
             let mut step = 0_u64;
             let mut performance: Option<(String, u64)> = None;
             let mut states = std::fs::File::create(root.join("states.jsonl")).unwrap();

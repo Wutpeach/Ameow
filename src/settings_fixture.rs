@@ -15,7 +15,7 @@ fn settings_raster(main:Entity<Prototype>,night:bool,output:PathBuf,page:Page,cx
     projection.preview=true;
     projection.night=night;
     projection.desktop_writable=true;
-    let handle=cx.open_window(WindowOptions {
+    let opening=cx.open_window(WindowOptions {
         window_bounds:Some(WindowBounds::Windowed(Bounds::new(point(px(-3200.),px(100.)),size(px(580.),px(440.))))),
         titlebar:None,show:false,focus:false,is_resizable:false,
         window_background:WindowBackgroundAppearance::Transparent,..Default::default()
@@ -28,8 +28,9 @@ fn settings_raster(main:Entity<Prototype>,night:bool,output:PathBuf,page:Page,cx
             view
         });
         cx.new(|cx|Root::new(view,window,cx).bg(transparent_black()))
-    }).unwrap();
+    });
     cx.spawn(async move |cx| {
+        let handle=opening.await.unwrap();
         cx.background_executor().timer(std::time::Duration::from_millis(180)).await;
         cx.update_window(handle.into(),|_,window,cx| {window.bounds_changed(cx);let _=window.draw(cx);window.render_to_image().unwrap().save(output).unwrap();window.remove_window();}).unwrap();
     }).detach();

@@ -66,7 +66,7 @@ class ReleaseReadinessTests(unittest.TestCase):
         sources = {
             'Cargo.toml': '[package]\nname="ameow"\nversion="1.2.3"\n',
             'Cargo.lock': '[[package]]\nname="ameow"\nversion="1.2.3"\n',
-            'rust-toolchain.toml': '[toolchain]\nchannel="1.98.1"\n',
+            'rust-toolchain.toml': '[toolchain]\nchannel="1.100.1"\n',
             'browser-extension/manifest.json': '{"version":"1.2.3"}',
             'browser-extension/package.json': '{"version":"1.2.3"}',
             'browser-extension/package-lock.json': '{"version":"1.2.3","packages":{"":{"version":"1.2.3"}}}',

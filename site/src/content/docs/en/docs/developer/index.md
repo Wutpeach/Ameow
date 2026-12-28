@@ -7,7 +7,7 @@ This section is for contributors. To install the app, use [downloads](../downloa
 
 ## Tools and startup
 
-`rust-toolchain.toml` pins Rust 1.98.1. Windows x64 uses MSVC and needs Visual Studio C++ Build Tools plus the Windows SDK. Apple Silicon Macs need Xcode development tools. From the repository root:
+`rust-toolchain.toml` pins Rust 1.100.1. Windows x64 uses MSVC and needs Visual Studio C++ Build Tools plus the Windows SDK. Apple Silicon Macs need Xcode development tools. From the repository root:
 
 ```sh
 cargo build --locked --bin ameow

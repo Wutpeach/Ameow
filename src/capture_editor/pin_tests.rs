@@ -113,7 +113,7 @@ fn exit_waits_for_the_latest_pin_and_does_not_rewrite_it() {
     owner.fixture_hidden = true;
     let mut app = TestAppContext::single();
     let (editor, visual) = pin_editor(&mut app, root.path(), &owner.store);
-    owner.windows.push(editor.downgrade());
+    owner.windows.borrow_mut().push(editor.downgrade());
     visual.update(|w, cx| {
         editor.update(cx, |v, cx| {
             v.pin = Some(v.store.reserve_id().unwrap());

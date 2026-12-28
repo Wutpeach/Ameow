@@ -32,17 +32,25 @@ pub(super) fn run(store: Store, output: PathBuf, case: String) {
             write(&quit_output,"app-quit.json",&serde_json::json!({"platformOnAppQuit":true,"watchdogCleanup":quit_cleanup.get(),"stage":*quit_stage.borrow()}));
             async {}
         }).detach();
-        let mut owner=None;
-        let host=cx.open_window(WindowOptions{show:false,focus:false,window_bounds:Some(WindowBounds::Windowed(Bounds::new(point(px(-20000.),px(-20000.)),size(px(400.),px(440.))))),..Default::default()},|w,cx|{
+        let owner=Rc::new(RefCell::new(None));
+        let built_owner=owner.clone();let window_store=store.clone();
+        let opening=cx.open_window(WindowOptions{show:false,focus:false,window_bounds:Some(WindowBounds::Windowed(Bounds::new(point(px(-20000.),px(-20000.)),size(px(400.),px(440.))))),..Default::default()},move |w,cx|{
             let mut options=crate::Options::from_args();options.fixture=true;options.preview=false;options.preview_session=None;
             let main=cx.new(|cx|Prototype::new(options,w,cx));
             let(ui,commands,replies)=crate::download_ui::DownloadUi::notes_control_transport();
-            main.update(cx,|m,_|{m.notes_hidden_fixture=true;m.notes_enabled=true;m.notes_store=Some(store.clone());m.downloads=Some(ui);});
-            owner=Some((main,commands,replies));cx.new(|_|Blank)
-        }).unwrap();
-        let(main,commands,replies)=owner.unwrap();
+            main.update(cx,|m,_|{m.notes_hidden_fixture=true;m.notes_enabled=true;m.notes_store=Some(window_store);m.downloads=Some(ui);});
+            *built_owner.borrow_mut()=Some((main,commands,replies));cx.new(|_|Blank)
+        });
+        cx.spawn(async move |cx| {
+        let host=opening.await.expect("open Notes CLI exit host");
+        cx.update(|cx| {
+        let(main,commands,replies)=owner.borrow_mut().take().unwrap();
         host.update(cx,|_,w,cx|{w.spawn(cx,async move|cx|{
             if case.starts_with("hotkey-"){
+                if case.contains("saving") {
+                    cx.update(|_,cx|main.update(cx,|m,cx|m.summon_notes(false,cx))).unwrap();
+                    super::opened(&main, cx).await;
+                }
                 let mut result=cx.update(|w,cx|crate::settings_window::notes_fixture_draft_during_quit(main.clone(),&case,w,cx)).unwrap();
                 let mut saves=0;let mut stops=0;
                 for command in commands.try_iter(){match command{ameow_next::download::queue::QueueCommand::SaveSettings(_)=>saves+=1,ameow_next::download::queue::QueueCommand::Stop=>stops+=1,_=>panic!("unexpected settings command")}}
@@ -53,7 +61,8 @@ pub(super) fn run(store: Store, output: PathBuf, case: String) {
             }
             let dirty=case!="empty";
             if dirty{cx.update(|_,cx|main.update(cx,|m,cx|m.summon_notes(false,cx))).unwrap();
-                cx.update(|_,cx|{let m=main.read(cx);let v=m.notes_view.clone().unwrap();m.notes_window.unwrap().update(cx,|_,w,cx|v.update(cx,|v,cx|v.replace_text_in_range(None,"CLI final latest 中文🙂",w,cx))).unwrap();}).unwrap();}
+                super::opened(&main, cx).await;
+                cx.update(|_,cx|{let (handle,v)={let m=main.read(cx);(m.notes_window.unwrap(),m.notes_view.clone().unwrap())};handle.update(cx,|_,w,cx|v.update(cx,|v,cx|v.replace_text_in_range(None,"CLI final latest 中文🙂",w,cx))).unwrap();}).unwrap();}
             let gate=cx.update(|_,cx|main.read(cx).downloads.as_ref().unwrap().exit_permit.clone()).unwrap();
             let qroot=store.root.parent().unwrap().join("control-final");std::fs::create_dir_all(qroot.join("output")).unwrap();
             let queue=DownloadCoordinator::notes_fixture_queue(&qroot);
@@ -85,6 +94,8 @@ pub(super) fn run(store: Store, output: PathBuf, case: String) {
             cleanup.set(true);write(&output,if expected_blocked{"rejected-ready.json"}else{"stalled.json"},&serde_json::json!({"hostStillAliveAfterFinalAck":true,"expectedBlocked":expected_blocked,"case":case,"granted":granted.id,"lifecycle":lifecycle.snapshot(true)}));
             cx.update(|_,cx|cx.quit()).unwrap();
         }).detach();}).unwrap();
+        });
+        }).detach();
     });
     if final_cleanup.get() != expected_blocked {
         std::process::exit(1);

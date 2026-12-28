@@ -108,7 +108,7 @@ impl Build {
         if !matches!((self.schema, &self.cli, self.browser.is_empty()), (1, None, true) | (2, Some(_), true) | (3, Some(_), false))
             || (!self.is_fixture() && !cfg!(test) && self.schema != 3)
             || self.target != TARGET
-            || self.toolchain != "1.98.1"
+            || self.toolchain != "1.100.1"
             || self.app.path != "Ameow.exe"
             || self.launcher.path != "AmeowLauncher.exe"
             || self.cli.as_ref().is_some_and(|cli| cli.path != "ameow-cli.exe")

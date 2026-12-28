@@ -31,6 +31,17 @@ mod delete_capture;
 #[cfg(windows)]
 #[path = "notes_fixture_wheel.rs"]
 mod wheel;
+pub(crate) async fn opened(main: &Entity<Prototype>, cx: &mut AsyncWindowContext) {
+    for _ in 0..100 {
+        if cx.update(|_, cx| main.read(cx).notes_opening.is_none()).unwrap() {
+            assert!(cx.update(|_, cx| main.read(cx).notes_view.is_some()).unwrap(), "Notes did not open");
+            return;
+        }
+        cx.background_executor().timer(Duration::from_millis(10)).await;
+    }
+    panic!("Notes window creation did not complete");
+}
+
 pub(crate) fn run(args: &[String]) {
     let value = |flag: &str| {
         args.iter()
@@ -167,9 +178,12 @@ pub(crate) fn run(args: &[String]) {
     let result = ok.clone();
     super::run_application(move|cx:&mut App|{
         #[cfg(target_os="macos")]cx.set_activation_policy(ActivationPolicy::Accessory);
-        gpui_component::init(cx);tokens::sync_kit_theme(night,cx);cx.on_window_closed(|cx,_|{if cx.windows().is_empty(){cx.quit();}}).detach();let workspace=store.workspace().unwrap();let mut editor=None;let mut host_owner=None;
-        let bounds=Bounds::new(if show || popup_exercise || delete_capture.is_some() || reopen_pinned || slash_copy_exercise || feedback_exercise || round_controls_exercise || style_anchor_exercise || query_shadow_exercise{point(px(160.),px(160.))}else{point(px(-20000.),px(-20000.))},size(px(width),px(height)));let window=cx.open_window(window_options(bounds),|w,cx|{let parent=if host_exercise || preferences_exercise || popup_exercise || delete_capture.is_some(){let mut options=crate::Options::from_args();options.fixture=true;options.preview=false;options.preview_session=None;let main=cx.new(|cx|Prototype::new(options,w,cx));let(ui,commands)=crate::download_ui::DownloadUi::notes_test_transport();main.update(cx,|m,_|{m.downloads=Some(ui);m.notes_store=Some(store.clone());m.notes_enabled=true;m.language=language;m.night=night;if popup_exercise || delete_capture.is_some(){m.notes_hidden_fixture=!show;}});host_owner=Some((main.clone(),commands));Some(main.downgrade())}else{None};let v=cx.new(|cx|NotesWindow::new(parent,store.clone(),workspace,language,night,reduced,w,cx));editor=Some(v.clone());cx.new(|cx|gpui_component::Root::new(v,w,cx).bg(transparent_black()))}).unwrap();
-        let view=editor.unwrap();window.update(cx,|_,w,cx|{native::prepare(w,bounds,cx);view.update(cx,|v,cx|{v.hidden_fixture=!show;v.native_popup_fixture=popup_exercise || delete_capture.is_some() || reopen_pinned || slash_copy_exercise || feedback_exercise || round_controls_exercise || style_anchor_exercise || query_shadow_exercise;v.visible=true;v.task_probe_style=task_style;v.trace=Some(store.root.join("native-events.jsonl"));if matches!(scene.as_str(),"task-checked"|"task-unchecked"){let task=v.current.editor.state.doc.blocks.iter().find_map(|b|if let BlockKind::ListItem{style:ListStyle::Task{checked}}=b.kind{Some((b.id,checked))}else{None});if let Some((id,checked))=task{if checked!=(scene=="task-checked"){v.current.editor.toggle_task(id).unwrap();v.save_now(cx);}}}let panel=match scene.as_str(){"format"|"actions"=>Panel::Format,"browse"|"browse-pinned"|"search"|"search-empty"=>Panel::Browse,"deleted"=>Panel::Deleted,"headings"=>Panel::Headings,"lists"=>Panel::Lists,_=>Panel::Editor};v.panel(panel,w,cx);v.format_bar=matches!(scene.as_str(),"expanded"|"headings"|"lists");v.reduced=reduced;
+        gpui_component::init(cx);tokens::sync_kit_theme(night,cx);cx.on_window_closed(|cx,_|{if cx.windows().is_empty(){cx.quit();}}).detach();let workspace=store.workspace().unwrap();let built=Rc::new(RefCell::new(None));let built_window=built.clone();let window_store=store.clone();let has_delete_capture=delete_capture.is_some();
+        let bounds=Bounds::new(if show || popup_exercise || delete_capture.is_some() || reopen_pinned || slash_copy_exercise || feedback_exercise || round_controls_exercise || style_anchor_exercise || query_shadow_exercise{point(px(160.),px(160.))}else{point(px(-20000.),px(-20000.))},size(px(width),px(height)));let opening=cx.open_window(window_options(bounds),move |w,cx|{let mut host_owner=None;let parent=if host_exercise || preferences_exercise || popup_exercise || has_delete_capture{let mut options=crate::Options::from_args();options.fixture=true;options.preview=false;options.preview_session=None;let main=cx.new(|cx|Prototype::new(options,w,cx));let(ui,commands)=crate::download_ui::DownloadUi::notes_test_transport();main.update(cx,|m,_|{m.downloads=Some(ui);m.notes_store=Some(window_store.clone());m.notes_enabled=true;m.language=language;m.night=night;if popup_exercise || has_delete_capture{m.notes_hidden_fixture=!show;}});host_owner=Some((main.clone(),commands));Some(main.downgrade())}else{None};let v=cx.new(|cx|NotesWindow::new(parent,window_store.clone(),workspace,language,night,reduced,w,cx));*built_window.borrow_mut()=Some((v.clone(),host_owner));cx.new(|cx|gpui_component::Root::new(v,w,cx).bg(transparent_black()))});
+        cx.spawn(async move |cx| {
+        let window=opening.await.expect("open Notes fixture");
+        cx.update(|cx| {
+        let (view,host_owner)=built.borrow_mut().take().unwrap();window.update(cx,|_,w,cx|{native::prepare(w,bounds,cx);view.update(cx,|v,cx|{if v.main.is_some(){v.start_retention(cx);}v.hidden_fixture=!show;v.native_popup_fixture=popup_exercise || delete_capture.is_some() || reopen_pinned || slash_copy_exercise || feedback_exercise || round_controls_exercise || style_anchor_exercise || query_shadow_exercise;v.visible=true;v.task_probe_style=task_style;v.trace=Some(store.root.join("native-events.jsonl"));if matches!(scene.as_str(),"task-checked"|"task-unchecked"){let task=v.current.editor.state.doc.blocks.iter().find_map(|b|if let BlockKind::ListItem{style:ListStyle::Task{checked}}=b.kind{Some((b.id,checked))}else{None});if let Some((id,checked))=task{if checked!=(scene=="task-checked"){v.current.editor.toggle_task(id).unwrap();v.save_now(cx);}}}let panel=match scene.as_str(){"format"|"actions"=>Panel::Format,"browse"|"browse-pinned"|"search"|"search-empty"=>Panel::Browse,"deleted"=>Panel::Deleted,"headings"=>Panel::Headings,"lists"=>Panel::Lists,_=>Panel::Editor};v.panel(panel,w,cx);v.format_bar=matches!(scene.as_str(),"expanded"|"headings"|"lists");v.reduced=reduced;
             if scene == "search" || scene == "search-empty" {
                 v.field.update(cx, |f, cx| f.set_value(if scene == "search" { "emoji" } else { "不存在的关键字" }, w, cx));
             }
@@ -221,6 +235,8 @@ if show{v.visible=true;native::show(w,cx);v.summon_focus(w,cx,true);} });}).unwr
                 std::fs::write(output.join("receipt.json"),serde_json::to_vec_pretty(&serde_json::json!({"scene":scene,"slashOpen":diagnostics.slash.is_some(),"selectedImage":diagnostics.selected_image().is_some(),"formatAvailability":{"previewImage":diagnostics.format_enabled(FormatAction::PreviewImage),"removeImage":diagnostics.format_enabled(FormatAction::RemoveImage),"exportText":diagnostics.format_enabled(FormatAction::ExportText),"exportMarkdown":diagnostics.format_enabled(FormatAction::ExportMarkdown)},"width":image.width(),"height":image.height(),"quads":w.painted_quads().len(),"geometryLeaves":diagnostics.layout.as_ref().map(|l|l.geometry.len()),"text":diagnostics.current.editor.state.doc.plain(),"mode":"hidden native raster","actualInput":"NOT VERIFIED","scriptExercise":exercise,"formatBar":diagnostics.format_bar,"motionMoving":diagnostics.motion.moving(),"logicalVisible":diagnostics.visible,"native":native::snapshot(w),"query":diagnostics.field.read(cx).value().to_string(),"deletedNotes":diagnostics.all_sessions().filter(|s|s.envelope.deleted_at.is_some()).count(),"tasks":diagnostics.current.editor.state.doc.blocks.iter().filter_map(|b|if let BlockKind::ListItem{style:ListStyle::Task{checked}}=b.kind{Some(checked)}else{None}).collect::<Vec<_>>(),"savedRevision":diagnostics.current.saved_revision,"revision":diagnostics.current.editor.revision,"notes":diagnostics.all_sessions().count()})).unwrap()).unwrap();result.set(true);if !host_exercise{if exercise{view.update(cx,|v,cx|v.settle(Settle::Disable,cx));}else{cx.quit();}}});
             #[cfg(windows)] if host_exercise { if let Some((main,commands))=host_owner{exercise::host_exit(&view,&main,&commands,cx).await;} }
         }).detach();}).unwrap();}
+        });
+        }).detach();
     });
     if exercise && !host_exercise {
         assert!(!final_store.workspace().unwrap().enabled);

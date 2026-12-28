@@ -33,7 +33,7 @@ fn source(root: &Path) -> Build {
         dirty: true,
         source_sha256: hash(b"unit source"),
         cargo_lock_sha256: hash(b"unit lock"),
-        toolchain: "1.98.1".into(),
+        toolchain: "1.100.1".into(),
         trust: PublicRoots {
             schema: 1,
             keys: vec![FIXTURE_PUBLIC.into()],
@@ -111,7 +111,7 @@ fn wrong_version_platform_commit_and_tag_are_rejected() {
     let tmp = tempfile::tempdir().unwrap();
     let input = tmp.path().join("input");
     let build = source(&input);
-    for case in 0..6 {
+    for case in 0..7 {
         let mut candidate = build.clone();
         match case {
             0 => candidate.version = "01.0.0".into(),
@@ -119,6 +119,7 @@ fn wrong_version_platform_commit_and_tag_are_rejected() {
             2 => candidate.commit = "wrong".into(),
             3 => candidate.tag = Some("v9.9.9".into()),
             4 => candidate.tag = Some("v0.1.0".into()),
+            5 => candidate.toolchain = "1.98.1".into(),
             _ => candidate.toolchain = "wrong".into(),
         };
         save_build(&input, &candidate);

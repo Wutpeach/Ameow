@@ -6,7 +6,7 @@ The single build entry is scripts/package_portable.ps1. It builds Ameow.exe, Ame
 ./scripts/package_portable.ps1 -TargetDirectory D:/AmeowRelease/target -OutputDirectory D:/AmeowRelease/candidate/build
 ~~~
 
-Use Rust 1.98.1 / Windows x64 MSVC and prepare the locked dependencies for the offline build. The build uses static CRT, separate target/output directories and a fresh output directory. Existing evidence and output are never overwritten.
+Use Rust 1.100.1 / Windows x64 MSVC and prepare the locked dependencies for the offline build. The build uses static CRT, separate target/output directories and a fresh output directory. Existing evidence and output are never overwritten.
 
 No approval status, review file, reviewer identity or version Tag is needed to build. The former Gate A/B paths and BuildOnly/ReleasePreparation/PackageMode combination are removed. Local dirty builds may prepare unsigned development inputs; their dirty identity is recorded and they cannot be signed as production releases. For a release, invoke the same script from an independent clean checkout of a definite Commit; leave unrelated development changes alone. A version Tag is checked only when supplied by a Tag-triggered CI run, or at final publication.
 
@@ -23,7 +23,7 @@ Production private keys stay outside Git and candidate directories, under the pu
 Use a separate clean checkout for the selected application commit. Fetch the locked Windows dependencies before the offline build:
 
 ```powershell
-cargo +1.98.1 fetch --locked --target x86_64-pc-windows-msvc
+cargo +1.100.1 fetch --locked --target x86_64-pc-windows-msvc
 ```
 
 The build produces `release-build.json`, `ameow-release.exe` and `prepared/`. Check the recorded commit/tree, `dirty=false`, version, platform and compiled production public keys. A tag is not required at build time. Do not mix outputs from different builds.

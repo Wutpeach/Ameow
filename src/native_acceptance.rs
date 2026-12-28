@@ -73,7 +73,7 @@ pub(super) fn run() {
         gpui_component::init(cx);
         cx.text_system().add_fonts(tokens::LATIN_FONT_BYTES.into_iter().map(Cow::Borrowed).collect()).unwrap();
         let fixture_root = root.clone();
-        let handle = cx.open_window(WindowOptions {
+        let opening = cx.open_window(WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds::new(point(px(504.),px(304.)),size(px(80.),px(80.))))),
             titlebar: Some(TitlebarOptions { title: Some("Ameow".into()), ..Default::default() }),
             kind: WindowKind::PopUp, show: false, focus: false,
@@ -100,8 +100,9 @@ pub(super) fn run() {
                 view.screens=Some(crate::capture_host::ScreenTools::load(fixture_root));
             }
             view
-        })).unwrap();
+        }));
         cx.spawn(async move |cx| {
+            let handle = opening.await.unwrap();
             let mut opened = false;
             let pointer_summon = std::env::var_os("AMEOW_NATIVE_POINTER_SUMMON").is_some();
             let mut pointer_step = 0;

@@ -189,7 +189,7 @@ fn each_version_keeps_its_own_notice_bytes() {
 #[test]
 fn compact_rust_material_keeps_offline_texts_and_component_source_mappings() {
     let text = fs::read_to_string(source().join(notices::TEXTS[3])).unwrap();
-    assert!(text.contains("Rust 1.98.1 standard library:"));
+    assert!(text.contains("Rust 1.100.1 standard library:"));
     assert!(text.contains("Complete license texts (shared only when all wording matches):"));
     assert!(text.contains("Copyright"));
     assert!(text.contains("License text: T"));

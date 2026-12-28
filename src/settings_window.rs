@@ -270,7 +270,7 @@ impl Projection {
     }
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Page {
+pub(super) enum Page {
     General,
     Shortcuts,
     Features,
@@ -2427,10 +2427,21 @@ fn show(handle: WindowHandle<Root>, _first: Option<Anchor>, cx: &mut App) {
     });
 }
 
+pub(super) enum OpenIntent {
+    Page(Page),
+    Components,
+    Update,
+    Preview(crate::preview::Scene),
+}
+
 impl Prototype {
     pub(crate) fn open_capture_settings(&mut self,cx:&mut Context<Self>){self.open_settings_page(Page::Capture,cx);}
     fn open_settings_page(&mut self,page:Page,cx:&mut Context<Self>){
         self.open_or_focus_settings(cx);
+        if self.settings_window.is_none() {
+            self.settings_open_intent = Some(OpenIntent::Page(page));
+            return;
+        }
         if let Some(handle)=self.settings_window {
             let _=handle.update(cx,|root,window,cx|{
                 if let Ok(view)=root.view().clone().downcast::<SettingsWindow>(){
@@ -2443,6 +2454,10 @@ impl Prototype {
     }
     pub(super) fn open_component_settings(&mut self, cx: &mut Context<Self>) {
         self.open_or_focus_settings(cx);
+        if self.settings_window.is_none() {
+            self.settings_open_intent = Some(OpenIntent::Components);
+            return;
+        }
         if let Some(handle) = self.settings_window {
             let _ = handle.update(cx, |root, _, cx| {
                 let view = root.view().clone().downcast::<SettingsWindow>().expect("settings content");
@@ -2459,6 +2474,10 @@ impl Prototype {
     }
     pub(super) fn open_update_settings(&mut self, cx: &mut Context<Self>) {
         self.open_or_focus_settings(cx);
+        if self.settings_window.is_none() {
+            self.settings_open_intent = Some(OpenIntent::Update);
+            return;
+        }
         if let Some(handle) = self.settings_window {
             let _ = handle.update(cx, |root, _, cx| {
                 let view = root.view().clone().downcast::<SettingsWindow>().expect("settings content");
@@ -2476,6 +2495,10 @@ impl Prototype {
     }
     pub(super) fn apply_preview_settings_scene(&mut self, scene: &crate::preview::Scene, cx: &mut Context<Self>) {
         self.open_or_focus_settings(cx);
+        if self.settings_window.is_none() {
+            self.settings_open_intent = Some(OpenIntent::Preview(scene.clone()));
+            return;
+        }
         let mut projection = Projection::from_main(self);
         projection.preview = true;
         projection.path = Some(PathBuf::from(r"C:\Users\Ameow\Downloads"));
@@ -2675,6 +2698,7 @@ impl Prototype {
             }
             self.settings_window = None;
         }
+        if self.settings_open.is_some() { return; }
         let Some(native) = &self.native else {
             return;
         };
@@ -2698,7 +2722,7 @@ impl Prototype {
         let title = projection.language.text("Ameow · 设置", "Ameow · Settings");
         #[cfg(all(windows, feature="app-update-fixture", debug_assertions))]
         latency::mark("create-window-begin");
-        match cx.open_window(
+        let opening = cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds::new(
                     point(
@@ -2729,15 +2753,32 @@ impl Prototype {
                 let view = cx.new(|cx| SettingsWindow::new(main, projection, window, cx));
                 cx.new(|cx| Root::new(view, window, cx).bg(transparent_black()))
             },
-        ) {
-            Ok(handle) => {
-                #[cfg(all(windows, feature="app-update-fixture", debug_assertions))]
-                latency::mark("create-window-end");
-                self.settings_window = Some(handle);
-                show(handle, Some(a), cx);
-            }
-            Err(error) => eprintln!("Open settings window: {error}"),
-        }
+        );
+        self.settings_open = Some(cx.spawn(async move |owner, cx| {
+            let result = opening.await;
+            let _ = owner.update(cx, |this, cx| {
+                this.settings_open = None;
+                match result {
+                    Ok(handle) => {
+                        #[cfg(all(windows, feature="app-update-fixture", debug_assertions))]
+                        latency::mark("create-window-end");
+                        this.settings_window = Some(handle);
+                        show(handle, Some(a), cx);
+                        match this.settings_open_intent.take() {
+                            Some(OpenIntent::Page(page)) => this.open_settings_page(page, cx),
+                            Some(OpenIntent::Components) => this.open_component_settings(cx),
+                            Some(OpenIntent::Update) => this.open_update_settings(cx),
+                            Some(OpenIntent::Preview(scene)) => this.apply_preview_settings_scene(&scene, cx),
+                            None => {}
+                        }
+                    }
+                    Err(error) => {
+                        this.settings_open_intent = None;
+                        eprintln!("Open settings window: {error}");
+                    }
+                }
+            });
+        }));
     }
 }
 

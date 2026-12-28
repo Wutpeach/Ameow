@@ -79,7 +79,7 @@ try {
         if ($tag -cne "v$version" -or $dirty -or ((Invoke-Native git @('rev-parse', "refs/tags/$tag^{commit}")) -join '') -cne $head) { throw 'Tag trigger must match the clean build Commit and Cargo version.' }
     }
     $rustc = @(Invoke-Native rustc @('-Vv'))
-    if (-not ($rustc -contains "host: $platform") -or -not ($rustc -contains 'release: 1.98.1')) { throw 'Required toolchain: Rust 1.98.1 / Windows x64 MSVC.' }
+    if (-not ($rustc -contains "host: $platform") -or -not ($rustc -contains 'release: 1.100.1')) { throw 'Required toolchain: Rust 1.100.1 / Windows x64 MSVC.' }
     $before = @(Source-Inventory)
     $implementationInputs = @(File-Record 'scripts/package_portable.ps1'; File-Record '.github/workflows/rust.yml'; File-Record 'rust-toolchain.toml')
     $requirements = Get-Content -LiteralPath (Join-Path $packageRoot $requirementsPath) -Raw | ConvertFrom-Json
@@ -158,7 +158,7 @@ try {
     $materialAudit += [ordered]@{source=$requirementsPath;destination=$indexRecord.path;sha256=$indexRecord.sha256;generatedFromSha256=(File-Record $requirementsPath).sha256}
     Write-Json (Join-Path $outputRoot 'input-manifest.json') ([ordered]@{schema=2;baselineHead=$head;baselineTree=$tree;dirty=$dirty;sourceAndResources=$before;sourceInventorySha256=(Inventory-Digest $before);packagingInputs=$implementationInputs;toolchain=$rustc;command=('cargo '+($buildArguments -join ' '))})
     Write-Json (Join-Path $outputRoot 'material-audit.json') ([ordered]@{materials=$materialAudit})
-    $build = [ordered]@{schema=3;version=$version;target=$platform;commit=$head;tree=$tree;tag=$tag;dirty=$dirty;source_sha256=(Inventory-Digest $before).ToLowerInvariant();cargo_lock_sha256=(File-Record 'Cargo.lock').sha256.ToLowerInvariant();toolchain='1.98.1';trust=(Get-Content -LiteralPath (Join-Path $packageRoot 'assets/app-update-trust.json') -Raw | ConvertFrom-Json);app=(& $recordFile $appPath 'Ameow.exe');launcher=(& $recordFile (Join-Path $outputRoot 'AmeowLauncher.exe') 'AmeowLauncher.exe');cli=(& $recordFile (Join-Path $outputRoot 'ameow-cli.exe') 'ameow-cli.exe');browser=$browser;notices=$materials}
+    $build = [ordered]@{schema=3;version=$version;target=$platform;commit=$head;tree=$tree;tag=$tag;dirty=$dirty;source_sha256=(Inventory-Digest $before).ToLowerInvariant();cargo_lock_sha256=(File-Record 'Cargo.lock').sha256.ToLowerInvariant();toolchain='1.100.1';trust=(Get-Content -LiteralPath (Join-Path $packageRoot 'assets/app-update-trust.json') -Raw | ConvertFrom-Json);app=(& $recordFile $appPath 'Ameow.exe');launcher=(& $recordFile (Join-Path $outputRoot 'AmeowLauncher.exe') 'AmeowLauncher.exe');cli=(& $recordFile (Join-Path $outputRoot 'ameow-cli.exe') 'ameow-cli.exe');browser=$browser;notices=$materials}
     Write-Json (Join-Path $outputRoot 'release-build.json') $build
     $tool = Join-Path $outputRoot 'ameow-release.exe'
     & $tool prepare $outputRoot (Join-Path $outputRoot 'prepared') *> (Join-Path $outputRoot 'release-preparation.log')

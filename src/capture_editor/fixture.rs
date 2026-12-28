@@ -2,35 +2,41 @@ use super::*;
 
 #[cfg(feature = "notes-fixture")]
 impl EditorOwner {
-    pub(crate) fn exit_fixture_unhandled(root: PathBuf, output: PathBuf, cx: &mut App) -> Self {
+    pub(crate) fn exit_fixture_unhandled(
+        root: PathBuf,
+        output: PathBuf,
+        cx: &mut App,
+    ) -> Task<Self> {
         let mut owner = Self::new(root).unwrap();
         owner.fixture_hidden = true;
         owner.fixture_cloaked_geometry =
             std::env::args().any(|arg| arg == "--capture-reentry-proof");
         let display = screen_capture::displays().unwrap().remove(0).physical;
-        owner
-            .open_prepared(
-                DesktopSnapshot {
-                    bounds: PixelRect {
-                        width: 240,
-                        height: 160,
-                        ..display
-                    },
-                    image: PixelImage::new(240, 160, vec![180; 240 * 160 * 4]).unwrap(),
+        let opened = owner.open_prepared(
+            DesktopSnapshot {
+                bounds: PixelRect {
+                    width: 240,
+                    height: 160,
+                    ..display
                 },
-                CandidateSnapshot::default(),
-                output,
-                Language::Chinese,
-                false,
-                true,
-                cx,
-            )
-            .unwrap();
-        owner
+                image: PixelImage::new(240, 160, vec![180; 240 * 160 * 4]).unwrap(),
+            },
+            CandidateSnapshot::default(),
+            output,
+            Language::Chinese,
+            false,
+            true,
+            cx,
+        );
+        cx.spawn(async move |_| {
+            opened.await.unwrap();
+            owner
+        })
     }
     pub(crate) fn exit_fixture_discard(&mut self, cx: &mut App) {
         for view in self
             .windows
+            .borrow()
             .iter()
             .filter_map(|v| v.upgrade())
             .collect::<Vec<_>>()
@@ -68,6 +74,7 @@ impl EditorOwner {
     pub(crate) fn exit_fixture_snap_raster(&self, output: &Path, cx: &mut App) {
         let editor = self
             .windows
+            .borrow()
             .iter()
             .filter_map(|view| view.upgrade())
             .find(|view| view.read(cx).candidate.is_some())
@@ -389,19 +396,24 @@ pub(crate) fn run(output: PathBuf) {
     gpui_platform::application().with_assets(crate::Assets).run(move|cx:&mut App|{
         gpui_component::init(cx);tokens::sync_kit_theme(night,cx);
         cx.on_window_closed(|cx,_|{if cx.windows().is_empty(){cx.quit();}}).detach();
-        let store=EditorOwner::new(output.clone()).unwrap().store;let final_store=store.clone();
-        let mut view=None;
-        let window=cx.open_window(WindowOptions{
+        let store=EditorOwner::new(output.clone()).unwrap().store.clone();let final_store=store.clone();
+        let created=Rc::new(RefCell::new(None));
+        let created_for_builder=created.clone();
+        let output_for_builder=output.clone();
+        let opened=cx.open_window(WindowOptions{
             window_bounds:Some(WindowBounds::Windowed(Bounds::new(point(px(-20000.),px(-20000.)),size(px(1000.),px(700.))))),
             show:false,focus:false,titlebar:None,app_owns_titlebar_drag:true,is_movable:true,is_resizable:true,
             inactive_frame_interval: if transition || floating {None} else {WindowOptions::default().inactive_frame_interval},
             ..Default::default()
-        },|w,cx|{
-            let editor=cx.new(|cx|CaptureEditor::new(doc,desktop,output.clone(),store,Language::Chinese,night,true,None,None,
+        },move |w,cx|{
+            let editor=cx.new(|cx|CaptureEditor::new(doc,desktop,output_for_builder,store,Language::Chinese,night,true,None,None,
                 Rect{x:0.,y:0.,width:desktop.width as f32,height:desktop.height as f32},Rc::default(),Arc::new(CandidateSnapshot::default()),w,cx));
-            view=Some(editor.clone());cx.new(|cx|gpui_component::Root::new(editor,w,cx))
-        }).unwrap();
-        let view=view.unwrap();view.update(cx,|v,_|v.peers.borrow_mut().push(view.downgrade()));
+            *created_for_builder.borrow_mut()=Some(editor.clone());cx.new(|cx|gpui_component::Root::new(editor,w,cx))
+        });
+        cx.spawn(async move |cx| {
+        let window=opened.await.unwrap();
+        cx.update(|cx| {
+        let view=created.borrow_mut().take().unwrap();view.update(cx,|v,_|v.peers.borrow_mut().push(view.downgrade()));
         window.update(cx,|_,w,cx|{native::place(w,Bounds::new(point(px(-20000.),px(-20000.)),size(px(1000.),px(700.))),cx).unwrap();w.spawn(cx,async move|cx|{
             frame(cx).await;
             #[cfg(windows)]
@@ -544,6 +556,8 @@ pub(crate) fn run(output: PathBuf) {
                 });cx.quit();
             }).unwrap();
         }).detach();}).unwrap();
+        });
+        }).detach();
     });
 }
 
@@ -554,8 +568,11 @@ fn run_restore(output: PathBuf, source: PathBuf, night: bool) {
         gpui_component::init(cx);tokens::sync_kit_theme(night,cx);
         cx.on_window_closed(|cx,_|{if cx.windows().is_empty(){cx.quit();}}).detach();
         let mut owner=EditorOwner::new(source).unwrap();owner.fixture_hidden=true;
-        owner.restore(output.clone(),Language::Chinese,night,true,cx).unwrap();
-        let restored=owner.windows.iter().filter_map(|v|v.upgrade()).collect::<Vec<_>>();
+        let opened=owner.restore(output.clone(),Language::Chinese,night,true,cx);
+        cx.spawn(async move |cx| {
+        opened.await.unwrap();
+        cx.update(|cx| {
+        let restored=owner.windows.borrow().iter().filter_map(|v|v.upgrade()).collect::<Vec<_>>();
         if restored.is_empty(){
             std::fs::write(output.join("receipt.json"),serde_json::to_vec_pretty(&serde_json::json!({"restoreAPI":"EditorOwner::restore","restoredWindows":0,"closedPinExcluded":true,"physicalInput":false})).unwrap()).unwrap();
             cx.quit();return;
@@ -600,6 +617,8 @@ fn run_restore(output: PathBuf, source: PathBuf, night: bool) {
                 std::fs::write(output.join("receipt.json"),serde_json::to_vec_pretty(&receipt).unwrap()).unwrap();cx.quit();
             }).unwrap();
         }).detach();}).unwrap();
+        });
+        }).detach();
     });
 }
 

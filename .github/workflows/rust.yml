@@ -19,7 +19,7 @@ jobs:
       - uses: actions/checkout@v5
       - name: Install locked toolchain
         shell: pwsh
-        run: rustup toolchain install 1.98.1 --profile minimal
+        run: rustup toolchain install 1.100.1 --profile minimal
       - name: Locate independent Release cache
         id: cache-paths
         shell: pwsh
@@ -40,20 +40,20 @@ jobs:
           cache-bin: false
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Check application and development tools
-        run: cargo +1.98.1 check --locked --all-targets
+        run: cargo +1.100.1 check --locked --all-targets
       - name: Run tests without external runtime fixtures
-        run: cargo +1.98.1 test --locked
+        run: cargo +1.100.1 test --locked
       - name: Verify isolated development execution, metadata inspection and process exits
         shell: pwsh
         run: |
-          cargo +1.98.1 test --locked --features dev-tools --lib control::dev::tests
+          cargo +1.100.1 test --locked --features dev-tools --lib control::dev::tests
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo +1.98.1 test --locked --features dev-tools --lib inspection_
+          cargo +1.100.1 test --locked --features dev-tools --lib inspection_
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo +1.98.1 test --locked --features dev-tools --test developer_cli
+          cargo +1.100.1 test --locked --features dev-tools --test developer_cli
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Fetch locked release dependencies before the offline build
-        run: cargo +1.98.1 fetch --locked --target x86_64-pc-windows-msvc
+        run: cargo +1.100.1 fetch --locked --target x86_64-pc-windows-msvc
       - name: Build and verify unsigned release inputs
         shell: pwsh
         run: |
@@ -71,7 +71,7 @@ jobs:
       - name: Compile and verify controlled installer and portable fixtures
         shell: pwsh
         run: |
-          cargo +1.98.1 build --locked --offline --features app-update-fixture --bin ameow-launcher --bin ameow-release --example release_fixture --example session_media_fixture
+          cargo +1.100.1 build --locked --offline --features app-update-fixture --bin ameow-launcher --bin ameow-release --example release_fixture --example session_media_fixture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $fixture = Join-Path $env:RUNNER_TEMP 'ameow-c5-fixture'
           $version = (Get-Content (Join-Path $env:RUNNER_TEMP 'ameow-c1-build/release-build.json') -Raw | ConvertFrom-Json).version

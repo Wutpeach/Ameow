@@ -11,10 +11,11 @@ use crate::{
 use ameow_next::screen_capture::{
     self, CandidateSnapshot, DesktopSnapshot, DisplayMapping, PixelImage, PixelRect,
 };
+use futures::FutureExt as _;
 use gpui::{prelude::*, *};
 use gpui_component::input::{Input, InputState};
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     path::{Path, PathBuf},
     rc::Rc,
     sync::Arc,
@@ -137,9 +138,23 @@ struct OverlayOpening {
     focus: bool,
     revision: Option<u64>,
 }
+struct PendingOpen {
+    cancelled: Cell<bool>,
+    done: Cell<bool>,
+    overlay: bool,
+}
+struct Opening(Rc<PendingOpen>);
+impl Drop for Opening {
+    fn drop(&mut self) {
+        self.0.done.set(true);
+    }
+}
+
 pub(crate) struct EditorOwner {
     store: PinStore,
-    windows: Vec<WeakEntity<CaptureEditor>>,
+    windows: OverlayPeers,
+    pending: Vec<Rc<PendingOpen>>,
+    restoring: Option<futures::future::Shared<Task<Result<(), String>>>>,
     active_peers: OverlayPeers,
     restored: bool,
     defaults: Rc<RefCell<defaults::DefaultsStore>>,
@@ -167,7 +182,9 @@ impl EditorOwner {
             selection_handler: None,
             close_handler: None,
             entry_trace: None,
-            windows: Vec::new(),
+            windows: Rc::default(),
+            pending: Vec::new(),
+            restoring: None,
             active_peers: Rc::default(),
             restored: false,
             #[cfg(all(feature = "screen-tools-fixture", debug_assertions))]
@@ -189,19 +206,22 @@ impl EditorOwner {
         night: bool,
         reduced: bool,
         cx: &mut App,
-    ) -> Result<(), String> {
-        if self.reactivate_screenshot(cx)? {
-            return Ok(());
-        }
-        let bounds = snapshot.bounds;
-        let doc = Document::new(ImageData {
-            width: snapshot.image.width,
-            height: snapshot.image.height,
-            rgba: snapshot.image.rgba,
-        })?;
-        self.open_document(
-            doc, bounds, candidates, output_dir, language, night, reduced, None, None, cx,
-        )
+    ) -> Task<Result<(), String>> {
+        let prepared = (|| {
+            if self.reactivate_screenshot(cx)? {
+                return Ok(Task::ready(Ok(())));
+            }
+            let bounds = snapshot.bounds;
+            let doc = Document::new(ImageData {
+                width: snapshot.image.width,
+                height: snapshot.image.height,
+                rgba: snapshot.image.rgba,
+            })?;
+            self.open_document(
+                doc, bounds, candidates, output_dir, language, night, reduced, None, None, cx,
+            )
+        })();
+        prepared.unwrap_or_else(|error| Task::ready(Err(error)))
     }
     pub fn restore(
         &mut self,
@@ -210,9 +230,9 @@ impl EditorOwner {
         night: bool,
         reduced: bool,
         cx: &mut App,
-    ) -> Result<(), String> {
+    ) -> Task<Result<(), String>> {
         if self.restored {
-            return Ok(());
+            return Task::ready(Ok(()));
         }
         let restored = self.store.restore::<Document>();
         let mut errors = restored
@@ -220,6 +240,7 @@ impl EditorOwner {
             .into_iter()
             .map(|(p, e)| format!("{}: {e}", p.display()))
             .collect::<Vec<_>>();
+        let mut tasks = Vec::new();
         for pin in restored.pins {
             if let Err(error) = pin.document.validate() {
                 errors.push(error);
@@ -231,7 +252,7 @@ impl EditorOwner {
                 width: pin.document.source.width,
                 height: pin.document.source.height,
             };
-            if let Err(e) = self.open_document(
+            match self.open_document(
                 pin.document,
                 rect,
                 CandidateSnapshot::default(),
@@ -243,15 +264,27 @@ impl EditorOwner {
                 None,
                 cx,
             ) {
-                errors.push(e);
+                Ok(task) => tasks.push(task),
+                Err(error) => errors.push(error),
             }
         }
         self.restored = true;
-        if errors.is_empty() {
-            Ok(())
-        } else {
-            Err(errors.join("\n"))
-        }
+        let restoring = cx
+            .spawn(async move |_| {
+                for task in tasks {
+                    if let Err(error) = task.await {
+                        errors.push(error);
+                    }
+                }
+                if errors.is_empty() {
+                    Ok(())
+                } else {
+                    Err(errors.join("\n"))
+                }
+            })
+            .shared();
+        self.restoring = Some(restoring.clone());
+        cx.spawn(async move |_| restoring.await)
     }
     pub fn select_region_prepared(
         &mut self,
@@ -261,25 +294,28 @@ impl EditorOwner {
         night: bool,
         complete: SelectionComplete,
         cx: &mut App,
-    ) -> Result<(), String> {
-        let bounds = snapshot.bounds;
-        let doc = Document::new(ImageData {
-            width: snapshot.image.width,
-            height: snapshot.image.height,
-            rgba: snapshot.image.rgba,
-        })?;
-        self.open_document(
-            doc,
-            bounds,
-            candidates,
-            PathBuf::new(),
-            language,
-            night,
-            true,
-            None,
-            Some(complete),
-            cx,
-        )
+    ) -> Task<Result<(), String>> {
+        let prepared = (|| {
+            let bounds = snapshot.bounds;
+            let doc = Document::new(ImageData {
+                width: snapshot.image.width,
+                height: snapshot.image.height,
+                rgba: snapshot.image.rgba,
+            })?;
+            self.open_document(
+                doc,
+                bounds,
+                candidates,
+                PathBuf::new(),
+                language,
+                night,
+                true,
+                None,
+                Some(complete),
+                cx,
+            )
+        })();
+        prepared.unwrap_or_else(|error| Task::ready(Err(error)))
     }
     fn open_document(
         &mut self,
@@ -293,7 +329,7 @@ impl EditorOwner {
         pin: Option<(String, PinPlacement)>,
         complete: Option<SelectionComplete>,
         cx: &mut App,
-    ) -> Result<(), String> {
+    ) -> Result<Task<Result<(), String>>, String> {
         let mut displays = cx.displays();
         if let Some(preferred) = pin.as_ref().and_then(|(_, p)| p.display) {
             displays.sort_by_key(|d| d.uuid().ok().map(|id| *id.as_bytes()) != Some(preferred));
@@ -357,18 +393,46 @@ impl EditorOwner {
         } else {
             None
         };
+        self.pending.retain(|pending| !pending.done.get());
+        let pending = Rc::new(PendingOpen {
+            cancelled: Cell::new(false),
+            done: Cell::new(false),
+            overlay: pin.is_none(),
+        });
+        self.pending.push(pending.clone());
+        let opening = Opening(pending);
+        let windows = self.windows.clone();
+        let store = self.store.clone();
+        let defaults = self.defaults.clone();
+        let recording_setup_handler = self.recording_setup_handler.clone();
+        let selection_controls = self.selection_controls;
+        let selection_handler = self.selection_handler.clone();
+        let entry_trace = self
+            .entry_trace
+            .filter(|_| std::env::var_os("AMEOW_CAPTURE_TRACE").is_some());
+        let pin_bounds = pin
+            .as_ref()
+            .map(|(_, p)| pin_view::recover(*p, doc.selection, cx));
+        #[cfg(all(feature = "screen-tools-fixture", debug_assertions))]
+        let cloaked_geometry = self.fixture_cloaked_geometry;
+        #[cfg(not(all(feature = "screen-tools-fixture", debug_assertions)))]
+        let cloaked_geometry = false;
+        #[cfg(all(feature = "screen-tools-fixture", debug_assertions))]
+        let show_overlay = !hidden || self.fixture_show_overlay;
+        #[cfg(not(all(feature = "screen-tools-fixture", debug_assertions)))]
+        let show_overlay = !hidden;
+        let restoring = self.restoring.clone();
+        let (completed, completion) = futures::channel::oneshot::channel();
+        cx.spawn(async move |cx| {
         let display_count = displays.len();
         let mut document = Some(doc);
-        let opened = (|| -> Result<(), String> {
+        let opened = async {
+            if let Some(restoring) = restoring { restoring.await?; }
             for (index, display) in displays.into_iter().enumerate() {
-                let bounds = pin
-                    .as_ref()
-                    .map(|(_, p)| pin_view::recover(*p, document.as_ref().unwrap().selection, cx))
-                    .unwrap_or_else(|| display.bounds());
-                #[cfg(all(feature = "screen-tools-fixture", debug_assertions))]
-                let cloaked_geometry = self.fixture_cloaked_geometry;
-                #[cfg(not(all(feature = "screen-tools-fixture", debug_assertions)))]
-                let cloaked_geometry = false;
+                let closed = cx.update(|cx| peers.borrow().iter().filter_map(|peer| peer.upgrade()).any(|peer| peer.read(cx).closed));
+                if closed { opening.0.cancelled.set(true); }
+                if opening.0.cancelled.get() { return Ok(()); }
+                let bounds = pin_bounds.unwrap_or_else(|| display.bounds());
                 let bounds = if hidden && !cloaked_geometry {
                     Bounds::new(point(px(-20000.), px(-20000.)), bounds.size)
                 } else {
@@ -384,7 +448,7 @@ impl EditorOwner {
                 if view_rect.width < 1. || view_rect.height < 1. {
                     continue;
                 }
-                let store = self.store.clone();
+                let store = store.clone();
                 let output_dir = output_dir.clone();
                 let doc = if index + 1 == display_count {
                     document.take().unwrap()
@@ -395,30 +459,24 @@ impl EditorOwner {
                 let complete = complete.clone();
                 let peers_for_view = peers.clone();
                 let candidates = candidates.clone();
-                let defaults = self.defaults.clone();
-                let recording_setup_handler = self.recording_setup_handler.clone();
-                let selection_controls = self.selection_controls;
-                let selection_handler = self.selection_handler.clone();
+                let defaults = defaults.clone();
+                let recording_setup_handler = recording_setup_handler.clone();
+                let selection_controls = selection_controls;
+                let selection_handler = selection_handler.clone();
                 let pointer_stamp = pointer_stamp.clone();
                 let pointer_error = pointer_error.clone();
                 let overlay_closed = overlay_closed.clone();
                 let initial_image = initial_image.clone();
-                let entry_trace = self
-                    .entry_trace
-                    .filter(|_| std::env::var_os("AMEOW_CAPTURE_TRACE").is_some());
-                let mut editor = None;
+
+                let created = Rc::new(RefCell::new(None));
+                let created_for_builder = created.clone();
+                let mapping_for_builder = mapping.clone();
                 let overlay = cfg!(windows) && pin.is_none();
                 let cursor = if !hidden && pin.is_none() {
                     nudge::Cursor::Native(mapping.clone())
                 } else {
                     Default::default()
                 };
-                #[cfg(all(feature = "screen-tools-fixture", debug_assertions))]
-                let show_overlay = !hidden || self.fixture_show_overlay;
-                #[cfg(not(all(feature = "screen-tools-fixture", debug_assertions)))]
-                let show_overlay = !hidden;
-                #[cfg(windows)]
-                let mut overlay_rect = None;
                 let open_started = entry_trace.map(|_| Instant::now());
                 let _handle = cx
                     .open_window(
@@ -440,7 +498,7 @@ impl EditorOwner {
                             },
                             ..Default::default()
                         },
-                        |w, cx| {
+                        move |w, cx| {
                             if let (Some(trigger), Some(open_started)) = (entry_trace, open_started) {
                                 eprintln!(
                                     "capture_trace phase=native_window_created elapsed_ms={} phase_ms={}",
@@ -449,7 +507,7 @@ impl EditorOwner {
                                 );
                             }
                             #[cfg(windows)]
-                            if overlay {
+                            let overlay_rect = if overlay {
                                 let rect = if hidden && !cloaked_geometry && starting_display.is_none() {
                                     let scale = w.scale_factor();
                                     PixelRect {
@@ -459,7 +517,7 @@ impl EditorOwner {
                                         height: (bounds.size.height.as_f32() * scale) as u32,
                                     }
                                 } else {
-                                    let mut physical = mapping
+                                    let mut physical = mapping_for_builder
                                         .iter()
                                         .find(|m| m.id == u64::from(display.id()))
                                         .expect("display_source_rect verified mapping")
@@ -470,8 +528,8 @@ impl EditorOwner {
                                     }
                                     physical
                                 };
-                                overlay_rect = Some(rect);
-                            }
+                                Some(rect)
+                            } else { None };
                             #[cfg(not(windows))]
                             let position_error = {
                                 let frame = if pin.is_some() { native::promote_pin(w) } else { Ok(()) };
@@ -542,14 +600,30 @@ impl EditorOwner {
                                 }
                                 editor
                             });
-                            editor = Some(view.clone());
+                            #[cfg(windows)]
+                            { *created_for_builder.borrow_mut() = Some((view.clone(), overlay_rect)); }
+                            #[cfg(not(windows))]
+                            { *created_for_builder.borrow_mut() = Some(view.clone()); }
                             cx.new(|cx| gpui_component::Root::new(view, w, cx))
                         },
-                    )
+                    ).await
                     .map_err(|e| format!("Open screenshot editor: {e}"))?;
-                let view = editor.expect("editor created with native window");
+                #[cfg(windows)]
+                let (view, overlay_rect) = created.borrow_mut().take().expect("editor created with native window");
+                #[cfg(not(windows))]
+                let view = created.borrow_mut().take().expect("editor created with native window");
+                cx.update(|cx| {
+                if peers.borrow().iter().filter_map(|peer| peer.upgrade()).any(|peer| peer.read(cx).closed) {
+                    opening.0.cancelled.set(true);
+                }
+                if opening.0.cancelled.get() {
+                    let _ = _handle.update(cx, |_, w, cx| view.update(cx, |v, _| {
+                        v.closed = true; v.selection_complete = None; v.overlay_closed = None; w.remove_window();
+                    }));
+                    return;
+                }
                 peers.borrow_mut().push(view.downgrade());
-                self.windows.push(view.downgrade());
+                windows.borrow_mut().push(view.downgrade());
                 #[cfg(windows)]
                 if view.read(cx).pin.is_some() {
                     view.update(cx, |v, cx| v.position_pin(bounds, true, Some(!hidden), cx));
@@ -619,18 +693,14 @@ impl EditorOwner {
                     })
                     .detach();
                 }
-                if self
-                    .windows
-                    .last()
-                    .and_then(|v| v.upgrade())
-                    .is_some_and(|v| v.read(cx).pin.is_some())
-                {
-                    break;
-                }
+                });
+                if pin_bounds.is_some() || opening.0.cancelled.get() { break; }
             }
             Ok(())
-        })();
-        if let Err(error) = opened {
+        }.await;
+        let result = cx.update(|cx| {
+        let error = opened.err();
+        if error.is_some() || opening.0.cancelled.get() {
             for view in peers.borrow().iter().filter_map(|peer| peer.upgrade()) {
                 let handle = view.read(cx).handle;
                 let _ = handle.update(cx, |_, w, cx| {
@@ -645,11 +715,20 @@ impl EditorOwner {
             if let Some(handler) = overlay_closed.and_then(|shared| shared.borrow_mut().take()) {
                 cx.defer(move |cx| handler(cx));
             }
-            self.windows
+            windows.borrow_mut()
                 .retain(|view| view.upgrade().is_some_and(|v| !v.read(cx).closed));
-            return Err(error);
+            return error.map_or(Ok(()), Err);
         }
         Ok(())
+        });
+        drop(opening);
+        let _ = completed.send(result);
+        }).detach();
+        Ok(cx.spawn(async move |_| {
+            completion
+                .await
+                .unwrap_or_else(|error| Err(format!("Open screenshot editor: {error}")))
+        }))
     }
     fn begin_overlay(&mut self, region_only: bool) -> (OverlayPeers, Option<OverlayClosed>) {
         let peers: OverlayPeers = Rc::default();
@@ -693,7 +772,7 @@ impl EditorOwner {
     ) {
         let handler: RecordingSetupHandler = Rc::new(handler);
         self.recording_setup_handler = Some(handler.clone());
-        for view in self.windows.iter().filter_map(|v| v.upgrade()) {
+        for view in self.windows.borrow().iter().filter_map(|v| v.upgrade()) {
             view.update(cx, |v, cx| {
                 v.recording_setup_handler = Some(handler.clone());
                 cx.notify();
@@ -723,7 +802,7 @@ impl EditorOwner {
         preferences: ameow_next::screen_recording::RecordingPreferences,
         cx: &mut App,
     ) {
-        for view in self.windows.iter().filter_map(|v| v.upgrade()) {
+        for view in self.windows.borrow().iter().filter_map(|v| v.upgrade()) {
             if view.read(cx).recording.is_some() {
                 view.update(cx, |v, cx| {
                     if let Some(recording) = &mut v.recording
@@ -745,7 +824,7 @@ impl EditorOwner {
         let handler: SelectionHandler = Rc::new(handler);
         self.selection_controls = options;
         self.selection_handler = Some(handler.clone());
-        for view in self.windows.iter().filter_map(|v| v.upgrade()) {
+        for view in self.windows.borrow().iter().filter_map(|v| v.upgrade()) {
             view.update(cx, |v, cx| {
                 v.apply_selection_options(options);
                 v.selection_handler = Some(handler.clone());
@@ -754,12 +833,26 @@ impl EditorOwner {
         }
     }
     pub fn reactivate_screenshot(&mut self, cx: &mut App) -> Result<bool, String> {
+        if self
+            .pending
+            .iter()
+            .any(|p| p.overlay && !p.done.get() && !p.cancelled.get())
+        {
+            return Ok(true);
+        }
         self.windows
+            .borrow_mut()
             .retain(|v| v.upgrade().is_some_and(|v| !v.read(cx).closed));
-        let Some(view) = self.windows.iter().filter_map(|v| v.upgrade()).find(|v| {
-            let v = v.read(cx);
-            v.has_controls() && v.pin.is_none() && v.selection_complete.is_none()
-        }) else {
+        let Some(view) = self
+            .windows
+            .borrow()
+            .iter()
+            .filter_map(|v| v.upgrade())
+            .find(|v| {
+                let v = v.read(cx);
+                v.has_controls() && v.pin.is_none() && v.selection_complete.is_none()
+            })
+        else {
             return Ok(false);
         };
         view.read(cx)
@@ -769,12 +862,17 @@ impl EditorOwner {
         Ok(true)
     }
     pub fn settle(&mut self, cx: &mut App) -> Result<bool, String> {
+        self.cancel_pending();
+        if self.pending.iter().any(|p| !p.done.get()) {
+            return Ok(false);
+        }
         #[cfg(all(feature = "screen-tools-fixture", debug_assertions))]
         let activate = !self.fixture_hidden;
         #[cfg(not(all(feature = "screen-tools-fixture", debug_assertions)))]
         let activate = true;
         let windows = self
             .windows
+            .borrow()
             .iter()
             .filter_map(|v| v.upgrade())
             .collect::<Vec<_>>();
@@ -819,7 +917,7 @@ impl EditorOwner {
                 return Ok(false);
             }
         }
-        self.windows.clear();
+        self.windows.borrow_mut().clear();
         for view in windows {
             if view.read(cx).closed {
                 continue;
@@ -837,17 +935,35 @@ impl EditorOwner {
         self.restored = false;
         Ok(true)
     }
+    pub fn cancel_pending(&self) {
+        for pending in &self.pending {
+            pending.cancelled.set(true);
+        }
+    }
     pub fn has_open_work(&self, cx: &App) -> bool {
-        self.windows.iter().filter_map(|v| v.upgrade()).any(|v| {
-            let v = v.read(cx);
-            !v.closed
-                && v.has_controls()
-                && (v.busy
-                    || v.text_target.is_some()
-                    || v.pin_task.is_some()
-                    || v.pin_save_failed
-                    || (v.pin.is_none() && !v.handled))
-        })
+        if self.pending.iter().any(|p| !p.done.get()) {
+            return true;
+        }
+        self.windows
+            .borrow()
+            .iter()
+            .filter_map(|v| v.upgrade())
+            .any(|v| {
+                let v = v.read(cx);
+                !v.closed
+                    && v.has_controls()
+                    && (v.busy
+                        || v.text_target.is_some()
+                        || v.pin_task.is_some()
+                        || v.pin_save_failed
+                        || (v.pin.is_none() && !v.handled))
+            })
+    }
+}
+
+impl Drop for EditorOwner {
+    fn drop(&mut self) {
+        self.cancel_pending();
     }
 }
 
@@ -910,6 +1026,8 @@ struct CaptureEditor {
     viewer: pin_inspect::Viewer,
     pin_return: Option<Bounds<Pixels>>,
     pin_menu: Option<AnyWindowHandle>,
+    pin_menu_opening: bool,
+    pin_menu_serial: u64,
     zoom: f32,
     closed: bool,
     selected_area: bool,
@@ -1060,6 +1178,8 @@ impl CaptureEditor {
             viewer: Default::default(),
             pin_return: None,
             pin_menu: None,
+            pin_menu_opening: false,
+            pin_menu_serial: 0,
             zoom: pin.as_ref().map(|p| p.1.zoom).unwrap_or(1.),
             closed: false,
             selected_area,

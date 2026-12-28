@@ -20,9 +20,10 @@ pub(super) fn run(output: PathBuf, night: bool) {
     gpui_platform::application().with_assets(crate::Assets).run(move |cx| {
         gpui_component::init(cx);
         tokens::sync_kit_theme(night, cx);
-        let _driver = cx.open_window(WindowOptions { show: false, focus: false, ..Default::default() },
-            |_, cx| cx.new(|_| Driver)).unwrap();
+        let driver = cx.open_window(WindowOptions { show: false, focus: false, ..Default::default() },
+            |_, cx| cx.new(|_| Driver));
         cx.spawn(async move |cx| {
+            let _driver = driver.await.unwrap();
             let mut cx = cx;
             let mut mappings = screen_capture::displays().unwrap();
             mappings.sort_by_key(|display| display.physical.x);
@@ -43,7 +44,7 @@ pub(super) fn run(output: PathBuf, night: bool) {
             for (case, (start, direction, commit_crossing)) in
                 [(left.id, 1, true), (right.id, -1, true), (right.id, -1, false)].into_iter().enumerate()
             {
-                let (active, passive) = open_pair(&mut owner, start, desktop, seam, &output, night, &mut cx);
+                let (active, passive) = open_pair(&mut owner, start, desktop, seam, &output, night, &mut cx).await;
                 let (active_window, active_rect, start_sample) = wait_pair(&mut cx, &active, &passive, false).await;
                 let native = hwnd_of(&active, &mut cx);
                 let other = hwnd_of(&passive, &mut cx);
@@ -129,7 +130,7 @@ pub(super) fn run(output: PathBuf, night: bool) {
                     "crossing_committed":commit_crossing,"foreground_unchanged":true}));
             }
 
-            let (old, old_passive) = open_pair(&mut owner, left.id, desktop, seam, &output, night, &mut cx);
+            let (old, old_passive) = open_pair(&mut owner, left.id, desktop, seam, &output, night, &mut cx).await;
             let (_, old_rect, _) = wait_pair(&mut cx, &old, &old_passive, false).await;
             let old_hwnd = hwnd_of(&old, &mut cx);
             let old_peer = hwnd_of(&old_passive, &mut cx);
@@ -139,7 +140,7 @@ pub(super) fn run(output: PathBuf, night: bool) {
                 for _ in 0..2 { PostMessageW(Some(old_hwnd), WM_KEYDOWN, WPARAM(0x1b), LPARAM(0)).unwrap(); }
             }
             wait_for(&mut cx, "Escape during crossing", |cx| old.read(cx).closed && old_passive.read(cx).closed).await;
-            let (active, passive) = open_pair(&mut owner, right.id, desktop, seam, &output, night, &mut cx);
+            let (active, passive) = open_pair(&mut owner, right.id, desktop, seam, &output, night, &mut cx).await;
             let (_, _, reentry) = wait_pair(&mut cx, &active, &passive, false).await;
             assert!(!unsafe { IsWindow(Some(old_hwnd)).as_bool() || IsWindow(Some(old_peer)).as_bool() });
             assert_eq!(reentry["peer"]["visible"], false);
@@ -158,7 +159,7 @@ pub(super) fn run(output: PathBuf, night: bool) {
 const LEFT: [u8; 4] = [47, 110, 157, 255];
 const RIGHT: [u8; 4] = [166, 95, 52, 255];
 
-fn open_pair(
+async fn open_pair(
     owner: &mut EditorOwner,
     start: u64,
     desktop: PixelRect,
@@ -178,19 +179,20 @@ fn open_pair(
         )
         .unwrap(),
     };
-    cx.update(|cx| {
+    let opened = cx.update(|cx| {
         owner.fixture_starting_display = Some(start);
-        owner
-            .open_prepared(
-                snapshot,
-                CandidateSnapshot::default(),
-                output.into(),
-                Language::Chinese,
-                night,
-                night,
-                cx,
-            )
-            .unwrap();
+        owner.open_prepared(
+            snapshot,
+            CandidateSnapshot::default(),
+            output.into(),
+            Language::Chinese,
+            night,
+            night,
+            cx,
+        )
+    });
+    opened.await.unwrap();
+    cx.update(|cx| {
         let group = owner.active_peers.borrow();
         let mut peers = group.iter().filter_map(|w| w.upgrade());
         let active = peers.next().unwrap();

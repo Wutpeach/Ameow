@@ -286,7 +286,9 @@ pub(super) async fn scene(view: &Entity<NotesWindow>, cx: &mut AsyncWindowContex
         let ready = cx
             .update(|w, cx| {
                 let v = view.read(cx);
-                !v.motion.moving() && (!scene.starts_with("slash") || slash_anchor_current(v, w))
+                !v.motion.moving()
+                    && (!v.native_menus() || v.popup_kind().is_none() || v.fixture_popup().is_some())
+                    && (!scene.starts_with("slash") || slash_anchor_current(v, w))
             })
             .unwrap();
         settled = if ready { settled + 1 } else { 0 };
