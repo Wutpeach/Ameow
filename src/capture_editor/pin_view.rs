@@ -256,7 +256,6 @@ impl CaptureEditor {
         self.selected = None;
         self.parameters = None;
         self.compact = Default::default();
-        self.menu = None;
         let bounds = if let Some(image) = self.pin_return.take() {
             image
         } else {

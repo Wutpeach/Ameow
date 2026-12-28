@@ -188,7 +188,6 @@ fn open_pair(
                 Language::Chinese,
                 night,
                 night,
-                true,
                 cx,
             )
             .unwrap();

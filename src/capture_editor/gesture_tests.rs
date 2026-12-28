@@ -1,9 +1,9 @@
 use super::{
     Action, Annotation, CaptureEditor, Document, Drag, Group, ImageData, ImagePoint, Language,
-    PinStore, PixelRect, RadialItem, Rect, Tool, defaults,
+    PinStore, PixelRect, Rect, Tool, defaults,
 };
 use gpui::{
-    AppContext, Context, Empty, KeyDownEvent, KeyUpEvent, Keystroke, MouseButton, MouseMoveEvent,
+    AppContext, Context, Empty, KeyDownEvent, Keystroke, MouseButton, MouseMoveEvent,
     TestAppContext, Window, point, px,
 };
 use std::{cell::RefCell, rc::Rc};
@@ -13,12 +13,6 @@ fn key_down(key: &'static str) -> KeyDownEvent {
         keystroke: Keystroke::parse(key).unwrap(),
         is_held: false,
         prefer_character_input: false,
-    }
-}
-
-fn tab_up() -> KeyUpEvent {
-    KeyUpEvent {
-        keystroke: Keystroke::parse("tab").unwrap(),
     }
 }
 
@@ -68,7 +62,6 @@ fn across_deactivation(
                 PinStore::open(root.path().join("pins")).unwrap(),
                 Language::English,
                 false,
-                true,
                 true,
                 None,
                 None,
@@ -136,29 +129,9 @@ fn begin_slider(
         object.points.push(ImagePoint::new(20., 20.));
         v.selected = Some(v.doc.add(object));
     }
-    v.parameters(Group::Pen, false, cx);
+    v.parameters(Group::Pen, cx);
     v.parameter_anchor = [12., 12.];
     v.begin_scrub(Group::Pen, super::properties::Field::Primary, 108.);
-}
-
-#[test]
-fn menu_missing_release_does_not_select_on_plain_tab() {
-    across_deactivation(
-        |v, w, cx| {
-            v.key_down(&key_down("ctrl-tab"), w, cx);
-            assert!(v.menu.as_ref().unwrap().held);
-        },
-        |v, w, cx| {
-            move_pointer(v, 400., 80., false, w, cx);
-            v.key_down(&key_down("tab"), w, cx);
-            v.key_up(&tab_up(), w, cx);
-            println!("menu missing release after refocus tool={:?}", v.tool);
-            assert_eq!(
-                v.tool, None,
-                "stale menu gesture selected an annotation tool"
-            );
-        },
-    );
 }
 
 #[test]
@@ -197,75 +170,15 @@ fn slider_missing_release_settles_and_ignores_buttonless_move() {
 }
 
 #[test]
-fn menu_late_release_does_not_execute_close_command() {
-    across_deactivation(
-        |v, w, cx| {
-            // Busy makes an attempted Close observable without closing even the test window.
-            v.busy = true;
-            v.radial_layout.0[0] = Some(RadialItem::Close);
-            v.key_down(&key_down("ctrl-tab"), w, cx);
-            move_pointer(v, 400., 80., false, w, cx);
-        },
-        |v, w, cx| {
-            move_pointer(v, 400., 80., false, w, cx);
-            v.key_up(&tab_up(), w, cx);
-            assert!(!v.closed);
-            assert_eq!(v.message, None, "late release attempted the Close command");
-            assert_eq!(v.tool, None);
-        },
-    );
-}
-
-#[test]
-fn menu_normal_release_still_selects_tool() {
-    across_deactivation(
-        |v, w, cx| {
-            v.key_down(&key_down("ctrl-tab"), w, cx);
-            move_pointer(v, 400., 80., false, w, cx);
-            v.key_up(&tab_up(), w, cx);
-            assert_eq!(v.tool, Some(Tool::Arrow));
-        },
-        |v, w, cx| {
-            v.key_up(&tab_up(), w, cx);
-            assert_eq!(v.tool, Some(Tool::Arrow));
-            assert_eq!(v.edit_revision, 0);
-        },
-    );
-}
-
-#[test]
-fn menu_normal_release_still_executes_close_command() {
-    across_deactivation(
-        |v, w, cx| {
-            v.busy = true;
-            v.radial_layout.0[0] = Some(RadialItem::Close);
-            v.key_down(&key_down("ctrl-tab"), w, cx);
-            move_pointer(v, 400., 80., false, w, cx);
-            v.key_up(&tab_up(), w, cx);
-            assert_eq!(
-                v.message.as_deref(),
-                Some("Saving; try closing again shortly")
-            );
-        },
-        |v, _, _| assert!(!v.closed),
-    );
-}
-
-#[test]
-fn fixed_menu_and_parameter_panel_survive_deactivation() {
+fn parameter_panel_survives_deactivation() {
     across_deactivation(
         |v, w, cx| {
             v.choose(Group::Pen, w, cx);
-            v.key_down(&key_down("ctrl-tab"), w, cx);
-            v.key_up(&tab_up(), w, cx);
-            assert!(!v.menu.as_ref().unwrap().held);
-            v.parameters(Group::Pen, false, cx);
+            v.parameters(Group::Pen, cx);
         },
         |v, w, cx| {
-            assert!(!v.menu.as_ref().unwrap().held);
             assert_eq!(v.parameters, Some(Group::Pen));
             move_pointer(v, 300., 40., false, w, cx);
-            v.key_up(&tab_up(), w, cx);
             assert_eq!(v.tool, Some(Tool::Pen));
             assert_eq!(v.style.width, 3.);
             assert_eq!(v.edit_revision, 0);
@@ -390,7 +303,7 @@ fn font_and_mosaic_sliders_settle_their_own_defaults() {
                 v.defaults.as_ref().unwrap().borrow_mut().value.region = Tool::Mosaic;
                 v.choose(group, w, cx);
                 assert_eq!(v.tool, Some(tool));
-                v.parameters(group, false, cx);
+                v.parameters(group, cx);
                 v.begin_scrub(group, super::properties::Field::Primary, 0.);
                 move_pointer(v, (value - v.parameter_value(group)) * 3., 40., true, w, cx);
             },
@@ -469,8 +382,7 @@ fn slider_switch_tool_settles_the_original_target_before_release_or_deactivation
                 |view, window, cx| {
                     begin_slider(view, selected, window, cx);
                     move_pointer(view, 150., 40., true, window, cx);
-                    view.radial_layout.0[0] = Some(RadialItem::Arrow);
-                    view.key_down(&key_down("1"), window, cx);
+                    view.choose(Group::Arrow, window, cx);
                     assert_eq!(view.tool, Some(Tool::Arrow));
                     move_pointer(view, 195., 40., true, window, cx);
                     if released {
@@ -496,40 +408,35 @@ fn slider_switch_tool_settles_the_original_target_before_release_or_deactivation
 
 #[test]
 fn slider_active_drag_cannot_retarget_another_parameter_panel() {
-    for from_menu in [false, true] {
-        across_deactivation(
-            |view, window, cx| {
-                begin_slider(view, false, window, cx);
-                move_pointer(view, 150., 40., true, window, cx);
-                view.parameters(Group::Arrow, from_menu, cx);
-                move_pointer(view, 195., 40., true, window, cx);
-            },
-            |view, window, cx| {
-                view.pointer_up(&Default::default(), window, cx);
-                assert_eq!(view.edit_revision, 0);
-                assert_eq!(
-                    view.defaults.as_ref().unwrap().borrow().value.styles[Tool::Arrow as usize]
-                        .width,
-                    3.
-                );
-                assert_eq!(
-                    view.defaults.as_ref().unwrap().borrow().value.styles[Tool::Pen as usize].width,
-                    32.
-                );
-                view.parameters(Group::Arrow, from_menu, cx);
-                assert_eq!(view.tool, Some(Tool::Arrow));
-                assert_eq!(view.style.width, 3.);
-            },
-        );
-    }
+    across_deactivation(
+        |view, window, cx| {
+            begin_slider(view, false, window, cx);
+            move_pointer(view, 150., 40., true, window, cx);
+            view.parameters(Group::Arrow, cx);
+            move_pointer(view, 195., 40., true, window, cx);
+        },
+        |view, window, cx| {
+            view.pointer_up(&Default::default(), window, cx);
+            assert_eq!(view.edit_revision, 0);
+            assert_eq!(
+                view.defaults.as_ref().unwrap().borrow().value.styles[Tool::Arrow as usize].width,
+                3.
+            );
+            assert_eq!(
+                view.defaults.as_ref().unwrap().borrow().value.styles[Tool::Pen as usize].width,
+                32.
+            );
+            view.parameters(Group::Arrow, cx);
+            assert_eq!(view.tool, Some(Tool::Arrow));
+            assert_eq!(view.style.width, 3.);
+        },
+    );
 }
 
 #[test]
-fn toolbar_keys_ignore_custom_radial_actions_and_allow_continuous_strokes() {
+fn toolbar_keys_allow_continuous_strokes() {
     across_deactivation(
         |v, w, cx| {
-            v.radial = false;
-            v.radial_layout.0 = [Some(RadialItem::Close); 8];
             for (key, group) in ["1", "2", "3", "4", "5"].into_iter().zip(Group::ALL) {
                 v.key_down(&key_down(key), w, cx);
                 assert!(!v.closed);
@@ -598,8 +505,6 @@ fn help_is_local_and_closes_on_focus_loss_without_changing_saved_options() {
         |v, w, cx| {
             assert!(!v.help_open && v.selection_controls.help);
             v.key_down(&key_down("f1"), w, cx);
-            v.key_down(&key_down("ctrl-tab"), w, cx);
-            assert!(!v.help_open && v.menu.is_some());
             v.key_down(&key_down("f1"), w, cx);
             assert!(!v.help_open);
         },
@@ -626,9 +531,6 @@ fn passive_monitor_never_opens_help_or_magnifier() {
 fn compact_tool_keys_cycle_without_timeouts_and_leave_other_modes_alone() {
     across_deactivation(
         |v, w, cx| {
-            v.key_down(&key_down("q"), w, cx);
-            assert!(v.tool.is_none());
-            v.radial = false;
             v.selected_area = false;
             v.key_down(&key_down("q"), w, cx);
             assert!(v.tool.is_none());
@@ -707,7 +609,6 @@ fn wheel_targets_selected_or_next_only_and_flushes_once_on_blur() {
                 delta: gpui::ScrollDelta::Lines(point(0., 3.)),
                 ..Default::default()
             };
-            v.radial = false;
             v.choose(Group::Pen, w, cx);
             let old = v.doc.add(Annotation::new(
                 Tool::Pen,
@@ -796,7 +697,6 @@ fn migrated_mask_defaults_do_not_steal_shape_key_and_modifier_wheel_ignores_mask
     use super::Mask;
     across_deactivation(
         |v, w, cx| {
-            v.radial = false;
             v.defaults.as_ref().unwrap().borrow_mut().value.region = Tool::Mosaic;
             v.key_down(&key_down("w"), w, cx);
             assert_eq!(v.tool, Some(Tool::RegionOutline));
@@ -855,7 +755,6 @@ fn letters_follow_the_last_visible_counter_and_preserve_edits_in_history() {
     use super::{glyphs, properties::Field};
     across_deactivation(
         |v, w, cx| {
-            v.radial = false;
             v.choose(Group::Number, w, cx);
             v.style.letters = true;
             v.adjust(Group::Number, Field::Start, 26., true, w, cx);

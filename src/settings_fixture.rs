@@ -63,6 +63,7 @@ impl SettingsWindow {
                     _ => return Err("Unknown page".into()),
                 };
                 self.finish_shortcut(cx);
+                self.wheel.clear();
                 self.page = page;
                 self.notices_open = false;
                 self.overlay = None;
@@ -77,7 +78,9 @@ impl SettingsWindow {
                 self.scroll.set_offset(point(px(0.), px(0.)));
                 cx.notify();
             }
+            "wheel" => self.fixture_wheel(command, window, cx)?,
             "scroll" => {
+                self.wheel.clear();
                 let y = command["y"].as_f64().ok_or("Missing y")? as f32;
                 self.scroll.set_offset(point(px(0.), px(-y.max(0.))));
                 cx.notify();

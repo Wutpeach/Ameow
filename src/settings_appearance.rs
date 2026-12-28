@@ -1,37 +1,10 @@
 use super::*;
 use ameow_next::cat_appearance::CatAppearance;
-use std::sync::{Arc, OnceLock};
 
 const THEME_IDS: [&str; 3] = ["theme-system", "theme-light", "theme-dark"];
 const CAT_IDS: [&str; 6] = ["cat-classic", "cat-blue", "cat-apricot", "cat-milk", "cat-ginger", "cat-soot"];
 fn choice_ids(kind: PreferenceKind) -> &'static [&'static str] {
     match kind { PreferenceKind::Theme => &THEME_IDS, PreferenceKind::TrayIcon => &CAT_IDS, _ => unreachable!() }
-}
-fn cat_image(cat: CatAppearance, night: bool) -> Arc<Image> {
-    static IMAGES: OnceLock<[Arc<Image>; 7]> = OnceLock::new();
-    let images = IMAGES.get_or_init(|| [
-        CatAppearance::Classic.preview_png(false), CatAppearance::Classic.preview_png(true),
-        CatAppearance::AmeowBlue.preview_png(false), CatAppearance::Apricot.preview_png(false),
-        CatAppearance::Milk.preview_png(false), CatAppearance::Ginger.preview_png(false), CatAppearance::Soot.preview_png(false),
-    ].map(|bytes| Arc::new(Image::from_bytes(ImageFormat::Png, bytes.to_vec()))));
-    images[if cat == CatAppearance::Classic { usize::from(night) } else { cat.index() + 1 }].clone()
-}
-fn preview(night: bool, cat: CatAppearance) -> Div {
-    let material = tokens::NeutralMaterial::new(night);
-    div().size_full().bg(rgb(if night { 0x232730 } else { 0xe7eaf0 })).flex().items_center().justify_center()
-        .child(div().relative().size(px(50.)).rounded(px(5.)).bg(material.settings_film())
-            .border_1().border_color(material.rim()).overflow_hidden()
-            .child(div().absolute().right(px(5.)).top(px(5.)).child(crate::full_corner::tool_element(ameow_next::desktop_preferences::Tool::Screenshot, night, 10.)))
-            .child(div().absolute().left(px(5.)).bottom(px(10.)).child(crate::full_corner::tool_element(ameow_next::desktop_preferences::Tool::Notes, night, 10.)))
-            .child(div().absolute().right_0().bottom_0().child(img(cat_image(cat, night)).size(px(22.)))))
-}
-fn theme_preview(index: usize, cat: CatAppearance) -> Div {
-    let frame = div().w_full().h(px(57.)).rounded(px(tokens::THEME_PREVIEW_RADIUS)).overflow_hidden();
-    if index == 0 {
-        frame.relative().child(preview(false, cat))
-            .child(div().absolute().top_0().right_0().w(relative(0.5)).h_full().overflow_hidden()
-                .child(div().absolute().right_0().w(relative(2.)).h_full().child(preview(true, cat))))
-    } else { frame.child(preview(index == 2, cat)) }
 }
 impl SettingsWindow {
     fn visual_preference_key(&mut self, kind: PreferenceKind, index: usize, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -62,34 +35,57 @@ impl SettingsWindow {
         let order: &[usize] = if theme { &[1, 2, 0] } else { &[0, 1, 2, 3, 4, 5] };
         let mut choices = div().id(if theme { "theme-choices" } else { "cat-appearance-choices" })
             .role(Role::RadioGroup).aria_label(if theme { l.text("主题", "Theme") } else { l.text("猫咪外观", "Cat appearance") })
-            .w_full().min_w(px(0.)).flex().flex_col().gap(px(8.));
+            .flex().flex_col().gap(px(8.));
+        if theme {
+            choices = choices.relative().w(px(tokens::SETTINGS_CONTROL_WIDTH)).h(px(tokens::CONTROL_HEIGHT))
+                .p(px(2.)).rounded_full().border_1().border_color(material.control_edge()).bg(material.well());
+            if let Some(slot) = order.iter().position(|&index| Some(index) == selected) {
+                let position = self.motion.value_for("theme-position", slot as f32, 170);
+                let stride = (tokens::SETTINGS_CONTROL_WIDTH - 6.) / 3.;
+                choices = choices.child(div().absolute().left(px(2. + position * stride)).top(px(2.))
+                    .w(px(stride - 2.)).h(px(26.)).rounded_full().bg(material.selected_segment()));
+            }
+        } else {
+            choices = choices.w_full().min_w(px(0.));
+        }
         for row in order.chunks(3) {
-            let mut line = div().w_full().min_w(px(0.)).flex().gap(px(8.));
+            let mut line = div().w_full().min_w(px(0.)).flex().gap(px(if theme { 2. } else { 8. }))
+                .when(theme, |s| s.h_full());
             for &index in row {
                 let id = ids[index];
                 let checked = selected == Some(index);
                 let (container, focus) = self.control_container(id, enabled, cx);
                 let control = gpui_base::Button::new(id).role(Role::RadioButton).accessibility_label(labels[index]).disabled(!enabled).track_focus(&focus)
                     .aria_toggled(if checked { Toggled::True } else { Toggled::False })
-                    .w_full().min_w(px(0.)).border_1().border_color(if checked { p.blue } else { material.control_edge() })
-                    .rounded(px(tokens::THEME_CARD_RADIUS)).bg(material.control_fill()).p(px(4.))
-                    .flex().flex_col().items_center().gap(px(4.))
-                    .text_color(if enabled && checked { p.primary_text() } else { p.neutral }).opacity(if enabled { 1. } else { 0.5 })
-                    .child(if theme { theme_preview(index, self.projection.cat_appearance.unwrap_or_default()).into_any_element() }
-                        else { div().h(px(38.)).w_full().flex().items_center().justify_center()
-                            .child(img(cat_image(CatAppearance::ALL[index], p.night)).size(px(38.))).into_any_element() })
-                    .child(div().h(px(18.)).text_size(px(11.)).line_height(px(18.))
-                        .font_weight(if checked { FontWeight::SEMIBOLD } else { FontWeight::NORMAL }).child(labels[index]))
-                    .when(enabled, |s| s.cursor_pointer().hover(move |s| s.bg(material.control_hover())).active(move |s| s.bg(material.well()))
+                    .w_full().min_w(px(0.)).border_1().flex().items_center()
+                    .opacity(if enabled { 1. } else { 0.5 });
+                let control = if theme {
+                    control.h_full().rounded_full().border_color(transparent_black()).justify_center()
+                        .text_size(px(12.)).text_color(p.primary_text())
+                        .font_weight(if checked { FontWeight::MEDIUM } else { FontWeight::NORMAL })
+                        .child(labels[index])
+                } else {
+                    control.border_color(if checked { p.blue } else { material.control_edge() })
+                        .rounded(px(tokens::THEME_CARD_RADIUS)).bg(material.control_fill()).p(px(4.))
+                        .flex_col().gap(px(4.)).text_color(if enabled && checked { p.primary_text() } else { p.neutral })
+                        .child(div().h(px(38.)).w_full().flex().items_center().justify_center()
+                            .child(crate::cat_preview::element(CatAppearance::ALL[index], p.night, 38.)))
+                        .child(div().h(px(18.)).text_size(px(11.)).line_height(px(18.))
+                            .font_weight(if checked { FontWeight::SEMIBOLD } else { FontWeight::NORMAL }).child(labels[index]))
+                };
+                let hover = if theme { p.neutral.opacity(if p.night { 0.1 } else { 0.04 }) } else { material.control_hover() };
+                let control = control
+                    .when(enabled, |s| s.cursor_pointer().hover(move |s| s.bg(hover)).active(move |s| s.bg(material.well()))
                         .when(self.keyboard_focus, |s| s.focus(move |s| s.border_color(p.blue)))
                         .on_click(cx.listener(move |this, _, _, cx| this.select_option(kind, index, cx)))
                         .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| this.visual_preference_key(kind, index, event, window, cx))));
-                line = line.child(container.flex_1().min_w(px(0.)).child(control));
+                line = line.child(container.flex_1().min_w(px(0.)).when(theme, |s| s.h_full()).child(control));
             }
             choices = choices.child(line);
         }
-        div().mt(px(if theme { 0. } else { 8. })).flex().flex_col().gap(px(7.))
-            .when(!theme, |s| s.child(div().text_size(px(13.)).child(l.text("猫咪外观", "Cat appearance"))))
+        if theme { return choices.into_any_element(); }
+        div().mt(px(8.)).flex().flex_col().gap(px(7.))
+            .child(div().text_size(px(13.)).child(l.text("猫咪外观", "Cat appearance")))
             .child(choices).into_any_element()
     }
 }

@@ -821,21 +821,6 @@ impl CaptureEditor {
                         .child(self.measure_control(g, Field::Opacity, cx));
             }
         }
-        if self.radial && self.pin.is_none() && matches!(g, Group::Region | Group::Mosaic) {
-            let other = if g == Group::Region {
-                Group::Mosaic
-            } else {
-                Group::Region
-            };
-            let label = other.label(l == Language::Chinese);
-            extra = extra.child(
-                self.style_chip("switch-shape-mask", label, false)
-                    .child(label)
-                    .on_click(cx.listener(move |v, _, _, cx| {
-                        v.parameters(other, v.parameter_from_menu, cx)
-                    })),
-            );
-        }
         if !self.uses_compact() {
             extra = extra.child(self.button(
                 "properties-close",

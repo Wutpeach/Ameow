@@ -119,7 +119,6 @@ impl CaptureEditor {
             || self.text_target.is_some()
             || self.parameters.is_some()
             || self.compact.popup.is_some()
-            || self.menu.is_some()
             || self.help_open
             || mods.control
             || mods.platform

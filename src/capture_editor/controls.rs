@@ -262,27 +262,12 @@ impl CaptureEditor {
         } else if region {
             panel = panel.child(hint(lang.text("使用选区", "Use region"), "Enter"));
         } else {
-            if self.radial {
-                panel = panel
-                    .child(hint(lang.text("打开圆盘", "Open radial menu"), "Ctrl+Tab"))
-                    .child(hint(
-                        lang.text("按方向选工具", "Choose by direction"),
-                        "1–8",
-                    ));
-            } else {
-                panel = panel
-                    .child(hint(lang.text("选择工具", "Choose tool"), "Q W E R A S"))
-                    .child(hint(
-                        lang.text("展开属性", "Tool style"),
-                        lang.text("再按一次 / P", "Repeat / P"),
-                    ));
-            }
-            if self.radial {
-                panel = panel
-                    .child(hint(lang.text("马赛克", "Mosaic"), "R"))
-                    .child(hint(lang.text("标注属性", "Tool style"), "P"));
-            }
             panel = panel
+                .child(hint(lang.text("选择工具", "Choose tool"), "Q W E R A S"))
+                .child(hint(
+                    lang.text("展开属性", "Tool style"),
+                    lang.text("再按一次 / P", "Repeat / P"),
+                ))
                 .child(hint(
                     lang.text("粗细 / 字号 / 粒度", "Width / size / block"),
                     lang.text("滚轮", "Wheel"),
@@ -341,7 +326,7 @@ impl CaptureEditor {
 
     fn bar_items(
         &self,
-        width: f32,
+        _width: f32,
     ) -> impl Iterator<Item = (&'static str, &'static str, Action, &'static str, f32)> {
         let lang = self.language;
         let chinese = lang == Language::Chinese;
@@ -371,24 +356,6 @@ impl CaptureEditor {
                 "",
                 54.,
             ))
-        } else if self.selected_area && self.radial && width >= 320. {
-            if self.tool.is_some() || self.selected.is_some() {
-                Some((
-                    "capture-tool-style",
-                    self.group().label(chinese),
-                    Action::Parameters,
-                    "P",
-                    78.,
-                ))
-            } else {
-                Some((
-                    "capture-radial",
-                    lang.text("圆盘", "Radial"),
-                    Action::Radial,
-                    "Ctrl+Tab",
-                    102.,
-                ))
-            }
         } else {
             None
         };
@@ -439,7 +406,6 @@ impl CaptureEditor {
     pub(super) fn capture_controls(&self, w: &Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         if self.drag.is_some()
             || self.compact.popup.is_some()
-            || self.menu.is_some()
             || self.parameters.is_some()
             || self.text_target.is_some()
         {

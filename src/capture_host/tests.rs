@@ -185,7 +185,7 @@ fn rejected_save_preserves_the_active_selection() {
         host.main.update(cx, |main, cx| {
             let old = main.screens.as_ref().unwrap().preferences.clone().unwrap();
             let mut changed = old.clone();
-            changed.radial_menu = !changed.radial_menu;
+            changed.selection_help = !changed.selection_help;
             changed.persist(host.root.path()).unwrap();
             let mut next = old.clone();
             next.set_capture_enabled(false);

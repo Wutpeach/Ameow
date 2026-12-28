@@ -562,7 +562,6 @@ impl CaptureEditor {
         self.update_followers(self.selected_area.then_some(self.doc.selection), cx);
         self.tool = None;
         self.selected = None;
-        self.menu = None;
         self.parameters = None;
         self.help_open = false;
         self.compact = Default::default();

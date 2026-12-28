@@ -111,8 +111,6 @@ def verify(exe, evidence):
             assert state["controls"]["desktop"] == saved
             page = ["general", "capture", "shortcuts", "general"][index % 4]
             fixture.command("page", page=page)
-            if page == "capture":
-                fixture.state(lambda s: s["controls"]["radial_mounted"])
             time.sleep(.25)
             placement = fixture.command("placement-state")
             hwnd = placement["hwnd"]
@@ -144,14 +142,14 @@ def verify(exe, evidence):
             time.sleep(.08)
             fixture.command("pointer-control", id="close-settings", operation="up")
             state = fixture.state(lambda s: not s["controls"]["window_visible"]
-                and not s["controls"]["refresh_running"] and not s["controls"]["radial_mounted"])
+                and not s["controls"]["refresh_running"])
             result["cases"].append(dict(page=page, activation_notification=index >= 4,
                 reduced_motion=saved["reduced_motion"], tooltip_capture=tooltip_capture,
                 hit_tests=hit_tests, closed_after_one_down_up=True, confirmed_desktop_preserved=True))
         fixture.command("menu-open-settings")
         fixture.state(lambda s: s["controls"]["window_visible"] and s["controls"]["refresh_running"])
         fixture.command("page", page="capture")
-        fixture.state(lambda s: s["controls"]["radial_mounted"])
+        fixture.state(lambda s: s["controls"]["page"] == "capture")
         fixture.command("capture")
         capture = wait(lambda: read(fixture.root / f"settings-{fixture.step}.capture.json"), lambda _: True)
         assert "Ok" in capture, capture

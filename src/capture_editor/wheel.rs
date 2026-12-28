@@ -60,7 +60,6 @@ impl CaptureEditor {
             || self.scrub.is_some()
             || self.text_target.is_some()
             || self.input.read(cx).focus_handle(cx).is_focused(w)
-            || self.menu.is_some()
             || self.help_open
             || self.compact.popup.is_some()
             || (if cfg!(target_os = "macos") {

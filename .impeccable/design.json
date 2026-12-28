@@ -4,23 +4,10 @@
   "title": "Design System: Ameow",
   "extensions": {
     "nativeScreenTools": {
-      "sourceFiles": ["src/capture_editor.rs", "src/capture_editor/radial.rs", "src/capture_editor/pin_view.rs", "src/capture_editor/pin_menu.rs", "src/capture_editor/native.rs", "src/capture_annotation/vector.rs", "src/capture_annotation.rs", "src/capture_pin.rs", "src/recording_window.rs", "src/tokens.rs"],
-      "radial": {
-        "diameter": 216, "trackWidth": 4, "toolSize": 44, "iconSize": 24, "labelHeight": 30, "labelFontSize": 14,
-        "enterMs": 240, "exitMs": 110, "reducedMs": 65,
-        "groups": ["箭头", "区域", "画笔", "文字", "序号"],
-        "fixedSlots": 8,
-        "defaultDirections": ["N", "E", "SE", "SW", "W"],
-        "actionLibrary": ["复制", "贴图", "贴图并复制", "保存", "另存为", "关闭截图"],
-        "settingsDiagramSize": 208,
-        "settingsEditor": "top annotation/action tabs and undo/default text; icon/name pills with placed check; gray plus empty slots; only selected placed item shows remove; no redundant count/title/footer name",
-        "entry": "截图编辑局部Ctrl+Tab主动呼出，无自动弹出或点击呼出按钮",
-        "material": "v10轻中性材质、无中心环、根部渐隐及激活方向轨道染色",
-        "interaction": "原锚点越圈快划；图标、间隙、名称连续命中；右键和Esc逐层返回；P就近参数；表单和IME优先"
-      },
+      "sourceFiles": ["src/capture_editor.rs", "src/capture_editor/tools.rs", "src/capture_editor/pin_view.rs", "src/capture_editor/pin_menu.rs", "src/capture_editor/native.rs", "src/capture_annotation/vector.rs", "src/capture_annotation.rs", "src/capture_pin.rs", "src/recording_window.rs", "src/tokens.rs"],
       "pin": {"view":"新建与恢复均为贴边纯图，系统合成外部阴影。拖动移窗，滚轮等比缩放。空格切换标注，完成或逐层 Esc 返回纯图", "menu":"指针附近独立菜单，复制与保存、标注与原始大小、关闭分组。失败时追加重试，外点或失焦收起", "menuSize":[280,228], "rowHeight":32, "workAreaInset":4},
       "solidArrow":"圆线帽收进实心三角形，预览、命中和成品共用几何",
-      "editor": "完整工具条默认，已有模式保留。按钮、Enter、双击选区空白复制成功后结束普通截图，Ctrl/Cmd+C和贴图复制留窗。PIN保留可编辑对象和原图，后台保存，失败可重试",
+      "editor": "统一使用完整工具条。按钮、Enter、双击选区空白复制成功后结束普通截图，Ctrl/Cmd+C和贴图复制留窗。PIN保留可编辑对象和原图，后台保存，失败可重试",
       "selection": {
         "sourceFiles": ["src/capture_editor.rs", "src/capture_editor/selection.rs"],
         "magnifier": {"width": 168, "height": 144, "columns": 15, "rows": 9, "cellSize": 10, "fontSize": 12, "lineHeight": 16, "padding": 8, "radius": 8, "pointerGap": 22},
@@ -29,7 +16,7 @@
         "windowsSnapshot": "普通截图先冻结画面，再收起宿主；主窗口及其角落入口可入镜。保留便签隐藏偏好及旧覆盖窗显隐结算",
         "pointerIncludedByDefault": false,
         "information": "选区角标只显示真实目标宽×高；像素镜分两行显示坐标与色值，F1说明Shift、C和P；相对原点为当前显示器或已定选区左上角",
-        "input": "寻找、框选和调整时启用像素镜键位，文字/IME、工具、属性、圆盘优先；Ctrl/Cmd+C保留截图复制；辅助沿F及已保存偏好",
+        "input": "寻找、框选和调整时启用像素镜键位，文字/IME、工具、属性优先；Ctrl/Cmd+C保留截图复制；辅助沿F及已保存偏好",
         "candidate": {"switchMs": 150, "reducedMs": 0, "easing": "cubic ease-out", "truth": "Windows 后台优先光标下的冻结窗口分支，补充经边界和遮挡复核的可见跨进程原生子窗，细选区可先到达。即时真实目标与独立显示过渡，打断从呈现矩形继续，静止不请求帧，人工选区和drag不接受迟到候选"},
         "outsideExpansion": "外侧按下锁定超出的边，拖动可跨旧边界内缩，相对边固定，最小一像素。沿控制点/移动/工具/文字优先，一次手势一次撤销，标注图像坐标保留",
         "pixelBounds": "尺寸角标与区域输出共用源范围裁切后left/top floor、right/bottom ceil的整数边界，宽高取边界差，与Document导出一致；区域输出加桌面原点，支持负坐标",
@@ -658,17 +645,18 @@
         "sidebarWidth": 144,
         "windowsChrome": {"closeSize":24,"closeTop":8,"closeRight":8,"topDragArea":32,"contentBottom":8},
         "macContentInsets": {"top":16,"bottom":12},
-        "closeLifecycle": "Windows real settings hide and suspend refresh/radial; closed cache reanchors to current main/work area/DPI; visible or merely hidden windows preserve position; reopen reads confirmed owner; only abandoned entry errors clear; previews dispose; Mac unchanged",
+        "closeLifecycle": "Windows real settings hide and suspend refresh and scrolling; closed cache reanchors to current main/work area/DPI; visible or merely hidden windows preserve position; reopen reads confirmed owner; only abandoned entry errors clear; previews dispose; Mac unchanged",
         "modalFocus": "independent scroll reveals keyboard focus; close stays outside scrolling content",
         "groupHeading": {"size": 14, "lineHeight": 21, "weight": 600},
         "titlePolicy": "flat navigation, no repeated page title, brand header or outline",
         "rowMinHeight": 38,
         "contentInset": 22,
-        "themeCardInset": 4,
+        "catCardInset": 4,
+        "themeSegments": {"width":192,"height":32,"inset":2,"gap":2,"fontSize":12,"transitionMs":170,"order":["light","dark","system"]},
+        "scroll": "Interpolate wheel lines like Notes; pixels, dragging and reduced motion apply directly. Stop at edges and reset on page change or close.",
         "menuInset": 4,
         "menuRowHeight": 31,
         "geometrySource": "components.settings-window / components.settings-field",
-        "radial": {"previewSize": 208, "runtimeSize": 216, "slots": 8, "slotOrder": ["N", "NE", "E", "SE", "S", "SW", "W", "NW"], "libraryItems": 11, "dragThreshold": 6, "commit": "on accepted release; cancel on empty/Esc/blur; one undo", "source": "src/settings_radial.rs / src/capture_editor/layout.rs"},
         "maintenance": {"components": ["extension", "yt-dlp", "gallery-dl"], "extensionHelpSteps": 4, "source": "src/settings_maintenance.rs"}
       },
       "settingsFilm": {
@@ -684,10 +672,10 @@
         "menuLight": "{colors.desktop-menu-light}",
         "menuDark": "{colors.desktop-menu-dark}"
       },
-      "selection": "Theme and cat appearance use one outer contour; cat appearance has six actual 38px previews in a 3 by 2 grid, 8px gaps, 12px radius, 4px inset and 11px labels; canonical confirmed owner value only; classic adapts theme, colored and crayon coats remain fixed; Windows tray follows appearance and macOS remains template",
+      "selection": "Theme follows the Full quality selector; cat appearance uses a single selection contour and has six actual 38px previews in a 3 by 2 grid, 8px gaps, 12px radius, 4px inset and 11px labels; canonical confirmed owner value only; classic adapts theme, colored and crayon coats remain fixed; Windows tray follows appearance and macOS remains template",
       "quality": "Settings and Full share confirmed DownloadUi quality and request_quality; pending disables, failure retains previous confirmed value",
       "nativeMaterial": "Native GPUI gradients and neutral controls, not a claim of browser backdrop blur or physical refraction",
-      "roundingSource": "DESIGN.md rounded.field/menu/menu-item/settings/theme-card/theme-preview/settings-icon"
+      "roundingSource": "DESIGN.md rounded.field/menu/menu-item/settings/theme-card and components.theme-segments/settings-icon"
     },
     "fullDesktop": {
       "source": "src/full_surface.rs, src/full_corner/art.rs, src/full_corner/state.rs, src/cat_appearance.rs",
@@ -1049,13 +1037,13 @@
       "name": "截图选区像素镜与候选",
       "kind": "custom",
       "refersTo": "screen-capture-magnifier / screen-capture-candidate",
-      "description": "左下38px高短条距边16px，保留选项帮助，完整模式选定后录屏移至主条，已启用圆盘时选定后追加圆盘或属性。帮助每次收起，F1或点击展开，宽度小于548px时暂替工具栏。局部候选诊断静默，操作失败靠短条提示。框选前和选区拖动时WASD或方向键移动1个源像素，Shift加速到10个。像素镜寻找、框选和调整时显示，稳定编辑时收起。168×144px中性像素镜，15×9网格和10px像素格，逐格自适应明暗网线，原色中心双轮廓。坐标系、坐标、色样及色值分两行，F1提示键位并用短暂文字反馈颜色复制。选择和调整时角标在边缘外显示宽×高，截图完成后操作条接续，录屏区域选择保留尺寸。选区边线使用选择蓝和深色外沿。候选150ms三次缓出，真实命中即时，Reduced直接终态。外侧拖动跟随起手边，允许跨旧边界内缩，相对边固定。保留标注坐标及单手势撤销。来源capture_editor.rs、capture_editor/controls.rs与capture_editor/selection.rs。"
+      "description": "左下38px高短条距边16px，保留选项帮助，选定后录屏移至主条。帮助每次收起，F1或点击展开，宽度小于548px时暂替工具栏。局部候选诊断静默，操作失败靠短条提示。框选前和选区拖动时WASD或方向键移动1个源像素，Shift加速到10个。像素镜寻找、框选和调整时显示，稳定编辑时收起。168×144px中性像素镜，15×9网格和10px像素格，逐格自适应明暗网线，原色中心双轮廓。坐标系、坐标、色样及色值分两行，F1提示键位并用短暂文字反馈颜色复制。选择和调整时角标在边缘外显示宽×高，截图完成后操作条接续，录屏区域选择保留尺寸。选区边线使用选择蓝和深色外沿。候选150ms三次缓出，真实命中即时，Reduced直接终态。外侧拖动跟随起手边，允许跨旧边界内缩，相对边固定。保留标注坐标及单手势撤销。来源capture_editor.rs、capture_editor/controls.rs与capture_editor/selection.rs。"
     },
     {
-      "name": "截图圆盘与结果操作",
+      "name": "截图工具条与结果操作",
       "kind": "custom",
-      "refersTo": "screen-capture-radial",
-      "description": "216px外径和4px轨道，44px工具块、24px图标、30px名称胶囊与14px字。顶部顺时针箭头、区域、画笔、文字、序号。新配置默认完整工具条，保留已存模式。普通截图完整条542×44px，标注按钮49×34px，11px按键字固定宽10px，按键Q/W/E/R/A/S依次选箭头、形状、画笔、马赛克、文字、序号，1–5保持Q/W/E/A/S，再按展开、第三次收起。鼠标再次点击回选择。按钮内角标与14×2px展开指示，500ms悬停提示。浮动属性宽296px、圆角14px，距主条8px，跟随工具中心，上下翻转及限位。标题可拖动，切换时160ms三次缓出从已呈现位置接续，减少动态直接就位。35px参数行含图形选项、滑杆、可横拖和输入的数值、勾选色块与纵向字体菜单。保存菜单33px行高，16px图标、10px间距、13px文字和独立快捷键。形状与箭头、画笔可用Ctrl或⌘加滚轮调不透明度。像素化和模糊独立于颜色和透明度，矩形或涂抹。文字可切换描边和底色调色目标，序号支持字母、起始值及空心。滚轮调选中对象或预调下笔，连续调整一次撤销，PIN保留缩放。录屏、复制、贴图、分体保存、关闭固定位置，窄于558px换行。历史操作按需浮在选区内右上。原生实现见capture_editor.rs、capture_editor/compact.rs、capture_editor/floating.rs、capture_editor/properties.rs、capture_editor/wheel.rs和capture_editor/radial.rs。"
+      "refersTo": "screen-capture-toolbar",
+      "description": "普通截图完整条542×44px，标注按钮49×34px，11px按键字固定宽10px，按键Q/W/E/R/A/S依次选箭头、形状、画笔、马赛克、文字、序号，1–5保持Q/W/E/A/S，再按展开、第三次收起。鼠标再次点击回选择。按钮内角标与14×2px展开指示，500ms悬停提示。浮动属性宽296px、圆角14px，距主条8px，跟随工具中心，上下翻转及限位。标题可拖动，切换时160ms三次缓出从已呈现位置接续，减少动态直接就位。35px参数行含图形选项、滑杆、可横拖和输入的数值、勾选色块与纵向字体菜单。保存菜单33px行高，16px图标、10px间距、13px文字和独立快捷键。形状与箭头、画笔可用Ctrl或⌘加滚轮调不透明度。像素化和模糊独立于颜色和透明度，矩形或涂抹。文字可切换描边和底色调色目标，序号支持字母、起始值及空心。滚轮调选中对象或预调下笔，连续调整一次撤销，PIN保留缩放。录屏、复制、贴图、分体保存、关闭固定位置，窄于558px换行。历史操作按需浮在选区内右上。原生实现见capture_editor.rs、capture_editor/compact.rs、capture_editor/floating.rs、capture_editor/properties.rs、capture_editor/wheel.rs和capture_editor/tools.rs。"
     },
     {
       "name": "录制控制与轻量预览",

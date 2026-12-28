@@ -37,7 +37,7 @@ pub(super) fn run(output: std::path::PathBuf) {
         owner.open_prepared(DesktopSnapshot {
             bounds: PixelRect { x:left, y:top, width, height },
             image: PixelImage::new(width, height, [29, 79, 131, 255].repeat((width*height) as usize)).unwrap(),
-        }, CandidateSnapshot::default(), output.clone(), Language::Chinese, false, false, true, cx).unwrap();
+        }, CandidateSnapshot::default(), output.clone(), Language::Chinese, false, false, cx).unwrap();
         let created_ms = started.elapsed().as_secs_f64()*1000.;
         let views = owner.windows.iter().filter_map(|v| v.upgrade()).collect::<Vec<_>>();
         assert!(views.iter().all(|v| Arc::ptr_eq(
@@ -180,7 +180,7 @@ pub(super) fn run(output: std::path::PathBuf) {
                     reopened = cx.update(|_,cx| {
                         if !first.read(cx).closed { return None; }
                         owner.open_prepared(repeat_snapshot(first.read(cx)),CandidateSnapshot::default(),
-                            output.clone(),Language::Chinese,false,false,true,cx).unwrap();
+                            output.clone(),Language::Chinese,false,false,cx).unwrap();
                         let reopened = owner.windows.iter().filter_map(|v|v.upgrade()).collect::<Vec<_>>();
                         assert_eq!(reopened.len(),views.len());
                         assert!(reopened.iter().all(|v| !views.contains(v)));
@@ -236,7 +236,7 @@ pub(super) fn run(output: std::path::PathBuf) {
                     pins.fixture_hidden = true;
                     pins.selection_controls.pointer = false;
                     pins.open_prepared(repeat_snapshot(first.read(cx)),CandidateSnapshot::default(),output.clone(),Language::Chinese,
-                        false,true,true,cx).unwrap();
+                        false,true,cx).unwrap();
                     pins.windows[0].upgrade().unwrap()
                 }).unwrap();
                 // Exercise conversion after the actual overlay frame is installed.

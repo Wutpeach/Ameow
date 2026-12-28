@@ -464,53 +464,6 @@ async fn media(
     serde_json::json!({"source":source_path,"range":range,"keyboardCropVerified":true,"retryButtonVerified":true,"noOverwrite":true,"retriedDestination":destination,"decodedFrames":decoded,"preview":"native frame decode and production playback handlers","exports":exports})
 }
 
-fn capture_example(out: &std::path::Path, night: bool, cx: &mut App) {
-    struct Example(bool);
-    impl Render for Example {
-        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            div()
-                .size_full()
-                .font(tokens::desktop_ui_font())
-                .bg(Palette::new(self.0).surface)
-                .flex()
-                .flex_col()
-                .items_center()
-                .child(
-                    div()
-                        .w(px(450.))
-                        .child(crate::settings_window::fixture_capture_example(self.0)),
-                )
-                .child(
-                    div()
-                        .w(px(310.))
-                        .child(crate::settings_window::fixture_capture_example(self.0)),
-                )
-        }
-    }
-    let window = cx
-        .open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(Bounds::new(
-                    point(px(-20000.), px(-20000.)),
-                    size(px(480.), px(410.)),
-                ))),
-                focus: false,
-                show: false,
-                titlebar: None,
-                ..Default::default()
-            },
-            |_, cx| cx.new(|_| Example(night)),
-        )
-        .unwrap();
-    AnyWindowHandle::from(window)
-        .update(cx, |_, w, cx| {
-            assert!(!w.is_visible());
-            raster(w, cx, out, "settings-toolbar");
-            w.remove_window();
-        })
-        .unwrap();
-}
-
 async fn live_controls(
     view: &Entity<RecordingWindow>,
     output: &std::path::Path,
@@ -827,7 +780,6 @@ pub(crate) fn run(args: &[String]) {
             titlebar: None, focus: false, show: false, ..Default::default()
         }, |w, cx| cx.new(|cx| RecordingWindow::new(root.clone(), root.clone(), language, night, "Ctrl+Alt+Shift+R".into(), false, w, cx))).unwrap();
         let view = handle.entity(cx).unwrap();
-        capture_example(&output,night,cx);
         handle.update(cx, |v, w, cx| {
             #[cfg(windows)] unsafe {
                 use windows::Win32::UI::WindowsAndMessaging::{GetWindowLongPtrW,SetWindowLongPtrW,GWL_EXSTYLE,WS_EX_NOACTIVATE,WS_EX_TOOLWINDOW};

@@ -185,7 +185,6 @@ impl CaptureEditor {
         self.has_controls()
             && self.selected_area
             && self.pin.is_none()
-            && !self.radial
             && self.selection_complete.is_none()
     }
     pub(super) fn overlay_size(&self, width: f32) -> [f32; 2] {
@@ -374,7 +373,6 @@ impl CaptureEditor {
             && !self.plain_pin()
             && self.selection_complete.is_none()
             && self.has_controls()
-            && self.menu.is_none()
             && e.keystroke.key.eq_ignore_ascii_case("r");
         if (!self.uses_compact() && !mask_key && !self.compact.fonts) || self.text_target.is_some()
         {
@@ -407,7 +405,7 @@ impl CaptureEditor {
             if self.parameters == Some(group) {
                 self.dismiss_layer(w, cx);
             } else if self.current_tool().is_some() && self.group() == group {
-                self.parameters(group, false, cx);
+                self.parameters(group, cx);
             } else {
                 self.choose(group, w, cx);
             }
@@ -553,7 +551,7 @@ impl CaptureEditor {
         w.focus(&self.focus, cx);
         match item {
             Tool(g) => self.toggle_tool(g, w, cx),
-            Style(g) => self.parameters(g, false, cx),
+            Style(g) => self.parameters(g, cx),
             More => {
                 if !matches!(popup, Some(Popup::Save { .. })) {
                     self.compact.popup = Some(Popup::Save { save_as: false });
