@@ -3,7 +3,6 @@ import downloadIcon from '../../assets/download.svg';
 import { siteFromUrl, SYNC_ERRORS } from './core.mjs';
 import { pageHost } from './page-core.mjs';
 import { normalizeAppearance } from './appearance.mjs';
-import { catArt } from './cat-art.mjs';
 import copyIcon from '../../assets/copy.svg';
 import checkIcon from '../../assets/check.svg';
 import refreshIcon from '../../assets/rotate-ccw.svg';
@@ -15,10 +14,7 @@ const $ = id => document.getElementById(id);
 const english = (navigator.language || '').toLowerCase().startsWith('en');
 const t = (zh, en) => english ? en : zh;
 function applyAppearance(value) {
-  const appearance = normalizeAppearance(value);
-  document.documentElement.dataset.theme = appearance.theme;
-  const cat = document.querySelector('.cat');
-  cat.style.background = 'url("' + catArt(appearance, true) + '") center / contain no-repeat'; cat.style.mask = 'none';
+  document.documentElement.dataset.theme = normalizeAppearance(value).theme;
 }
 void chrome.storage?.local?.get('appearance').then(value => applyAppearance(value.appearance)).catch(() => {});
 void chrome.runtime.sendMessage({action:'appearance'}).then(reply => { if (reply?.ok) applyAppearance(reply.value); }).catch(() => {});
