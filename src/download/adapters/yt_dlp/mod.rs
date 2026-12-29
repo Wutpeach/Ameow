@@ -274,10 +274,7 @@ impl DownloaderAdapter for YtDlpAdapter {
             video.height_cap=accepted.quality_cap();
             check_output_quality(accepted,&actual)?;
             video.requires_audio |= selection::source_requires_audio(&metadata) || private_input && context.current_page.is_some_and(|page| page.source_audio == crate::download::current_page::SourceAudio::Required);
-            video.output = Some(output_expectation(&actual)?);
-            if video.output.as_ref().is_some_and(|output| output.compatible_mp4) {
-                video.codec = Some(crate::download::contract::VideoCodec::H264);
-            }
+            apply_output(&mut video, &actual)?;
             let verification = if let Some(range) = accepted.intent.clip {
                 if range.precise { video.codec = Some(crate::download::contract::VideoCodec::H264); }
                 check_clip_source(&actual, range)?;
@@ -486,6 +483,19 @@ fn transfer_expectation(actual: &Value, before: Option<&Value>, quality: crate::
         video.requires_audio |= observed.requires_audio;
     }
     Ok(video)
+}
+fn apply_output(video: &mut VideoExpectation, actual: &Value) -> Result<(), String> {
+    let output = output_expectation(actual)?;
+    if output.compatible_mp4 {
+        // This decision follows the owned-file probe, not the extractor's codec hint.
+        video.codec = Some(match actual["_ameow_output"]["video_codec"].as_str() {
+            Some("h264") => crate::download::contract::VideoCodec::H264,
+            Some("hevc") => crate::download::contract::VideoCodec::Hevc,
+            _ => return Err("E_MEDIA_UNVERIFIED: missing compatible video codec".into()),
+        });
+    }
+    video.output = Some(output);
+    Ok(())
 }
 fn output_expectation(actual: &Value) -> Result<crate::download::contract::VideoOutputExpectation, String> {
     use crate::download::contract::VideoOutputExpectation;

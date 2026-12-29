@@ -21,7 +21,12 @@ pub(super) fn prepare(args:&mut Vec<String>,accepted:&crate::download::request::
     #[cfg(windows)]{use std::os::windows::fs::OpenOptionsExt;options.share_mode(windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ);}
     let mut source=options.open(directory.join("ameow_quality.py")).map_err(|_|"E_STORAGE")?;
     source.write_all(include_bytes!("quality.py")).map_err(|_|"E_STORAGE")?;source.flush().map_err(|_|"E_STORAGE")?;
-    args.extend(["--plugin-dirs".into(),root.display().to_string(),"--use-postprocessor".into(),"AmeowQuality:when=pre_process".into()]);
+    let plugin = if accepted.intent.clip.is_some_and(|clip| clip.precise) {
+        "AmeowQuality:when=pre_process;precise=yes"
+    } else {
+        "AmeowQuality:when=pre_process"
+    };
+    args.extend(["--plugin-dirs".into(),root.display().to_string(),"--use-postprocessor".into(),plugin.into()]);
     let expression=if let Some(edge)=accepted.exact_short_edge {format!("bv*[_ameow_short_edge=edge{edge}][_ameow_audio_viable!=?no]+ba/bv*[_ameow_short_edge=edge{edge}][_ameow_audio_viable!=?no]/b[_ameow_short_edge=edge{edge}][_ameow_audio_viable!=?no]")}else{expression(accepted.intent.quality).into()};
     if let Some(index)=args.iter().position(|value|value=="--format"){args[index+1]=expression;}
     if accepted.exact_short_edge.is_some(){if let Some(index)=args.iter().position(|value|value=="--format-sort"){args[index+1]="res,hasaud,+vcodec:avc".into();}}

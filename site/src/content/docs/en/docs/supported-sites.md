@@ -33,7 +33,7 @@ If the site has no video format within the selected cap, the task shows **No for
 
 ## File formats
 
-Standard SDR videos using yt-dlp are saved as MP4 with conventional 8-bit H.264 video and AAC audio, preserving the selected resolution and frame rate. Silent sources stay silent. Full downloads and fast clips that allow stream copying copy compatible tracks and convert only incompatible ones. Necessary conversion takes extra processing time and can introduce encoding loss or change the file size.
+For full SDR downloads, Ameow keeps compatible H.264 or HEVC Main (8-bit 4:2:0) video in MP4. It copies AAC-LC tracks and converts audio such as HE-AAC or Opus to AAC-LC without re-encoding compatible video. Silent sources stay silent. Other video formats such as VP9 and AV1 may need conversion to H.264. This takes longer and can affect quality and file size. HEVC import depends on your editor and system decoder.
 
 Fast clips retain their keyframe boundaries. Precise clips are re-encoded for accurate time boundaries, aiming to produce compatible MP4 in that same pass. A task continues to show processing while conversion or verification is still running after the transfer ends.
 

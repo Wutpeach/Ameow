@@ -312,8 +312,9 @@ pub(in crate::download) fn facts(info: &Value, expected: &VideoExpectation) -> R
         let mp4_brand = info["format"]["tags"]["major_brand"].as_str()
             .is_some_and(|brand| !brand.trim().is_empty() && brand.trim() != "qt");
         if output.compatible_mp4 && (actual_extension(info).as_deref() != Some("mp4") || !mp4_brand
-            || codec != "h264" || video["pix_fmt"] != "yuv420p"
-            || !matches!(video["profile"].as_str(), Some("Baseline" | "Constrained Baseline" | "Main" | "High"))
+            || copy_codec(video).is_none()
+            || (codec == "hevc" && (video["codec_tag_string"] != "hvc1"
+                || streams.iter().filter(|s| s["codec_type"] == "video").count() != 1))
             || audio.iter().any(|s| s["codec_name"] != "aac" || s["profile"] != "LC")) {
             return Err("E_MEDIA_INVALID: delivered media does not satisfy compatible MP4".into());
         }
@@ -339,6 +340,14 @@ pub(in crate::download) fn facts(info: &Value, expected: &VideoExpectation) -> R
         duration_seconds: duration,
         extension: actual_extension(info),
     })
+}
+pub(crate) fn copy_codec(video: &Value) -> Option<VideoCodec> {
+    if video["pix_fmt"] != "yuv420p" { return None; }
+    match (video["codec_name"].as_str()?, video["profile"].as_str()?) {
+        ("h264", "Baseline" | "Constrained Baseline" | "Main" | "High") => Some(VideoCodec::H264),
+        ("hevc", "Main") => Some(VideoCodec::Hevc),
+        _ => None,
+    }
 }
 fn decoded_duration(
     path: &Path,

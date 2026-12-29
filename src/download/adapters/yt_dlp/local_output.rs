@@ -45,12 +45,14 @@ pub(crate) fn finalize(
     context: &ExecutionContext<'_>,
     source_audio: crate::download::current_page::AudioContract,
     require_audio: bool,
+    selected: &Value,
 ) -> Result<ProducedArtifact, String> {
     let _source_guard =
         crate::download::runtime::open_identity_file(path).map_err(|_| "E_STORAGE")?;
     if !path.starts_with(context.workspace()) {
         return Err("E_STORAGE".into());
     }
+    context.emit(AdapterEvent::Finalizing);
     let info = probe(path, context)?;
     let streams = info["streams"].as_array().ok_or("E_MEDIA_PROBE")?;
     let videos: Vec<_> = streams
@@ -76,6 +78,12 @@ pub(crate) fn finalize(
         .filter(|n| *n > 0)
         .ok_or("E_MEDIA_PROBE")?;
     request.accepted.check_quality(Some(width),Some(height))?;
+    // The same short edge can represent several different aspect ratios.
+    if selected["width"].as_u64().is_some_and(|w| w > 0 && w != width)
+        || selected["height"].as_u64().is_some_and(|h| h > 0 && h != height)
+    {
+        return Err("E_QUALITY_MISMATCH".into());
+    }
     let audio = streams
         .iter()
         .find(|stream| stream["codec_type"] == "audio");
@@ -83,7 +91,6 @@ pub(crate) fn finalize(
     let requires_audio = source_audio
         .after_probe(audio.is_some_and(|stream| stream["channels"].as_u64() != Some(0)))? || require_audio;
     if let Some(expected) = unchanged_mp4(&info, video, streams, width, height, requires_audio, request.accepted.quality_cap()) {
-        context.emit(AdapterEvent::Finalizing);
         #[cfg(windows)]
         let verification = VerificationRequirements::ProbedVideo(expected, std::sync::Arc::new(
             crate::download::verification::video::LockedProbe { file: _source_guard, info },
@@ -111,8 +118,7 @@ pub(crate) fn finalize(
     )
     .map_err(|_| "E_STORAGE")?;
     let _input_guard = runtime_guard(&working.join(RESOLVED_FILE))?;
-    let encoder = if video["codec_name"] == "h264" && video["pix_fmt"] == "yuv420p"
-        && matches!(video["profile"].as_str(),Some("Baseline"|"Constrained Baseline"|"Main"|"High")) {
+    let encoder = if crate::download::verification::video::copy_codec(video).is_some() {
         crate::download::encoding::Encoder::Cpu
     } else { crate::download::encoding::select(context, request.accepted.intent.encoding)? };
     // A local conversion never needs the authorization used to obtain the page.
@@ -167,21 +173,25 @@ pub(crate) fn finalize(
         "--load-info-json".into(),
         working.join(RESOLVED_FILE).display().to_string(),
     ]);
-    context.emit(AdapterEvent::Finalizing);
+    let output = progress::local_output_observer(
+        context.events.clone(),
+        crate::download::encoding::capability_key(context).ok(),
+    );
     let mut engine = None;
     let final_record = invoke(
         context,
         args,
-        None,
+        Some(output),
         &mut engine,
         InvocationPhase::Transfer,
         #[cfg(target_os = "macos")]
         Some(&metadata),
-    )
-    .map_err(|_| "E_MEDIA_LOCAL_OUTPUT")?;
+    );
+    context.emit(AdapterEvent::Finalizing);
     if context.cancelled() {
         return Err("E_CANCELLED".into());
     }
+    let final_record = final_record.map_err(|_| "E_MEDIA_LOCAL_OUTPUT")?;
     let final_path = parse_final_record(&final_record).map_err(|_| "E_MEDIA_LOCAL_OUTPUT")?;
     let relative = final_path
         .strip_prefix(working)
@@ -197,10 +207,7 @@ pub(crate) fn finalize(
     let mut expected = selection::expectation(&metadata, request.accepted.intent.quality);
     expected.requires_audio = requires_audio;
     expected.height_cap=request.accepted.quality_cap();
-    expected.output = Some(output_expectation(&actual).map_err(|_| "E_MEDIA_LOCAL_OUTPUT")?);
-    if expected.output.as_ref().is_some_and(|o| o.compatible_mp4) {
-        expected.codec = Some(crate::download::contract::VideoCodec::H264);
-    }
+    apply_output(&mut expected, &actual).map_err(|_| "E_MEDIA_LOCAL_OUTPUT")?;
     Ok(ProducedArtifact {
         relative_path: relative,
         identity: identity.clone(),
@@ -214,7 +221,7 @@ fn unchanged_mp4(
     info: &Value, video: &Value, streams: &[Value], width: u64, height: u64,
     requires_audio: bool, height_cap: u64,
 ) -> Option<VideoExpectation> {
-    use crate::download::contract::{VideoCodec, VideoOutputExpectation};
+    use crate::download::contract::VideoOutputExpectation;
     if streams.iter().filter(|s| s["codec_type"] == "video").count() != 1
         || video["color_primaries"] == "bt2020"
         || matches!(video["color_transfer"].as_str(), Some("smpte2084" | "arib-std-b67"))
@@ -227,7 +234,8 @@ fn unchanged_mp4(
         .collect::<Option<_>>()?;
     if audio_channels.len() > 64 { return None; }
     let expected = VideoExpectation {
-        height: Some(height), codec: Some(VideoCodec::H264), requires_audio, height_cap,
+        height: Some(height), codec: Some(crate::download::verification::video::copy_codec(video)?),
+        requires_audio, height_cap,
         output: Some(VideoOutputExpectation {
             compatible_mp4: true, width, height, fps: None, audio_channels,
         }),
@@ -271,6 +279,19 @@ mod tests {
                 {"codec_type":"audio","codec_name":"aac","profile":"LC","channels":2}]});
         let eligible = |info: &Value, required| unchanged_mp4(info, &info["streams"][0], info["streams"].as_array().unwrap(),1280,720,required,1080).is_some();
         assert!(eligible(&source, true));
+        let mut hevc = source.clone();
+        hevc["streams"][0]["codec_name"] = json!("hevc");
+        hevc["streams"][0]["profile"] = json!("Main");
+        hevc["streams"][0]["codec_tag_string"] = json!("hvc1");
+        assert!(eligible(&hevc, true));
+        for (key, value) in [("codec_tag_string", "hev1"), ("profile", "Main 10"),
+            ("pix_fmt", "yuv420p10le"), ("color_transfer", "arib-std-b67")] {
+            let mut changed = hevc.clone();
+            changed["streams"][0][key] = json!(value);
+            assert!(!eligible(&changed, true));
+        }
+        hevc["streams"][1]["profile"] = json!("HE-AACv2");
+        assert!(!eligible(&hevc, true));
         for (key, value) in [("/format/tags/major_brand", "qt"), ("/streams/0/codec_name", "hevc"),
             ("/streams/0/pix_fmt", "yuv420p10le"), ("/streams/1/profile", "HE-AAC"), ("/streams/1/codec_name", "opus")] {
             let mut changed = source.clone();
@@ -283,5 +304,62 @@ mod tests {
         assert!(!eligible(&silent, true));
         silent["streams"][0]["color_transfer"] = json!("smpte2084");
         assert!(!eligible(&silent, false));
+    }
+
+    #[test]
+    #[ignore = "Offline owned MP4 fixture, requires AMEOW_RUNTIME_TEST_ROOT, AMEOW_LOCAL_INPUT and a new AMEOW_LOCAL_WORK directory"]
+    fn native_current_page_output_reports_only_real_encoding() -> Result<(), String> {
+        use crate::download::{composition, process_supervisor::Control, request::Quality, runtime::RuntimeManager};
+        use crate::download::{current_page::{AudioContract, SourceAudio}, progress::TransferPhase,
+            request::{DownloadIntent, Identity, Site}, verification::VerifierRegistry};
+        let env_path = |name| std::env::var(name).map(PathBuf::from).map_err(|e| e.to_string());
+        let workspace = env_path("AMEOW_LOCAL_WORK")?;
+        fs::create_dir(&workspace).map_err(|e| e.to_string())?;
+        let input = workspace.join("source.mp4");
+        fs::copy(env_path("AMEOW_LOCAL_INPUT")?, &input).map_err(|e| e.to_string())?;
+        let requirements = composition::requirements().subset(crate::download::request::VIDEO_TOOLS);
+        let control = Control::default();
+        let lease = RuntimeManager::new(env_path("AMEOW_RUNTIME_TEST_ROOT")?)
+            .prepare(&requirements, &control, Arc::new(|_| {}), |_| {})?;
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let observed = events.clone();
+        let started = std::time::Instant::now();
+        let context = ExecutionContext {
+            extractor: None, current_page: None, bandwidth: None, connections_per_task: 4,
+            media_observations: &Default::default(), authentication: None, workspace: &workspace,
+            lease: &lease, requirements: &requirements, control: &control,
+            observer: Arc::new(|_| {}), admission: Arc::new(|_| Ok(())),
+            events: Arc::new(move |event| crate::download::lock(&observed).push((started.elapsed(), event))),
+        };
+        let mut accepted = Accepted::new(DownloadIntent {
+            url: "https://youtu.be/jNQXAC9IVRw".into(), output_dir: workspace.clone(),
+            quality: Quality::Highest, encoding: Default::default(), clip: None,
+        })?;
+        accepted.exact_short_edge = std::env::var("AMEOW_LOCAL_EDGE").ok().map(|s| s.parse().unwrap());
+        let request = ExecutionRequest { accepted, resume: None };
+        let identity = Identity { id: "owned".into(), title: "owned".into(), site: Site::Generic, part: None };
+        let audio = AudioContract { source: SourceAudio::Unknown, selected: SourceAudio::Unknown };
+        let selected = json!({"width": std::env::var("AMEOW_LOCAL_WIDTH").ok().map(|s| s.parse::<u64>().unwrap())});
+        let result = finalize(&input, &identity, &request, &context, audio, false, &selected);
+        let events = crate::download::lock(&events);
+        println!("finalize {:?} events {events:?}", started.elapsed());
+        let artifact = result?;
+        assert_eq!(artifact.identity.id, identity.id);
+        let verified = VerifierRegistry::video("ffprobe.exe").verify(&artifact, &workspace, &lease,
+            &control, Arc::new(|_| {}))?;
+        println!("verified {:?} {:?} {:?}", started.elapsed(), verified.path, verified.facts);
+        let mut encoding = false;
+        let mut saw_encoding = false;
+        for (_, event) in events.iter() {
+            if let AdapterEvent::Progress(sample) = event {
+                assert!(sample.fraction.is_none() && sample.bytes_per_second.is_none());
+                assert!(!matches!(sample.phase, TransferPhase::Primary | TransferPhase::Clip));
+                encoding = sample.phase == TransferPhase::Transcoding;
+                saw_encoding |= encoding;
+            }
+        }
+        assert!(!encoding);
+        assert_eq!(saw_encoding, std::env::var_os("AMEOW_EXPECT_ENCODING").is_some());
+        Ok(())
     }
 }

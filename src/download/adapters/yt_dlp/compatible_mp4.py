@@ -74,9 +74,9 @@ def _encoding_kind(options):
     return 'av' if video and audio else 'video' if video else 'audio' if audio else None
 
 
-def _run_output(pp, streams, preserve_hdr, invoke):
+def _run_output(pp, streams, preserve_hdr, invoke, whole=True):
     encoder = pp.get_param('_ameow_encoder', 'libx264')
-    ext, options, _ = _options(streams, preserve_hdr, encoder)
+    ext, options, _ = _options(streams, preserve_hdr, encoder, whole)
     kind = _encoding_kind(options)
     if kind is None:
         invoke(options)
@@ -103,7 +103,7 @@ def _run_output(pp, streams, preserve_hdr, invoke):
             _event(run, 'end', kind, selected)
         _event(run, 'recovery', kind, selected)
         selected = 'libx264'
-        ext, options, _ = _options(streams, preserve_hdr, selected)
+        ext, options, _ = _options(streams, preserve_hdr, selected, whole)
 
 
 _NATIVE_FFMPEG_CALL = external.FFmpegFD._call_downloader
@@ -226,7 +226,19 @@ def _source(streams):
                 audio_channels=[s.get('channels') for s in streams if s.get('codec_type') == 'audio'])
 
 
-def _options(streams, preserve_hdr=False, encoder='libx264'):
+def _keep_hevc(streams, whole):
+    videos = [s for s in streams if s.get('codec_type') == 'video']
+    return (whole and len(videos) == 1 and videos[0].get('codec_name') == 'hevc'
+            and videos[0].get('profile') == 'Main' and videos[0].get('pix_fmt') == 'yuv420p'
+            and not videos[0].get('disposition', {}).get('attached_pic')
+            and not _hdr(videos[0]))
+
+
+def _whole(info):
+    return info.get('section_start') is None and info.get('section_end') is None
+
+
+def _options(streams, preserve_hdr=False, encoder='libx264', whole=True):
     preserve_hdr = preserve_hdr or any(_hdr(s) for s in streams if s.get('codec_type') == 'video')
     options = ['-c', 'copy']
     if preserve_hdr:
@@ -236,7 +248,10 @@ def _options(streams, preserve_hdr=False, encoder='libx264'):
     for stream in streams:
         kind = stream.get('codec_type')
         if kind == 'video':
-            if (stream.get('codec_name') != 'h264' or stream.get('pix_fmt') != 'yuv420p'
+            if _keep_hevc(streams, whole):
+                options += ['-tag:v:0', 'hvc1']
+                changed |= stream.get('codec_tag_string') != 'hvc1'
+            elif (stream.get('codec_name') != 'h264' or stream.get('pix_fmt') != 'yuv420p'
                     or stream.get('profile') not in ('Baseline', 'Constrained Baseline', 'Main', 'High')):
                 options += [*_video_options(encoder, f':v:{video_index}'),
                             f'-pix_fmt:v:{video_index}', 'yuv420p']
@@ -259,7 +274,7 @@ class _CompatibleMergerPP(FFmpegPostProcessor):
         streams = [s for item in inputs for s in item['streams']]
         source = _source(streams)
         preserve_hdr = _native_hdr(info)
-        ext, _, _ = _options(streams, preserve_hdr)
+        ext, _, _ = _options(streams, preserve_hdr, whole=_whole(info))
         merge_options = []
         audio_index = 0
         for item in inputs:
@@ -275,7 +290,8 @@ class _CompatibleMergerPP(FFmpegPostProcessor):
             merge_options += ['-map', str(index)]
         self.to_screen('Merging selected tracks into ' + ext.upper())
         _run_output(self, streams, preserve_hdr,
-                    lambda options: self.run_ffmpeg_multiple_files(paths, temporary, [*options, *merge_options]))
+                    lambda options: self.run_ffmpeg_multiple_files(paths, temporary, [*options, *merge_options]),
+                    whole=_whole(info))
         os.replace(temporary, filename)
         info.update(filepath=filename, ext=ext, _ameow_source_media=source)
         return paths, info
@@ -332,7 +348,7 @@ class AmeowCompatibleMP4PP(FFmpegPostProcessor):
         probe = self.get_metadata_object(path)
         streams = probe['streams']
         source = info.get('_ameow_source_media') or _source(streams)
-        ext, options, changed = _options(streams, _native_hdr(info))
+        ext, options, changed = _options(streams, _native_hdr(info), whole=_whole(info))
         container = probe.get('format', {}).get('format_name', '').split(',')
         brand = str(probe.get('format', {}).get('tags', {}).get('major_brand') or '').strip()
         right_container = ('mov' in container and brand and brand != 'qt'
@@ -342,12 +358,15 @@ class AmeowCompatibleMP4PP(FFmpegPostProcessor):
             temporary = prepend_extension(filename, 'compatible.temp')
             self.to_screen('Preparing compatible MP4' if ext == 'mp4' else 'Preserving HDR output')
             _run_output(self, streams, _native_hdr(info),
-                        lambda encoding: self.run_ffmpeg(path, temporary, ['-map', '0', *encoding]))
+                        lambda encoding: self.run_ffmpeg(path, temporary, ['-map', '0', *encoding]),
+                        whole=_whole(info))
             os.replace(temporary, filename)
             deleted = [path] if path != filename else []
         else:
             deleted = []
             if path != filename:
                 os.replace(path, filename)
+        if ext == 'mp4':
+            source['video_codec'] = 'hevc' if _keep_hevc(streams, _whole(info)) else 'h264'
         info.update(filepath=filename, ext=ext, _ameow_output=dict(compatible_mp4=ext == 'mp4', **source))
         return deleted, info
