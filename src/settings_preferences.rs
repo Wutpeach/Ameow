@@ -353,15 +353,10 @@ impl SettingsWindow {
             .and_then(|root| ameow_next::notes::store::Store::new(root).update_preferences(change));
         match result {
             Ok(next) => {
+                self.projection.notes_error = self.main
+                    .update(cx, |main, cx| main.refresh_notes_preferences(&next, cx))
+                    .unwrap_or_else(|error| Err(error.to_string())).err();
                 self.projection.notes = Some(next);
-                self.projection.notes_error = None;
-                if let Err(error) = self
-                    .main
-                    .update(cx, |main, cx| main.refresh_notes_preferences(cx))
-                    .unwrap_or_else(|error| Err(error.to_string()))
-                {
-                    self.projection.notes_error = Some(error);
-                }
             }
             Err(error) => self.projection.notes_error = Some(error),
         }

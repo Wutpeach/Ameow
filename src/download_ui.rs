@@ -313,12 +313,12 @@ impl DownloadUi {
                         append_evidence(&mut evidence, &started, reply_summary(&reply));
                         let event = match reply {
                             CommandReply::Diagnostic(text) => UiReply::Diagnostic { job: diagnostic_job.unwrap_or(0), text },
-                            reply if saving => UiReply::SettingsRevision { reply, revision: coordinator.snapshot().revision },
+                            reply if saving => UiReply::SettingsRevision { reply, revision: coordinator.shared_snapshot().revision },
                             reply if retrying_preparation => UiReply::PreparationRetry(reply),
                             reply if updating_runtime => UiReply::RuntimeUpdate(reply),
                             reply if configuring_bridge => UiReply::BrowserBridge(
                                 if matches!(reply, CommandReply::Applied(true)) { Ok(()) }
-                                else { Err(coordinator.snapshot().browser_sessions.notice.unwrap_or_else(|| "E_SESSION_REGISTRATION".into())) }),
+                                else { Err(coordinator.shared_snapshot().browser_sessions.notice.clone().unwrap_or_else(|| "E_SESSION_REGISTRATION".into())) }),
                             reply if retry_source.is_some() => UiReply::Retry { source: retry_source.unwrap(), reply },
                             reply if row_command.is_some() => {
                                 let (job, cleanup) = row_command.unwrap();
@@ -352,7 +352,7 @@ impl DownloadUi {
                     append_evidence(&mut evidence, &started, serde_json::json!({"type":"app-update-error","error":error}));
                     updates.restart_failed(&coordinator,session,error);
                 }
-                let snapshot = Arc::new(coordinator.snapshot());
+                let snapshot = coordinator.shared_snapshot();
                 if last_revision != Some(snapshot.revision) {
                     if let Some(file) = &mut evidence {
                         // Local review evidence intentionally excludes media URLs and private directories.
@@ -594,18 +594,25 @@ impl DownloadUi {
                 .as_ref()
                 .is_none_or(|previous| next.revision >= previous.revision)
         {
-            self.snapshot = Some(next.clone());
+            if self.snapshot.as_ref().is_none_or(|previous| !Arc::ptr_eq(previous, next)) {
+                self.snapshot = Some(next.clone());
+            }
             if !self.settings_pending && self.acknowledged_revision.is_some_and(|revision| next.revision >= revision) {
-                self.acknowledged_settings = Some(next.settings.clone());
+                // A pending save can settle while the publication stays the same.
+                if self.acknowledged_settings.as_ref().is_none_or(|saved|
+                    saved != &next.settings || saved.output_dir.as_os_str() != next.settings.output_dir.as_os_str()) {
+                    self.acknowledged_settings = Some(next.settings.clone());
+                }
                 self.acknowledged_revision = Some(next.revision);
             }
         }
         self.replies.try_iter().collect()
     }
+    pub(super) fn settings_ref(&self) -> Option<&Settings> {
+        self.acknowledged_settings.as_ref().or_else(|| self.snapshot.as_ref().map(|s| &s.settings))
+    }
     pub fn settings(&self) -> Option<Settings> {
-        self.acknowledged_settings.clone().or_else(|| self.snapshot
-            .as_ref()
-            .map(|snapshot| snapshot.settings.clone()))
+        self.settings_ref().cloned()
     }
     pub(super) fn full_notification_label(&self) -> String {
         let Some(snapshot) = &self.snapshot else { return String::new(); };
@@ -625,7 +632,7 @@ impl DownloadUi {
         accessible_status.join(ui.language.text("；", "; "))
     }
     fn full_menu_quality_state(&self) -> (Option<Quality>, bool) {
-        let quality = self.settings().map(|settings| settings.quality);
+        let quality = self.settings_ref().map(|settings| settings.quality);
         (quality, self.settings_pending || quality.is_none())
     }
     fn fail_startup(&mut self, error: String) {
@@ -2262,7 +2269,7 @@ impl Prototype {
             }
             "t" | "T" => {
                 let now = self.now();
-                if let Some(ui) = &mut self.downloads && let Some(settings) = ui.settings() {
+                if let Some(ui) = &mut self.downloads && let Some(settings) = ui.settings_ref() {
                     ui.request_preferences(if self.night { ThemePreference::Light } else { ThemePreference::Dark }, settings.language, now);
                 }
                 cx.notify();
@@ -2349,7 +2356,7 @@ impl Prototype {
             Action::Close => self.close_menu(cx),
             Action::Quality(quality) => {
                 if let Some(ui) = &mut self.downloads {
-                    if ui.settings_pending || ui.settings().is_some_and(|s| s.quality == quality) { return; }
+                    if ui.settings_pending || ui.settings_ref().is_some_and(|s| s.quality == quality) { return; }
                     if ui.request_quality(quality, now) {
                         self.surface_menu.requested_quality = Some(quality);
                         self.menu_save_generation = Some(self.surface_menu.generation());
@@ -3471,6 +3478,35 @@ mod tests {
         ui.complete_settings(CommandReply::SettingsSaved(requested.clone()), 0);
         assert_eq!(ui.settings(), Some(requested));
         assert!(!ui.settings_pending);
+    }
+    #[test]
+    fn unchanged_publication_still_consumes_replies_and_settles_settings() {
+        use super::*;
+        let (commands, _) = mpsc::sync_channel(2);
+        let (evidence, _) = mpsc::sync_channel(1);
+        let (sender, replies) = mpsc::channel();
+        let mut snapshot = exit_snapshot();
+        snapshot.revision = 5;
+        snapshot.settings.output_dir = PathBuf::from("saved-output");
+        let latest = Arc::new(Mutex::new(Some(Arc::new(snapshot))));
+        let mut ui = DownloadUi::with_transport(commands, evidence, replies, latest.clone());
+        ui.settings_pending = true;
+        ui.acknowledged_settings = Some(exit_snapshot().settings);
+        ui.acknowledged_revision = Some(5);
+        ui.poll();
+        assert_ne!(ui.settings_ref().unwrap().output_dir, PathBuf::from("saved-output"));
+        sender.send(UiReply::Reply(CommandReply::Applied(false))).unwrap();
+        ui.complete_settings_revision(CommandReply::Error("storage".into()), 5, 0);
+        assert_eq!(ui.poll().len(), 1);
+        assert_eq!(ui.settings_ref().unwrap().output_dir, PathBuf::from("saved-output"));
+        let storage = ui.settings_ref().unwrap().output_dir.as_os_str().as_encoded_bytes().as_ptr();
+        for _ in 0..100 {
+            assert!(ui.poll().is_empty());
+            assert_eq!(ui.settings_ref().unwrap().output_dir.as_os_str().as_encoded_bytes().as_ptr(), storage);
+        }
+        Arc::make_mut(latest.lock().unwrap().as_mut().unwrap()).settings.output_dir = "other-output".into();
+        ui.poll();
+        assert_eq!(ui.settings_ref().unwrap().output_dir, PathBuf::from("other-output"));
     }
     #[test]
     fn newer_queue_settings_survive_an_older_gui_ack() {

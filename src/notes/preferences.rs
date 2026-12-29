@@ -100,8 +100,14 @@ impl Preferences {
             }
     }
 }
+#[cfg(test)]
+thread_local! {
+    static PREFERENCE_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 impl Store {
     pub fn preferences(&self) -> Result<Preferences> {
+        #[cfg(test)]
+        PREFERENCE_READS.set(PREFERENCE_READS.get() + 1);
         let path = self.root.join("preferences.json");
         match fs::read(&path) {
             Ok(bytes) if bytes.len() <= 65_536 => {
@@ -119,8 +125,17 @@ impl Store {
     }
     pub fn update_preferences(&self, change: impl FnOnce(&mut Preferences)) -> Result<Preferences> {
         let mut current = self.preferences()?;
+        let previous_extra = current.extra.clone();
         change(&mut current);
-        self.save_preferences(&current)?;
+        current.validate()?;
+        for (key, extra) in previous_extra {
+            current.extra.entry(key).or_insert(extra);
+        }
+        let bytes = serde_json::to_vec_pretty(&current).map_err(|e| e.to_string())?;
+        if bytes.len() > 65_536 {
+            return Err("Notes preferences exceed storage capacity".into());
+        }
+        atomic_write(&self.root.join("preferences.json"), &bytes)?;
         Ok(current)
     }
     pub fn cycle_sort_order(&self) -> Result<Preferences> {
@@ -133,16 +148,7 @@ impl Store {
         })
     }
     pub fn save_preferences(&self, value: &Preferences) -> Result<()> {
-        value.validate()?;
-        let mut value = value.clone();
-        for (key, extra) in self.preferences()?.extra {
-            value.extra.entry(key).or_insert(extra);
-        }
-        let bytes = serde_json::to_vec_pretty(&value).map_err(|e| e.to_string())?;
-        if bytes.len() > 65_536 {
-            return Err("Notes preferences exceed storage capacity".into());
-        }
-        atomic_write(&self.root.join("preferences.json"), &bytes)
+        self.update_preferences(|current| current.clone_from(value)).map(|_| ())
     }
 }
 
@@ -158,7 +164,9 @@ mod tests {
         current.font_size = 19;
         current.auto_height = true;
         store.save_preferences(&current).unwrap();
+        PREFERENCE_READS.set(0);
         let saved = store.cycle_sort_order().unwrap();
+        assert_eq!(PREFERENCE_READS.get(), 1);
         current.sort_order = SortOrder::Created;
         assert_eq!(saved, current);
         assert_eq!(store.preferences().unwrap(), current);
@@ -221,6 +229,11 @@ mod tests {
             assert!(saved.auto_height);
             assert_eq!(saved.extra["translucent"], legacy);
             assert_eq!(saved.extra["future"]["value"], 42);
+            PREFERENCE_READS.set(0);
+            let changed = store.update_preferences(|prefs| *prefs = Preferences::default()).unwrap();
+            assert_eq!(PREFERENCE_READS.get(), 1);
+            assert_eq!(changed.extra, saved.extra);
+            assert_eq!(store.preferences().unwrap(), changed);
         }
         let invalid = br#"{"fontSize":200}"#;
         fs::write(&path, invalid).unwrap();

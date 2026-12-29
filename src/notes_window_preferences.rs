@@ -121,16 +121,15 @@ impl NotesWindow {
     }
     fn apply_reading_preferences(
         &mut self,
+        saved: notes::preferences::Preferences,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> notes::Result<()> {
-        self.reading = self.store.preferences()?;
+    ) {
+        self.reading = saved;
         self.layout = None;
         let active = cx.try_global::<CaptureState>().is_some_and(|s| s.active);
         self.capture_visibility(active, window, cx);
         self.start_retention(cx);
-        cx.notify();
-        Ok(())
     }
     pub(super) fn capture_visibility(
         &mut self,
@@ -296,14 +295,15 @@ impl NotesWindow {
 impl Prototype {
     pub(crate) fn refresh_notes_preferences(
         &mut self,
+        saved: &notes::preferences::Preferences,
         cx: &mut Context<Self>,
     ) -> notes::Result<()> {
         if let (Some(handle), Some(view)) = (self.notes_window, self.notes_view.clone()) {
             handle
                 .update(cx, |_, w, cx| {
-                    view.update(cx, |v, cx| v.apply_reading_preferences(w, cx))
+                    view.update(cx, |v, cx| v.apply_reading_preferences(saved.clone(), w, cx))
                 })
-                .map_err(|e| e.to_string())??;
+                .map_err(|e| e.to_string())?;
         }
         Ok(())
     }

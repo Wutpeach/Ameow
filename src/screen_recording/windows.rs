@@ -908,7 +908,7 @@ fn loopback(sink: &NativeSink, stop: &AtomicBool) -> Result<(), String> {
             sink.submit_audio_from_host(
                 audio_packet_host_time(packet_qpc, flags, host_now),
                 received_at,
-                &packet,
+                packet,
             )
             .inspect_err(|e| sink.fail(e.clone()))?;
             if stop.load(Ordering::Acquire) || sink.is_stopping() {

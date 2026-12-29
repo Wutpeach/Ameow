@@ -408,7 +408,7 @@ impl Session {
             .is_ok_and(|v| v == self.ticket.nonce);
         if abort {
             queue.stop();
-            if queue.snapshot().stopped {
+            if queue.shared_snapshot().stopped {
                 self.quit.store(true, Ordering::Release);
             }
             return Ok(());
@@ -420,7 +420,7 @@ impl Session {
                 .any(|p| p[0] == "--app-update-suppress-ready" && p[1] == BUILD_VERSION);
         #[cfg(target_os = "macos")]
         let owner_ready = if self.ticket.bundle.is_some() {
-            let snapshot = queue.snapshot();
+            let snapshot = queue.shared_snapshot();
             let now = monotonic_millis();
             let window = self.window_progress.load(Ordering::Acquire);
             self.owner_attested.swap(false, Ordering::AcqRel)
@@ -517,7 +517,7 @@ impl Session {
             && let (Some(bundle), Some(supervisor)) = (&self.ticket.bundle, self.ticket.supervisor)
             && !super::macos_helper::process_alive(supervisor as i32)? {
             queue.stop();
-            if queue.snapshot().stopped {
+            if queue.shared_snapshot().stopped {
                 if self.ticket.privileged.is_none() && !relaunching { start_recovery(bundle, true)?; }
                 self.quit.store(true, Ordering::Release);
             }

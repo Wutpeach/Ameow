@@ -128,7 +128,10 @@ test('default registration injects open tabs once, retains explicit off and resp
   const pages = new PageTools(api);
   await pages.reconcile(); assert.equal(registered.size, 2); assert.deepEqual([...attached], [1, 2]); assert(saved.grants['youtube.com']);
   await pages.reconcile(); assert.equal(registered.size, 2); assert.deepEqual([...attached], [1, 2]);
-  await pages.set('www.youtube.com', false); assert.equal(await pages.enabled('www.youtube.com'), false); assert.equal(registered.size, 1); assert(stops.length >= 1); assert.deepEqual(removed, []); assert(saved.grants['youtube.com']);
+  await pages.set('www.youtube.com', false); assert.equal(await pages.enabled('www.youtube.com'), false); assert.equal(registered.size, 1); assert.deepEqual(removed, []); assert(saved.grants['youtube.com']);
+  assert.deepEqual(stops.splice(0),[[1,{action:'page-stop'}]]);
+  await pages.set('www.youtube.com', false);
+  assert.deepEqual(stops.splice(0),[[1,{action:'page-stop'}]]);
   const restarted = new PageTools(api); await restarted.reconcile(); assert.equal(await restarted.enabled('www.youtube.com'), false); assert.equal(saved.page_tools['www.youtube.com'], false);
   permissions.delete('https://www.bilibili.com/*'); await pages.reconcile(); assert.equal(await pages.enabled('www.bilibili.com'), false); assert.equal(registered.size, 0); assert.notEqual(saved.page_tools['www.bilibili.com'], false);
   permissions.add('https://www.bilibili.com/*'); await pages.reconcile(); assert.equal(await pages.enabled('www.bilibili.com'), true); assert.equal(await pages.enabled('www.youtube.com'), false); assert.equal(registered.size, 1);

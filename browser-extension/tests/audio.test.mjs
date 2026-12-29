@@ -14,23 +14,33 @@ function fixture(capabilities, afterPing=()=>{}) {
     calls.push(operation);
     return {version:1,request_id,ok:true,accepted:{task_id:'test:1',artifact:'audio'}};
   }},tabs:{query:async()=>[sender.tab]}});
-  pages.status=async()=>({access:true});
-  pages.binding=async()=>target;
-  return {pages,calls};
+  pages.api.permissions={contains:async()=>true};
+  let bindings=0;
+  pages.binding=async()=>{bindings++;return target;};
+  return {pages,calls,bindings:()=>bindings};
 }
 const popup={...message,action:'popup-audio',tab_id:17,page_url:url,documentId:'doc',epoch:3};
+test('popup checks host access before binding without reading the toolbar preference',async()=>{
+  const {pages,calls,bindings}=fixture(['audio_submit_v1']);
+  pages.api.permissions.contains=async()=>false;
+  await assert.rejects(pages.popup(popup),/E_PERMISSION/);
+  assert.equal(bindings(),0);
+  assert.deepEqual(calls,[]);
+});
 test('audio is a single URL-only operation, deduplicated across popup and capsule',async()=>{
   for (const fromPopup of [false,true]) {
-    const {pages,calls}=fixture(['audio_submit_v1']);
+    const {pages,calls,bindings}=fixture(['audio_submit_v1']);
     const first=await (fromPopup?pages.popup(popup):pages.submitAudio(message,sender));
     await assert.rejects(fromPopup?pages.submitAudio(message,sender):pages.popup(popup),/E_PAGE_PENDING/);
     assert.equal(first.artifact,'audio');
+    assert.equal(bindings(),2);
     assert.deepEqual(calls,[{operation:'submit_audio',url}]);
   }
 });
 test('old hosts and a work changed during capability discovery never submit video',async()=>{
   const old=fixture(['page_submit_v1','cover_submit_v1']);
   await assert.rejects(old.pages.submitAudio(message,sender),/E_AUDIO_UNSUPPORTED/);
+  assert.equal(old.bindings(),1);
   const switched=fixture(['audio_submit_v1'],pages=>{pages.binding=async()=>({...target,key:'other'});});
   await assert.rejects(switched.pages.popup(popup),/E_PAGE_TARGET/);
   assert.deepEqual([...old.calls,...switched.calls],[]);

@@ -167,7 +167,7 @@ pub struct Tray {
     item: Retained<NSStatusItem>,
     target: Retained<TrayTarget>,
     resource: Cell<Option<u16>>,
-    menu_entries: RefCell<Vec<Option<MenuEntry>>>,
+    menu_state: Cell<Option<(Language, Option<&'static str>)>>,
 }
 
 fn build_menu(target: &TrayTarget, entries: &[Option<MenuEntry>]) -> Retained<NSMenu> {
@@ -222,17 +222,17 @@ impl Tray {
             item,
             target,
             resource: Cell::new(None),
-            menu_entries: RefCell::new(Vec::new()),
+            menu_state: Cell::new(None),
         };
         tray.set_image(TrayIconPreference::FollowAppearance, false)?;
         tray.set_menu(Language::default(), None);
         Ok(tray)
     }
     pub fn set_menu(&self, language: Language, update: Option<&'static str>) {
+        if self.menu_state.get() == Some((language, update)) { return; }
         let entries = status_entries(language, update);
-        if *self.menu_entries.borrow() == entries { return; }
         self.item.setMenu(Some(&build_menu(&self.target, &entries)));
-        *self.menu_entries.borrow_mut() = entries;
+        self.menu_state.set(Some((language, update)));
     }
     fn set_image(&self, _preference: TrayIconPreference, _night: bool) -> Result<(), String> {
         let resource = crate::brand_icons::tray_resource(TrayIconPreference::FollowAppearance, false);
@@ -240,10 +240,9 @@ impl Tray {
             return Ok(());
         }
         let image = template_image()?;
-        self.item
-            .button(native::marker())
-            .ok_or("E_STATUS_BUTTON")?
-            .setImage(Some(&image));
+        let button = self.item.button(native::marker()).ok_or("E_STATUS_BUTTON")?;
+        button.setImage(Some(&image));
+        button.setToolTip(Some(&NSString::from_str("Ameow")));
         self.resource.set(Some(resource));
         Ok(())
     }
@@ -259,12 +258,7 @@ impl Tray {
         preference: TrayIconPreference,
         night: bool,
     ) -> Result<(), String> {
-        self.set_image(preference, night)?;
-        self.item
-            .button(native::marker())
-            .ok_or("E_STATUS_BUTTON")?
-            .setToolTip(Some(&NSString::from_str("Ameow")));
-        Ok(())
+        self.set_image(preference, night)
     }
     pub fn popup_anchor(&self) -> PopupAnchor {
         let Some(window) = self

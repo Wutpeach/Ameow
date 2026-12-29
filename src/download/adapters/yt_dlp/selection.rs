@@ -13,7 +13,11 @@ pub fn expression(quality: Quality) -> &'static str {
         Quality::Saver => "bv*[_ameow_saver=yes][_ameow_audio_viable!=?no]+ba/bv*[_ameow_saver=yes][_ameow_audio_viable!=?no]/b[_ameow_saver=yes][_ameow_audio_viable!=?no]",
     }
 }
-pub(super) fn prepare(args:&mut Vec<String>,accepted:&crate::download::request::Accepted,workspace:&std::path::Path,phase:&str)->Result<std::fs::File,String>{
+pub(super) struct PreparedQuality {
+    root: std::path::PathBuf,
+    _source: std::fs::File,
+}
+pub(super) fn prepare(args:&mut Vec<String>,accepted:&crate::download::request::Accepted,workspace:&std::path::Path,phase:&str)->Result<PreparedQuality,String>{
     use std::io::Write;
     let root=workspace.join(format!("quality-plugins-{phase}"));let directory=root.join("ameow/yt_dlp_plugins/postprocessor");
     std::fs::create_dir_all(&directory).map_err(|_|"E_STORAGE")?;
@@ -21,19 +25,27 @@ pub(super) fn prepare(args:&mut Vec<String>,accepted:&crate::download::request::
     #[cfg(windows)]{use std::os::windows::fs::OpenOptionsExt;options.share_mode(windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ);}
     let mut source=options.open(directory.join("ameow_quality.py")).map_err(|_|"E_STORAGE")?;
     source.write_all(include_bytes!("quality.py")).map_err(|_|"E_STORAGE")?;source.flush().map_err(|_|"E_STORAGE")?;
-    let plugin = if accepted.intent.clip.is_some_and(|clip| clip.precise) {
-        "AmeowQuality:when=pre_process;precise=yes"
-    } else {
-        "AmeowQuality:when=pre_process"
-    };
-    args.extend(["--plugin-dirs".into(),root.display().to_string(),"--use-postprocessor".into(),plugin.into()]);
-    let expression=if accepted.artifact == crate::download::request::RequestedArtifact::Audio {
-        // Only resolution may inspect a known silent video. Never transfer it as a fallback.
-        if phase == "resolve" { "ba/b/b*" } else { "ba/b" }.into()
-    } else if let Some(edge)=accepted.exact_short_edge {format!("bv*[_ameow_short_edge=edge{edge}][_ameow_audio_viable!=?no]+ba/bv*[_ameow_short_edge=edge{edge}][_ameow_audio_viable!=?no]/b[_ameow_short_edge=edge{edge}][_ameow_audio_viable!=?no]")}else{expression(accepted.intent.quality).into()};
-    if let Some(index)=args.iter().position(|value|value=="--format"){args[index+1]=expression;}
-    if accepted.exact_short_edge.is_some(){if let Some(index)=args.iter().position(|value|value=="--format-sort"){args[index+1]="res,hasaud,+vcodec:avc".into();}}
-    Ok(source)
+    let prepared = PreparedQuality { root, _source: source };
+    prepared.append(args, accepted, phase);
+    Ok(prepared)
+}
+impl PreparedQuality {
+    // Resolution and transfer share immutable, application-authored code. Keep
+    // its source lease alive while each invocation selects its own expression.
+    pub(super) fn append(&self, args: &mut Vec<String>, accepted: &crate::download::request::Accepted, phase: &str) {
+        let plugin = if accepted.intent.clip.is_some_and(|clip| clip.precise) {
+            "AmeowQuality:when=pre_process;precise=yes"
+        } else {
+            "AmeowQuality:when=pre_process"
+        };
+        args.extend(["--plugin-dirs".into(),self.root.display().to_string(),"--use-postprocessor".into(),plugin.into()]);
+        let expression=if accepted.artifact == crate::download::request::RequestedArtifact::Audio {
+            // Only resolution may inspect a known silent video. Never transfer it as a fallback.
+            if phase == "resolve" { "ba/b/b*" } else { "ba/b" }.into()
+        } else if let Some(edge)=accepted.exact_short_edge {format!("bv*[_ameow_short_edge=edge{edge}][_ameow_audio_viable!=?no]+ba/bv*[_ameow_short_edge=edge{edge}][_ameow_audio_viable!=?no]/b[_ameow_short_edge=edge{edge}][_ameow_audio_viable!=?no]")}else{expression(accepted.intent.quality).into()};
+        if let Some(index)=args.iter().position(|value|value=="--format"){args[index+1]=expression;}
+        if accepted.exact_short_edge.is_some(){if let Some(index)=args.iter().position(|value|value=="--format-sort"){args[index+1]="res,hasaud,+vcodec:avc".into();}}
+    }
 }
 fn requires_audio(row: &Value) -> bool {
     SourceAudio::codec(&row["acodec"]) == SourceAudio::Required
@@ -119,6 +131,74 @@ pub fn consistent(left: &VideoExpectation, right: &VideoExpectation) -> bool {
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn resolve_and_transfer_share_one_guarded_quality_source() {
+        use crate::download::request::{Accepted, ClipRange, DownloadIntent, RequestedArtifact};
+        for (artifact, exact, precise) in [
+            (RequestedArtifact::Media, None, false),
+            (RequestedArtifact::Media, Some(480), true),
+            (RequestedArtifact::Audio, None, false),
+            (RequestedArtifact::Cover, None, false),
+        ] {
+            let workspace = tempfile::tempdir().unwrap();
+            let mut accepted = Accepted::new(DownloadIntent {
+                url: "https://example.com/video".into(), output_dir: workspace.path().into(),
+                quality: Quality::Balanced, encoding: Default::default(),
+                clip: precise.then_some(ClipRange { start_ms: 1000, end_ms: 4000, precise: true }),
+            }).unwrap();
+            accepted.artifact = artifact;
+            accepted.exact_short_edge = exact;
+            let base = vec!["--format".into(), "old".into(), "--format-sort".into(), "old-sort".into()];
+            let mut resolve = base.clone();
+            let quality = prepare(&mut resolve, &accepted, workspace.path(), "resolve").unwrap();
+            let mut transfer = base;
+            quality.append(&mut transfer, &accepted, "transfer");
+            let option = |args: &[String], name: &str| args.windows(2).find(|p| p[0] == name).unwrap()[1].clone();
+            assert_eq!(option(&resolve, "--plugin-dirs"), option(&transfer, "--plugin-dirs"));
+            // Exactly one source is created for both invocations.
+            assert_eq!(std::fs::read_dir(workspace.path()).unwrap().count(), 1);
+            let directory = quality.root.join("ameow/yt_dlp_plugins/postprocessor");
+            assert_eq!(std::fs::read_dir(&directory).unwrap().count(), 1);
+            let source = directory.join("ameow_quality.py");
+            assert_eq!(std::fs::read(&source).unwrap(), include_bytes!("quality.py"));
+            assert!(!workspace.path().join("quality-plugins-transfer").exists());
+            assert_eq!(option(&resolve, "--use-postprocessor"), option(&transfer, "--use-postprocessor"));
+            assert_eq!(option(&transfer, "--use-postprocessor").ends_with(";precise=yes"), precise);
+            if artifact == RequestedArtifact::Audio {
+                assert_eq!(option(&resolve, "--format"), "ba/b/b*");
+                assert_eq!(option(&transfer, "--format"), "ba/b");
+            } else {
+                assert_eq!(option(&resolve, "--format"), option(&transfer, "--format"));
+                if exact.is_some() {
+                    assert!(option(&transfer, "--format").contains("_ameow_short_edge=edge480"));
+                    assert_eq!(option(&transfer, "--format-sort"), "res,hasaud,+vcodec:avc");
+                } else {
+                    assert_eq!(option(&transfer, "--format"), expression(Quality::Balanced));
+                }
+            }
+            #[cfg(windows)]
+            assert!(std::fs::OpenOptions::new().write(true).open(&source).is_err());
+        }
+    }
+    #[test]
+    fn failed_quality_source_preparation_never_reuses_or_overwrites_existing_bytes() {
+        use crate::download::request::{Accepted, DownloadIntent};
+        let workspace = tempfile::tempdir().unwrap();
+        let directory = workspace.path().join("quality-plugins-resolve/ameow/yt_dlp_plugins/postprocessor");
+        std::fs::create_dir_all(&directory).unwrap();
+        let source = directory.join("ameow_quality.py");
+        std::fs::write(&source, b"existing").unwrap();
+        let accepted = Accepted::new(DownloadIntent {
+            url: "https://example.com/video".into(), output_dir: workspace.path().into(),
+            quality: Quality::Balanced, encoding: Default::default(), clip: None,
+        }).unwrap();
+        let mut args = vec!["--format".into(), "old".into()];
+        assert!(prepare(&mut args, &accepted, workspace.path(), "resolve").is_err());
+        assert_eq!(args, ["--format", "old"]);
+        assert_eq!(std::fs::read(&source).unwrap(), b"existing");
+        assert_eq!(std::fs::read_dir(&directory).unwrap().count(), 1);
+        assert_eq!(std::fs::read_dir(workspace.path()).unwrap().count(), 1);
+    }
     #[test]
     fn unknown_audio_is_not_proof_of_a_required_track() {
         for codec in [json!(null), json!("n/a"), json!(" ? "), json!("none"), json!("invalid codec")] {

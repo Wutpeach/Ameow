@@ -111,14 +111,17 @@ export class PageTools {
     return entry.port;
   }
   async state() { return (await this.api.storage.local.get("page_tools")).page_tools || {}; }
-  async status(host) {
+  async access(host) {
     if (!Object.hasOwn(PAGE_ORIGINS,host)) throw Error('E_PAGE_TARGET');
-    const access=await this.api.permissions.contains({origins:[PAGE_ORIGINS[host]]});
+    return this.api.permissions.contains({origins:[PAGE_ORIGINS[host]]});
+  }
+  async status(host) {
+    const access=await this.access(host);
     return {access, enabled:access && (await this.state())[host]!==false};
   }
   async enabled(host) { return (await this.status(host)).enabled; }
-  async reconcile() {
-    const state = await this.state();
+  async reconcile(state, stopHost) {
+    state ??= await this.state();
     const registered = await this.api.scripting.getRegisteredContentScripts();
     for (const [host, origin] of Object.entries(PAGE_ORIGINS)) {
       const id = "ameow-page-" + host.replaceAll(".", "-");
@@ -126,7 +129,7 @@ export class PageTools {
       const exists = registered.some(s => s.id === id);
       if (!enabled && exists) await this.api.scripting.unregisterContentScripts({ ids: [id] });
       if (enabled && !exists) await this.api.scripting.registerContentScripts([{ id, matches: [origin], js: ["page.js"], css: ["page.css"], runAt: "document_idle", allFrames: false }]);
-      if (!enabled && exists) {
+      if (!enabled && (exists || host === stopHost)) {
         const tabs = await this.api.tabs.query({ url: [origin] });
         for (const tab of tabs) if (tab.id != null) await this.api.tabs.sendMessage(tab.id, { action: "page-stop" }).catch(() => {});
       }
@@ -153,11 +156,8 @@ export class PageTools {
     this.invalidateQuality(host);
     const state = await this.state(); state[host] = enabled;
     await this.api.storage.local.set({ page_tools: state });
-    await this.reconcile();
-    if (!enabled) {
-      const tabs = await this.api.tabs.query({ url: [PAGE_ORIGINS[host]] });
-      for (const tab of tabs) if (tab.id != null) await this.api.tabs.sendMessage(tab.id, { action: "page-stop" }).catch(() => {});
-    }
+    // An already injected tab can outlive its script registration.
+    await this.reconcile(state, enabled ? undefined : host);
     return { enabled };
   }
   // Only the extension popup route constructs this sender. Never trust a tab,
@@ -166,7 +166,7 @@ export class PageTools {
     const [tab] = await this.api.tabs.query({active:true, currentWindow:true});
     const host = pageHost(tab?.url);
     if (!host || tab.id !== message.tab_id || tab.url !== message.page_url || tab.discarded) throw Error('E_PAGE_TARGET');
-    if (!(await this.status(host)).access) throw Error('E_PERMISSION');
+    if (!await this.access(host)) throw Error('E_PERMISSION');
     const sender = {tab, frameId:0, url:tab.url, popup:true, documentId:message.documentId, epoch:message.epoch};
     if (message.action === 'popup-binding') {
       const [probe] = await this.api.scripting.executeScript({target:{tabId:tab.id,frameIds:[0]},func:probePopupPlayer});
@@ -195,7 +195,7 @@ export class PageTools {
   }
   async binding(sender) {
     const host = pageHost(sender.url);
-    if (!host || sender.frameId !== 0 || !sender.tab?.id || !(sender.popup ? (await this.status(host)).access : await this.enabled(host))) throw Error("E_PAGE_DISABLED");
+    if (!host || sender.frameId !== 0 || !sender.tab?.id || !(sender.popup ? await this.access(host) : await this.enabled(host))) throw Error("E_PAGE_DISABLED");
     const media = sender.popup && await this.popupMedia(sender);
     if (media && pinterestHost(host)) return canonicalTarget(sender.url,media.evidence);
     if (media && xHost(host)) return canonicalTarget(new URL(sender.url).origin+'/',media.evidence);
@@ -300,6 +300,9 @@ export class PageTools {
   async options(sender, message) {
     const target=await this.binding(sender);
     if (!target || message && (message.key!==target.key || message.url!==target.url)) throw Error('E_PAGE_TARGET');
+    return this.optionsForTarget(sender,target,message);
+  }
+  async optionsForTarget(sender,target,message) {
     let capabilities=message && this.catalogues.get(sender.documentId)?.capabilities;
     if (!capabilities) {
       const ping=await this.api.runtime.sendNativeMessage(HOST, {version:1,request_id:crypto.randomUUID(),operation:{operation:'ping'}});
@@ -349,7 +352,7 @@ export class PageTools {
     const target = await this.binding(sender);
     if (!target || target.key !== message.key || target.url !== message.url) throw Error('E_PAGE_TARGET');
     if (!/^[a-f0-9-]{36}$/.test(message.request_id || '')) throw Error('E_INVALID_REQUEST');
-    const options = await this.options(sender);
+    const options = await this.optionsForTarget(sender,target);
     if (!options[kind]) throw Error(kind === 'audio' ? 'E_AUDIO_UNSUPPORTED' : 'E_COVER_UNSUPPORTED');
     await this.confirmBinding(sender,target);
     const reply = await this.api.runtime.sendNativeMessage(HOST, {version:1,request_id:message.request_id,operation:{operation:'submit_'+kind,url:target.url}});

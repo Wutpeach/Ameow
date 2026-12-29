@@ -151,6 +151,40 @@ impl DesktopSnapshot {
     }
 }
 
+#[cfg(any(target_os = "macos", test))]
+fn capture_displays(
+    mappings: &[DisplayMapping],
+    mut capture: impl FnMut(&DisplayMapping) -> Result<PixelImage, String>,
+) -> Result<DesktopSnapshot, String> {
+    let (first, rest) = mappings
+        .split_first()
+        .ok_or("E_CAPTURE_DISPLAY: no active display")?;
+    let mut bounds = first.physical;
+    for m in rest {
+        bounds = bounds.union(m.physical)?;
+    }
+    let len = PixelImage::byte_len(bounds.width, bounds.height)?;
+    if rest.is_empty() {
+        return Ok(DesktopSnapshot {
+            bounds,
+            image: capture(first)?,
+        });
+    }
+    let mut image = PixelImage::new(bounds.width, bounds.height, vec![0; len])?;
+    for m in mappings {
+        let pixels = capture(m)?;
+        let offset_x = (i64::from(m.physical.x) - i64::from(bounds.x)) as usize;
+        let offset_y = (i64::from(m.physical.y) - i64::from(bounds.y)) as usize;
+        for y in 0..pixels.height as usize {
+            let dst = ((offset_y + y) * image.width as usize + offset_x) * 4;
+            let src = y * pixels.width as usize * 4;
+            image.rgba[dst..dst + pixels.width as usize * 4]
+                .copy_from_slice(&pixels.rgba[src..src + pixels.width as usize * 4]);
+        }
+    }
+    Ok(DesktopSnapshot { bounds, image })
+}
+
 #[derive(Clone, Debug)]
 pub struct CaptureCandidate {
     pub bounds: PixelRect,
@@ -300,6 +334,49 @@ pub(crate) use self::windows::ensure_capture_mta;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn desktop_reuses_single_display_and_captures_each_tile_once() {
+        let display = |x| DisplayMapping {
+            id: (x + 2) as u64,
+            physical: PixelRect {
+                x,
+                y: 0,
+                width: 1,
+                height: 1,
+            },
+            logical: LogicalRect {
+                x: x as f64,
+                y: 0.,
+                width: 1.,
+                height: 1.,
+            },
+            scale_x: 1.,
+            scale_y: 1.,
+        };
+        let mut pixels = Some(PixelImage::new(1, 1, vec![1; 4]).unwrap());
+        let original = pixels.as_ref().unwrap().rgba.as_ptr();
+        let single = capture_displays(&[display(-1)], |_| Ok(pixels.take().unwrap())).unwrap();
+        assert_eq!(single.bounds.x, -1);
+        assert_eq!(single.image.rgba.as_ptr(), original);
+        let screens = [display(-1), display(0)];
+        let mut calls = Vec::new();
+        let both = capture_displays(&screens, |m| {
+            calls.push(m.id);
+            PixelImage::new(1, 1, vec![m.id as u8; 4])
+        })
+        .unwrap();
+        assert_eq!(calls, [1, 2]);
+        assert_eq!(both.image.rgba, [1, 1, 1, 1, 2, 2, 2, 2]);
+        calls.clear();
+        let error = capture_displays(&screens, |m| {
+            calls.push(m.id);
+            Err("capture failed".into())
+        })
+        .unwrap_err();
+        assert_eq!(error, "capture failed");
+        assert_eq!(calls, [1]);
+    }
 
     #[test]
     fn frozen_crop_preserves_exact_pixels_across_negative_origin() {

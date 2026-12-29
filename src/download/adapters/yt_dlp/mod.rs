@@ -109,7 +109,7 @@ impl DownloaderAdapter for YtDlpAdapter {
                 .map_err(|e| format!("E_NETWORK_ENGINE_ROUTE_UNSUPPORTED: {e}"))?;
             check_generic_destination(accepted, &route)?;
             let mut args = engine_args(context, &route, accepted.intent.quality)?;
-            let _quality=selection::prepare(&mut args,accepted,working,"resolve")?;
+            let quality=selection::prepare(&mut args,accepted,working,"resolve")?;
             #[cfg(all(feature = "app-update-fixture", debug_assertions))]
             append_fixture_tls(&mut args, &accepted.intent.url, &route, &std::env::args().collect::<Vec<_>>());
             let input = official::resolve(&mut args, accepted, context.current_page)?;
@@ -153,7 +153,7 @@ impl DownloaderAdapter for YtDlpAdapter {
                     .map_err(|e| e.to_string())?;
             }
             let mut args = engine_args(context, &route, accepted.intent.quality)?;
-            let _quality=selection::prepare(&mut args,accepted,working,"transfer")?;
+            quality.append(&mut args, accepted, "transfer");
             let section = accepted.intent.clip.is_some();
             #[cfg(windows)]
             let section = section || (private_input && context.current_page.is_some() && official::small(&metadata));

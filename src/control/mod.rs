@@ -631,7 +631,7 @@ impl Server {
         self.maintenance.poll(queue);
         let mut at=0;
         while at<self.queries.len(){
-            if !commands_allowed || self.lifecycle_pending() || queue.snapshot().stopping{self.queries[at].0.cancel();}
+            if !commands_allowed || self.lifecycle_pending() || queue.shared_snapshot().stopping{self.queries[at].0.cancel();}
             if self.queries[at].1.is_finished(){let(_,worker)=self.queries.swap_remove(at);let _=worker.join();}else{at+=1;}
         }
         let mut notices = Vec::new();
@@ -777,7 +777,7 @@ impl Server {
         allowed: bool,
         notice: &mut Option<(Option<u64>, CommandReply)>,
     ) -> Result<Value, ControlError> {
-        let snapshot = queue.snapshot();
+        let snapshot = queue.shared_snapshot();
         let find = |task: &str| -> Result<&JobSnapshot, ControlError> {
             let id = self.job_id(task)?;
             snapshot
@@ -928,7 +928,7 @@ impl Server {
                         return Err(ControlError::new("E_REQUEST_REJECTED", "Task owner is unavailable"));
                     }
                 };
-                let current = queue.snapshot();
+                let current = queue.shared_snapshot();
                 let job = current.jobs.iter().find(|job| job.job_id == before.job_id)
                     .ok_or_else(|| ControlError::new("E_TASK_NOT_FOUND", "Task is not retained in this desktop session"))?;
                 let mut value = job_summary(&self.instance_id, job);
@@ -940,7 +940,7 @@ impl Server {
                 let id = find(task_id)?.job_id;
                 let receipt = queue.retry_inspection_cleanup(id, token)
                     .map_err(|error| ControlError::new("E_REQUEST_REJECTED", error))?;
-                let current = queue.snapshot();
+                let current = queue.shared_snapshot();
                 let job = current.jobs.iter().find(|job| job.job_id == id)
                     .ok_or_else(|| ControlError::new("E_TASK_NOT_FOUND", "Task is not retained in this desktop session"))?;
                 let mut value = job_summary(&self.instance_id, job);

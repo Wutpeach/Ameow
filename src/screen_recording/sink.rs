@@ -225,6 +225,55 @@ fn audio_timeline_pads_middle_gaps_and_trims_overlaps_independent_of_arrival() {
 
 #[cfg(test)]
 #[test]
+fn audio_queue_moves_whole_packets_and_rejects_partial_samples() {
+    let root = tempfile::tempdir().unwrap();
+    let options = RecordingOptions {
+        target: RecordingTarget::Display(1),
+        destination: root.path().into(),
+        system_audio: true,
+        fps: 30,
+    };
+    let sink = NativeSink::new(&options, root.path().into()).unwrap();
+    let (sender, receiver) = mpsc::sync_channel(4);
+    *lock(&sink.audio) = Some(AudioState {
+        format: AudioFormat {
+            sample_rate: 8000,
+            channels: 1,
+            sample_format: AudioSampleFormat::I16,
+        },
+        sender: Some(sender),
+        owner: None,
+        cursor: Arc::default(),
+        dropped: AtomicU64::new(0),
+    });
+    #[cfg(windows)]
+    let submit =
+        |bytes| sink.submit_audio_from_host(None, sink.started + Duration::from_secs(1), bytes);
+    #[cfg(target_os = "macos")]
+    let submit = |bytes| sink.submit_audio(Duration::ZERO, bytes);
+    let bytes = vec![1, 2, 3, 4];
+    let original = bytes.as_ptr();
+    submit(bytes).unwrap();
+    let packet = receiver.try_recv().unwrap();
+    assert_eq!(packet.bytes.as_ptr(), original);
+    assert!(submit(vec![1]).is_err());
+    assert_eq!(receiver.try_iter().count(), 0);
+    #[cfg(windows)]
+    {
+        // Four frames ending at 1 s, with the middle two inside a pause.
+        lock(&sink.clock).pause(Duration::from_micros(999_625));
+        lock(&sink.clock).resume(Duration::from_micros(999_875));
+        submit(vec![1, 2, 3, 4, 5, 6, 7, 8]).unwrap();
+        let parts: Vec<_> = receiver
+            .try_iter()
+            .map(|p| (p.at.as_micros(), p.bytes))
+            .collect();
+        assert_eq!(parts, [(999_500, vec![1, 2]), (999_625, vec![7, 8])]);
+    }
+}
+
+#[cfg(test)]
+#[test]
 fn bounded_audio_writer_uses_packet_time_and_flush_joins_it() {
     let root = tempfile::tempdir().unwrap();
     let options = RecordingOptions {
@@ -241,7 +290,7 @@ fn bounded_audio_writer_uses_packet_time_and_flush_joins_it() {
     };
     sink.configure_audio(format).unwrap();
     thread::sleep(Duration::from_millis(20));
-    sink.submit_audio(Duration::from_millis(100), &7i16.to_le_bytes().repeat(80))
+    sink.submit_audio(Duration::from_millis(100), 7i16.to_le_bytes().repeat(80))
         .unwrap();
     sink.flush_audio().unwrap();
     let bytes = fs::read(root.path().join("system-audio.pcm")).unwrap();
@@ -557,7 +606,7 @@ impl NativeSink {
         &self,
         host_time: Option<(Duration, Duration)>,
         received_at: Instant,
-        bytes: &[u8],
+        bytes: Vec<u8>,
     ) -> Result<(), String> {
         if self.is_stopping() {
             return Ok(());
@@ -577,19 +626,25 @@ impl NativeSink {
             frames,
             format.sample_rate,
         );
+        if let [(at, range)] = segments.as_slice()
+            && *range == (0..frames)
+        {
+            return self.enqueue_audio(*at, bytes);
+        }
         for (at, range) in segments {
-            self.enqueue_audio(at, &bytes[range.start * alignment..range.end * alignment])?;
+            let part = bytes[range.start * alignment..range.end * alignment].to_vec();
+            self.enqueue_audio(at, part)?;
         }
         Ok(())
     }
     #[cfg(any(target_os = "macos", test))]
-    pub fn submit_audio(&self, first_sample_at: Duration, bytes: &[u8]) -> Result<(), String> {
+    pub fn submit_audio(&self, first_sample_at: Duration, bytes: Vec<u8>) -> Result<(), String> {
         if self.paused() || self.is_stopping() {
             return Ok(());
         }
         self.enqueue_audio(first_sample_at, bytes)
     }
-    fn enqueue_audio(&self, first_sample_at: Duration, bytes: &[u8]) -> Result<(), String> {
+    fn enqueue_audio(&self, first_sample_at: Duration, bytes: Vec<u8>) -> Result<(), String> {
         let audio = lock(&self.audio);
         let audio = audio.as_ref().ok_or("Audio format not configured")?;
         let alignment = usize::from(audio.format.channels) * audio.format.sample_format.bytes();
@@ -605,7 +660,7 @@ impl NativeSink {
             .ok_or("System-audio writer already settled")?
             .try_send(AudioPacket {
                 at: first_sample_at,
-                bytes: bytes.to_vec(),
+                bytes,
             }) {
             Ok(()) => Ok(()),
             Err(TrySendError::Full(_)) => {

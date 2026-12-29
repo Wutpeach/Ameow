@@ -59,7 +59,7 @@ impl VerifierRegistry {
         }
         let path = workspace.join(&artifact.relative_path);
         match (&artifact.kind, &artifact.verification) {
-            (MediaKind::Audio, VerificationRequirements::Audio) => video::inspect(&path, workspace, None, false, lease, control, observer, self.video_probe.ok_or("No declared audio verifier")?),
+            (MediaKind::Audio, VerificationRequirements::Audio) => video::inspect(&path, workspace, None, false, lease, control, observer, self.video_probe.ok_or("No declared audio verifier")?).map(|(media, _)| media),
             (MediaKind::Video, VerificationRequirements::Clip { video: expected, range, source_duration }) => video::verify_clip(&path, workspace, expected, *range, *source_duration, lease, control, observer, self.video_probe.ok_or("No declared video verifier")?),
             #[cfg(windows)]
             (MediaKind::Video, VerificationRequirements::ProbedVideo(expected, probe)) if self.video_probe.is_some() => {

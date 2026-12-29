@@ -52,7 +52,7 @@ fn paused_audio_preserves_all_pcm_pulses_at_both_sample_rates() {
                 packet.len() / 2,
                 sample_rate,
             ) {
-                sink.submit_audio(at, &packet[range.start * 2..range.end * 2])
+                sink.submit_audio(at, packet[range.start * 2..range.end * 2].to_vec())
                     .unwrap();
             }
             sink.flush_audio().unwrap();

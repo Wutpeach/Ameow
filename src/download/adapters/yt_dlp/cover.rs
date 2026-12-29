@@ -40,7 +40,7 @@ fn execute_inner(request: &ExecutionRequest, context: &ExecutionContext<'_>, eng
     let mut args = engine_args(context, &route, accepted.intent.quality)?;
     #[cfg(all(feature = "app-update-fixture", debug_assertions))]
     append_fixture_tls(&mut args, &accepted.intent.url, &route, &std::env::args().collect::<Vec<_>>());
-    let _resolve_quality = selection::prepare(&mut args, accepted, context.workspace(), "resolve")?;
+    let quality = selection::prepare(&mut args, accepted, context.workspace(), "resolve")?;
     resolve_args(&mut args, accepted);
     let bytes = invoke(context, args, None, engine, InvocationPhase::Resolve, #[cfg(target_os = "macos")] None)?;
     let metadata = parse_metadata(&bytes)?;
@@ -61,7 +61,7 @@ fn execute_inner(request: &ExecutionRequest, context: &ExecutionContext<'_>, eng
     generic_args(&mut args, accepted, false);
     #[cfg(all(feature = "app-update-fixture", debug_assertions))]
     append_fixture_tls(&mut args, &accepted.intent.url, &route, &std::env::args().collect::<Vec<_>>());
-    let _transfer_quality = selection::prepare(&mut args, accepted, context.workspace(), "transfer")?;
+    quality.append(&mut args, accepted, "transfer");
     append_cover_args(&mut args, context.workspace());
     attempt_resolution::append_input(&mut args, input.as_ref(), &canonical);
     if let Some(input) = &input { input.validate()?; }

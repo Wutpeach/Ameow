@@ -27,18 +27,22 @@ test('six canonical cats override legacy tray settings and keep a resolved theme
 });
 
 test('saved appearance survives disconnect and restart, and reconnect replaces cached values', async () => {
-  const saved = {}, calls = [], icons = []; let response, disconnected = false;
-  const api = {storage:{local:{get:async () => structuredClone(saved),set:async data => Object.assign(saved,data)}},
+  const saved = {}, calls = [], icons = []; let response, disconnected = false, writes = 0;
+  const api = {storage:{local:{get:async () => structuredClone(saved),set:async data => {writes++;Object.assign(saved,data);}}},
     runtime:{sendNativeMessage:async (host,message) => {calls.push(message); if (disconnected) throw Error('E_BRIDGE'); return {version:1,ok:true,request_id:message.request_id,appearance:response};}}};
   const first = new Appearance(api, async value => icons.push(value));
   for (const cat_appearance of CAT_APPEARANCES) {
     response = {cat_appearance,theme:'dark'}; await first.refresh(true);
     assert.deepEqual(saved.appearance,{cat_appearance,theme:'dark'});
   }
-  disconnected = true; const restarted = new Appearance(api);
+  const restarted = new Appearance(api);
+  await restarted.refresh(true);
+  assert.equal(writes,6);
+  disconnected = true;
   assert.deepEqual(await restarted.refresh(true),{cat_appearance:'soot',theme:'dark'});
   assert.deepEqual(saved.appearance,{cat_appearance:'soot',theme:'dark'});
   disconnected = false; response = {cat_appearance:'milk',theme:'light'}; await restarted.refresh(true);
   assert.deepEqual(saved.appearance,{cat_appearance:'milk',theme:'light'});
+  assert.equal(writes,7);
   assert.equal(icons.length,6); assert(calls.every(call => call.operation.operation === 'appearance'));
 });

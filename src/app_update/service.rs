@@ -620,7 +620,7 @@ impl Handle {
             && view.preferences.auto_update;
         let blocker = automatic.then(|| queue.app_update_wait()).flatten();
         let eligible = automatic && blocker.is_none();
-        let revision = if eligible { queue.snapshot().revision } else { 0 };
+        let revision = if eligible { queue.shared_snapshot().revision } else { 0 };
         if !self.shared.idle.lock().unwrap().ready(Instant::now(), eligible, revision) {
             session.cancel_host_exit();
             self.set_restart_wait(automatic.then(|| blocker.map_or(RestartWait::QuietPeriod, RestartWait::Queue)));
@@ -635,7 +635,7 @@ impl Handle {
         // Recheck settings and atomically arbitrate newly accepted work after candidate hashing.
         let control = self.shared.view.lock().unwrap();
         let mut idle = self.shared.idle.lock().unwrap();
-        if !idle.ready(Instant::now(), true, queue.snapshot().revision)
+        if !idle.ready(Instant::now(), true, queue.shared_snapshot().revision)
             || self.shared.check_pending.load(Ordering::Acquire) { session.cancel_host_exit();return; }
         #[cfg(target_os = "macos")]
         if session.is_macos_bundle() {
