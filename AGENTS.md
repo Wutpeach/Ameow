@@ -1,7 +1,7 @@
 <!-- magpie:begin · written by magpie from its Library -->
 # Ameow project
 
-Use the shared `ship` Skill for project collaboration and the [Ameow execution and delivery Skill](.agents/skills/ameow-release-prep/SKILL.md) for project methods. Read only the references relevant to the current task.
+Use the [Ameow execution and delivery Skill](.agents/skills/ameow-release-prep/SKILL.md) for project methods. Read only the references relevant to the current task.
 
 ## UI Design
 
