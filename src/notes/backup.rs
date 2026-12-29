@@ -177,7 +177,7 @@ impl Store {
         let mut seen = HashSet::new();
         for index in 0..archive.len() {
             let mut member = archive.by_index(index).map_err(|e| e.to_string())?;
-            let name = member.name().to_string();
+            let name = member.name().map_err(|e| e.to_string())?.into_owned();
             if !seen.insert(name.clone()) {
                 return Err("Duplicate Notes backup member".into());
             }

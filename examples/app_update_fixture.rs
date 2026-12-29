@@ -87,7 +87,7 @@ mod tests {
         let output = root.path().join("package.zip");
         let package = super::macos_package(&bundle, &output).unwrap();
         let mut archive = zip::ZipArchive::new(Cursor::new(package)).unwrap();
-        assert!(archive.file_names().all(|name| name.starts_with("Ameow.app/")));
+        assert!(archive.file_names().all(|name| name.unwrap().starts_with("Ameow.app/")));
         assert_eq!(archive.by_name("Ameow.app/Contents/MacOS/ameow").unwrap().unix_mode().unwrap() & 0o777, 0o755);
         let mut link = archive.by_name("Ameow.app/Contents/MacOS/alias").unwrap();
         assert_eq!(link.unix_mode().unwrap() & 0o170000, 0o120000);

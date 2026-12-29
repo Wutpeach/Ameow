@@ -340,8 +340,9 @@ fn installed_files_issued(install: &Install, version: &str, sequence: u64, issue
     // Installer copies immutable version members; it must preserve existing state.
     for i in 0..zip.len() {
         let mut member = zip.by_index(i).unwrap();
-        if !member.name().starts_with("versions/") { continue; }
-        let dest = install.root.join(member.name());
+        let name = member.name().unwrap();
+        if !name.starts_with("versions/") { continue; }
+        let dest = install.root.join(name.as_ref());
         fs::create_dir_all(dest.parent().unwrap()).unwrap();
         let mut out = fs::File::create(dest).unwrap();
         io::copy(&mut member, &mut out).unwrap();

@@ -4,11 +4,11 @@
   "sources": [
     {
       "path": "distribution/notices/rust-dependency-inventory.json",
-      "sha256": "7bd9d3c800bc8ec0662a7bebd108650681f95bf178d1cfc85869b25ef53da27f"
+      "sha256": "cbe5b4a0cd9c3af2d322e26b9d724c63a5cb65787b49f90361b384086de27079"
     },
     {
       "path": "distribution/notices/rust-dependency-licenses.txt",
-      "sha256": "3d930525df6048313ef46d323517c9ff0440361d743552464f3e080f21c4f48d"
+      "sha256": "6d9a9d6d5aa7665c6b4d4489ef1c1ed460da0b1ed263cffc3d6d84b90956eecd"
     },
     {
       "path": "distribution/notices/rust-standard-library-notices.txt",
