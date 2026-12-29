@@ -25,6 +25,7 @@ const icons = {
   play: '<svg viewBox="0 0 24 24"><path d="m8 5 11 7-11 7Z"/></svg>',
   pause: '<svg viewBox="0 0 24 24"><path d="M8 5v14m8-14v14"/></svg>',
   check: '<svg viewBox="0 0 24 24"><path d="m5 12 4 4L19 6"/></svg>',
+  receipt: '<svg class="queue-receipt" viewBox="0 0 18 18" aria-hidden="true"><circle cx="9" cy="9" r="8"/><path pathLength="1" d="M5.5 9.1 8 11.6 12.6 6.7"/></svg>',
   precision: '<svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="2" width="12" height="12" rx="3"/><path class="precision-check" d="m5 8 2 2 4-4"/></svg>',
 };
 const errors = {
@@ -158,7 +159,7 @@ class PageVideoTools {
       this.toolbar.dataset.unseekable='';
       this.select.disabled=true;
     }
-    this.download = iconButton(this.toolbar, "download", "下载", '<span class="download-icon">' + cat + '</span><span class="download-label">下载</span>', "download");
+    this.download = iconButton(this.toolbar, "download", "下载", '<span class="download-icon">' + cat + '</span>' + icons.receipt + '<span class="download-label">下载</span>', "download");
     this.download.title = "下载";
     this.applyAppearance(this.appearance);
     this.select.onclick = () => { this.closeQuality(); this.openPeek(); };
@@ -253,7 +254,7 @@ class PageVideoTools {
     this.appearance = normalizeAppearance(value, this.appearance);
     if (this.host) this.host.dataset.theme = this.appearance.theme;
     if (this.controls) this.controls.host.dataset.theme = this.appearance.theme;
-    if (this.download && this.toolbar.dataset.status !== 'accepted') this.renderCat();
+    if (this.download) this.renderCat();
   }
   renderCat() {
     const family = ['milk','ginger','soot'].includes(this.appearance.cat_appearance) ? 'crayon' : 'classic';
@@ -526,11 +527,11 @@ class PageVideoTools {
     try {
       await request("page-submit", { key: bound.key, url: bound.url, epoch, clip: range, ...(exact?{exact_short_edge:quality,catalogue}:quality===undefined?{}:{quality}), request_id: crypto.randomUUID() });
       if (this.bindingEpoch!==epoch || this.binding?.key !== bound.key || this.stopped) return;
-      this.toolbar.dataset.status = "accepted"; this.download.querySelector(".download-icon").innerHTML = icons.check;
+      this.toolbar.dataset.status = "accepted";
       this.download.setAttribute("aria-label", "已加入队列");
       if (this.submitButton) this.setSubmitStatus("accepted");
       clearTimeout(this.ackTimer); this.ackTimer = setTimeout(() => {
-        if (this.download) { this.download.disabled = false; this.renderCat(); this.download.setAttribute("aria-label", "下载"); }
+        if (this.download) { this.download.disabled = false; this.download.setAttribute("aria-label", "下载"); }
         if (this.toolbar) delete this.toolbar.dataset.status;
         this.syncCatMotion();
         if (this.submitButton) this.setSubmitStatus();

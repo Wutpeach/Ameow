@@ -22,13 +22,11 @@ svg { fill:none; stroke:currentColor; stroke-width:1.8; stroke-linecap:round; st
 .toolbar svg { width:16px; height:16px; flex:none; }
 .toolbar .download { right:0; top:0; width:36px; height:36px; min-height:36px; }
 .toolbar .download:hover { background:transparent; }
-.download-icon { position:absolute; inset:4px; display:grid; place-items:center; width:28px; height:28px; pointer-events:none; rotate:0deg; scale:1; transition:transform 110ms cubic-bezier(.16,1,.3,1); }
+.download-icon { position:absolute; inset:4px; display:grid; place-items:center; width:28px; height:28px; pointer-events:none; rotate:0deg; scale:1; }
 .download-icon svg,.download-icon img { width:28px; height:28px; object-fit:contain; fill:none; stroke:none; }
 .download-icon svg { fill:currentColor; }
 .toolbar .download[data-cat-active] { background:#e9edf2; }
-.toolbar .download:active .download-icon { opacity:.75; }
-.toolbar .download[data-cat-active]:not(:disabled):active .download-icon { transform:scale(.94); transition-duration:70ms; }
-.toolbar[data-status] .download-icon { transform:none; transition:none; }
+.toolbar .download:not(:disabled):active { background:#dfe4ea; }
 .download-label { display:none; }
 .toolbar .select,.toolbar .quality { opacity:0; visibility:hidden; pointer-events:none; transition:opacity 90ms ease-out; }
 .toolbar .select { right:106px; width:68px; }
@@ -37,10 +35,23 @@ svg { fill:none; stroke:currentColor; stroke-width:1.8; stroke-linecap:round; st
 .toolbar .quality[aria-expanded=true] svg { transform:rotate(180deg); }
 .toolbar .select::after { content:""; position:absolute; right:-3px; top:7px; width:1px; height:15px; background:#e5e7eb; }
 .toolbar[data-expanded] .select,.toolbar[data-expanded] .quality { opacity:1; visibility:visible; pointer-events:auto; transition:opacity 140ms ease-out 35ms; }
-.toolbar[data-status="accepted"] .download { background:#eaf8ef; opacity:1; }
-.toolbar[data-status="accepted"] .download-icon { color:#16733b; }
-.toolbar[data-status="accepted"] .download-icon svg { width:19px; height:19px; fill:none; stroke:currentColor; stroke-width:2.4; }
-.toolbar[data-status="pending"] .download-icon { opacity:.65; }
+.toolbar[data-status="pending"] .download { opacity:.7; }
+.toolbar[data-status="accepted"] .download { opacity:1; }
+.toolbar .download > .queue-receipt {
+  position:absolute; right:0; bottom:0; width:14px; height:14px; pointer-events:none;
+  opacity:0; transform:scale(.55); transition:opacity 100ms ease-out,transform 110ms ease-in;
+  stroke:#fff; stroke-width:2;
+}
+.queue-receipt circle { fill:#199a4d; }
+.toolbar[data-status="accepted"] .queue-receipt {
+  opacity:1; transform:scale(1); transition:opacity 80ms ease-out,transform 180ms cubic-bezier(.2,.85,.32,1.18);
+}
+@media (prefers-reduced-motion:no-preference) {
+  .toolbar[data-status="accepted"] .queue-receipt path {
+    stroke-dasharray:1; animation:receipt-ink 150ms 60ms cubic-bezier(.35,0,.2,1) backwards;
+  }
+  @keyframes receipt-ink { from { stroke-dashoffset:1; opacity:0; } 15% { opacity:1; } to { stroke-dashoffset:0; } }
+}
 .quality-menu { position:absolute; right:0; top:42px; width:216px; padding:6px; border:1px solid var(--line); border-radius:14px; background:var(--surface); color:var(--text); box-shadow:0 9px 30px -7px #192a403b,0 2px 5px #172a4412; pointer-events:auto; }
 .quality-menu { max-height:min(440px,calc(100vh - 72px)); overflow-y:auto; overscroll-behavior:contain; }
 .quality-menu small { color:var(--muted); font-size:12px; font-variant-numeric:tabular-nums; }
@@ -143,7 +154,7 @@ button[data-tip]:hover::after,button[data-tip]:focus-visible::after { opacity:1;
 
 :host([data-theme=dark]) { --surface:#232427; --text:#e4e5e7; --muted:#a5a8ad; --control:#2b2c2f; --hover:#36383c; --line:#2e3033; --focus:#fff; --success:#3cbb72; --error:#ee5c61; color-scheme:dark; }
 :host([data-theme=light]) { --surface:#fff; --text:#292a2c; --muted:#62656b; --control:#f2f2f3; --hover:#ecedef; --line:#ecedef; --focus:#000; --success:#199a4d; --error:#b8323c; color-scheme:light; }
-@media(prefers-reduced-motion:reduce) { .capsule,.toolbar .quality,.toolbar .quality svg { transition:none!important; } .toolbar .download:active .download-icon { transform:none!important; } }
+@media(prefers-reduced-motion:reduce) { .capsule,.toolbar .quality,.toolbar .quality svg { transition:none!important; } }
 
 .quality-menu:has(.with-size) { width:min(274px,calc(100vw - 32px)); }
 .quality-menu .with-size small:first-child { margin-left:auto; padding-left:4px; }
