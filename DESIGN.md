@@ -11,12 +11,12 @@ colors:
   red-light: '#e3474c'
   red-dark: '#ee5c61'
   error-text-light: '#b8323c'
-  popup-action-light: '#006acb'
-  popup-action-dark: '#3d9aff'
-  popup-action-hover-light: '#005bab'
-  popup-action-hover-dark: '#75b5ff'
+  popup-action-light: '#000000'
+  popup-action-dark: '#ffffff'
+  popup-action-hover-light: '#262626'
+  popup-action-hover-dark: '#e5e5e5'
   popup-action-text-light: '#ffffff'
-  popup-action-text-dark: '#102338'
+  popup-action-text-dark: '#000000'
   popup-success-text-light: '#16733b'
   popup-success-text-dark: '#3cbb72'
   surface-light: '#ffffff'
@@ -382,7 +382,7 @@ Peek不设时间编辑按钮或输入区；保留Marker、I/O、标记拖动及�
 
 页面胶囊按支持的站点记忆开关，临时缺权与主动关闭分开。访问网页、显示胶囊、授权登录态各自独立。关闭胶囊仍可从Popup下载，不撤销授权。撤销登录态不关闭胶囊。只有主动按站点授权后才同步登录态。
 
-Popup宽276px，左右内边距16px。顶部显示品牌与扩展连接状态，连接不代表桌面在线。站点下方的36px分段按钮按默认下载当前视频，右侧展开本次画质。固定操作立即可用，实际档位异步补齐，无法确定当前作品时不提交。页面胶囊开关和登录态同步分行，已授权时显示立即同步和站点菜单，撤销在菜单内。页脚提供复制诊断、使用帮助。开关和授权状态独立加载、失败可重试，迟到响应不覆盖新结果。支持键盘、深浅主题和减少动态。
+Popup宽276px，左右内边距16px。扩展强调色浅色主题用黑色，深色主题反白，固定白底的胶囊使用黑色焦点描边。连接、成功和错误保留语义色。顶部显示品牌与扩展连接状态，连接不代表桌面在线。站点下方的36px分段按钮按默认下载当前视频，右侧展开本次画质。固定操作立即可用，实际档位异步补齐，无法确定当前作品时不提交。页面胶囊开关和登录态同步分行，已授权时显示立即同步和站点菜单，撤销在菜单内。页脚提供复制诊断、使用帮助。开关和授权状态独立加载、失败可重试，迟到响应不覆盖新结果。支持键盘、深浅主题和减少动态。
 
 ### 按钮与复制反馈
 
