@@ -567,11 +567,6 @@ impl SettingsWindow {
             #[cfg(target_os="macos")]
             capture_permission_notice: None,
         };
-        #[cfg(all(windows, feature="app-update-fixture", debug_assertions))]
-        latency::mark("preferences-read-begin");
-        this.reload_notes_preferences();
-        #[cfg(all(windows, feature="app-update-fixture", debug_assertions))]
-        latency::mark("preferences-read-end");
         this.refresh_startup(None, cx);
         this
     }

@@ -72,7 +72,7 @@ pub(super) async fn run(
     prefs.reading_font = ReadingFont::Serif;
     prefs.line_spacing = LineSpacing::Relaxed;
     store.save_preferences(&prefs).unwrap();
-    main.update(cx, |m, cx| m.refresh_notes_preferences(cx).unwrap());
+    main.update(cx, |m, cx| m.refresh_notes_preferences(&store.preferences().unwrap(), cx).unwrap());
     draw(cx).await;
     cx.update(|w, cx| {
         let v = view.read(cx);
@@ -124,7 +124,7 @@ pub(super) async fn run(
     assert!(!cx.update(|_, cx| view.read(cx).visible).unwrap());
     prefs.hide_during_capture = false;
     store.save_preferences(&prefs).unwrap();
-    main.update(cx, |m, cx| m.refresh_notes_preferences(cx).unwrap());
+    main.update(cx, |m, cx| m.refresh_notes_preferences(&store.preferences().unwrap(), cx).unwrap());
     cx.update(|w, cx| {
         native::show_quiet(w);
         view.update(cx, |v, _| v.visible = true);
@@ -141,7 +141,7 @@ pub(super) async fn run(
     cx.update(|w, _| native::hide(w)).unwrap();
     prefs.hide_during_capture = true;
     store.save_preferences(&prefs).unwrap();
-    main.update(cx, |m, cx| m.refresh_notes_preferences(cx).unwrap());
+    main.update(cx, |m, cx| m.refresh_notes_preferences(&store.preferences().unwrap(), cx).unwrap());
     cx.update(|w, cx| {
         view.update(cx, |v, cx| {
             v.visible = true;
@@ -166,7 +166,7 @@ pub(super) async fn run(
     );
     prefs.auto_height = true;
     store.save_preferences(&prefs).unwrap();
-    main.update(cx, |m, cx| m.refresh_notes_preferences(cx).unwrap());
+    main.update(cx, |m, cx| m.refresh_notes_preferences(&store.preferences().unwrap(), cx).unwrap());
     for _ in 0..5 {
         draw(cx).await;
     }
@@ -200,7 +200,7 @@ pub(super) async fn run(
     prefs.reading_font = ReadingFont::System;
     prefs.line_spacing = LineSpacing::Standard;
     store.save_preferences(&prefs).unwrap();
-    main.update(cx, |m, cx| m.refresh_notes_preferences(cx).unwrap());
+    main.update(cx, |m, cx| m.refresh_notes_preferences(&store.preferences().unwrap(), cx).unwrap());
     cx.update(|w, cx| {
         view.update(cx, |v, cx| {
             v.current
@@ -291,12 +291,12 @@ pub(super) async fn run(
     assert!(store.read(&deleted.note_id).is_ok());
     prefs.retention = Retention::Days7;
     store.save_preferences(&prefs).unwrap();
-    main.update(cx, |m, cx| m.refresh_notes_preferences(cx).unwrap());
+    main.update(cx, |m, cx| m.refresh_notes_preferences(&store.preferences().unwrap(), cx).unwrap());
     settled(view, cx).await;
     assert!(!store.note_dir(&deleted.note_id).unwrap().exists());
     prefs.retention = Retention::Manual;
     store.save_preferences(&prefs).unwrap();
-    main.update(cx, |m, cx| m.refresh_notes_preferences(cx).unwrap());
+    main.update(cx, |m, cx| m.refresh_notes_preferences(&store.preferences().unwrap(), cx).unwrap());
     let mut alphabetical = Vec::new();
     for (title, created, modified) in [("Alpha", 2, 10), ("Zebra", 1, 20)] {
         let mut note = Envelope::blank();
