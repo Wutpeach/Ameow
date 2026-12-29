@@ -1,4 +1,5 @@
 //! Independent settings presentation. Writes go through the relevant command owner.
+pub(crate) use ameow_next::file_manager::display_path;
 use crate::{
     Prototype,
     download_ui::SettingsStatus,
@@ -324,9 +325,6 @@ pub struct SettingsWindow {
     picker_pending: bool,
     open_pending: bool,
     notice: Option<(String, bool)>,
-    health_path: Option<PathBuf>,
-    health_generation: u64,
-    health: Option<Result<(), String>>,
     startup: Option<Result<StartupState, String>>,
     startup_pending: bool,
     selects: Vec<PreferenceSelect>,
@@ -459,7 +457,6 @@ impl SettingsWindow {
             if shortcut_saved { this.reset_copy_feedback_later("shortcut", cx); }
             if notes_shortcut_saved { this.reset_copy_feedback_later("notes-shortcut", cx); }
             if update_scheduled { this.show_update_notice(cx); }
-            this.refresh_health(false, cx);
             cx.notify();
         });
         let focus = cx.focus_handle();
@@ -533,9 +530,6 @@ impl SettingsWindow {
             picker_pending: false,
             open_pending: false,
             notice: None,
-            health_path: None,
-            health_generation: 0,
-            health: None,
             startup: None,
             startup_pending: false,
             selects,
@@ -578,7 +572,6 @@ impl SettingsWindow {
         this.reload_notes_preferences();
         #[cfg(all(windows, feature="app-update-fixture", debug_assertions))]
         latency::mark("preferences-read-end");
-        this.refresh_health(true, cx);
         this.refresh_startup(None, cx);
         this
     }
@@ -1128,32 +1121,6 @@ impl SettingsWindow {
         }
         cx.notify();
     }
-    fn refresh_health(&mut self, force: bool, cx: &mut Context<Self>) {
-        if self.projection.preview { return; }
-        let Some(path) = self.projection.path.clone() else {
-            return;
-        };
-        if !force && self.health_path.as_ref() == Some(&path) {
-            return;
-        }
-        self.health_path = Some(path.clone());
-        self.health = None;
-        self.health_generation += 1;
-        let generation = self.health_generation;
-        let task = cx
-            .background_executor()
-            .spawn(async move { directory_health(&path) });
-        cx.spawn(async move |this, cx| {
-            let result = task.await;
-            let _ = this.update(cx, |this, cx| {
-                if this.health_generation == generation {
-                    this.health = Some(result);
-                    cx.notify();
-                }
-            });
-        })
-        .detach();
-    }
     fn choose(&mut self, cx: &mut Context<Self>) {
         if self.projection.preview { return; }
         if self.picker_pending || self.projection.pending || self.projection.path.is_none() {
@@ -1221,7 +1188,6 @@ impl SettingsWindow {
         self.open_pending = true;
         self.notice = None;
         let task = cx.background_executor().spawn(async move {
-            directory_health(&path)?;
             ameow_next::file_manager::open_directory(&path)
                 .map_err(|_| "无法打开文件夹，请检查目录后重试".to_string())
         });
@@ -1230,7 +1196,6 @@ impl SettingsWindow {
             let _ = this.update(cx, |this, cx| {
                 this.open_pending = false;
                 this.notice = result.err().map(|message| (message, true));
-                this.refresh_health(true, cx);
                 cx.notify();
             });
         })
@@ -1579,8 +1544,6 @@ impl SettingsWindow {
             .child(self.download_network_section(cx))
             .child(self.browser_sessions_section(cx))
             .child(self.notice_bar("download_page", status))
-            .child(self.notice_bar("download-health", self.health.as_ref()
-                .and_then(|health| health.as_ref().err()).map(|error| (settings_message(l, error), true))))
             .into_any_element()
     }
     fn session_command(&mut self, command: ameow_next::download::queue::QueueCommand, cx: &mut Context<Self>) {
@@ -2169,81 +2132,6 @@ fn path_preview(path: &str) -> String {
         .collect::<String>();
     format!("{start}…{end}")
 }
-pub(crate) fn display_path(path: &str) -> String {
-    let Some(rest) = path.strip_prefix(r"\\?\") else {
-        return path.to_owned();
-    };
-    // Removing the prefix must not change Win32 normalization or length semantics.
-    if path.encode_utf16().count() >= 260 {
-        return path.to_owned();
-    }
-    let plain = |tail: &str| {
-        let mut parts = tail.split('\\').peekable();
-        while let Some(part) = parts.next() {
-            if part.is_empty() {
-                if parts.peek().is_some() {
-                    return false;
-                }
-                continue;
-            }
-            if part.ends_with(['.', ' '])
-                || part
-                    .chars()
-                    .any(|c| c.is_control() || "<>:\"/|?*".contains(c))
-            {
-                return false;
-            }
-            let stem = part
-                .split('.')
-                .next()
-                .unwrap_or("")
-                .trim_end()
-                .to_ascii_uppercase();
-            if matches!(
-                stem.as_str(),
-                "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
-            ) || ((stem.starts_with("COM") || stem.starts_with("LPT"))
-                && matches!(
-                    &stem[3..],
-                    "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
-                ))
-            {
-                return false;
-            }
-        }
-        true
-    };
-    let bytes = rest.as_bytes();
-    if bytes.len() >= 3
-        && bytes[0].is_ascii_alphabetic()
-        && bytes[1] == b':'
-        && bytes[2] == b'\\'
-        && plain(&rest[3..])
-    {
-        return rest.to_owned();
-    }
-    if rest
-        .get(..4)
-        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("UNC\\"))
-    {
-        let unc = &rest[4..];
-        let mut parts = unc.split('\\');
-        let valid = |part: &str| !part.is_empty() && part != "." && part != "..";
-        if parts.next().is_some_and(valid) && parts.next().is_some_and(valid) && plain(unc) {
-            return format!(r"\\{unc}");
-        }
-    }
-    path.to_owned()
-}
-fn directory_health(path: &Path) -> Result<(), String> {
-    if !path.is_dir() {
-        return Err("当前目录已不存在或不是文件夹，请重新选择。".into());
-    }
-    std::fs::read_dir(path)
-        .map(|_| ())
-        .map_err(|_| "当前目录无法访问，请检查权限或重新选择。".into())
-}
-
 /// Physical screen coordinates throughout, including negative monitor origins.
 fn anchored_bounds(a: &Anchor) -> [i32; 4] {
     side_bounds(a.main, a.work, a.scale.max(1.))
@@ -2341,7 +2229,6 @@ fn show(handle: WindowHandle<Root>, first: Option<Anchor>, cx: &mut App) {
                     view.refresh_startup(None, cx);
                 }
                 window.focus(&view.focus, cx);
-                view.refresh_health(true, cx);
             });
             let background_fixture = cfg!(any(test, all(feature="app-update-fixture",debug_assertions))) && std::env::var_os("AMEOW_SETTINGS_V34_FIXTURE").is_some();
             (hwnd(window), view.read(cx).projection.preview || background_fixture, reopening)
@@ -2438,7 +2325,6 @@ fn show(handle: WindowHandle<Root>, _first: Option<Anchor>, cx: &mut App) {
             let view = root.view().clone().downcast::<SettingsWindow>().expect("settings content");
             view.update(cx, |view, cx| {
                 window.focus(&view.focus, cx);
-                view.refresh_health(true, cx);
             });
             crate::native::handle(window)
         }) else { return; };
@@ -2645,7 +2531,6 @@ impl Prototype {
                     "quality-menu" => Some(PreferenceKind::Quality),
                     _ => None,
                 };
-                view.health = Some(Ok(()));
                 view.notice = None;
                 view.browser_ui = browser_sessions_ui::BrowserUi::default();
                 if scene.state.starts_with("browser-connect") {view.preview_extension_popup(&scene.state);}
@@ -2686,8 +2571,8 @@ impl Prototype {
                     ("settings", "save-failed") => view.projection.status = SettingsStatus::Failed("保存未受理，请稍后重试".into()),
                     ("settings", "unavailable") => { view.projection.path = None; view.projection.error = Some("下载设置尚未就绪，请稍后重试".into()); },
                     ("settings", "download-loading") => { view.projection.path = None; },
-                    ("settings", "path-unavailable") => view.health = Some(Err("当前目录已不存在或不是文件夹，请重新选择。".into())),
-                    ("settings", "path-denied") => view.health = Some(Err("当前目录无法访问，请检查权限或重新选择。".into())),
+                    ("settings", "path-unavailable") => view.notice = Some(("当前目录已不存在或不是文件夹，请重新选择。".into(), true)),
+                    ("settings", "path-denied") => view.notice = Some(("当前目录无法访问，请检查权限或重新选择。".into(), true)),
                     ("settings", "path-copied") => view.notice = Some(("完整路径已复制".into(), false)),
                     ("settings", "path-copy-failed") => view.notice = Some(("无法复制路径，请重试".into(), true)),
                     ("settings", "open-failed") => view.notice = Some(("无法打开文件夹，请检查目录后重试".into(), true)),
@@ -2809,7 +2694,7 @@ impl Prototype {
 mod tests {
     use core::prelude::v1::test;
     use super::{
-        Language, directory_health, display_path, download_location_label, normalize_selection, path_preview,
+        Language, display_path, download_location_label, normalize_selection, path_preview,
         settings_message, side_bounds,
     };
     use std::path::Path;
@@ -2915,18 +2800,12 @@ mod tests {
         assert_eq!(super::anchored_bounds(&edge),[4006,780,870,660]);
     }
     #[test]
-    fn picker_empty_multiple_and_unavailable_paths_do_not_claim_a_saved_directory() {
+    fn picker_accepts_only_one_selection_and_defers_validation_to_save() {
         assert_eq!(normalize_selection(None).unwrap(), None);
         assert!(normalize_selection(Some(vec![])).is_err());
         assert!(normalize_selection(Some(vec!["a".into(), "b".into()])).is_err());
-        let root = tempfile::tempdir().unwrap();
-        let folder = root.path().join("folder");
-        std::fs::create_dir(&folder).unwrap();
-        assert!(directory_health(&folder).is_ok());
-        std::fs::remove_dir(&folder).unwrap();
-        assert!(directory_health(&folder).is_err());
-        std::fs::write(&folder, b"file").unwrap();
-        assert!(directory_health(&folder).is_err());
+        let path = Path::new("chosen folder");
+        assert_eq!(normalize_selection(Some(vec![path.into()])).unwrap().as_deref(), Some(path));
     }
 }
 #[cfg(all(feature = "notes-fixture", debug_assertions, windows))]
