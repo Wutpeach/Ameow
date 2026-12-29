@@ -12,6 +12,8 @@ import { createClassicCat, CLASSIC_DURATION, CLASSIC_TRACKS } from './classic-ca
 const english = (navigator.language || "").toLowerCase().startsWith("en");
 const t = (zh, en) => english ? en : zh;
 const icons = {
+  audio: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 10v4m4.5-9v14M12 2v20m4.5-15v10M21 9v6"/></svg>',
+  cover: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="m5 20 9-9a2 2 0 0 1 3 0l4 4"/></svg>',
   select: scissors,
   markerIn, markerOut,
   marker: '<svg viewBox="0 0 24 24"><path d="M7 3h10a1 1 0 0 1 1 1v10l-6 6-6-6V4a1 1 0 0 1 1-1Z"/></svg>',
@@ -359,7 +361,7 @@ class PageVideoTools {
       const button=document.createElement('button'); button.type='button';button.setAttribute('role','menuitem');
       button.textContent=label;
       const info=document.createElement('small'); info.textContent=detail;button.append(info);
-      if (choice!==undefined) button.dataset.preset=String(choice);
+      button.dataset.preset=String(choice);
       button.onclick=event=>{
         if (!event.isTrusted || !active()) return;
         this.closeQuality();this.download.focus();void this.submit(null,choice,true,catalogue);
@@ -368,12 +370,12 @@ class PageVideoTools {
     };
     const names={Highest:t('最高','Best'),Balanced:t('均衡','Balanced'),Saver:t('省流','Saver')};
     const help={Highest:t('最佳可用','Best available'),Balanced:t('最高 1080p','Up to 1080p'),Saver:t('最高 480p','Up to 480p')};
-    const label=add(t('按默认下载','Download with default'),'');
     // These actions stay in the same slots. Submission still verifies support.
     let artifactRequested=false;
     const addArtifact=(kind,title)=>{
       const row=document.createElement('button');
-      row.type='button';row.dataset[kind]='';row.setAttribute('role','menuitem');row.textContent=title;
+      row.type='button';row.dataset[kind]='';row.setAttribute('role','menuitem');
+      row.innerHTML=icons[kind];row.append(title);
       row.onclick=event=>{
         if (!event.isTrusted || !active()) return;
         artifactRequested=true;
@@ -385,7 +387,7 @@ class PageVideoTools {
     const audio=addArtifact('audio',t('仅下载音频','Download audio only'));
     const cover=addArtifact('cover',t('下载封面','Download cover'));
     this.root.append(menu); this.quality.setAttribute('aria-expanded','true'); this.syncCatMotion();
-    if (keyboard) label.parentElement.focus({preventScroll:true});
+    if (keyboard) audio.focus({preventScroll:true});
     let timer;
     try {
       const options=await Promise.race([
@@ -393,22 +395,16 @@ class PageVideoTools {
         new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('E_TIMEOUT')),50000)})
       ]);
       if (!active()) return;
-      if (!options.audio) {
-        if (this.root.activeElement===audio) label.parentElement.focus({preventScroll:true});
-        audio.remove();
-      }
-      if (!options.cover) {
-        if (this.root.activeElement===cover) label.parentElement.focus({preventScroll:true});
-        cover.remove();
-      }
+      const focused=this.root.activeElement;
+      if (!options.audio) audio.remove();
+      if (!options.cover) cover.remove();
       catalogue=options.catalogue;
-      label.textContent=names[options.default_quality] || '';
       if (!this.pending && !this.artifactTask && !artifactRequested) output.textContent='';
       const {all:levels,primary}=qualityMenuLevels(options.levels || []);
       const mixed=levels.some(l=>l.audio==='unknown') && levels.some(l=>l.audio && !['unknown','absent'].includes(l.audio));
       const strategies=QUALITY_PRESETS.filter(p=>options.quality?.includes(p));
       const heading=document.createElement('div');heading.className='quality-heading';
-      heading.textContent=levels.length?t('本次指定','This download'):strategies.length?t('本次策略','This download'):t('当前连接仅支持默认下载','Default download only');
+      heading.textContent=levels.length?t('本次指定','This download'):strategies.length?t('本次策略','This download'):t('点击猫头按默认画质下载','Click the cat for default quality');
       const hint=document.createElement('span');
       hint.textContent=levels.length?(mixed?t('音轨','Audio'):''):strategies.length?({timeout:t('读取超时','Timed out'),unavailable:t('组件未就绪','Not ready'),failed:t('读取失败','Check failed'),unknown:t('尺寸未知','Size unknown')}[options.reason] || t('仅支持策略','Presets only')):'';
       heading.append(hint); menu.insertBefore(heading,output);
@@ -443,12 +439,18 @@ class PageVideoTools {
           menu.insertBefore(more,output);
         }
       } else for (const preset of strategies) add(names[preset],help[preset],preset);
+      if (!levels.length && strategies.length && ['timeout','failed'].includes(options.reason) && !output.textContent) {
+        output.textContent=t('也可点击猫头按默认画质下载。','Click the cat to use default quality.');
+      }
       if (this.pending) menu.querySelectorAll('button').forEach(button=>{button.disabled=true});
+      if ((focused===audio || focused===cover) && !focused.isConnected) {
+        (menu.querySelector('button:enabled') || this.quality).focus({preventScroll:true});
+      }
       if (!artifactRequested && this.artifactTask?.key===key && options[this.artifactTask.kind]) void this.pollArtifact(this.artifactTask);
     } catch (error) {
       if (!active() || this.pending || this.artifactTask || artifactRequested) return;
       if (['E_PAGE_TARGET','E_PAGE_DISABLED'].includes(error.message)) {this.closeQuality();return;}
-      output.textContent=error.message==='E_TIMEOUT' ? t('读取超时，可按默认下载或重新打开。','Timed out. Use default or reopen.') : t('未能读取画质，可按默认下载或重新打开。','Could not read resolutions. Use default or reopen.');
+      output.textContent=error.message==='E_TIMEOUT' ? t('读取超时，点击猫头按默认画质下载。','Timed out. Click the cat for default quality.') : t('未能读取画质，点击猫头按默认画质下载。','Could not read resolutions. Click the cat for default quality.');
     } finally {clearTimeout(timer)}
   }
   async submitArtifact(kind) {
@@ -458,6 +460,8 @@ class PageVideoTools {
     this.artifactTask=null;
     const epoch=this.bindingEpoch;
     const bound = this.binding, menu = this.qualityMenu; this.pending = true;
+    // Disabling the active row would drop focus out of the shadow root and lose Escape.
+    if (menu?.contains(this.root.activeElement)) this.quality.focus({preventScroll:true});
     menu?.querySelectorAll('button').forEach(button => { button.disabled = true; });
     const output = menu?.querySelector('p'); if (output) output.textContent = audio ? t('正在提交音频…','Submitting audio…') : t('正在提交封面…', 'Submitting cover…');
     try {

@@ -87,6 +87,16 @@ try {
   assert.match(await frame.locator('html').evaluate(()=>window.__popupPreview.copied),/Site: bilibili.com/);
   await page.locator('#reset').click();frame=await ready();assert(await frame.locator('#authorize').isVisible());
   await page.locator('button[data-scene="bridge"]').click();frame=await ready();
+  await page.locator('#site').selectOption('long');frame=await ready();
+  const domain=frame.locator('header h1#site'),connection=frame.locator('header #connection[data-error]');
+  assert.equal(await frame.locator('.cat').count(),0);
+  assert.equal(await connection.innerText(),'Disconnected');
+  assert(await domain.evaluate(node=>node.scrollWidth>node.clientWidth));
+  const title=await domain.boundingBox(),state=await connection.boundingBox(),bounds=await frame.locator('html').boundingBox();
+  assert(title.x+title.width<=state.x && state.x+state.width<=bounds.x+260);
+  assert(Math.abs(title.y+title.height/2-state.y-state.height/2)<1);
+  if(evidence)await page.locator('#popup').screenshot({path:resolve(evidence,'long-disconnected.png')});
+  await page.locator('#site').selectOption('bilibili');frame=await ready();
   assert.equal(await frame.locator('#download').innerText(),'Reconnect');
   await frame.locator('#download').click();
   await frame.locator('#connection[data-ready]').waitFor();

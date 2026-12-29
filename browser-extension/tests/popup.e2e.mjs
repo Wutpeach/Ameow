@@ -141,9 +141,12 @@ try {for(const scenario of cases){
     assert.equal(await page.locator('#connection').getAttribute('aria-label'),'Extension connection unavailable');
   }
   if(scenario.name.startsWith('long')){
-    const before=await page.locator('#copy-diagnostic').boundingBox();await page.locator('#connection').focus();await page.keyboard.press('Tab');
+    const before=await page.locator('#copy-diagnostic').boundingBox();await page.locator('#connection').focus();await page.keyboard.press('Shift+Tab');
     assert(await page.locator('#site-full').isVisible());assert.equal((await page.locator('#copy-diagnostic').boundingBox()).y,before.y);
-    await page.locator('#copy-diagnostic').click();assert.equal(await page.locator('#site-full').isVisible(),false);
+    await page.keyboard.press('Tab');assert.equal(await page.locator('#site-full').isVisible(),false);
+    assert(await page.locator('#connection').evaluate(node=>node===document.activeElement));
+    await page.keyboard.press('Enter');assert(await page.locator('#connection-help').isVisible());
+    await page.keyboard.press('Escape');assert.equal(await page.locator('#connection-help').isVisible(),false);
   }
   if(scenario.name==='tools-on-zh'){
     await page.locator('#toggle-tools').click();assert.equal(await page.locator('#toggle-tools').getAttribute('aria-pressed'),'false');

@@ -29,14 +29,6 @@ pub fn svg(renderer: &SvgRenderer, source: &str, side: u32) -> Arc<RenderImage> 
     ))]))
 }
 
-pub fn png(pixels: &RgbaImage, side: u32) -> Arc<RenderImage> {
-    let mut pixels = resize(pixels, side);
-    for pixel in pixels.pixels_mut() {
-        pixel.0.swap(0, 2);
-    }
-    Arc::new(RenderImage::new(vec![image::Frame::new(pixels)]))
-}
-
 fn resize(source: &RgbaImage, side: u32) -> RgbaImage {
     // Filter coverage and associated color together. Straight-alpha filtering
     // would mix transparent black into the coat before the GPU composites it.
@@ -52,8 +44,7 @@ fn resize(source: &RgbaImage, side: u32) -> RgbaImage {
             ])
         });
     let filtered = if side > source.width() {
-        // The settings PNG has only 60 source pixels. On high-DPI screens,
-        // reconstruct between them without inventing sharpness or ringing.
+        // Reconstruct between source pixels without inventing sharpness or ringing.
         image::imageops::resize(
             &associated,
             side,

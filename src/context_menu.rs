@@ -139,6 +139,9 @@ impl Menu {
             self.keyboard = false;
         }
     }
+    pub fn set_keyboard(&mut self, keyboard: bool) {
+        self.keyboard = self.open && keyboard;
+    }
     pub fn keyboard_selected(&self, index: usize) -> bool {
         self.keyboard && self.selected == index
     }
@@ -183,6 +186,19 @@ mod tests {
         menu.close(at + FADE_MS);
         assert!(!menu.visible(at + FADE_MS, true));
         assert!(!menu.visible(at + FADE_MS + crate::ui_motion::EXIT_MS, false));
+    }
+    #[test]
+    fn pointer_press_clears_keyboard_highlight_without_changing_quality() {
+        let mut menu = Menu::default();
+        menu.open(Some(Quality::Balanced), 0);
+        assert!(!menu.keyboard_selected(1));
+        menu.set_keyboard(true);
+        assert!(menu.keyboard_selected(1));
+        menu.set_keyboard(false);
+        assert!(!menu.keyboard_selected(1));
+        assert_eq!(menu.key("enter"), Some(Action::Quality(Quality::Balanced)));
+        menu.key("right");
+        assert!(menu.keyboard_selected(2));
     }
     #[test]
     fn quality_and_window_actions_are_reachable_without_a_second_page() {

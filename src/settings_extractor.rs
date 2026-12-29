@@ -101,7 +101,11 @@ impl SettingsWindow {
                 .into_any_element(),
             );
         }
-        let mut actions = div().flex_none().flex().items_center().gap(px(8.));
+        let mut actions = div().flex_none().flex().items_center().gap(px(2.));
+        let has_actions = panel.running.as_ref().map_or_else(
+            || !status.local || (status.version.is_some() && !status.disabled),
+            |(action, _)| *action != ExtractorAction::Status,
+        );
         let value = if let Some((action, control)) = &panel.running {
             if *action != ExtractorAction::Status {
                 let cancel = control.clone();
@@ -184,20 +188,19 @@ impl SettingsWindow {
             }
         };
         let preview = version_preview(value);
-        let truncated = preview != value;
-        let preview = if status.local {
-            format!("{} · {preview}", l.text("本地", "Local"))
-        } else {
-            preview
-        };
+        let show_source = status.local || preview != value;
         let version = div()
             .id("extractor-version")
             .text_size(px(12.))
             .text_color(p.neutral)
             .child(preview)
-            .when(truncated, |s| {
+            .when(show_source, |s| {
                 s.tooltip_above(&self.tooltips, {
-                    let full = value.to_owned();
+                    let full = if status.local {
+                        format!("{} · {value}", l.text("本地", "Local"))
+                    } else {
+                        value.to_owned()
+                    };
                     move |_, cx| {
                         cx.new(|_| ValueTooltip {
                             path: full.clone(),
@@ -220,15 +223,15 @@ impl SettingsWindow {
                     .child(
                         div()
                             .text_size(px(13.))
-                            .child(l.text("页面解析器", "Page extractor")),
+                            .child("Extractor"),
                     )
                     .child(
                         div()
                             .flex()
                             .items_center()
-                            .gap(px(8.))
+                            .gap(px(4.))
                             .child(version)
-                            .child(actions),
+                            .when(has_actions, |s| s.child(actions)),
                     ),
             )
             .child(self.notice_bar(

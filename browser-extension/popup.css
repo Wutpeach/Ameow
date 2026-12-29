@@ -7,14 +7,13 @@ html { scrollbar-width:none; }
 /* Chromium extension pages can apply a smaller default font directly to body. */
 body { font:inherit; }
 body:lang(zh) { font-family:"Microsoft YaHei UI","Microsoft YaHei","PingFang SC",sans-serif; }
-body:lang(zh) :is(h1,h2) { font-family:"Segoe UI",-apple-system,BlinkMacSystemFont,"Microsoft YaHei UI",sans-serif; }
+body:lang(zh) h1 { font-family:"Segoe UI",-apple-system,BlinkMacSystemFont,"Microsoft YaHei UI",sans-serif; }
 main { padding:16px 16px 11px; }
-header,h1,.site-heading,.setting-row,.setting-label,.session-controls,footer { display:flex; align-items:center; }
-header,.setting-row,footer { justify-content:space-between; }
-h1 { gap:6px; margin:0; font-size:15px; letter-spacing:-.4px; font-weight:600; }
-.cat { width:23px; height:23px; background:currentColor; mask:url(ameow-cat.svg) center / contain no-repeat; }
-.site-heading { gap:6px; margin:12px 0 8px; }
-h2 { flex:1; margin:0; font-size:14px; line-height:21px; font-weight:500; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; min-width:0; direction:rtl; text-align:left; }
+header,.setting-row,.setting-label,.session-controls,footer { display:flex; align-items:center; }
+.setting-row,footer { justify-content:space-between; }
+header { gap:8px; margin-bottom:8px; }
+.connection { flex:none; }
+h1 { flex:1; margin:0; font-size:14px; line-height:21px; font-weight:500; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; min-width:0; direction:rtl; text-align:left; }
 p { margin:0; overflow-wrap:anywhere; }
 button { display:inline-flex; align-items:center; justify-content:center; gap:6px; font:inherit; min-height:28px; padding:0 5px; border:0; border-radius:7px; color:inherit; background:transparent; cursor:pointer; transition:background-color 140ms; }
 button:enabled:hover { background:var(--control); }
@@ -26,7 +25,7 @@ button:disabled { opacity:.6; cursor:default; }
 svg.icon,.icon svg { stroke:currentColor; stroke-width:1.7; fill:none; stroke-linecap:round; stroke-linejoin:round; }
 .icon svg { width:100%; height:100%; }
 .icon-button { width:24px; padding:0; flex:none; }
-.connection,.site-heading .icon,.setting-label .icon,.icon-button,.short-state,footer { color:var(--secondary); }
+.connection,header .icon,.setting-label .icon,.icon-button,.short-state,footer { color:var(--secondary); }
 .connection,.short-state,footer { font-size:12px; }
 .connection::before { content:""; width:6px; height:6px; border-radius:50%; background:currentColor; }
 .connection[data-ready]::before { background:var(--success); }
@@ -72,9 +71,9 @@ footer button[data-copied] { color:var(--success); }
 .popover strong+p { margin-top:5px; color:var(--secondary); }
 .popover p:empty { display:none; }
 .popover button { margin-top:8px; }
-#site-full { bottom:auto; top:80px; pointer-events:none; }
-#connection-help { bottom:auto; top:50px; }
-#usage-help { top:auto; bottom:46px; }
+#site-full,#connection-help { bottom:auto; top:50px; max-height:calc(100vh - 58px); }
+#site-full { pointer-events:none; }
+#usage-help { top:auto; bottom:46px; max-height:calc(100vh - 54px); }
 .sr-only { position:absolute; width:1px; height:1px; padding:0; margin:-1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap; border:0; }
 button[aria-busy="true"] .icon-refresh { animation:spin 1s linear infinite; }
 @keyframes spin { to { transform:rotate(-360deg); } }

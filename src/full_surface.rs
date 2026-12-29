@@ -1,7 +1,7 @@
 //! Full material and inward tools. The host retains command ownership.
 use crate::{
     Prototype,
-    model::{Geometry, Stage},
+    model::{Geometry, Model, Stage},
     tokens::Palette,
 };
 use gpui::{prelude::*, *};
@@ -130,9 +130,14 @@ pub fn tool_icon(tool: Tool) -> &'static str {
     }
 }
 
+fn corner_surface_ready(model: &Model, g: Geometry) -> bool {
+    model.retaining_full() && g.surface >= 199.5 && model.stage == Stage::Idle
+        && !model.locks.drop && !model.locks.menu && model.directory.is_none()
+}
+
 impl Prototype {
     pub(super) fn corner_key(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if !self.corner.visible() { return false; }
+        if !self.corner.visible() || !self.corner_available(self.presented_geometry) { return false; }
         if key == "escape" && self.corner.is_open() {
             self.corner.close(self.now(), self.model.reduced);
             window.focus(&self.corner_focus[0], cx);
@@ -188,9 +193,8 @@ impl Prototype {
         Ok(())
     }
     pub(super) fn corner_visible(&self, g: Geometry) -> bool {
-        self.model.target_full && g.surface >= 199.5 && self.model.stage == Stage::Idle
+        corner_surface_ready(&self.model, g)
             && !self.corner_actions.is_empty() && !self.unknown_downloading
-            && !self.model.locks.drop && !self.model.locks.menu && self.model.directory.is_none()
             && !self.surface_menu.is_open() && self.surface_menu.menu_alpha(self.now(), self.model.reduced) <= 0.001
             && !self.full_info_pinned && self.ui_motion.sampled("full-preparation-popup").unwrap_or(0.) <= 0.001
             && !self.downloads.as_ref().is_some_and(|ui| ui.queue_open || ui.exit_open || ui.preparation_hovered
@@ -335,6 +339,75 @@ pub fn native_input_rects(g: Geometry) -> Vec<[f32; 4]> { vec![[0.,0.,g.native,g
 mod tests {
     use super::*;
     use core::prelude::v1::test;
+    use crate::full_corner::{CornerPresentation, Target};
+    use crate::model::{LEAVE_MS, SUCCESS_EXIT_MS};
+
+    #[test]
+    fn corner_stays_absent_from_completion_through_compact() {
+        for reduced in [false, true] {
+            let mut model = Model::new(0, reduced);
+            let mut corner = CornerPresentation::new(2);
+            model.observed_state(Stage::Downloading, 0.8, 0);
+            let done = 1000;
+            let idle = done + Stage::Success.retention() + if reduced { 0 } else { SUCCESS_EXIT_MS };
+            for now in 0..=idle + LEAVE_MS + 1000 {
+                if now == done {
+                    model.observed_state(Stage::Success, 1., now);
+                }
+                model.tick(now);
+                if now >= idle && now < idle + LEAVE_MS {
+                    assert_eq!(model.stage, Stage::Idle);
+                    assert!(model.target_full && model.geometry().surface >= 199.5);
+                }
+                let show = corner_surface_ready(&model, model.geometry());
+                assert!(!show, "unexpected corner at {now}ms, reduced={reduced}");
+                corner.set_visible(show, now, reduced);
+                corner.set_available(show, now, reduced);
+                assert!(!corner.visible() && corner.entries(now).is_empty());
+                assert_eq!(corner.next_wake_ms(now), None);
+            }
+            assert!(!model.target_full && model.fullness == 0.);
+        }
+    }
+
+    #[test]
+    fn corner_returns_for_retained_full_and_reentry_without_waiting() {
+        for reduced in [false, true] {
+            let mut model = Model::new(0, reduced);
+            model.pointer(true, 0);
+            model.state(Stage::Success, 1., 0);
+            let idle = Stage::Success.retention() + if reduced { 0 } else { SUCCESS_EXIT_MS };
+            for now in 0..=idle {
+                model.tick(now);
+            }
+            let ready = |m: &Model| corner_surface_ready(m, m.geometry());
+            assert!(ready(&model));
+            model.pointer(false, idle + 1);
+            assert!(!ready(&model));
+            model.locks.menu = true;
+            model.locks_changed(idle + 2);
+            assert!(!ready(&model));
+            model.locks.menu = false;
+            model.locks_changed(idle + 3);
+            assert!(!ready(&model));
+            model.keyboard(true, idle + 4);
+            assert!(ready(&model));
+            model.tick(idle + 4);
+            model.pointer(true, idle + 5);
+            assert!(ready(&model));
+            let mut corner = CornerPresentation::new(2);
+            corner.set_visible(ready(&model), idle + 5, reduced);
+            corner.set_available(true, idle + 5, reduced);
+            corner.toggle(idle + 5, reduced);
+            corner.focus(Some(Target::Action(0)), idle + 5, reduced);
+            model.tick(idle + 500);
+            assert!(ready(&model) && corner.is_open());
+            let entries = corner.entries(idle + 500);
+            assert_eq!(entries.len(), 2);
+            assert!(entries.iter().all(|e| e.operable));
+        }
+    }
+
     #[test]
     fn full_and_compact_have_no_external_tool_region() {
         for fullness in [0.,0.25,0.8,1.] {

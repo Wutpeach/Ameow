@@ -22,9 +22,8 @@ async function capture() {
   async function input(path) {
     const bytes=await readFile(path); inputs.set(path,bytes); return bytes;
   }
-  const [html,css,cat]=await Promise.all([
+  const [html,css]=await Promise.all([
     input(resolve(extension,'popup.html')),input(resolve(extension,'popup.css')),
-    input(resolve(repo,'assets/brand/tray/macos/ameow-menu-bar-white.svg')),
     input(resolve(extension,'package-lock.json')),
   ]);
   const result=await build({entryPoints:[resolve(extension,'src/popup.mjs')],absWorkingDir:extension,
@@ -41,7 +40,6 @@ async function capture() {
     ['/product/popup.html',['text/html; charset=utf-8',html.toString().replace(script,bootstrap)]],
     ['/product/popup.css',['text/css; charset=utf-8',css]],
     ['/product/popup.js',['text/javascript; charset=utf-8',result.outputFiles[0].contents]],
-    ['/product/ameow-cat.svg',['image/svg+xml',cat]],
   ]);
   const hashes=Object.fromEntries([...inputs].map(([path,bytes])=>[relative(repo,path).replaceAll('\\','/'),sha(bytes)]).sort(([a],[b])=>a.localeCompare(b)));
   const bundleSha256=sha(result.outputFiles[0].contents);

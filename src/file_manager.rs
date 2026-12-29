@@ -1,5 +1,8 @@
 use std::{io, path::Path, process::Command};
 
+#[cfg(windows)]
+mod win;
+
 fn command(path: &Path) -> Command {
     #[cfg(target_os = "windows")]
     let mut command = {
@@ -21,11 +24,11 @@ fn command(path: &Path) -> Command {
 
 /// Call on a background owner; each surface retains its eligibility and feedback.
 pub fn open_directory(path: &Path) -> io::Result<()> {
-    let mut command = command(path);
     #[cfg(target_os = "windows")]
-    return command.spawn().map(|_| ());
+    return win::open(path);
     #[cfg(target_os = "macos")]
     {
+        let mut command = command(path);
         if command.status()?.success() {
             Ok(())
         } else {

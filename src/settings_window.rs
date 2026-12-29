@@ -288,6 +288,7 @@ impl Page {
 }
 struct PreferenceSelect {
     kind: PreferenceKind, trigger: FocusHandle, menu: FocusHandle, open: bool, cursor: usize,
+    trigger_focused: bool,
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ButtonStyle {
@@ -477,7 +478,7 @@ impl SettingsWindow {
             select_subscriptions.push(cx.on_focus_out(&menu, window, move |this, _, _, cx| {
                 if this.selects[index].open { this.selects[index].open = false; cx.notify(); }
             }));
-            PreferenceSelect { kind, trigger, menu, open: false, cursor: kind.selected(&projection).unwrap_or(0) }
+            PreferenceSelect { kind, trigger, menu, trigger_focused: false, open: false, cursor: kind.selected(&projection).unwrap_or(0) }
         }).collect();
         let mut control_focus = HashMap::new();
         let mut shortcut_subscriptions = Vec::new();
@@ -729,9 +730,11 @@ impl SettingsWindow {
         container.relative().flex_none()
             .child(gpui_base::Button::new(id).disabled(self.passive.get()).track_focus(&focus).accessibility_label(label)
                 .size(px(tokens::SMALL_ICON_BUTTON_SIZE)).flex().items_center().justify_center().rounded(px(4.))
-                .border_1().border_color(transparent_black()).cursor_pointer()
-                .hover(move |s| tokens::icon_hover(s, p)).active(move |s| s.bg(p.border))
-                .focus(move |s| s.border_color(p.neutral))
+                .border_1().border_color(transparent_black())
+                .when(open, |s| s.bg(p.badge))
+                .when(!self.passive.get(), |s| s.cursor_pointer()
+                    .hover(move |s| tokens::icon_hover(s, p)).active(move |s| s.bg(p.border))
+                    .when(self.keyboard_focus, |s| s.focus(move |s| s.border_color(p.blue))))
                 .when(!open, |s| s.tooltip_above(&self.tooltips, move |_, cx| cx.new(|_| HelpTooltip {
                     text: tooltip.clone(), night: p.night,
                 }).into()))
@@ -963,12 +966,14 @@ impl SettingsWindow {
         let trigger_bounds = Rc::new(Cell::new(None::<Bounds<Pixels>>));
         let measured_trigger = trigger_bounds.clone();
         let trigger = div().id(("preference-trigger", index)).h(px(32.)).w_full().px(px(10.)).rounded(px(tokens::FIELD_RADIUS))
-            .border_1().border_color(if open { p.blue } else { material.control_edge() }).bg(material.control_fill())
+            .border_1().border_color(if enabled && self.keyboard_focus && (open || select.trigger_focused) { p.blue } else { material.control_edge() })
+            .bg(if open { p.badge } else { material.control_fill() })
             .flex().items_center().justify_between().gap(px(8.)).text_size(px(12.))
             .text_color(if enabled { p.primary_text() } else { p.disabled_text() })
             .child(value_label.clone())
             .child(svg().path("icons/chevron-down.svg").size(px(12.)).text_color(p.neutral))
-            .when(enabled, |s| s.cursor_pointer().on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .when(enabled, |s| s.cursor_pointer().hover(move |s| s.bg(p.badge)).active(move |s| s.bg(p.border))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(cx.listener(move |this, _, window, cx| this.set_preference_open(index, !open, window, cx))));
         let mut root = gpui_base::Select::new(id).open(open).disabled(!enabled)
             .focus_handle(&select.trigger).content_focus_handle(&select.menu)
@@ -1602,23 +1607,27 @@ impl SettingsWindow {
         let enabled = enabled && !self.passive.get();
         let arrival = self.motion.change(format!("icon:{id}"), icon);
         let shortcut_clear=id=="shortcut-clear"||id.ends_with("-shortcut-clear");
+        let close = matches!(id, "close-settings" | "close-settings-overlay");
         let width=if shortcut_clear||id=="close-settings" {24.} else {tokens::CONTROL_HEIGHT};
         let height=if shortcut_clear {28.} else if id=="close-settings" {24.} else {tokens::CONTROL_HEIGHT};
         let (container, focus) = self.control_container(id, enabled, cx);
         let label = label.into();
         container.flex_none().child(
             gpui_base::Button::new(id).track_focus(&focus).disabled(!enabled).accessibility_label(label.clone())
+                .group(id)
                 .when(id == "close-settings", |s| s.occlude())
-                .w(px(width)).h(px(height)).flex().items_center().justify_center().rounded(px(if id == "close-settings" { 9999. } else { 8. }))
+                .w(px(width)).h(px(height)).flex().items_center().justify_center().rounded(px(if close { 9999. } else { 8. }))
                 .border_1().border_color(if id == "close-settings" { material.control_edge() } else { transparent_black() })
-                .bg(if id == "close-settings" { material.control_fill() } else { transparent_black() })
+                .bg(if id == "close-settings" { material.control_fill() } else if id == "component-details" && self.component_menu_open { p.badge } else { transparent_black() })
                 .text_color(if enabled { p.neutral } else { p.disabled_text() })
                 .when(id != "close-settings" && (id != "update-restart" || self.help_open != Some("update-restart-notice")), |s| s
                     .tooltip_above(&self.tooltips, move |_, cx| cx.new(|_| HelpTooltip { text: label.clone(), night: p.night }).into()))
-                .child(svg().path(icon).size(px(if shortcut_clear {12.} else if id == "close-settings" {13.} else {tokens::ICON_SIZE})).opacity(0.4 + 0.6 * arrival).text_color(if enabled { p.neutral } else { p.disabled_text() }))
+                .child(svg().path(icon).size(px(if shortcut_clear {12.} else {tokens::ICON_SIZE})).opacity(0.4 + 0.6 * arrival)
+                    .text_color(if enabled { p.neutral } else { p.disabled_text() })
+                    .when(enabled, |icon| icon.group_hover(id, move |s| s.text_color(p.primary_text()))))
                 .when(enabled, |s| s.cursor_pointer()
-                    .hover(move |s| s.bg(material.control_hover()).text_color(p.primary_text()))
-                    .active(move |s| s.bg(p.border))
+                    .hover(move |s| s.bg(if close { p.neutral.opacity(0.16) } else { p.badge }).text_color(p.primary_text()))
+                    .active(move |s| s.bg(if close { p.neutral.opacity(0.26) } else { p.border }).text_color(p.primary_text()))
                     .when(self.keyboard_focus, |s| s.focus(move |s| s.border_color(p.blue)))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         #[cfg(any(test, all(feature = "app-update-fixture", debug_assertions)))]
@@ -1774,12 +1783,24 @@ impl SettingsWindow {
                 |t, _, cx| t.update_action(Action::Check, cx),
             ));
         let detail = crate::app_update_ui::detail(v, l);
+        let current = v.update.phase == Phase::NoUpdate && v.check_error.is_none() && v.update.error.is_none();
+        let available = v.update.phase == Phase::Available;
+        let headline = crate::app_update_ui::headline(v, l);
         div().flex_none().flex().flex_col()
             .child(div().min_h(px(38.)).flex().items_center().justify_between().gap(px(12.))
                 .child(div().flex().items_center().gap(px(6.)).child("Ameow")
-                    .child(div().text_size(px(12.)).text_color(p.neutral).child(ameow_next::app_update::BUILD_VERSION)))
+                    .child(div().text_size(px(12.)).text_color(p.neutral).child(ameow_next::app_update::BUILD_VERSION))
+                    .when(current || available, |row| {
+                        let label = headline.clone();
+                        row.child(div().id("app-update-state").flex().items_center().justify_center().size(px(16.))
+                            .aria_label(label.clone())
+                            .tooltip_above(&self.tooltips, move |_, cx| cx.new(|_| HelpTooltip { text: label.clone(), night: p.night }).into())
+                            .when(current, |s| s.child(svg().path("icons/check.svg").size(px(14.)).text_color(p.green)))
+                            .when(available, |s| s.child(div().size(px(6.)).rounded_full().bg(p.orange))))
+                    }))
                 .child(actions.flex_none()))
-            .when(v.update.phase != Phase::Unchecked, |s| s.child(div().text_size(px(12.)).text_color(p.neutral).child(crate::app_update_ui::headline(v,l))))
+            .when(!matches!(v.update.phase, Phase::Unchecked | Phase::NoUpdate | Phase::Available), |s|
+                s.child(div().text_size(px(12.)).text_color(p.neutral).child(headline)))
             .child(self.notice_bar("app-update-error", (!detail.is_empty() && (matches!(v.update.phase, Phase::Failed | Phase::RolledBack) || v.update.error.is_some()))
                 .then(|| (detail.clone(), true))))
             .child(self.notice_bar("app-update-check-error", crate::app_update_ui::check_feedback(v,l).map(|message| (message.into(),true))))
@@ -1845,6 +1866,7 @@ impl Render for SettingsWindow {
         #[cfg(all(windows, feature="app-update-fixture", debug_assertions))]
         latency::mark("first-render-enter");
         self.advance_settings_wheel(window);
+        for select in &mut self.selects { select.trigger_focused = select.trigger.is_focused(window); }
         tokens::sync_kit_theme(self.projection.night, cx);
         self.motion.begin(self.projection.reduced);
         let p = Palette::new(self.projection.night);
@@ -1950,15 +1972,12 @@ impl Render for SettingsWindow {
             .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 this.wheel.clear();
                 this.update_interaction(cx);
+                if !this.keyboard_focus { this.keyboard_focus = true; cx.notify(); }
                 if this.overlay.is_some() {
                     this.extension_take_over();
                     if event.keystroke.key == "escape" { this.close_settings_overlay(window,cx); cx.stop_propagation(); return; }
                 }
                 if this.shortcut_key(event, window, cx) { cx.stop_propagation(); return; }
-                if !this.keyboard_focus {
-                    this.keyboard_focus = true;
-                    cx.notify();
-                }
                 if this.notices_key(&event.keystroke.key, window, cx) {
                     cx.stop_propagation();
                     return;
@@ -2052,11 +2071,12 @@ impl Render for SettingsWindow {
                     .flex_col()
                     .child(
                         div()
-                            .h(px(if cfg!(windows) { 32. } else { 16. }))
+                            .h(px(if cfg!(windows) { 36. } else { 16. }))
                             .flex_none()
                             .flex()
                             .items_center()
-                            // Native dragging must stay outside focusable ancestors.
+                            .when(cfg!(windows), |s| s.pr(px(40.)))
+                            // Keep the close hit target out of the native drag region.
                             .child(
                                 div()
                                     .h_full()
@@ -2088,7 +2108,7 @@ impl Render for SettingsWindow {
                             .child(content),
                     ),
             )
-            .child(div().absolute().right(px(6.)).top(px(36.)).bottom(px(12.)).w(px(3.))
+            .child(div().absolute().right(px(if cfg!(windows) { 10. } else { 6. })).top(px(if cfg!(windows) { 44. } else { 36. })).bottom(px(12.)).w(px(3.))
                 .child(canvas(|_, _, _| (), move |bounds, _, window, _| {
                     let maximum = scroll.max_offset().y;
                     if maximum <= px(0.) { return; }
@@ -2099,7 +2119,7 @@ impl Render for SettingsWindow {
                     window.paint_quad(fill(Bounds::new(origin, size(bounds.size.width, thumb)), p.neutral.opacity(0.4)));
                 }).size_full()));
         let root = root.when(!cfg!(target_os = "macos"), |root| root.child(
-            div().absolute().top(px(8.)).right(px(8.)).child(self.icon_button(
+            div().absolute().top(px(10.)).right(px(10.)).child(self.icon_button(
                 "close-settings", "icons/x.svg", l.text("关闭设置", "Close settings"), true, cx,
                 |this, window, cx| this.close_settings(window, cx),
             )),
