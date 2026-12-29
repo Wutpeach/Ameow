@@ -45,11 +45,13 @@ svg { fill:none; stroke:currentColor; stroke-width:1.8; stroke-linecap:round; st
 .quality-menu { max-height:min(440px,calc(100vh - 72px)); overflow-y:auto; overscroll-behavior:contain; }
 .quality-menu small { color:var(--muted); font-size:12px; font-variant-numeric:tabular-nums; }
 .quality-menu .quality-heading { display:flex; justify-content:space-between; margin:4px 6px 0; border-top:1px solid var(--line); padding:9px 4px 3px; color:var(--muted); font-size:12px; }
-.quality-menu > button:first-child small { white-space:nowrap; }
+.quality-menu .quality-heading:first-child { margin-top:0; padding-top:4px; border-top:0; }
 .quality-menu p:empty { display:none; }
 .quality-menu[hidden] { display:none; }
 .quality-menu button { display:flex; align-items:center; justify-content:space-between; width:100%; min-height:36px; padding:0 10px; background:transparent; border-radius:10px; }
 .quality-menu button:hover { background:var(--hover); }
+.quality-menu button:is([data-audio],[data-cover]) { justify-content:flex-start; gap:8px; }
+.quality-menu button > svg { width:16px; height:16px; flex:none; }
 .quality-menu p { margin:0; padding:7px 10px; font-size:12px; color:var(--muted); }
 .feedback { pointer-events:none; position:absolute; right:0; top:40px; width:max-content; max-width:min(300px,70vw); padding:8px 12px; border-radius:6px; background:var(--surface); color:var(--text); box-shadow:0 3px 12px #0003; }
 .feedback:empty { display:none; }

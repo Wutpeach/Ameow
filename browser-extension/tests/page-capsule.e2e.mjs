@@ -5,7 +5,7 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { resolve, join } from 'node:path';
 import { chromium } from 'playwright-core';
 const output=resolve(process.argv[2]);await mkdir(output); // Preserve earlier evidence.
-const browser=await chromium.launch({headless:true,...(process.env.AMEOW_BROWSER?{executablePath:process.env.AMEOW_BROWSER}:{channel:'msedge'})});
+const browser=await chromium.launch({headless:true,args:['--mute-audio'],...(process.env.AMEOW_BROWSER?{executablePath:process.env.AMEOW_BROWSER}:{channel:'msedge'})});
 const report={scope:'synthetic player/media/binding/ACK; actual DOM/layout/keyboard/lifecycle; no desktop or real download',checks:[]};
 try {
   for(const site of ['bilibili','youtube'])for(const theme of ['light','dark']){
@@ -15,17 +15,18 @@ try {
     const url=site==='bilibili'?'https://www.bilibili.com/video/BV17x411w7KC/':'https://www.youtube.com/watch?v=aqz-KE-bpKQ';
     await page.route('**/*',route=>route.fulfill({contentType:'text/html',body:'<!doctype html><style>body{margin:0;background:'+(theme==='dark'?'#232427':'#fff')+'}.player{position:relative;width:640px;height:360px;margin:40px auto;background:#555}video{width:100%;height:100%}.bpx-player-top-wrap{position:absolute;right:10px;top:10px}.bpx-player-top-issue{display:inline-block;width:24px;height:24px}</style><button class="bpx-player-top-issue" id="outside">Outside player</button><div class="player '+(site==='bilibili'?'bpx-player-container':'')+'" id="'+(site==='youtube'?'movie_player':'fixture')+'"><video controls></video><div class="bpx-player-top-wrap"><div class="bpx-player-top-issue"><span class="bpx-player-top-issue-icon">Feedback fixture</span></div><button id="unrelated">Other native control</button></div></div>'}));
     await page.goto(url);await page.addStyleTag({path:resolve('browser-extension/dist/page.css')});
-    await page.evaluate(()=>{
+    await page.evaluate(theme=>{
       const video=document.querySelector('video');
       for(const[name,value]of Object.entries({duration:200,readyState:4,paused:true,currentTime:10}))Object.defineProperty(video,name,{configurable:true,writable:true,value});
       video.pause=()=>{video.paused=true;};video.play=async()=>{video.paused=false;};
       globalThis.fixtureEnabled=true;globalThis.fixtureSubmits=[];
       globalThis.chrome={runtime:{onMessage:{addListener(){},removeListener(){}},sendMessage:async message=>{
         if(message.action==='page-binding')return fixtureEnabled?{ok:true,value:{key:'fixture:1',url:location.href,duration:200}}:{ok:false,error:'E_PAGE_DISABLED'};
+        if(message.action==='page-options')return {ok:false,error:theme==='light'?'E_TIMEOUT':'E_BRIDGE'};
         if(message.action==='page-submit'){fixtureSubmits.push(message);await new Promise(resolve=>{globalThis.releaseFixtureAck=resolve;});return{ok:true,value:{task_id:'fixture:1'}};}
         throw Error('Unexpected fixture action');
       }}};
-    });
+    },theme);
     await page.addScriptTag({path:resolve('browser-extension/dist/page.js')});
     const host=page.locator('ameow-page-tools'),toolbar=host.locator('.toolbar'),download=host.locator('.download');
     const native=page.locator(selector+' .bpx-player-top-issue'),expected=site==='bilibili'?'hidden':'';
@@ -35,14 +36,15 @@ try {
     await page.mouse.move(1,1);await page.waitForFunction(()=>document.querySelector('ameow-page-tools').shadowRoot.querySelector('.toolbar').hasAttribute('data-dim'));await page.waitForTimeout(400);
     assert.equal(await toolbar.evaluate(node=>getComputedStyle(node).opacity),'0.5');
     assert.equal((await toolbar.boundingBox()).width,36);assert.equal((await toolbar.boundingBox()).height,36);
-    assert.equal(await host.locator('.download-icon img').evaluate(node=>node.getBoundingClientRect().width),28);
+    assert.equal(await host.locator('.download-icon > :is(img,svg)').evaluate(node=>node.getBoundingClientRect().width),28);
     await toolbar.screenshot({path:join(output,site+'-'+theme+'-idle.png')});
     const collapsed=await toolbar.boundingBox(), primary=await download.boundingBox();
     await page.mouse.move(collapsed.x+18,collapsed.y+18);await page.waitForTimeout(230);
     assert.equal((await toolbar.boundingBox()).width,177);
     assert.deepEqual(await download.boundingBox(), primary, 'cat primary hit center stays fixed across expansion');
     await host.locator('.quality').click(); await host.locator('.quality-menu').waitFor();
-    assert.equal(await host.locator('.quality-menu [role=menuitem]').count(),1,'unknown metadata keeps only real default pathway');
+    await host.locator('.quality-menu p').filter({hasText:/猫头|click the cat/i}).waitFor();
+    assert.equal(await host.locator('.quality-menu [role=menuitem]').count(),2,'read failure keeps only the fixed artifact actions');
     await page.keyboard.press('Escape'); await host.locator('.quality-menu').waitFor({state:'hidden'}); await host.evaluate(node=>node.shadowRoot.activeElement?.blur());
     assert.deepEqual(await download.boundingBox(), primary);
     await host.locator('.select').hover();assert.equal(await toolbar.getAttribute('data-expanded'),'');
@@ -68,6 +70,7 @@ try {
     await download.focus(); await host.locator('.select').focus();await page.keyboard.press('Enter');await page.locator('.ameow-peek[data-transition]').waitFor({state:'detached'}); await waitNative('');
     await page.keyboard.press('Escape');await page.locator('.ameow-peek').waitFor({state:'detached'});await waitNative(expected);
     await download.focus();await page.keyboard.press('Enter');await page.waitForFunction(()=>fixtureSubmits.length===1);
+    assert(await page.evaluate(()=>!('quality' in fixtureSubmits[0]) && !('exact_short_edge' in fixtureSubmits[0])));
     assert.equal(await toolbar.getAttribute('data-status'),'pending');assert.equal(await host.getByRole('button',{name:'已加入队列'}).count(),0);
     await page.evaluate(()=>releaseFixtureAck());await host.getByRole('button',{name:'已加入队列'}).waitFor();
     await page.locator(selector).evaluate(node=>{node.style.marginTop='1400px';});await waitNative('');
