@@ -239,7 +239,7 @@ impl SettingsWindow {
         }
     }
 
-    fn extension_component(&self, actions_width: f32, cx: &mut Context<Self>) -> AnyElement {
+    fn extension_component(&self, cx: &mut Context<Self>) -> AnyElement {
         let l = self.projection.language;
         let p = Palette::new(self.projection.night);
         let extension = &self.projection.extension;
@@ -251,11 +251,14 @@ impl SettingsWindow {
                     .child(svg().path("icons/blocks.svg").size(px(14.)).text_color(p.neutral))
                     .child(l.text("浏览器扩展", "Browser extension"))
                     .when(extension.pending, |s| s.child(component_dot(p, l.text("需要重载扩展", "Extension reload required"), "extension-update-dot"))))
-                .child(div().flex().items_center().gap(px(8.))
-                    .child(div().text_size(px(12.)).text_color(p.neutral).child(version.to_owned()))
-                    .child(div().w(px(actions_width)).flex().justify_end().child(self.icon_button("component-extension-setup",
+                .child(div().flex_none().flex().items_center().gap(px(4.))
+                    .child(div().id("extension-version").text_size(px(12.)).text_color(p.neutral)
+                        .when(version_preview(version) != version, |s| s.tooltip_above(&self.tooltips, {
+                            let full = version.to_owned(); move |_, cx| cx.new(|_| ValueTooltip { path: full.clone(), night: p.night }).into()
+                        })).child(version_preview(version)))
+                    .child(self.icon_button("component-extension-setup",
                         "icons/wrench.svg", l.text("配置扩展", "Set up extension"), true,
-                        cx, |this, window, cx| this.open_extension_popup(window, cx))))));
+                        cx, |this, window, cx| this.open_extension_popup(window, cx)))));
         row.into_any_element()
     }
 
@@ -350,9 +353,6 @@ impl SettingsWindow {
     pub(super) fn components_page(&self, cx: &mut Context<Self>) -> AnyElement {
         let l = self.projection.language; let p = Palette::new(self.projection.night);
         let snapshot = self.projection.queue.as_deref();
-        let actions_width = if [Downloader::YtDlp].into_iter().any(|downloader| self.component_has_restore(downloader)) {
-            tokens::CONTROL_HEIGHT * 2. + 8.
-        } else { tokens::CONTROL_HEIGHT };
         let mut content = div().flex().flex_col()
             .child(div().flex().items_center().justify_between().pb(px(8.))
                 .child(div().text_size(px(13.)).font_weight(FontWeight::MEDIUM)
@@ -360,7 +360,7 @@ impl SettingsWindow {
                 .child(self.icon_button("check-component-updates", "icons/refresh-cw.svg",
                     l.text("检查更新", "Check updates"), self.can_check_upstream(), cx,
                     |this, window, cx| this.check_upstream(window, cx))))
-            .child(self.extension_component(actions_width, cx));
+            .child(self.extension_component(cx));
         let components = [("yt-dlp", "yt-dlp")];
         for (index, (name, label)) in components.into_iter().enumerate() {
             let version = verified_version(snapshot, name).unwrap_or(l.text("不可用", "Unavailable"));
@@ -372,7 +372,8 @@ impl SettingsWindow {
             let updatable = name == "yt-dlp";
             let upstream = self.component_upstream_for(downloader);
             let candidate = updatable.then(|| upgrade_for(downloader, &upstream, verified_version(snapshot, name))).flatten();
-            let mut actions = div().w(px(actions_width)).flex_none().flex().items_center().justify_end().gap(px(8.));
+            let restore = updatable && self.component_has_restore(downloader);
+            let mut actions = div().flex_none().flex().items_center().gap(px(2.));
             if let Some(version) = &candidate {
                 let version = version.clone();
                 actions = actions.child(self.icon_button("update-video-downloader",
@@ -382,7 +383,7 @@ impl SettingsWindow {
                         this.component_downloader = downloader; this.select_engine_version(Some(version.clone()), cx);
                     }));
             }
-            if updatable && self.component_has_restore(downloader) {
+            if restore {
                 let was_open = self.component_menu_open && self.component_downloader == downloader;
                 let bounds = Rc::new(Cell::new(None::<Bounds<Pixels>>)); let measured = bounds.clone();
                 let id = "component-details";
@@ -406,7 +407,8 @@ impl SettingsWindow {
                 }
                 actions = actions.child(anchor);
             }
-            let controls = div().flex_none().flex().items_center().gap(px(8.)).child(version_value).child(actions);
+            let controls = div().flex_none().flex().items_center().gap(px(4.)).child(version_value)
+                .when(candidate.is_some() || restore, |s| s.child(actions));
             let mut section = div().flex().flex_col()
                 .child(div().min_h(px(tokens::SETTINGS_ROW_HEIGHT)).flex().items_center().justify_between().gap(px(12.))
                     .child(div().flex().items_center().gap(px(6.)).text_size(px(13.)).child(label)
