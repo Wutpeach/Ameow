@@ -10,6 +10,7 @@ ROOT = Path(__file__).resolve().parents[1]
 HTML = 'THIRD_PARTY_NOTICES.html'
 INDEX = 'THIRD_PARTY_NOTICES.md'
 RUST = 'distribution/notices/rust-notices.txt'
+EXTRACTOR = 'distribution/notices/Extractor-0.1.0.txt'
 MAC = 'distribution/notices/rust-macos.txt'
 ARIA = 'distribution/notices/aria2/windows-slim2.txt'
 MAC_RUNTIME = 'src/download/macos-runtime-licenses.txt'
@@ -87,7 +88,7 @@ def compact(body, terms):
     return ''.join(link(*c) if isinstance(c, tuple) else escape(c, quote=False) for c in chunks)
 
 
-def rust_section(materials, exclude, companion=None):
+def rust_section(materials, exclude):
     common, texts = split_texts(materials[RUST])
     packages = common.split('conservatively):\n', 1)[1].split('Original dependency source SHA256')[0]
     standard = common.split('Rust 1.100.1 standard library:')[1].strip()
@@ -134,19 +135,19 @@ def rust_section(materials, exclude, companion=None):
                       escape(standard, quote=False))
     result.append('<pre>' + re.sub(r'(?m)^(License text|rust-standard-library-\S+): (T\d+)$', ref,
                                    standard) + '</pre>')
-    if companion:
-        # The isolated 0.1.0 companion refers to this specific table, not arbitrary T numbers.
-        if hashlib.sha256(materials[RUST].encode()).hexdigest() != (
-                '99cf31f94cf4aeba511d152ea1944fbc8c757f6469cb1c90f2815ab93cb816a5'):
-            raise ValueError('Reconcile companion references with the new Rust notices first')
-        index, e1 = companion.split('\nE1\n==\n')
-        body, e2 = e1.split('\nutf_types 1.0.0 / COPYRIGHT\nE2\n==\n')
-        texts.update(E1=body.strip(), E2=e2.strip())
-        index = re.sub(r'E1 和 E2 全文.*?一节。', '', index, flags=re.S)
-        titles.update(E1='regex-syntax · Unicode', E2='utf_types · Copyright')
-        index = index.split('\nregex-syntax 0.8.12 / src/unicode_tables/LICENSE-UNICODE')[0]
-        result += ['<h2 id=extractor>Extractor</h2><pre>',
-                   re.sub(r'(?m)^  (.+): ([ET]\d+)$', ref, escape(index, quote=False)), '</pre>']
+    index, e1 = materials[EXTRACTOR].split('\nE1\n==\n')
+    body, e2 = e1.split('\nutf_types 1.0.0 / COPYRIGHT\nE2\n==\n')
+    shared = re.findall(r'(?m)^  .+: (T\d+)$', index)
+    unique = re.findall(r'(?m)^  .+: (E\d+)$', index)
+    if (len(shared) != 72 or len(set(shared)) != 17 or sorted(unique) != ['E1', 'E2']
+            or not body.strip() or not e2.strip()):
+        raise ValueError('Incomplete Extractor notice references or texts')
+    texts.update(E1=body.strip(), E2=e2.strip())
+    index = re.sub(r'E1 和 E2 全文.*?一节。', '', index, flags=re.S)
+    titles.update(E1='regex-syntax · Unicode', E2='utf_types · Copyright')
+    index = index.split('\nregex-syntax 0.8.12 / src/unicode_tables/LICENSE-UNICODE')[0]
+    result += ['<h2 id=extractor>Extractor</h2><pre>',
+               re.sub(r'(?m)^  (.+): ([ET]\d+)$', ref, escape(index, quote=False)), '</pre>']
     terms = {k: v for k, v in shared_terms(texts).items() if not k.startswith('T') or k in used}
     for name, (title, body) in terms.items():
         result.append(f'<h3 id={name}>{title}</h3><pre>{escape(body, quote=False)}</pre>')
@@ -157,7 +158,7 @@ def rust_section(materials, exclude, companion=None):
     return ''.join(result), terms
 
 
-def render(platform, root=ROOT, companion=None):
+def render(platform, root=ROOT):
     mac = platform == 'macos'
     inventory = json.loads((root / 'distribution/license-inputs.json').read_bytes())
     inputs = inventory['materials']
@@ -166,7 +167,7 @@ def render(platform, root=ROOT, companion=None):
         extra = json.loads((root / 'distribution/macos-license-inputs.json').read_bytes())
         inputs = [item for item in inputs if not item.get('platform')] + extra['materials']
         exclude = extra['windowsOnly']
-    required = {RUST, FONT, ICONS, 'LICENSE', INDEX}
+    required = {RUST, EXTRACTOR, FONT, ICONS, 'LICENSE', INDEX}
     required.update({MAC, MAC_RUNTIME, 'src/download/macos-runtime-notice-inputs.md'} if mac else {ARIA, GPL})
     materials = {}
     for item in inputs:
@@ -176,6 +177,10 @@ def render(platform, root=ROOT, companion=None):
         data = (root / name).read_bytes()
         if hashlib.sha256(data).hexdigest() != item['sha256'].lower():
             raise ValueError(f'License hash mismatch: {name}')
+        # Extractor 0.1.0 refers to this exact Rust table. Reconcile IDs before repinning it.
+        if name == RUST and item['sha256'].lower() != (
+                '99cf31f94cf4aeba511d152ea1944fbc8c757f6469cb1c90f2815ab93cb816a5'):
+            raise ValueError('Reconcile Extractor references with the new Rust notices first')
         if not data.strip() or b'\0' in data:
             raise ValueError(f'Invalid license text: {name}')
         materials[name] = data.decode().replace('\r\n', '\n')
@@ -194,9 +199,8 @@ def render(platform, root=ROOT, companion=None):
         tools.append(external(component['source'].split(';')[0], component['name'] + ' ' + component['version']))
     nav = [('rust', 'Rust packages'), ('std', 'Rust standard library'), ('font', 'JetBrains Mono'),
            ('icons', 'Icons'), ('aria', 'aria2'), ('tools', '按需下载 · Sources')]
-    if companion:
-        nav.append(('extractor', 'Extractor'))
-    rust, terms = rust_section(materials, exclude, companion)
+    nav.append(('extractor', 'Extractor'))
+    rust, terms = rust_section(materials, exclude)
     page = [HEADER, '<p>点击许可名查看条款。相同条款共用一份正文，各组件保留独立署名。<br>',
             'Select a license to read its terms. Use Ctrl/⌘ + F to find a component.</p>',
             '<nav>', *(link(key, title) for key, title in nav), '</nav>',
