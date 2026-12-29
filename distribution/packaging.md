@@ -12,9 +12,9 @@ Use Rust 1.100.1 / Windows x64 MSVC and prepare the locked dependencies for the 
 
 No approval status, review file, reviewer identity or version Tag is needed to build. The former Gate A/B paths and BuildOnly/ReleasePreparation/PackageMode combination are removed. Local dirty builds may prepare unsigned development inputs; their dirty identity is recorded and they cannot be signed as production releases. For a release, invoke the same script from an independent clean checkout of a definite Commit; leave unrelated development changes alone. A version Tag is checked only when supplied by a Tag-triggered CI run, or at final publication.
 
-The build records Commit/tree, actual source/resource hashes, Cargo.lock, toolchain and binary identities. Inputs and packaging implementation must remain unchanged during compilation and staging. distribution/license-inputs.json contains material source/destination hashes and informational obligations, with no approval fields. LICENSE and THIRD_PARTY_NOTICES are mandatory; only named text materials are copied, paths and duplicate names are checked, and actual bytes must match the inventory. The staged inventory includes the source commit/tree, dirty state and the original inventory hash without a self-referential hash. Root and version-slot mirrors remain present in the portable ZIP because published 0.5.2 update consumers require them.
+The build records Commit/tree, actual source/resource hashes, Cargo.lock, toolchain and binary identities. Inputs and packaging implementation must remain unchanged during compilation and staging. distribution/license-inputs.json pins source hashes and informational obligations, with no approval fields. LICENSE and THIRD_PARTY_NOTICES are mandatory; the generator accepts only the listed sources and fixed output paths. The staged files must match the generated inventory. The staged inventory includes the source commit/tree, dirty state and the original inventory hash without a self-referential hash. Root and version-slot mirrors remain present in the portable ZIP because published 0.5.2 update consumers require them.
 
-The installer verifies every ZIP member but installs only the signed version-slot licenses tree and root LICENSE. Its delivery receipt lists installedMembers separately from omittedRootLicenseMirrors; the extracted packaging payload is not the installed footprint. Upgrade cleanup removes an existing root license mirror only when its bytes match verified ownership records, preserving the complete old version and its required notices. Measure ZIP bytes, installer bytes, extracted logical bytes and installed allocated bytes separately; source text savings alone do not establish a download or exclusive disk-space percentage.
+The installer verifies every ZIP member but installs only the signed version-slot licenses tree and version-slot LICENSE. Its delivery receipt lists installedMembers separately from omittedRootLicenseMirrors; the extracted packaging payload is not the installed footprint. Upgrade cleanup removes an existing root license mirror only when its bytes match verified ownership records, preserving the complete old version and its required notices. Measure ZIP bytes, installer bytes, extracted logical bytes and installed allocated bytes separately; source text savings alone do not establish a download or exclusive disk-space percentage.
 
 Use the existing offline sign and verify-signed commands, then scripts/package_windows.ps1 for Inno and portable delivery. Empty production roots, test roots, mismatched compiled version/roots, unclean or synthetic production source identity, invalid signatures, altered ZIP/EXE/notices and invalid members remain rejected. The public RFC fixture root is usable only in explicit debug/test builds and yields visibly marked fixture artifacts. It cannot authorize normal Windows delivery.
 
@@ -70,12 +70,27 @@ The 2026-11-10 dependency review recorded zip 2.4.2 stream/extract/password advi
 
 ## License material
 
-The Windows payload carries Ameow MIT, JetBrains Mono OFL, adapted icon terms and
-`rust-notices.txt`, plus a short third-party index and the build-pinned material
-manifest. The same checked full texts are embedded in **About → Third-party
-licenses**. Identical complete Rust/standard-library license texts are stored once
-per material set and mapped from their components; different copyright notices
-remain intact. Every referenced text is contiguous and readable offline.
+Open `THIRD_PARTY_NOTICES.html` in `versions/<version>/licenses/` on Windows or
+`Contents/Resources/licenses/` on macOS. The static page has no scripts or remote
+assets. Components link to local text anchors. Identical terms are stored once,
+with each attribution and exception retained. Source links for tools acquired
+separately use the runtime manifests. Ameow MIT and the browser extension's
+LICENSES.txt remain separate. The pinned Mac aria2 archive retains its upstream
+COPYING and AUTHORS members unchanged.
+
+`scripts/package_notices.py` checks the inputs and builds one page per platform
+before signing. The pinned Extractor 0.1.0 notice is an input only. Its 72 shared
+references and both extra texts resolve in the same HTML page. Recheck the
+mapping before updating the Rust table or the Extractor input. Windows retains the mandatory Markdown pointer and hashed JSON
+index. The 0.5.2–0.5.4 update readers require matching root and version-slot
+members in the portable ZIP. The installer skips the root license mirrors.
+
+`rust-notices.txt` and `rust-macos.txt` are engineering inputs. When dependencies
+change, compare `cargo tree --locked --target aarch64-apple-darwin -e normal,build`
+on Apple Silicon with the Windows inventory. Update `windowsOnly` and the Mac
+supplement from the native graph. Cross-target queries can miss build tools.
+Recheck crate licenses, COPYRIGHT/NOTICE, upstream supplements, all shared text
+IDs and both input manifests. Test the page with `python scripts/test_compact_licenses.py`.
 
 `distribution/notices/license-compaction-inputs.json` pins the original source
 bytes. Reproduce or check the generated material with Python 3.11 or later:

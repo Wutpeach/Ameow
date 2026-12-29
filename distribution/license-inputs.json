@@ -2,44 +2,53 @@
   "schema": 1,
   "materials": [
     {
-      "kind": "embedded third-party notice source",
-      "obligation": "Preserve the versioned source and checked local full texts.",
+      "kind": "Source notice index",
+      "obligation": "Retain the engineering sources and attribution limits in the matching commit.",
       "source": "THIRD_PARTY_NOTICES.md",
-      "destination": "licenses/THIRD_PARTY_NOTICES.md",
-      "sha256": "B84DE88A3F397D3F287EE95B027C4066CE6778C6189D76D52A53CB855654625E"
+      "sha256": "77E63E737F06BB7B451493410715714C3E6B72B4898BBFE25BD996EAD5E0B7F1"
     },
     {
       "kind": "Ameow-owned code",
       "obligation": "Preserve exact MIT copyright and permission; third-party terms remain separate.",
       "source": "LICENSE",
-      "destination": "LICENSE",
       "sha256": "6B884099768B4997B2A4B071E3C175A812740F22F377F26FAF6372FA5CFE9C35"
     },
     {
       "kind": "embedded font",
       "obligation": "Preserve JetBrains Mono OFL and attribution.",
       "source": "assets/fonts/OFL.txt",
-      "destination": "licenses/JetBrains-Mono-OFL.txt",
       "sha256": "30F0C136E3C88E422D0791ACD97238870F9054A9729BC34CF2FF0D4ED8CAC4AD"
     },
     {
       "kind": "adapted icons",
       "obligation": "Preserve ISC/Feather MIT and actual adapted-source/unknown-tag disclosure.",
       "source": "distribution/notices/icon-licenses.txt",
-      "destination": "licenses/icon-licenses.txt",
       "sha256": "E6B2A33304584AC0CFD9BAD1E88E659D3116E080A0E485DC9600ADDBAF508BF2"
     },
     {
       "kind": "Rust dependency and standard-library licenses",
       "obligation": "Preserve all component/copyright/NOTICE mappings and complete shared license texts offline; original sources and source hashes remain versioned in the repository.",
       "source": "distribution/notices/rust-notices.txt",
-      "destination": "licenses/rust-notices.txt",
-      "sha256": "99cf31f94cf4aeba511d152ea1944fbc8c757f6469cb1c90f2815ab93cb816a5"
+      "sha256": "99CF31F94CF4AEBA511D152EA1944FBC8C757F6469CB1C90F2815AB93CB816A5"
+    },
+    {
+      "kind": "Extractor 0.1.0 dependencies",
+      "source": "distribution/notices/Extractor-0.1.0.txt",
+      "sha256": "6421303F180952AA9635C5F84526A96A90D0B45406759568EF918323142E18B0"
+    },
+    {
+      "platform": "windows",
+      "source": "distribution/notices/aria2/windows-slim2.txt",
+      "sha256": "9467779F3B775E0F9C1687D68F1C54CCB800F86342D040CBD9FD59ACA1FF04D5"
+    },
+    {
+      "platform": "windows",
+      "source": "assets/runtime-GPL-3.0.txt",
+      "sha256": "8CEB4B9EE5ADEDDE47B31E975C1D90C73AD27B6B165A1DCD80C7C545EB65B903"
     }
   ],
   "notes": [
     "The full dependency/source inventory, original standard-library HTML and compiler provenance are engineering audit records retained in the exact source commit, not additional shipped license requirements.",
-    "Complete required license/copyright/NOTICE wording remains offline in the named files and application About view.",
-    "Root/version mirrors remain required by published 0.5.2 update consumers."
+    "Portable Windows ZIPs retain the root and version mirrors required by 0.5.2 through 0.5.4."
   ]
 }

@@ -164,7 +164,7 @@ stdout 只有一条 JSON（不要求 --json）；stderr 为即时人读提示。
 | scripts/windows_cross_monitor.py、windows_shadow.py、windows_telemetry.py | 跨屏、阴影、窗口遥测；保留 | 自有窗口对应平台实测 |
 | scripts/test_gpui_compatibility.py、test_gpui_migration.py | 控件键鼠、焦点/原生兼容；保留 | 对应原生流程，不以数据场景替代 |
 | scripts/check_ring_motion.py、glow_removal_validate.py、test_mascot_native.py | 环/表面/猫动效与原生录像；保留 | 受影响动效定向录制和像素检查 |
-| scripts/test_notices_scrollbar.py、test_tooltip_placement.py | 原生滚动条/tooltip 布局交互；保留 | 对应实际窗口检查 |
+| scripts/test_tooltip_placement.py | 原生 tooltip 布局交互；保留 | 对应实际窗口检查 |
 | scripts/verify_brand_icons.py、derive_macos_menu_bar_template.swift | 品牌源资产验证与 Mac 模板导出；保留 | 资产/原生菜单栏专项，不迁入任务 CLI |
 | scripts/test_app_update_media_server.py | 固定受控媒体 fixture；共用保留 | 上述 --fixture-media-port，仍服务更新回归 |
 | scripts/test_app_update_native.ps1、test_app_update_ui_native.ps1 | Launcher/更新事务、受限 token/Ready 与原生 UI；保留 | 原 app-update-fixture 路径/权限/签名要求 |

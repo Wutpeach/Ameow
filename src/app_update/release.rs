@@ -167,6 +167,7 @@ impl Build {
         for notice in &self.notices {
             safe_member(&notice.path)?;
             if !(notice.path == "LICENSE"
+                || notice.path == "licenses/THIRD_PARTY_NOTICES.html"
                 || notice.path.starts_with("licenses/")
                     && [".txt", ".md", ".json"]
                         .iter()

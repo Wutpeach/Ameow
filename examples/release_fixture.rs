@@ -85,20 +85,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         fs::write(root.join("MEASUREMENT-ONLY-OLD-NOTICES.txt"),
             b"Controlled compression comparison only. Old notices are not current legal inputs. Never install or distribute this fixture.\n")?;
     } else {
-        let inventory = fs::read(repository.join("distribution/license-inputs.json"))?;
-        let requirements: serde_json::Value = serde_json::from_slice(&inventory)?;
-        for material in requirements["materials"].as_array().ok_or("materials")? {
-            let source = material["source"].as_str().ok_or("source")?;
-            let destination = material["destination"].as_str().ok_or("destination")?;
-            let bytes = fs::read(repository.join(source))?;
-            let path = input.join(destination);
-            fs::create_dir_all(path.parent().ok_or("path")?)?;
-            fs::write(path, &bytes)?;
-            notices.push(FileRecord::of(destination, &bytes));
+        let status = std::process::Command::new("python")
+            .args(["-I", "-B"]).arg(repository.join("scripts/package_notices.py"))
+            .arg("windows").arg(&input).status()?;
+        if !status.success() { return Err("fixture notice assembly failed".into()); }
+        for path in ["LICENSE", "licenses/THIRD_PARTY_NOTICES.md", "licenses/THIRD_PARTY_NOTICES.html",
+                     "licenses/license-inputs.json"] {
+            notices.push(FileRecord::of(path, &fs::read(input.join(path))?));
         }
-        fs::create_dir_all(input.join("licenses"))?;
-        fs::write(input.join("licenses/license-inputs.json"), &inventory)?;
-        notices.push(FileRecord::of("licenses/license-inputs.json", &inventory));
     }
     let trust = PublicRoots {
         schema: 1,

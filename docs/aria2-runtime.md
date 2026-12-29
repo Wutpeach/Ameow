@@ -32,7 +32,7 @@ Mac 清单的来源为本 App 内的固定归档 `bundle://aria2c.tgz`，运行�
 
 ## 许可材料
 
-Windows slim2 的内嵌告知及核验清单位于 distribution/notices/aria2/windows-slim2.*，包括 aria2、c-ares、zlib、MinGW-w64、winpthreads、GCC 运行库及例外。旧 build1 的许可与来源仅保留作历史对照。Mac 内嵌告知继续使用独立清单。
+Windows slim2 的告知位于版本目录 licenses/THIRD_PARTY_NOTICES.html，由 distribution/license-inputs.json 核验，包括 aria2、c-ares、zlib、MinGW-w64、winpthreads、GCC 运行库及例外。旧 build1 的许可与来源仅保留作历史对照。Mac 的告知随 App 放在 Contents/Resources/licenses/，见 THIRD_PARTY_NOTICES.html 的 aria2 部分。
 
 同版应用的对应源码附件只收一份 aria2 上游源码，附两端脚本、共同规则、Windows c-ares 源码、交叉工具链和静态依赖的精确源包、发行版补丁与校验材料。构建后按实际链接映射复核。
 

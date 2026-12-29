@@ -319,6 +319,18 @@ fn source_integrity_and_material_failures_still_prevent_signed_output() {
 }
 
 #[test]
+fn only_the_named_offline_notice_can_be_html() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut build = source(&tmp.path().join("input"));
+    build.notices.push(FileRecord::of("licenses/THIRD_PARTY_NOTICES.html", b"offline"));
+    build.validate().unwrap();
+    for path in ["licenses/other.html", "THIRD_PARTY_NOTICES.html", "licenses/../THIRD_PARTY_NOTICES.html"] {
+        build.notices.last_mut().unwrap().path = path.into();
+        assert!(build.validate().is_err());
+    }
+}
+
+#[test]
 fn own_and_third_party_license_texts_are_required() {
     for path in ["LICENSE", "licenses/THIRD_PARTY_NOTICES.md"] {
         let tmp = tempfile::tempdir().unwrap();

@@ -1,43 +1,14 @@
-# Third-party notices
+# Ameow — third-party notices
 
-Ameow {{VERSION}}
+Open `THIRD_PARTY_NOTICES.html` in the installed licenses directory. On Windows,
+use `versions/<version>/licenses/` or the portable root's `licenses/`. On macOS,
+choose Show Package Contents and open `Contents/Resources/licenses/`.
 
-Full license and copyright material is available offline in Settings → About →
-Third-party licenses and in the adjacent files. Rust notices share identical
-full texts while preserving each component, copyright and complete license wording.
-The package license-inputs.json identifies the exact source commit and material
-hashes. Original source texts and the full engineering audit remain in that source
-commit under distribution/notices; those audit files are not needed to read the
-licenses offline.
-
-## Ameow — MIT
-
-<!-- include: LICENSE -->
-
-## JetBrains Mono — SIL Open Font License
-
-<!-- include: assets/fonts/OFL.txt -->
-
-## Icons — ISC and Feather MIT
-
-<!-- include: distribution/notices/icon-licenses.txt -->
-
-## Rust dependencies and standard library
-
-The Windows normal/build dependency graph is retained conservatively, including
-build tools and procedural macros; it is not a claim that every package is linked.
-Original license-text hashes, component mappings, standard-library notices and
-complete shared terms follow.
-
-<!-- include: distribution/notices/rust-notices.txt -->
-
-## Separately acquired tools
-
-yt-dlp, FFmpeg and Deno are acquired from upstream on demand; they are
-not members of the Windows portable ZIP. Their own licenses and source obligations
-remain separate. The matching source commit records acquisition versions, hashes
-and license references in assets/runtime-manifest.json and
-distribution/notices/runtime-acquisition.md.
+The [packaging guide](distribution/packaging.md) describes how to reproduce the
+offline document. Sources include [JetBrains Mono](assets/fonts/OFL.txt),
+[icons](distribution/notices/icon-licenses.txt), [Rust](distribution/notices/rust-notices.txt),
+[Mac additions](distribution/notices/rust-macos.txt), [Windows aria2](distribution/notices/aria2/windows-slim2.txt),
+[GPLv3](assets/runtime-GPL-3.0.txt) and [Mac aria2](src/download/macos-runtime-licenses.txt).
 
 ## Source review limits
 
@@ -52,5 +23,3 @@ Exact historical tags for three
 icons, brand redistribution rights, applicable MSVC terms and separately acquired
 runtime/source obligations remain in the source audit. These notices do not
 constitute legal approval or claim that those open questions have been resolved.
-
-End of third-party notices for Ameow {{VERSION}}.

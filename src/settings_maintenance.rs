@@ -145,32 +145,19 @@ impl SettingsWindow {
             .child(self.app_update_section(cx))
             .child(
                 self.settings_row(
-                    l.text("项目与许可", "Project & licenses"),
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(4.))
-                        .child(self.icon_button(
-                            "project-link",
-                            "icons/github.svg",
-                            "GitHub · Wutpeach/Ameow",
-                            true,
-                            cx,
-                            |this, _, cx| {
-                                if !this.projection.preview {
-                                    cx.open_url("https://github.com/Wutpeach/Ameow");
-                                }
-                            },
-                        ))
-                        .child(self.icon_button(
-                            "third-party-licenses",
-                            "icons/file-text.svg",
-                            l.text("第三方许可", "Third-party licenses"),
-                            true,
-                            cx,
-                            |this, window, cx| this.open_notices(window, cx),
-                        ))
-                        .into_any_element(),
+                    l.text("项目主页", "Project home"),
+                    self.icon_button(
+                        "project-link",
+                        "icons/github.svg",
+                        "GitHub · Wutpeach/Ameow",
+                        true,
+                        cx,
+                        |this, _, cx| {
+                            if !this.projection.preview {
+                                cx.open_url("https://github.com/Wutpeach/Ameow");
+                            }
+                        },
+                    ).into_any_element(),
                 ),
             )
             .into_any_element()

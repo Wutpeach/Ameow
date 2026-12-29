@@ -44,7 +44,7 @@ function File-Record([string]$RelativePath) {
     return [ordered]@{path=$RelativePath;bytes=$item.Length;sha256=(Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash}
 }
 function Source-Inventory {
-    $paths = @(Invoke-Native git @('-C', $packageRoot, 'ls-files', '--cached', '--others', '--exclude-standard', '--', 'Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', 'vendor/accesskit_windows', 'build.rs', 'build_support', 'scripts/aria2-slim.conf', 'scripts/aria2_windows', 'scripts/build_aria2_macos.sh', 'THIRD_PARTY_NOTICES.md', 'LICENSE', 'src', 'assets', 'browser-extension', 'distribution/notices', 'distribution/legacy-windows-0.5.1.json', $requirementsPath))
+    $paths = @(Invoke-Native git @('-C', $packageRoot, 'ls-files', '--cached', '--others', '--exclude-standard', '--', 'Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', 'vendor/accesskit_windows', 'build.rs', 'build_support', 'scripts/package_notices.py', 'scripts/aria2-slim.conf', 'scripts/aria2_windows', 'scripts/build_aria2_macos.sh', 'THIRD_PARTY_NOTICES.md', 'LICENSE', 'src', 'assets', 'browser-extension', 'distribution/notices', 'distribution/legacy-windows-0.5.1.json', $requirementsPath))
     return @($paths | Sort-Object -Unique | ForEach-Object { File-Record $_ })
 }
 function Inventory-Digest($Inputs) {
@@ -107,21 +107,6 @@ try {
     $lockHash = [Security.Cryptography.SHA256]::Create()
     try { $lockSha256 = ([BitConverter]::ToString($lockHash.ComputeHash($lockBytes))).Replace('-', '') } finally { $lockHash.Dispose() }
     if ($licenseAudit.cargoLockSha256 -ine $lockSha256) { throw 'E_RELEASE_MATERIALS: Cargo.lock changed; refresh the dependency/source audit before packaging.' }
-    $destinations = @{}
-    $materialAudit = @()
-    $materialInputs = @($requirements.materials)
-    foreach ($material in $materialInputs) {
-        $own = $material.source -ceq 'LICENSE' -and $material.destination -ceq 'LICENSE'
-        if ((-not $own -and $material.source -cnotmatch '^(THIRD_PARTY_NOTICES\.md|distribution/notices/[A-Za-z0-9_./-]+\.(txt|md|json)|assets/(LICENSE|runtime-notices\.md|runtime-GPL-3\.0\.txt|fonts/OFL\.txt))$') -or
-            (-not $own -and $material.destination -cnotmatch '^licenses/[A-Za-z0-9_./-]+\.(txt|md|json)$') -or
-            $material.source -match '(^|/)\.\.?(/|$)' -or $material.destination -match '(^|/)\.\.?(/|$)' -or $destinations.ContainsKey($material.destination) -or
-            $material.destination -ieq 'licenses/license-inputs.json') { throw 'E_RELEASE_MATERIALS: invalid or duplicated material path.' }
-        $actual = File-Record $material.source
-        if ($actual.sha256 -ine $material.sha256) { throw "E_RELEASE_MATERIALS: byte hash mismatch: $($material.source)" }
-        $materialAudit += [ordered]@{source=$material.source;destination=$material.destination;sha256=$actual.sha256}
-        $destinations[$material.destination] = $true
-    }
-    if (-not $destinations.ContainsKey('LICENSE') -or -not $destinations.ContainsKey('licenses/THIRD_PARTY_NOTICES.md')) { throw 'E_RELEASE_MATERIALS: LICENSE and THIRD_PARTY_NOTICES are required.' }
     New-Item -ItemType Directory -Path $outputRoot | Out-Null
     New-Item -ItemType Directory -Path $targetRoot -Force | Out-Null
     $env:CARGO_TARGET_DIR = $targetRoot
@@ -144,8 +129,6 @@ try {
     foreach ($binary in @(@('ameow','Ameow'),@('ameow-launcher','AmeowLauncher'),@('ameow-cli','ameow-cli'),@('ameow-browser-host','ameow-browser-host'),@('ameow-release','ameow-release'))) {
         Copy-Item -LiteralPath (Join-Path $targetRoot "$platform/release/$($binary[0]).exe") -Destination (Join-Path $outputRoot "$($binary[1]).exe")
     }
-    & python -I -B (Join-Path $PSScriptRoot 'aria2_windows/check_app.py') $outputRoot
-    if ($LASTEXITCODE -ne 0) { throw 'E_RELEASE_ARIA2_BUNDLE: expected one pinned archive and notices in Ameow.exe.' }
     $appPath = Join-Path $outputRoot 'Ameow.exe'
     if ([Diagnostics.FileVersionInfo]::GetVersionInfo($appPath).ProductVersion -cne $version) { throw 'PE product version differs from Cargo version.' }
     $materials = @()
@@ -161,17 +144,20 @@ try {
         Copy-Item -LiteralPath (Join-Path $packageRoot "browser-extension/dist/$asset") -Destination $destination
         $browser += & $recordFile $destination "browser-extension/$asset"
     }
-    foreach ($material in $materialInputs) {
-        $destination = Join-Path $outputRoot $material.destination
-        New-Item -ItemType Directory -Path ([IO.Path]::GetDirectoryName($destination)) -Force | Out-Null
-        Copy-Item -LiteralPath (Join-Path $packageRoot $material.source) -Destination $destination
-        $record = & $recordFile $destination $material.destination
-        if ($record.sha256 -ine $material.sha256) { throw 'Staged material bytes changed.' }
+    & python -I -B (Join-Path $PSScriptRoot 'package_notices.py') windows $outputRoot
+    if ($LASTEXITCODE) { throw 'E_RELEASE_MATERIALS: cannot assemble offline notices.' }
+    $licenseIndex = Join-Path $outputRoot 'licenses/license-inputs.json'
+    $shipped = Get-Content -LiteralPath $licenseIndex -Raw | ConvertFrom-Json
+    $materialAudit = @($requirements.materials)
+    foreach ($path in @('LICENSE','licenses/THIRD_PARTY_NOTICES.md','licenses/THIRD_PARTY_NOTICES.html')) {
+        $record = & $recordFile (Join-Path $outputRoot $path) $path
+        $entry = @($shipped.materials | Where-Object destination -CEQ $path)
+        if ($entry.Count -ne 1 -or $entry[0].sha256 -ine $record.sha256) { throw 'E_RELEASE_MATERIALS: staged bytes changed.' }
         $materials += $record
     }
-    # Source audit stays in Git; the shipped index pins its exact build source.
-    $licenseIndex = Join-Path $outputRoot 'licenses/license-inputs.json'
-    Write-Json $licenseIndex ([ordered]@{schema=1;source=[ordered]@{repository='https://github.com/Wutpeach/Ameow';commit=$head;tree=$tree;dirty=$dirty;materialInventorySha256=(File-Record $requirementsPath).sha256};materials=@($requirements.materials)})
+    Write-Json $licenseIndex ([ordered]@{schema=1;source=[ordered]@{repository='https://github.com/Wutpeach/Ameow';commit=$head;tree=$tree;dirty=$dirty;materialInventorySha256=(File-Record $requirementsPath).sha256};materials=@($shipped.materials)})
+    & python -I -B (Join-Path $PSScriptRoot 'aria2_windows/check_app.py') $outputRoot
+    if ($LASTEXITCODE) { throw 'E_RELEASE_ARIA2_BUNDLE: expected one pinned archive in Ameow.exe and separate license files.' }
     $indexRecord = & $recordFile $licenseIndex 'licenses/license-inputs.json'
     $materials += $indexRecord
     $materialAudit += [ordered]@{source=$requirementsPath;destination=$indexRecord.path;sha256=$indexRecord.sha256;generatedFromSha256=(File-Record $requirementsPath).sha256}

@@ -78,29 +78,18 @@ impl Source for Fixture {
     }
 }
 #[test]
-fn unconfigured_does_not_touch_storage_or_accept_fixture_trust() {
+fn production_status_is_read_only_and_rejects_fixture_trust() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().join("absent");
     let control = Control::default();
-    if release::PRODUCTION.is_none() {
-        assert!(
-            !manage_extractor(&root, Status, &control)
-                .unwrap()
-                .configured
-        );
-        assert!(manage_extractor(&root, Update, &control).is_err());
-        assert!(
-            super::super::RuntimeManager::new(root.clone())
-                .require_extractor(&control)
-                .is_err()
-        );
-        assert!(!root.exists());
-    }
+    let status = manage_extractor(&root, Status, &control).unwrap();
+    assert!(status.configured && !status.local);
+    assert!(!root.exists());
     let f = Fixture::new(vec![vec![1]]);
     let s = Store {
         offline: None,
         dir: root,
-        trust: Trust::Signed(TEST_ANCHOR, &f),
+        trust: Trust::Signed(release::PRODUCTION.unwrap(), &f),
     };
     assert_eq!(
         s.manage(Update, &control, true).unwrap_err(),
@@ -108,6 +97,66 @@ fn unconfigured_does_not_touch_storage_or_accept_fixture_trust() {
     );
     assert_eq!(f.hits.get(), 2);
     assert!(!s.dir.join(STATE).exists());
+}
+
+#[test]
+#[ignore = "verified native release under AMEOW_SIGNED_EXTRACTOR_ROOT/extractor"]
+fn signed_release_offline_and_managed_install() {
+    let root = PathBuf::from(std::env::var_os("AMEOW_SIGNED_EXTRACTOR_ROOT").unwrap());
+    let temp = tempfile::tempdir().unwrap();
+    let control = Control::default();
+    let mut store = Store::configured(temp.path()).unwrap();
+    let (proof, release, tool) = store.bundled(&root).unwrap();
+    probe(&tool, Some(&release.version), &control).unwrap();
+    drop(tool);
+    assert!(!store.dir.exists());
+    let copy = temp.path().join("offline/extractor");
+    fs::create_dir_all(&copy).unwrap();
+    for name in [release::MANIFEST, release::SIGNATURE, release::NAME] {
+        fs::copy(root.join("extractor").join(name), copy.join(name)).unwrap();
+    }
+    let offline = copy.parent().unwrap();
+    let binary = copy.join(release::NAME);
+    store.bundled(offline).unwrap();
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&binary, fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(store.bundled(offline).is_err());
+        fs::set_permissions(&binary, fs::Permissions::from_mode(0o755)).unwrap();
+        store.bundled(offline).unwrap();
+    }
+    let mut bytes = fs::read(&binary).unwrap();
+    bytes[0] ^= 1;
+    fs::write(binary, bytes).unwrap();
+    assert!(store.bundled(offline).is_err());
+
+    // Replace only transport. Both installation paths use the compiled public key.
+    let source = SignedFiles(root.join("extractor"));
+    store.offline = None;
+    store.trust = Trust::Signed(release::PRODUCTION.unwrap(), &source);
+    let installed = store.manage(Update, &control, true).unwrap();
+    assert!(installed.ready && !installed.local);
+    assert_eq!(installed.version.as_deref(), Some(release.version.as_str()));
+    let reopened = Store::configured(temp.path()).unwrap();
+    assert_eq!(reopened.cached().unwrap().sha256(), release.digest);
+    let mut damaged = proof;
+    damaged.signature[0] ^= 1;
+    assert!(matches!(reopened.verify(&damaged), Err(e) if e == "E_EXTRACTOR_SIGNATURE"));
+    assert!(store.manage(Uninstall, &control, false).unwrap().disabled);
+    assert!(store.manage(Update, &control, true).unwrap().disabled);
+    assert!(store.manage(Update, &control, false).unwrap().ready);
+}
+
+struct SignedFiles(PathBuf);
+impl Source for SignedFiles {
+    fn get(&self, url: &str, limit: usize, _: &Control) -> Result<Vec<u8>, String> {
+        let name = url.rsplit('/').next().unwrap();
+        assert!([release::MANIFEST, release::SIGNATURE, release::NAME].contains(&name));
+        let bytes = fs::read(self.0.join(name)).unwrap();
+        assert!(bytes.len() <= limit);
+        Ok(bytes)
+    }
 }
 #[test]
 fn compatibility_and_identity_are_checked_after_authentication() {

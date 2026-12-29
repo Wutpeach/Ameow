@@ -92,7 +92,7 @@ try {
         Check-Record $destination $member
         # The complete update ZIP retains mirrors for the immutable 0.5.2 consumer.
         # Installed launchers verify the signed version slot; a second root notice tree is unnecessary.
-        if ($relative.StartsWith('licenses/', [StringComparison]::Ordinal) -and -not $MirrorNoticesForMeasurement) {
+        if (($relative -ceq 'LICENSE' -or $relative.StartsWith('licenses/', [StringComparison]::Ordinal)) -and -not $MirrorNoticesForMeasurement) {
             $omittedRootLicenses += $member
             continue
         }

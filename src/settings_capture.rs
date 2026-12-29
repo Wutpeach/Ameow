@@ -145,7 +145,6 @@ impl SettingsWindow {
     pub(super) fn show_page(&mut self, page: Page, cx: &mut Context<Self>) {
         self.wheel.clear();
         self.page = page;
-        self.notices_open = false;
         self.overlay = None;
         self.help_open = None;
         self.component_menu_open = false;

@@ -1,13 +1,16 @@
 """Checks preservation of legal words and rejection of corrupt source material."""
 import json
 import hashlib
+from html import unescape
 import copy
 from pathlib import Path
+import re
 import shutil
 import tempfile
 import unittest
 
 import compact_licenses as notices
+import package_notices as offline
 
 
 class CompactLicenses(unittest.TestCase):
@@ -17,6 +20,68 @@ class CompactLicenses(unittest.TestCase):
             with self.subTest(source=material['source']):
                 self.assertEqual(hashlib.sha256((notices.ROOT / material['source']).read_bytes()).hexdigest(),
                                  material['sha256'].lower())
+
+    def test_single_offline_page_restores_legal_words_and_links(self):
+        for platform in ('windows', 'macos'):
+            with self.subTest(platform=platform), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                offline.stage(platform, notices.ROOT, root)
+                folder = root / 'licenses'
+                expected = {'Ameow-MIT.txt'} if platform == 'macos' else {offline.INDEX, 'license-inputs.json'}
+                self.assertEqual({p.name for p in folder.iterdir()}, expected | {offline.HTML})
+                page = (folder / offline.HTML).read_text('utf8')
+                ids = re.findall(r' id=([\w-]+)>', page)
+                self.assertEqual(len(ids), len(set(ids)))
+                self.assertFalse(set(re.findall(r'href="#([\w-]+)"', page)) - set(ids))
+                self.assertNotRegex(page, r'<script|<iframe|<img|rust-notices\.txt')
+                self.assertIn('aria2 1.37.0', page)
+                self.assertIn('Version 2, June 1991', page)
+                self.assertEqual('Version 3, 29 June 2007' in page, platform == 'windows')
+                self.assertEqual('cbindgen@' in page, platform == 'macos')
+                self.assertNotIn('CPython 3.13.18 bundled pip', page)
+                blocks = dict(re.findall(r'<h3 id=(\w+)>.*?</h3><pre>(.*?)</pre>', page, re.S))
+
+                def expand(body):
+                    return unescape(re.sub(r'<a href="#(\w+)">[^<]+</a>', lambda m: blocks[m[1]], body))
+
+                texts = offline.split_texts(notices.generate().decode())[1]
+                if platform == 'macos':
+                    texts.update(offline.split_texts((notices.ROOT / offline.MAC).read_text('utf8'))[1])
+                companion = (notices.ROOT / offline.EXTRACTOR).read_text('utf8')
+                index, extra = companion.split('\nE1\n==\n')
+                texts['E1'], texts['E2'] = extra.split('\nutf_types 1.0.0 / COPYRIGHT\nE2\n==\n')
+                section = page.split('<h2 id=extractor>')[1].split('</pre>')[0]
+                self.assertIn('Ameow Extractor 0.1.0', section)
+                self.assertEqual(re.findall(r'href="#([TE]\d+)"', section),
+                                 re.findall(r'(?m)^  .+: ([TE]\d+)$', index))
+                self.assertTrue({'E1', 'E2'} <= blocks.keys())
+                for key in set(blocks) & set(texts):
+                    self.assertEqual(notices.words(expand(blocks[key])), notices.words(texts[key]), key)
+                self.assertEqual(len(set(blocks) & set(texts)), 274 if platform == 'macos' else 269)
+                rendered = notices.words(unescape(page))
+                for _, clause in offline.shared_terms(texts).values():
+                    self.assertEqual(rendered.count(notices.words(clause)), 1)
+                if platform == 'windows':
+                    aria = (notices.ROOT / offline.ARIA).read_text('utf8')
+                    for i, source in enumerate(re.split(r'(?m)^## .+\n', aria)[1:]):
+                        self.assertEqual(notices.words(expand(blocks[f'a{i}'])), notices.words(source))
+
+    def test_notice_text_is_not_active_markup(self):
+        self.assertEqual(offline.compact('<script>&', {}), '&lt;script&gt;&amp;')
+        with self.assertRaises(ValueError):
+            offline.external('javascript:alert(1)', 'source')
+
+    def test_mac_rejects_modified_runtime_material(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for inventory in ['distribution/license-inputs.json', 'distribution/macos-license-inputs.json']:
+                for source in [inventory] + [m['source'] for m in json.loads(
+                        (notices.ROOT / inventory).read_bytes())['materials']]:
+                    (root / source).parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copyfile(notices.ROOT / source, root / source)
+            (root / 'src/download/macos-runtime-licenses.txt').write_bytes(b'changed')
+            with self.assertRaisesRegex(ValueError, 'hash mismatch'):
+                offline.stage('macos', root, root)
 
     def test_repinning_lock_cannot_hide_changed_package_or_license_archive_sources(self):
         inputs = json.loads((notices.ROOT / notices.INPUTS).read_text())
