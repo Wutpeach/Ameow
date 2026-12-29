@@ -599,7 +599,8 @@ impl DownloadUi {
             }
             if !self.settings_pending && self.acknowledged_revision.is_some_and(|revision| next.revision >= revision) {
                 // A pending save can settle while the publication stays the same.
-                if self.acknowledged_settings.as_ref() != Some(&next.settings) {
+                if self.acknowledged_settings.as_ref().is_none_or(|saved|
+                    saved != &next.settings || saved.output_dir.as_os_str() != next.settings.output_dir.as_os_str()) {
                     self.acknowledged_settings = Some(next.settings.clone());
                 }
                 self.acknowledged_revision = Some(next.revision);
@@ -631,7 +632,7 @@ impl DownloadUi {
         accessible_status.join(ui.language.text("；", "; "))
     }
     fn full_menu_quality_state(&self) -> (Option<Quality>, bool) {
-        let quality = self.settings().map(|settings| settings.quality);
+        let quality = self.settings_ref().map(|settings| settings.quality);
         (quality, self.settings_pending || quality.is_none())
     }
     fn fail_startup(&mut self, error: String) {
@@ -2268,7 +2269,7 @@ impl Prototype {
             }
             "t" | "T" => {
                 let now = self.now();
-                if let Some(ui) = &mut self.downloads && let Some(settings) = ui.settings() {
+                if let Some(ui) = &mut self.downloads && let Some(settings) = ui.settings_ref() {
                     ui.request_preferences(if self.night { ThemePreference::Light } else { ThemePreference::Dark }, settings.language, now);
                 }
                 cx.notify();
@@ -2355,7 +2356,7 @@ impl Prototype {
             Action::Close => self.close_menu(cx),
             Action::Quality(quality) => {
                 if let Some(ui) = &mut self.downloads {
-                    if ui.settings_pending || ui.settings().is_some_and(|s| s.quality == quality) { return; }
+                    if ui.settings_pending || ui.settings_ref().is_some_and(|s| s.quality == quality) { return; }
                     if ui.request_quality(quality, now) {
                         self.surface_menu.requested_quality = Some(quality);
                         self.menu_save_generation = Some(self.surface_menu.generation());

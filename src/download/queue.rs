@@ -1908,6 +1908,41 @@ mod tests {
         Ok(())
     }
     #[test]
+    fn quality_changes_without_touching_disconnected_output_but_reselection_checks_it() -> Result<(), String> {
+        let root = tempfile::tempdir().unwrap();
+        let output = root.path().join("drive");
+        fs::create_dir(&output).unwrap();
+        let backend = fake_backend(root.path());
+        let initial = backend.save_settings(defaults(&output))?;
+        backend.submit("https://youtu.be/00000000001".into())?;
+        fs::rename(&output, root.path().join("disconnected")).unwrap();
+        let next = Settings { quality: Quality::Saver, ..initial.clone() };
+        let saved = backend.save_settings(next.clone())?;
+        assert_eq!(saved.output_dir.as_os_str(), initial.output_dir.as_os_str());
+        assert!(!output.exists());
+        let path = &backend.shared.settings_path;
+        assert_eq!(Settings::load(path, defaults(root.path()))?, next);
+        let view = backend.shared_snapshot();
+        assert_eq!(view.settings, next);
+        assert_eq!(view.jobs[0].accepted.intent.quality, initial.quality);
+        assert_eq!(view.jobs[0].accepted.intent.output_dir, initial.output_dir);
+        let bytes = fs::read(path).unwrap();
+        for candidate in [next.clone(), Settings { output_dir: root.path().join("missing"), ..next.clone() },
+            Settings { output_dir: next.output_dir.join(""), quality: Quality::Highest, ..next.clone() }] {
+            assert!(backend.save_settings(candidate).is_err());
+            assert!(Arc::ptr_eq(&view, &backend.shared_snapshot()));
+            assert_eq!(fs::read(path).unwrap(), bytes);
+        }
+        let held = root.path().join("held.json");
+        fs::rename(path, &held).unwrap();
+        fs::create_dir(path).unwrap();
+        assert!(backend.save_settings(initial).is_err());
+        assert!(Arc::ptr_eq(&view, &backend.shared_snapshot()));
+        assert_eq!(fs::read(held).unwrap(), bytes);
+        Ok(())
+    }
+
+    #[test]
     fn preferences_save_when_output_disappears_without_changing_frozen_job() -> Result<(), String> {
         use super::super::settings::{LanguagePreference, ThemePreference, TrayIconPreference};
         let root = tempfile::tempdir().map_err(|e| e.to_string())?;
@@ -4088,16 +4123,9 @@ impl DownloadCoordinator {
             if model.stopping || model.app_update_draining {
                 return Err("E_STOPPING: Downloads are stopping".into());
             }
-            settings.quality == model.settings.quality
-                && settings.output_dir == model.settings.output_dir
-                && (settings.theme != model.settings.theme
-                    || settings.language != model.settings.language
-                    || settings.tray_icon != model.settings.tray_icon
-                    || settings.cat_appearance != model.settings.cat_appearance
-                    || settings.encoding != model.settings.encoding
-                    || settings.shortcut != model.settings.shortcut
-                    || settings.notes_shortcut != model.settings.notes_shortcut
-                    || settings.download != model.settings.download)
+            // An unchanged submission may be an explicit folder re-selection.
+            settings.output_dir.as_os_str() == model.settings.output_dir.as_os_str()
+                && settings != model.settings
         };
         let saved = if preferences_only {
             settings.persist_preferences(&self.shared.settings_path)?

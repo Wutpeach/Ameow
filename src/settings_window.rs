@@ -217,39 +217,39 @@ struct Projection {
 impl Projection {
     fn from_main(main: &Prototype) -> Self {
         let ui = main.downloads.as_ref();
-        let settings = ui.and_then(|ui| ui.settings());
+        let settings = ui.and_then(|ui| ui.settings_ref());
         Self {
             desktop: main.desktop_preferences.clone(),
             desktop_error: main.desktop_preferences_error.clone(),
             desktop_writable: main.desktop_preferences_root.is_some(),
             notes_root: main.notes_store.as_ref().and_then(|store| store.root.parent()).map(Path::to_path_buf),
             notes: None, notes_error: None,
-            download: settings.as_ref().map(|s| s.download),
+            download: settings.map(|s| s.download),
             screen: main.screens.as_ref().and_then(|s| s.preferences.clone()),
             screen_notice: main.screen_shortcut_error().map(str::to_owned),
             app_update: ui.map(|u| u.updates.snapshot()).unwrap_or_default(),
             preview: main.preview.is_some(),
-            path: settings.as_ref().map(|s| s.output_dir.clone()),
+            path: settings.map(|s| s.output_dir.clone()),
             pending: ui.is_some_and(|ui| ui.settings_pending),
             status: ui.map_or(SettingsStatus::Idle, |ui| ui.settings_status.clone()),
             error: ui.and_then(|ui| ui.startup_error.clone()),
             night: main.night,
             reduced: main.model.reduced,
             language: main.language,
-            shortcut: settings.as_ref().map(|settings| settings.shortcut.clone()),
-            notes_shortcut: settings.as_ref().map(|settings| settings.notes_shortcut.clone()),
+            shortcut: settings.map(|settings| settings.shortcut.clone()),
+            notes_shortcut: settings.map(|settings| settings.notes_shortcut.clone()),
             notes_shortcut_error: main.notes_shortcut.error.clone(),
             notes_shortcut_pending: main.notes_shortcut.is_pending(),
             notes_enabled: main.notes_enabled,
             notes_notice:main.notes_notice.clone(),
-            encoding: settings.as_ref().map(|settings| settings.encoding),
-            quality: settings.as_ref().map(|settings| settings.quality),
+            encoding: settings.map(|settings| settings.encoding),
+            quality: settings.map(|settings| settings.quality),
             shortcut_error: main.shortcut.error.clone(),
             shortcut_pending: main.shortcut.is_pending(),
             shortcut_failed_save: ui.is_some_and(|ui| ui.shortcut_save_failed()),
-            preferences: settings.as_ref()
+            preferences: settings
                 .map(|s| (s.theme, s.language, s.tray_icon)),
-            cat_appearance: settings.as_ref().map(|s| s.appearance()),
+            cat_appearance: settings.map(|s| s.appearance()),
             queue: ui.and_then(|ui| ui.snapshot.clone()),
             preparation_retry_available: ui.is_some_and(|ui| ui.preparation_retry_available()),
             preparation_copy_pending: ui.is_some_and(|ui| ui.preparation_copy_pending),
