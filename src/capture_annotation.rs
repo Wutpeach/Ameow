@@ -5,7 +5,7 @@ pub(crate) mod glyphs;
 mod vector;
 
 const HISTORY_LIMIT: usize = 64;
-const MAX_IMAGE_BYTES: usize = 512 * 1024 * 1024;
+pub(crate) const MAX_IMAGE_BYTES: usize = 512 * 1024 * 1024;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ImageData {
@@ -418,8 +418,8 @@ struct Revision {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct Document {
-    pub source: std::sync::Arc<ImageData>,
+pub struct Document<S = std::sync::Arc<ImageData>> {
+    pub source: S,
     pub selection: Rect,
     pub objects: Vec<Annotation>,
     #[serde(default)]
@@ -428,6 +428,37 @@ pub struct Document {
     redo: Vec<Revision>,
     #[serde(default = "first_id")]
     next_id: u64,
+}
+
+impl<S> Document<S> {
+    pub(crate) fn with_source(self, source: std::sync::Arc<ImageData>) -> Document {
+        Document {
+            source,
+            selection: self.selection,
+            objects: self.objects,
+            undo: self.undo,
+            redo: self.redo,
+            next_id: self.next_id,
+        }
+    }
+
+    pub(crate) fn pin_edits(&self) -> impl Serialize + '_ {
+        #[derive(Serialize)]
+        struct Edits<'a> {
+            selection: Rect,
+            objects: &'a [Annotation],
+            undo: &'a [Revision],
+            redo: &'a [Revision],
+            next_id: u64,
+        }
+        Edits {
+            selection: self.selection,
+            objects: &self.objects,
+            undo: &self.undo,
+            redo: &self.redo,
+            next_id: self.next_id,
+        }
+    }
 }
 
 fn first_id() -> u64 {

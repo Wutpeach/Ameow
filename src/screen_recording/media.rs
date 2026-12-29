@@ -1,5 +1,5 @@
 use super::{
-    sink::{AudioFormat, NativeSink, VideoFrame},
+    sink::{AudioFormat, NativeSink},
     *,
 };
 use crate::download::{
@@ -204,8 +204,8 @@ pub(super) fn encode_capture(runtime: &MediaRuntime, sink: &Arc<NativeSink>) -> 
     result
 }
 fn encode_capture_inner(runtime: &MediaRuntime, sink: &Arc<NativeSink>) -> Result<(), String> {
-    let first = loop {
-        if let Some(frame) = lock(&sink.latest).clone() {
+    let (width, height) = loop {
+        if let Some(frame) = lock(&sink.video).first_size() {
             break frame;
         }
         if sink.is_stopping() {
@@ -216,7 +216,7 @@ fn encode_capture_inner(runtime: &MediaRuntime, sink: &Arc<NativeSink>) -> Resul
         }
         thread::sleep(Duration::from_millis(10));
     };
-    let (width, height) = (first.width, first.height);
+
     let video = sink.directory.join("video.mkv");
     let mut command = Command::new(runtime.lease.file("ffmpeg.exe")?);
     command
@@ -299,10 +299,7 @@ fn encode_capture_inner(runtime: &MediaRuntime, sink: &Arc<NativeSink>) -> Resul
     let result = (|| {
         let mut canvas = Vec::new();
         let mut painted = Vec::new();
-        let mut schedule = FrameSchedule {
-            current: first.clone(),
-            pending: None,
-        };
+        let half_slot = Duration::from_secs_f64(0.5 / f64::from(sink.fps));
         loop {
             if monitor.drain.load(Ordering::Acquire) {
                 return Err(sink.snapshot().error.unwrap_or_else(|| {
@@ -310,21 +307,30 @@ fn encode_capture_inner(runtime: &MediaRuntime, sink: &Arc<NativeSink>) -> Resul
                         .into()
                 }));
             }
-            let elapsed = if sink.is_stopping() {
+            let stopping = sink.is_stopping();
+            let elapsed = if stopping {
                 sink.snapshot().elapsed
             } else {
                 sink.elapsed()
             };
             let expected = (elapsed.as_secs_f64() * f64::from(sink.fps)).ceil() as u64;
-            if frames >= expected.max(1) {
-                if sink.is_stopping() {
-                    break;
-                }
-                thread::sleep(Duration::from_millis(3));
+            if frames >= expected.max(1) && stopping {
+                break;
+            }
+            // Leave the open slot for the final sample on stop. Round submission
+            // jitter to the nearest CFR timestamp while capture is running.
+            let end = Duration::from_secs_f64((frames + 1) as f64 / f64::from(sink.fps));
+            if !stopping && elapsed < end {
+                thread::sleep((end - elapsed).min(Duration::from_millis(3)));
                 continue;
             }
             let frame_time = Duration::from_secs_f64(frames as f64 / f64::from(sink.fps));
-            let frame = schedule.at(frame_time, lock(&sink.latest).clone());
+            let cutoff = if stopping && frames + 1 == expected.max(1) {
+                elapsed
+            } else {
+                frame_time + half_slot
+            };
+            let frame = lock(&sink.video).through(cutoff);
             let write_started = trace.then(Instant::now);
             let pixels = sink.paint_frame(frame_time, &frame, &mut painted)?;
             if frame.width == width && frame.height == height {
@@ -515,76 +521,6 @@ fn fit_frame(
             canvas[to..to + 4].copy_from_slice(&pixels[from..from + 4]);
         }
     }
-}
-
-struct FrameSchedule {
-    current: Arc<VideoFrame>,
-    pending: Option<Arc<VideoFrame>>,
-}
-impl FrameSchedule {
-    fn at(&mut self, time: Duration, latest: Option<Arc<VideoFrame>>) -> Arc<VideoFrame> {
-        if self.pending.as_ref().is_some_and(|frame| frame.at <= time) {
-            self.current = self.pending.take().unwrap();
-        }
-        if self.pending.is_none() {
-            if let Some(latest) = latest {
-                if latest.at <= time {
-                    self.current = latest;
-                } else {
-                    self.pending = Some(latest);
-                }
-            }
-        }
-        self.current.clone()
-    }
-}
-
-#[cfg(test)]
-#[test]
-fn slow_video_writer_preserves_a_pending_frame_until_its_slot() {
-    let frame = |ms: u64, value: u8| {
-        Arc::new(VideoFrame {
-            at: Duration::from_millis(ms),
-            width: 2,
-            height: 2,
-            bgra: vec![value; 16],
-        })
-    };
-    let mut schedule = FrameSchedule {
-        current: frame(0, 0),
-        pending: None,
-    };
-    assert_eq!(schedule.at(Duration::ZERO, Some(frame(100, 1))).bgra[0], 0);
-    assert_eq!(
-        schedule
-            .at(Duration::from_millis(33), Some(frame(133, 2)))
-            .bgra[0],
-        0
-    );
-    assert_eq!(
-        schedule
-            .at(Duration::from_millis(66), Some(frame(166, 3)))
-            .bgra[0],
-        0
-    );
-    assert_eq!(
-        schedule
-            .at(Duration::from_millis(100), Some(frame(200, 4)))
-            .bgra[0],
-        1
-    );
-    assert_eq!(
-        schedule
-            .at(Duration::from_millis(133), Some(frame(233, 5)))
-            .bgra[0],
-        1
-    );
-    assert_eq!(
-        schedule
-            .at(Duration::from_millis(200), Some(frame(300, 6)))
-            .bgra[0],
-        4
-    );
 }
 
 pub(super) struct StreamingProcess {

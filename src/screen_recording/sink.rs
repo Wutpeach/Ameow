@@ -73,6 +73,135 @@ pub(super) struct VideoFrame {
     pub height: u32,
     pub bgra: Vec<u8>,
 }
+// The endpoints are the current picture and the live preview. Budget the
+// intermediate history separately, keeping at least one pending sample to
+// avoid starving a late writer even when one picture exceeds the budget.
+#[derive(Default)]
+pub(super) struct FrameSchedule {
+    frames: Vec<Arc<VideoFrame>>,
+    spare: Vec<u8>,
+}
+impl FrameSchedule {
+    fn retire(&mut self, index: usize) {
+        // A preview or encoder may still own this picture. Never wait for it.
+        if let Ok(frame) = Arc::try_unwrap(self.frames.remove(index))
+            && frame.bgra.capacity() <= 32 * 1024 * 1024
+        {
+            self.spare = frame.bgra;
+            self.spare.clear();
+        }
+    }
+    fn push(&mut self, frame: VideoFrame) {
+        self.frames.push(Arc::new(frame));
+        self.trim(128 * 1024 * 1024);
+    }
+    fn trim(&mut self, history_bytes: usize) {
+        while self.frames.len() > 3
+            && (self.frames.len() > 6
+                || self.frames[1..self.frames.len() - 1]
+                    .iter()
+                    .map(|f| f.bgra.capacity())
+                    .sum::<usize>()
+                    > history_bytes)
+        {
+            // Evict the sample that creates the smallest gap. Dropping the oldest
+            // every time would starve a writer several slots behind capture.
+            let index = (1..self.frames.len() - 1)
+                .min_by_key(|&i| self.frames[i + 1].at.saturating_sub(self.frames[i - 1].at))
+                .unwrap();
+            self.retire(index);
+        }
+    }
+    pub(super) fn latest(&self) -> Option<Arc<VideoFrame>> {
+        self.frames.last().cloned()
+    }
+    pub(super) fn first_size(&self) -> Option<(u32, u32)> {
+        self.frames.first().map(|f| (f.width, f.height))
+    }
+    pub(super) fn through(&mut self, cutoff: Duration) -> Arc<VideoFrame> {
+        let due = self.frames.partition_point(|frame| frame.at <= cutoff);
+        for _ in 1..due {
+            self.retire(0);
+        }
+        self.frames[0].clone()
+    }
+}
+
+#[test]
+fn recording_schedule_recycles_only_unshared_pictures() {
+    let mut queue = FrameSchedule::default();
+    for i in 0..3 {
+        queue.push(VideoFrame {
+            at: Duration::from_millis(i),
+            width: 2,
+            height: 2,
+            bgra: vec![i as u8; 16],
+        });
+    }
+    let preview = queue.through(Duration::ZERO);
+    queue.through(Duration::from_millis(1));
+    assert_eq!(queue.spare.capacity(), 0);
+    queue.through(Duration::from_millis(2));
+    assert_eq!(queue.spare.capacity(), 16);
+    assert!(queue.spare.is_empty());
+    assert_eq!(preview.bgra, [0; 16]);
+}
+
+#[test]
+fn recording_schedule_limits_large_frames_and_keeps_the_tail() {
+    let mut queue = FrameSchedule::default();
+    let mut seen = Vec::new();
+    for i in 0..120 {
+        queue.push(VideoFrame {
+            at: Duration::from_millis(i * 20),
+            width: 2,
+            height: 2,
+            bgra: vec![i as u8; 16],
+        });
+        // Scale the budget to two intermediate frames, as for a 5K source.
+        queue.trim(32);
+        assert!(queue.frames.len() <= 4);
+        if i >= 20 {
+            let slot = Duration::from_millis((i - 20) * 20);
+            let selected = queue.through(slot);
+            assert!(selected.at <= slot);
+            assert!(slot - selected.at < Duration::from_millis(300));
+            seen.push(selected.at);
+        }
+    }
+    seen.dedup();
+    assert!(seen.len() >= 9);
+    assert_eq!(queue.through(Duration::from_secs(3)).bgra[0], 119);
+}
+
+#[test]
+fn recording_schedule_keeps_motion_under_continuous_backpressure() {
+    let mut queue = FrameSchedule::default();
+    let mut last = 0;
+    let mut changes = 0;
+    for i in 0..120 {
+        queue.push(VideoFrame {
+            at: Duration::from_millis(i * 16),
+            width: 2,
+            height: 2,
+            bgra: vec![i as u8; 16],
+        });
+        assert!(queue.frames.len() <= 6);
+        assert_eq!(queue.latest().unwrap().bgra[0], i as u8);
+        if i >= 20 {
+            let slot = (i - 20) as u8;
+            let selected = queue
+                .through(Duration::from_millis(u64::from(slot) * 16))
+                .bgra[0];
+            assert!(selected >= last && selected <= slot);
+            assert!(slot - selected <= 6);
+            changes += usize::from(selected != last);
+            last = selected;
+        }
+    }
+    assert!(changes >= 20);
+    assert_eq!(queue.through(Duration::from_secs(2)).bgra[0], 119);
+}
 struct AudioState {
     format: AudioFormat,
     sender: Option<SyncSender<AudioPacket>>,
@@ -308,7 +437,7 @@ pub(super) struct NativeSink {
     pub controls: RecordingControls,
     pointer: Mutex<super::tracks::PointerWriter>,
     stop: Arc<AtomicBool>,
-    pub latest: Mutex<Option<Arc<VideoFrame>>>,
+    pub video: Mutex<FrameSchedule>,
     painter: Mutex<Option<FramePainter>>,
     has_painter: AtomicBool,
     state: Arc<Mutex<RecordingSnapshot>>,
@@ -344,6 +473,15 @@ impl std::ops::DerefMut for FramePixels<'_> {
 pub type FramePainter =
     Box<dyn FnMut(Duration, u32, u32, &mut FramePixels<'_>) -> Result<(), String> + Send>;
 impl NativeSink {
+    pub(super) fn frame_buffer(&self, length: usize) -> Vec<u8> {
+        let spare = std::mem::take(&mut lock(&self.video).spare);
+        if spare.capacity() == length {
+            spare
+        } else {
+            Vec::with_capacity(length)
+        }
+    }
+
     pub fn set_frame_painter(&self, painter: Option<FramePainter>) {
         let mut slot = lock(&self.painter);
         *slot = painter;
@@ -360,7 +498,10 @@ impl NativeSink {
             && let Some(painter) = lock(&self.painter).as_mut()
         {
             painter(
-                at,
+                // A sample rounded back to its nearest slot (or the final
+                // sample before stop) must include marks already on it. For a
+                // repeated picture, advance the annotations with media time.
+                at.max(frame.at),
                 frame.width,
                 frame.height,
                 &mut FramePixels {
@@ -403,7 +544,7 @@ impl NativeSink {
             controls,
             pointer: Mutex::new(pointer),
             stop: Arc::new(AtomicBool::new(false)),
-            latest: Mutex::new(None),
+            video: Mutex::new(FrameSchedule::default()),
             painter: Mutex::new(None),
             has_painter: AtomicBool::new(false),
             audio: Mutex::new(None),
@@ -518,12 +659,12 @@ impl NativeSink {
         if width < 2 || height < 2 || width > 16384 || height > 16384 || length != bgra.len() {
             return Err("Invalid native BGRA frame".into());
         }
-        *lock(&self.latest) = Some(Arc::new(VideoFrame {
+        lock(&self.video).push(VideoFrame {
             at: self.elapsed(),
             width,
             height,
             bgra,
-        }));
+        });
         let mut state = lock(&self.state);
         if state.phase == RecordingPhase::Starting {
             state.phase = RecordingPhase::Recording;
@@ -739,7 +880,7 @@ impl NativeSink {
         if let Err(error) = super::recovery::finish(&self.directory, failed) {
             state.recovery_warning = Some(error);
         }
-        *lock(&self.latest) = None;
+        *lock(&self.video) = FrameSchedule::default();
     }
 }
 
@@ -782,4 +923,19 @@ fn lazy_painter_only_copies_slots_with_visible_marks() {
         }
         assert_eq!(frame.bgra, [7; 16]);
     }
+    let tail = VideoFrame {
+        at: Duration::from_millis(1010),
+        ..frame
+    };
+    sink.set_frame_painter(Some(Box::new(|at, _, _, pixels| {
+        if at >= Duration::from_millis(1006) {
+            pixels[0] = 0;
+        }
+        Ok(())
+    })));
+    let marked = sink
+        .paint_frame(Duration::from_millis(1000), &tail, &mut scratch)
+        .unwrap();
+    assert_eq!(marked[0], 0);
+    assert_eq!(tail.bgra[0], 7);
 }

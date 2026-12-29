@@ -963,12 +963,12 @@ fn video_sample(sample: SampleBuffer, sink: &NativeSink) -> Result<(), String> {
     {
         return Err("Invalid native recording frame layout".into());
     }
-    let mut bgra = vec![0; length];
+    let mut bgra = sink.frame_buffer(length);
     for y in 0..height {
-        unsafe {
-            ptr::copy_nonoverlapping(base.add(y * stride), bgra.as_mut_ptr().add(y * row), row)
-        };
+        // The pixel buffer stays locked through this copy. Skip row padding.
+        bgra.extend_from_slice(unsafe { slice::from_raw_parts(base.add(y * stride), row) });
     }
+    drop(_lock);
     sink.submit_video(width as u32, height as u32, bgra)
 }
 struct RetainedCF(*const c_void);

@@ -35,7 +35,7 @@ fn recording_pause_freezes_time_and_discards_input_until_resume() {
     sink.submit_pointer(10, 10, true, 1).unwrap();
     assert_eq!(sink.snapshot().phase, RecordingPhase::Paused);
     assert_eq!(sink.snapshot().elapsed, at);
-    assert_eq!(lock(&sink.latest).as_ref().unwrap().bgra, vec![1; 32]);
+    assert_eq!(lock(&sink.video).latest().unwrap().bgra, vec![1; 32]);
     sink.resume();
     sink.submit_video(4, 2, vec![2; 32]).unwrap();
     sink.submit_pointer(10, 10, true, 1).unwrap();
@@ -54,7 +54,7 @@ fn recording_pause_freezes_time_and_discards_input_until_resume() {
         0
     );
     assert_eq!(sink.snapshot().phase, RecordingPhase::Recording);
-    assert_eq!(lock(&sink.latest).as_ref().unwrap().bgra, vec![2; 32]);
+    assert_eq!(lock(&sink.video).latest().unwrap().bgra, vec![2; 32]);
     sink.pause();
     sink.request_stop();
     assert_eq!(sink.snapshot().phase, RecordingPhase::Stopping);
