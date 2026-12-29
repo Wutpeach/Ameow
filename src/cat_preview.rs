@@ -1,4 +1,4 @@
-//! Settings keep the approved PNG composition, prepared at the actual DPI.
+//! Static settings previews at the painted device size.
 use ameow_next::cat_appearance::CatAppearance;
 use gpui::{prelude::*, *};
 use std::sync::{Arc, OnceLock};
@@ -33,10 +33,9 @@ pub fn element(choice: CatAppearance, night: bool, logical_size: f32) -> AnyElem
                 cx,
                 |_, _| None::<(u32, Arc<RenderImage>)>,
             );
-            let image = state.update(cx, |cache, _| {
+            let image = state.update(cx, |cache, cx| {
                 if !cache.as_ref().is_some_and(|(s, _)| *s == side) {
-                    let pixels = source(choice, night);
-                    let image = crate::cat_raster::png(pixels, side);
+                    let image = classic_preview(&cx.svg_renderer(), choice, night, side);
                     if let Some((_, old)) = cache.replace((side, image)) {
                         let _ = window.drop_image(old);
                     }
@@ -61,24 +60,55 @@ pub fn element(choice: CatAppearance, night: bool, logical_size: f32) -> AnyElem
     .into_any_element()
 }
 
-fn source(choice: CatAppearance, night: bool) -> &'static image::RgbaImage {
-    static PIXELS: OnceLock<[image::RgbaImage; 4]> = OnceLock::new();
-    let pixels = PIXELS.get_or_init(|| {
-        [
-            CatAppearance::Classic.preview_png(false),
-            CatAppearance::Classic.preview_png(true),
-            CatAppearance::AmeowBlue.preview_png(false),
-            CatAppearance::Apricot.preview_png(false),
-        ]
-        .map(|bytes| {
-            image::load_from_memory_with_format(bytes, image::ImageFormat::Png)
-                .expect("approved cat preview")
-                .into_rgba8()
-        })
-    });
-    &pixels[if choice == CatAppearance::Classic {
-        usize::from(night)
-    } else {
-        choice.index() + 1
-    }]
+fn classic_preview(
+    renderer: &SvgRenderer,
+    choice: CatAppearance,
+    night: bool,
+    side: u32,
+) -> Arc<RenderImage> {
+    // The static Compact SVG includes the clipped sill and paws. Its circular
+    // window background is painted separately by Compact and stays absent here.
+    let source = crate::mascot_layers::classic_source(choice, night, false);
+    crate::cat_raster::svg(renderer, source, side)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::prelude::v1::test;
+
+    #[test]
+    fn classic_previews_preserve_transparency_coat_and_sill_at_device_sizes() {
+        let renderer = SvgRenderer::new(Arc::new(()));
+        for (cat, night) in [
+            (CatAppearance::Classic, false),
+            (CatAppearance::Classic, true),
+            (CatAppearance::AmeowBlue, false),
+            (CatAppearance::Apricot, false),
+        ] {
+            for side in [38, 48, 57, 76] {
+                let image = classic_preview(&renderer, cat, night, side);
+                let pixels = image.as_bytes(0).unwrap();
+                let n = side as usize;
+                assert_eq!(pixels.len(), n * n * 4);
+                let pixel = |x: usize, y: usize| {
+                    let offset = (y * n + x) * 4;
+                    &pixels[offset..offset + 4]
+                };
+                assert_eq!(pixel(n / 2, n / 6)[3], 0);
+                assert_eq!(pixel(0, n - 1)[3], 0);
+                let coat = pixel(n / 2, n / 2);
+                assert_eq!(coat[3], 255);
+                if cat == CatAppearance::Classic {
+                    assert_eq!(coat[1] > 128, night);
+                }
+                // The bottom of the sill should continue its gradient without
+                // a contrasting last row from the old 60px PNG export.
+                let bottom = pixel(n / 2, n - 1);
+                let above = pixel(n / 2, n - 2);
+                assert!(bottom[3] > 220);
+                assert!((0..3).all(|c| bottom[c].abs_diff(above[c]) < 20));
+            }
+        }
+    }
 }
