@@ -245,11 +245,11 @@ impl TrayPopup {
         let activation = cx.observe_window_activation(window, move |this, window, cx| {
             if preview { return; }
             if !window.is_window_active() {
-                let cursor = crate::native::Native::cursor();
-                let on_icon = cursor[0] >= icon.left as f32
+                let on_icon = crate::native::Native::try_cursor().is_some_and(|cursor|
+                    cursor[0] >= icon.left as f32
                     && cursor[0] < icon.right as f32
                     && cursor[1] >= icon.top as f32
-                    && cursor[1] < icon.bottom as f32;
+                    && cursor[1] < icon.bottom as f32);
                 if !on_icon {
                     this.dismiss(Action::Closed, cx);
                 }

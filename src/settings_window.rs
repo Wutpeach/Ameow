@@ -1761,8 +1761,7 @@ impl SettingsWindow {
                 cx,
                 |t, _, cx| t.update_action(Action::Restart, cx),
             )).when(self.motion.presence("help:update-restart-notice", self.help_open == Some("update-restart-notice")).visible(), |s| s.child(self.help_panel("update-restart-notice",
-                l.text("任务完成后会自动更新，当前下载会继续。",
-                    "The app will update automatically when tasks finish. Current downloads will continue.").into(), cx))));
+                crate::app_update_ui::detail(v, l), cx))));
         }
         actions = actions.child(self.icon_button(
                 "update-check",

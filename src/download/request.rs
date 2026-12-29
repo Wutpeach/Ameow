@@ -78,6 +78,7 @@ pub enum RequestedArtifact {
     #[default]
     Media,
     Cover,
+    Audio,
 }
 impl RequestedArtifact {
     pub fn is_media(&self) -> bool { *self == Self::Media }

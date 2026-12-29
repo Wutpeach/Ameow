@@ -4,7 +4,7 @@ use super::{
     session::Session,
     store::{atomic_json, now, read_json},
 };
-use crate::download::queue::DownloadCoordinator;
+use crate::download::queue::{DownloadCoordinator, QueueWait};
 use serde::{Deserialize, Serialize};
 use std::{
     path::{Path, PathBuf},
@@ -55,8 +55,16 @@ impl<'de> Deserialize<'de> for Preferences {
         })
     }
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RestartWait {
+    Queue(QueueWait),
+    Notes,
+    QuietPeriod,
+}
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct View {
+    #[serde(skip)]
+    pub restart_wait: Option<RestartWait>,
     pub update: Snapshot,
     pub preferences: Preferences,
     pub saving: bool,
@@ -183,7 +191,17 @@ impl Handle {
     }
     /// The latest CLI action; installation remains pending across owner shutdown.
     pub fn tracked(&self) -> Option<TrackedOperation> {
-        self.shared.tracked.lock().unwrap().clone()
+        let mut operation = self.shared.tracked.lock().unwrap().clone()?;
+        if operation.action == "install" && !operation.done {
+            let view = self.snapshot();
+            operation.phase = match view.restart_wait {
+                Some(RestartWait::Queue(reason)) => reason.phase(),
+                Some(RestartWait::Notes) => "waiting_for_notes",
+                _ if view.update.phase == Phase::WaitingForTasks => "waiting_for_tasks",
+                _ => "pending",
+            }.into();
+        }
+        Some(operation)
     }
     #[cfg(test)]
     pub(crate) fn set_tracked_for_receipt_test(&self, operation: TrackedOperation) {
@@ -248,6 +266,7 @@ impl Handle {
                 if self.shared.closing.load(Ordering::Acquire) { return false; }
                 self.shared.manual_restart.store(false, Ordering::Release);
                 self.shared.waiting.store(false, Ordering::Release);
+                self.set_restart_wait(None);
                 let id = self.shared.tracked.lock().unwrap().as_ref()
                     .filter(|op| !op.done && op.action == "install").map(|op| op.id.clone());
                 finish_tracked(&self.shared, id.as_deref(), Err("E_APP_UPDATE_CANCELLED".into()));
@@ -535,6 +554,9 @@ impl Handle {
             .expect("application update owner");
         handle
     }
+    fn set_restart_wait(&self, reason: Option<RestartWait>) {
+        self.shared.view.lock().unwrap().restart_wait = reason;
+    }
     /// Called on the existing queue command thread; it never performs network I/O.
     pub fn poll(
         &self,
@@ -567,8 +589,20 @@ impl Handle {
                 return;
             }
             drop(control);
-            if !queue.app_update_idle(){queue.reserve_app_update();session.cancel_host_exit();if view.update.phase!=Phase::WaitingForTasks{session.coordinator.set_state(Phase::WaitingForTasks,view.update.version,None);}return;}
-            match session.prepare_host_exit(true){Ok(true)=>{},Ok(false)=>return,Err(error)=>{self.restart_failed(queue,session,error);return;}}
+            if let Some(reason) = queue.app_update_wait() {
+                queue.reserve_app_update();
+                session.cancel_host_exit();
+                self.set_restart_wait(Some(RestartWait::Queue(reason)));
+                if view.update.phase != Phase::WaitingForTasks {
+                    session.coordinator.set_state(Phase::WaitingForTasks, view.update.version, None);
+                }
+                return;
+            }
+            match session.prepare_host_exit(true) {
+                Ok(true) => self.set_restart_wait(None),
+                Ok(false) => return self.set_restart_wait(Some(RestartWait::Notes)),
+                Err(error) => return self.restart_failed(queue, session, error),
+            }
             self.shared.closing.store(true, Ordering::Release);
             session.request_restart();
             return;
@@ -580,18 +614,24 @@ impl Handle {
                     .set_state(Phase::Ready, view.update.version, None);
             }
         }
-        let eligible = view.update.phase == Phase::Ready
+        let automatic = view.update.phase == Phase::Ready
             && view.update.error.is_none()
             && view.save_error.is_none()
-            && view.preferences.auto_update
-            && queue.app_update_idle();
+            && view.preferences.auto_update;
+        let blocker = automatic.then(|| queue.app_update_wait()).flatten();
+        let eligible = automatic && blocker.is_none();
         let revision = if eligible { queue.snapshot().revision } else { 0 };
         if !self.shared.idle.lock().unwrap().ready(Instant::now(), eligible, revision) {
             session.cancel_host_exit();
+            self.set_restart_wait(automatic.then(|| blocker.map_or(RestartWait::QuietPeriod, RestartWait::Queue)));
             return;
         }
-        if session.coordinator.prepare_restart().is_err(){return;}
-        match session.prepare_host_exit(false){Ok(true)=>{},Ok(false)=>return,Err(error)=>{self.restart_failed(queue,session,error);return;}}
+        if session.coordinator.prepare_restart().is_err() { return self.set_restart_wait(None); }
+        match session.prepare_host_exit(false) {
+            Ok(true) => self.set_restart_wait(None),
+            Ok(false) => return self.set_restart_wait(Some(RestartWait::Notes)),
+            Err(error) => return self.restart_failed(queue, session, error),
+        }
         // Recheck settings and atomically arbitrate newly accepted work after candidate hashing.
         let control = self.shared.view.lock().unwrap();
         let mut idle = self.shared.idle.lock().unwrap();
@@ -616,6 +656,7 @@ impl Handle {
         }else{session.cancel_host_exit();}
     }
     pub fn restart_failed(&self, queue: &DownloadCoordinator, session: &Session, error: String) {
+        self.set_restart_wait(None);
         session.cancel_host_exit();
         let id = self.shared.tracked.lock().unwrap().as_ref()
             .filter(|op| !op.done && op.action == "install").map(|op| op.id.clone());

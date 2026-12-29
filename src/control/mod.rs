@@ -215,6 +215,7 @@ fn path_contains(path: &Path, parent: &Path) -> bool {
 pub enum Command {
     Hello {},
     Inspect { url: String, quality: Quality },
+    SubmitAudio { url: String },
     SubmitCover { url: String },
     List {},
     ListPage {
@@ -266,7 +267,7 @@ impl Command {
     fn mutation(&self) -> bool {
         matches!(
             self,
-            Self::Inspect { .. } | Self::Submit { .. } | Self::SubmitCover { .. } | Self::SubmitCurrentPage { .. } | Self::Cancel { .. } | Self::Retry { .. }
+            Self::Inspect { .. } | Self::Submit { .. } | Self::SubmitAudio { .. } | Self::SubmitCover { .. } | Self::SubmitCurrentPage { .. } | Self::Cancel { .. } | Self::Retry { .. }
                 | Self::SetPreference { .. } | Self::ComponentAction { .. }
         ) || matches!(self, Self::AppAction { action } if action != "status")
     }
@@ -804,7 +805,7 @@ impl Server {
         };
         match command {
             Command::Hello {} => Ok(
-                json!({"pid":std::process::id(),"app_version":crate::app_update::BUILD_VERSION,"installed_version":self.maintenance.installed_version(),"commands_allowed":allowed,"startup_pending":false,"clip_v1":true,"precise_clip_v1":true,"indexed_x_video_v1":true,"current_page_video_v1":true,"quality_options_v1":true,"quality_context_v1":true,"exact_quality_v1":true,"cover_v1":true,"inspection_v1":true,"task_recovery_v1":true,"browser_sessions_v1":true,"preferences_write_v1":true,"component_maintenance_v1":self.maintenance.available(),"app_maintenance_v1":self.maintenance.available()}),
+                json!({"pid":std::process::id(),"app_version":crate::app_update::BUILD_VERSION,"installed_version":self.maintenance.installed_version(),"commands_allowed":allowed,"startup_pending":false,"clip_v1":true,"precise_clip_v1":true,"indexed_x_video_v1":true,"current_page_video_v1":true,"quality_options_v1":true,"quality_context_v1":true,"exact_quality_v1":true,"audio_v1":true,"cover_v1":true,"inspection_v1":true,"task_recovery_v1":true,"browser_sessions_v1":true,"preferences_write_v1":true,"component_maintenance_v1":self.maintenance.available(),"app_maintenance_v1":self.maintenance.available()}),
             ),
             Command::List {} | Command::ListPage { .. } => {
                 let after = match command {
@@ -876,12 +877,13 @@ impl Server {
                 *notice=Some((None,CommandReply::Accepted(id)));
                 Ok(json!({"task_id":format!("{}:{id}",self.instance_id),"job_id":id}))
             }
-            Command::SubmitCover { url } => {
+            Command::SubmitAudio { url } | Command::SubmitCover { url } => {
                 if !allowed { return Err(ControlError::new("E_APP_UPDATE_BUSY", "Ameow is draining or updating")); }
                 if url.len() > 8192 { return Err(ControlError::new("E_INVALID_REQUEST", "URL exceeds boundary limits")); }
-                let id = queue.submit_cover(url.clone()).map_err(|error| ControlError::new("E_REQUEST_REJECTED", error))?;
+                let audio = matches!(command, Command::SubmitAudio { .. });
+                let id = (if audio { queue.submit_audio(url.clone()) } else { queue.submit_cover(url.clone()) }).map_err(|error| ControlError::new("E_REQUEST_REJECTED", error))?;
                 *notice = Some((None, CommandReply::Accepted(id)));
-                Ok(json!({"task_id":format!("{}:{id}",self.instance_id),"job_id":id,"artifact":"cover"}))
+                Ok(json!({"task_id":format!("{}:{id}",self.instance_id),"job_id":id,"artifact":if audio { "audio" } else { "cover" }}))
             }
             Command::Submit {
                 exact_short_edge,

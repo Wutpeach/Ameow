@@ -44,7 +44,7 @@ pub fn verify(
     probe_tool: &str,
 ) -> Result<VerifiedMedia, String> {
     inspect(
-        path, workspace, expected, false, lease, control, observer, probe_tool,
+        path, workspace, Some(expected), false, lease, control, observer, probe_tool,
     )
 }
 pub fn verify_clip(
@@ -65,7 +65,7 @@ pub fn verify_clip(
         Some(frame_seconds.ok_or("E_MEDIA_UNVERIFIED: precise clip frame timing unavailable")? + 0.05)
     } else { None };
     validate_clip_duration(duration, range, source_duration, tolerance)?;
-    let decoded = decoded_duration(path, workspace, lease, control, observer, true)?;
+    let decoded = decoded_duration(path, workspace, lease, control, observer, Decode::Clip)?;
     validate_clip_duration(decoded, range, source_duration, tolerance)?;
     Ok(media)
 }
@@ -137,13 +137,13 @@ pub(super) fn verify_media(
     inspect(
         path,
         workspace,
-        &VideoExpectation {
+        Some(&VideoExpectation {
             height: None,
             codec: None,
             requires_audio: false,
             height_cap: cap,
             output: None,
-        },
+        }),
         true,
         lease,
         control,
@@ -151,10 +151,10 @@ pub(super) fn verify_media(
         probe_tool,
     )
 }
-fn inspect(
+pub(super) fn inspect(
     path: &Path,
     workspace: &Path,
-    expected: &VideoExpectation,
+    expected: Option<&VideoExpectation>,
     allow_image: bool,
     lease: &RuntimeLease,
     control: &Control,
@@ -165,7 +165,7 @@ fn inspect(
     // A trusted MP4 output name cannot trigger image2 suffix guessing. Avoid
     // creating a second link that would prevent exclusive file handoff.
     let probe_path = if cfg!(windows) && !allow_image
-        && expected.output.as_ref().is_some_and(|o| o.compatible_mp4)
+        && expected.and_then(|video| video.output.as_ref()).is_some_and(|o| o.compatible_mp4)
         && media.path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("mp4"))
     {
         media.path.clone()
@@ -227,6 +227,18 @@ fn inspect(
     }
     let info: Value = serde_json::from_slice(&probe.stdout)
         .map_err(|_| "E_MEDIA_UNVERIFIED: invalid ffprobe JSON")?;
+    let Some(expected) = expected else {
+        let streams = info["streams"].as_array().ok_or("E_MEDIA_INVALID: missing audio probe")?;
+        let ext = path.extension().and_then(|value| value.to_str()).unwrap_or_default();
+        if streams.len() != 1 || streams[0]["codec_type"] != "audio"
+            || !matches!((ext, streams[0]["codec_name"].as_str()), ("m4a", Some("aac" | "alac")) | ("mp3", Some("mp3"))) {
+            return Err("E_MEDIA_INVALID: expected a single compatible audio stream".into());
+        }
+        let duration = decoded_duration(&probe_path, workspace, lease, control, observer, Decode::Audio)?;
+        media.kind = MediaKind::Audio;
+        media.facts = VerifiedFacts { extension: Some(ext.into()), audio_present: true, duration_seconds: Some(duration), ..Default::default() };
+        return Ok(media);
+    };
     if allow_image && is_image(&info) {
         super::image::decode(&probe_path, workspace, lease, control, observer)?;
         media.facts.extension = actual_extension(&info);
@@ -240,7 +252,7 @@ fn inspect(
             lease,
             control,
             observer,
-            false,
+            Decode::Video,
         )?);
     }
     media.kind = MediaKind::Video;
@@ -349,13 +361,15 @@ pub(crate) fn copy_codec(video: &Value) -> Option<VideoCodec> {
         _ => None,
     }
 }
+#[derive(PartialEq)]
+enum Decode { Video, Clip, Audio }
 fn decoded_duration(
     path: &Path,
     workspace: &Path,
     lease: &RuntimeLease,
     control: &Control,
     observer: Arc<dyn Fn(ProcessObservation) + Send + Sync>,
-    clip: bool,
+    mode: Decode,
 ) -> Result<f64, String> {
     let recovery = Control::default();
     let decode_control = if control.is_cancelled() {
@@ -373,9 +387,9 @@ fn decoded_duration(
                 .chain(
                     [
                         "-map",
-                        "0:v:0",
+                        if mode == Decode::Audio { "0:v:0?" } else { "0:v:0" },
                         "-map",
-                        "0:a?",
+                        if mode == Decode::Audio { "0:a:0" } else { "0:a?" },
                         "-progress",
                         "pipe:1",
                         "-nostats",
@@ -391,7 +405,7 @@ fn decoded_duration(
             env: crate::download::runtime::child_environment(workspace)?,
             stdout_limit: 65536,
             stderr_limit: 65536,
-            timeout: if control.is_cancelled() { Some(Duration::from_secs(1)) } else if clip { None } else { Some(Duration::from_secs(30)) },
+            timeout: if control.is_cancelled() { Some(Duration::from_secs(1)) } else if mode != Decode::Video { None } else { Some(Duration::from_secs(30)) },
         },
         decode_control,
         observer,
@@ -403,7 +417,7 @@ fn decoded_duration(
         return Err("E_MEDIA_UNVERIFIED: incomplete decode evidence".into());
     }
     if outcome.exit_code != 0 {
-        return Err("E_MEDIA_INVALID: video decoding failed".into());
+        return Err("E_MEDIA_INVALID: media decoding failed".into());
     }
     String::from_utf8_lossy(&outcome.stdout)
         .lines()

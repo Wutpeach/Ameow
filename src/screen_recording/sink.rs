@@ -265,29 +265,66 @@ pub(super) struct NativeSink {
     state: Arc<Mutex<RecordingSnapshot>>,
     audio: Mutex<Option<AudioState>>,
 }
-type FramePainter = Box<dyn FnMut(Duration, u32, u32, &mut [u8]) -> Result<(), String> + Send>;
+/// BGRA pixels borrowed from the capture until the painter actually writes.
+/// Reuse one encoder-owned allocation across slots, never a previous slot's pixels.
+pub struct FramePixels<'a> {
+    source: &'a [u8],
+    scratch: &'a mut Vec<u8>,
+}
+
+impl std::ops::Deref for FramePixels<'_> {
+    type Target = [u8];
+    fn deref(&self) -> &[u8] {
+        if self.scratch.is_empty() {
+            self.source
+        } else {
+            self.scratch
+        }
+    }
+}
+
+impl std::ops::DerefMut for FramePixels<'_> {
+    fn deref_mut(&mut self) -> &mut [u8] {
+        if self.scratch.is_empty() {
+            self.scratch.extend_from_slice(self.source);
+        }
+        self.scratch
+    }
+}
+
+pub type FramePainter =
+    Box<dyn FnMut(Duration, u32, u32, &mut FramePixels<'_>) -> Result<(), String> + Send>;
 impl NativeSink {
     pub fn set_frame_painter(&self, painter: Option<FramePainter>) {
         let mut slot = lock(&self.painter);
         *slot = painter;
         self.has_painter.store(slot.is_some(), Ordering::Release);
     }
-    pub fn paint_frame(
+    pub fn paint_frame<'a>(
         &self,
         at: Duration,
-        width: u32,
-        height: u32,
-        pixels: &mut [u8],
-    ) -> Result<(), String> {
-        if self.has_painter.load(Ordering::Acquire) {
-            if let Some(painter) = lock(&self.painter).as_mut() {
-                painter(at, width, height, pixels)?;
-            }
+        frame: &'a VideoFrame,
+        scratch: &'a mut Vec<u8>,
+    ) -> Result<&'a [u8], String> {
+        scratch.clear();
+        if self.has_painter.load(Ordering::Acquire)
+            && let Some(painter) = lock(&self.painter).as_mut()
+        {
+            painter(
+                at,
+                frame.width,
+                frame.height,
+                &mut FramePixels {
+                    source: &frame.bgra,
+                    scratch,
+                },
+            )?;
         }
-        Ok(())
-    }
-    pub fn has_frame_painter(&self) -> bool {
-        self.has_painter.load(Ordering::Acquire)
+        Ok(if scratch.is_empty() {
+            &frame.bgra
+        } else {
+            scratch
+        })
     }
     #[cfg(test)]
     pub fn new(options: &RecordingOptions, directory: PathBuf) -> Result<Self, String> {
@@ -648,5 +685,46 @@ impl NativeSink {
             state.recovery_warning = Some(error);
         }
         *lock(&self.latest) = None;
+    }
+}
+
+#[test]
+fn lazy_painter_only_copies_slots_with_visible_marks() {
+    let root = tempfile::tempdir().unwrap();
+    let sink = NativeSink::new(
+        &RecordingOptions {
+            target: RecordingTarget::Display(1),
+            destination: root.path().into(),
+            system_audio: false,
+            fps: 30,
+        },
+        root.path().into(),
+    )
+    .unwrap();
+    let frame = VideoFrame {
+        at: Duration::ZERO,
+        width: 2,
+        height: 2,
+        bgra: vec![7; 16],
+    };
+    sink.set_frame_painter(Some(Box::new(|at, _, _, pixels| {
+        assert_eq!(pixels[0], 7);
+        if at.as_millis() == 33 {
+            pixels[0] = 9;
+            pixels[1] = 8;
+        }
+        Ok(())
+    })));
+    let mut scratch = Vec::new();
+    for ms in [0, 33, 66, 33, 99] {
+        let result = sink
+            .paint_frame(Duration::from_millis(ms), &frame, &mut scratch)
+            .unwrap();
+        if ms == 33 {
+            assert_eq!(&result[..2], &[9, 8]);
+        } else {
+            assert!(std::ptr::eq(result, frame.bgra.as_slice()));
+        }
+        assert_eq!(frame.bgra, [7; 16]);
     }
 }

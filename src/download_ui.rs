@@ -1298,6 +1298,7 @@ pub fn phase_label(job: &JobSnapshot) -> String {
         JobPhase::Inspected => "解析完成".into(),
         JobPhase::Success => job.delivered.as_ref().and_then(|file|file.width.zip(file.height)).map(|(width,height)|format!("下载完成 · {width}×{height}")).unwrap_or_else(||"下载完成".into()),
         JobPhase::Failure => match job.failure.as_ref().map(|f| f.code.as_str()) {
+            Some("E_AUDIO_MISSING") => "没有可用音轨".into(),
             Some("E_FORMAT_UNAVAILABLE") => "画质不可用".into(),
             Some("E_QUALITY_UNAVAILABLE") => "画质不可用".into(),
             Some("E_QUALITY_MISMATCH") => "画质不符".into(),
@@ -1469,6 +1470,7 @@ const QUEUE_TRACK_WIDTH: f32 = 122.;
 const QUEUE_STATUS_WIDTH: f32 = QUEUE_CONTENT_WIDTH - QUEUE_TRACK_WIDTH - QUEUE_LINE_GAP;
 fn queue_quality_preference(job: &JobSnapshot, language: crate::ui_text::Language) -> String {
     use ameow_next::download::{quality::QualitySource, request::RequestedArtifact};
+    if job.accepted.artifact == RequestedArtifact::Audio { return language.text("仅音频", "Audio only").into(); }
     if job.accepted.artifact == RequestedArtifact::Cover { return language.text("封面", "Cover").into(); }
     let policy = match job.accepted.intent.quality {
         Quality::Highest => language.text("最高", "Best"),
@@ -1815,8 +1817,15 @@ fn preparation_popup_copy(snapshot: &QueueSnapshot, l: crate::ui_text::Language)
         PreparationStage::Probe => l.text("检查中…", "checking…"),
         PreparationStage::Publish => l.text("即将就绪…", "finishing setup…"),
     };
-    (format!("{component} {stage}"), Some(l.text(
-        "准备期间仍可粘贴视频链接。", "You can still paste video links during setup.")))
+    if snapshot.stopping || snapshot.stopped {
+        return (l.text("正在停止组件准备", "Stopping component setup").into(), None);
+    }
+    let message = if snapshot.app_update_draining {
+        l.text("等待组件准备完成，暂不接收新任务。", "Waiting for setup to finish. New tasks are paused.")
+    } else {
+        l.text("准备期间仍可粘贴视频链接。", "You can still paste video links during setup.")
+    };
+    (format!("{component} {stage}"), Some(message))
 }
 use crate::{
     Prototype, indicator,
@@ -2144,7 +2153,7 @@ impl Prototype {
         if hide {
             self.hide_downloads(cx);
         } else {
-            let cursor = crate::native::Native::cursor();
+            let Some(cursor) = crate::native::Native::try_cursor() else { return };
             let native = self.native.as_ref().unwrap();
             let scale = native.scale_at(cursor);
             let work = native.work_area_at(cursor);
@@ -2405,8 +2414,8 @@ impl Prototype {
                 .when_some(quality_status, |header, status| header.child(status))
                 .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| {
                     this.background_clicks.reset(); window.focus(&this.focus, cx);
-                    this.drag = Some((crate::native::Native::cursor(), this.anchor));
-                    this.model.locks.drag = true; this.model.locks_changed(this.now());
+                    this.drag = crate::native::Native::try_cursor().map(|p| (p, this.anchor));
+                    this.model.locks.drag = this.drag.is_some(); this.model.locks_changed(this.now());
                     cx.stop_propagation(); cx.notify();
                 })))
             .child(close);
@@ -4659,6 +4668,7 @@ mod tests {
             verified_runtime_versions: Vec::new(),
             runtime_update: Default::default(),
             preparation_retry_allowed: false,
+            app_update_draining: false,
             stopping: false,
             stopped: false,
             main_job: None,
@@ -4880,6 +4890,10 @@ mod tests {
         snapshot.preparation.phase = PreparationPhase::Verifying;
         snapshot.preparation.stage = PreparationStage::Publish;
         assert!(preparation_popup_copy(&snapshot, Language::Chinese).0.contains("即将就绪"));
+        snapshot.app_update_draining = true;
+        assert!(preparation_popup_copy(&snapshot, Language::Chinese).1.unwrap().contains("暂不接收"));
+        snapshot.stopping = true;
+        assert_eq!(preparation_popup_copy(&snapshot, Language::English), ("Stopping component setup".into(), None));
         snapshot.preparation.phase = PreparationPhase::Ready;
         assert_eq!(preparation_popup_copy(&snapshot, Language::Chinese), ("组件已就绪".into(), None));
         for language in [Language::Chinese, Language::English] {
@@ -5086,6 +5100,7 @@ mod tests {
             verified_runtime_versions: Vec::new(),
             runtime_update: Default::default(),
             preparation_retry_allowed: false,
+            app_update_draining: false,
             stopping: true,
             stopped: false,
             main_job: None,

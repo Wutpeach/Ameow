@@ -654,7 +654,11 @@ fn execute(
             return Ok(());
         }
         let artifact = batch.artifacts.into_iter().next().ok_or("Missing produced artifact")?;
-        let expected_kind = if accepted.artifact == request::RequestedArtifact::Cover { contract::MediaKind::Data } else { services.adapter.kind() };
+        let expected_kind = match accepted.artifact {
+            request::RequestedArtifact::Cover => contract::MediaKind::Data,
+            request::RequestedArtifact::Audio => contract::MediaKind::Audio,
+            request::RequestedArtifact::Media => services.adapter.kind(),
+        };
         if artifact.kind != expected_kind
             || lock(&state)
                 .snapshot
@@ -678,7 +682,7 @@ fn execute(
             .verify(&artifact, working, runtime, &control, observer)?;
         // The verified media lease now owns the file through publication.
         drop(artifact);
-        if accepted.artifact != request::RequestedArtifact::Cover { accepted.check_quality(media.facts.video_width,media.facts.video_height)?; }
+        if accepted.artifact.is_media() { accepted.check_quality(media.facts.video_width,media.facts.video_height)?; }
         if accepted.artifact == request::RequestedArtifact::Cover {
             media.facts.extension = Some(verification::image_extension(&media.path)?.to_owned());
         }

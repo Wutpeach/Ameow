@@ -1,3 +1,12 @@
+import {xHost,XPlayers} from './x-player.mjs';
+import {pinterestHost,PinterestPlayers} from './pinterest-player.mjs';
+
+export function sitePlayers(host) {
+  if (xHost(host)) return new XPlayers();
+  if (pinterestHost(host)) return new PinterestPlayers();
+  return null;
+}
+
 export function mediaForPage(boundVideo) {
   const currentSite = ["www.douyin.com","weibo.com","www.weibo.com"].includes(location.hostname);
   const selector = currentSite ? "video" : location.hostname === "www.youtube.com" ? "#movie_player" : ".bpx-player-container";

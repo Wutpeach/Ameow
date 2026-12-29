@@ -334,6 +334,7 @@ pub(crate) fn known(code: &str, stage: &str) -> Failure {
         "E_QUALITY_UNAVAILABLE" => ("The requested short-edge quality is unavailable","Choose another available quality; retry keeps this exact quality"),
         "E_QUALITY_MISMATCH" => ("The saved dimensions differ from the requested quality","The file was not published; retry keeps this exact quality"),
         "E_QUALITY_UNVERIFIED" => ("The requested quality could not be verified","The file was not published; retry with a new explicit selection"),
+        "E_AUDIO_MISSING" => ("This video has no available audio track", "Choose another video with audio"),
         "E_FORMAT_UNAVAILABLE" => (
             "No video format matches the selected quality",
             "Choose a different quality and submit the link again; retrying this task keeps its original quality",
@@ -388,6 +389,7 @@ pub(crate) fn known(code: &str, stage: &str) -> Failure {
             | "E_METADATA_TOO_LARGE"
             | "E_METADATA_INVALID_JSON"
             | "E_ENGINE_FAILED"
+            | "E_AUDIO_MISSING"
             | "E_FORMAT_UNAVAILABLE"
             | "E_ENGINE_OUTPUT_LIMIT"
             | "E_HTTP_FORBIDDEN"

@@ -737,7 +737,7 @@ impl Prototype {
         if let Some(native) = &self.native {
             let scale = native.scale();
             let work = if self.drag.is_some() {
-                native.work_area_at(Native::cursor())
+                Native::try_cursor().map_or_else(|| native.work_area(), |p| native.work_area_at(p))
             } else {
                 native.work_area()
             };
@@ -776,8 +776,7 @@ impl Prototype {
             self.clamp_anchor(Geometry::at(1.));
         }
         if let Some((cursor, anchor)) = self.drag {
-            if Native::left_down() {
-                let p = Native::cursor();
+            if Native::left_down() && let Some(p) = Native::try_cursor() {
                 if (p[0]-cursor[0]).hypot(p[1]-cursor[1])>4. { self.background_clicks.reset(); }
                 self.anchor = [anchor[0] + p[0] - cursor[0], anchor[1] + p[1] - cursor[1]];
                 self.clamp_anchor(Geometry::at(1.));
@@ -952,10 +951,10 @@ impl Render for Prototype {
         let p = Palette::new(self.night);
         let appearance = self.cat_appearance();
         let native = self.native.as_ref().unwrap();
-        let cursor = Native::cursor();
+        let cursor = Native::try_cursor();
         let scale = native.scale();
         self.mascot.set_appearance(appearance);
-        self.mascot.pointer((native.visible() && !self.model.target_full).then_some([
+        self.mascot.pointer(cursor.filter(|_| native.visible() && !self.model.target_full).map(|cursor| [
             (cursor[0] - self.anchor[0]) / scale - self.visual_offset[0],
             (cursor[1] - self.anchor[1]) / scale - self.visual_offset[1],
         ]), now);
@@ -992,10 +991,10 @@ impl Render for Prototype {
             }));
             let _ = log.flush();
         }
-        let rest_pointer = [
+        let rest_pointer = cursor.map(|cursor| [
             (cursor[0] - self.anchor[0]) / scale,
             (cursor[1] - self.anchor[1]) / scale,
-        ];
+        ]).unwrap_or_default();
         let hover_locks = [
             self.model.locks.drag,
             self.model.locks.drop,
@@ -1005,7 +1004,7 @@ impl Render for Prototype {
             now,
             magnetic_spring::Input {
                 pointer: rest_pointer,
-                inside_native: native.inside(),
+                inside_native: cursor.is_some() && native.inside(),
                 full_intent: self.model.target_full,
                 fullness: self.model.fullness,
                 fullness_velocity: self.model.velocity,
@@ -1054,7 +1053,7 @@ impl Render for Prototype {
             .map(|index| if index == 0 { full_corner::Target::Trigger } else { full_corner::Target::Action(index - 1) });
         if self.corner.focused() != corner_focus { self.corner.focus(corner_focus, now, self.model.reduced); }
         if !corner_available && self.corner_focus.iter().any(|f| f.is_focused(window)) { window.focus(&self.focus, cx); }
-        self.corner.pointer(Some([rest_pointer[0] - visual_offset[0], rest_pointer[1] - visual_offset[1]]), now, self.model.reduced);
+        self.corner.pointer(cursor.map(|_| [rest_pointer[0] - visual_offset[0], rest_pointer[1] - visual_offset[1]]), now, self.model.reduced);
         self.corner.tick(now, self.model.reduced);
         let indeterminate = self.unknown_downloading || self
             .downloads
@@ -1142,8 +1141,8 @@ impl Render for Prototype {
                         return;
                     }
                     let paired=this.background_clicks.press(this.now(),[event.position.x.into(),event.position.y.into()],event.click_count,this.background_eligible());
-                    this.drag = (!paired).then(||(Native::cursor(), this.anchor));
-                    this.model.locks.drag = !paired;
+                    this.drag = if paired { None } else { Native::try_cursor().map(|p| (p, this.anchor)) };
+                    this.model.locks.drag = this.drag.is_some();
                     this.model.locks_changed(this.now());
                     cx.notify();
                 }),

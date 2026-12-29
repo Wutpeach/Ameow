@@ -289,6 +289,7 @@ impl Native {
     pub fn work_area_at(&self, point: [f32; 2]) -> [f32; 4] {
         rect_edges(screen_at(point).visibleFrame())
     }
+    pub fn try_cursor() -> Option<[f32; 2]> { Some(Self::cursor()) }
     pub fn cursor() -> [f32; 2] {
         let point = NSEvent::mouseLocation();
         [point.x as f32, (desktop_top() - point.y) as f32]

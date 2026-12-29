@@ -3,6 +3,53 @@ use gpui::{AppContext, Empty, TestAppContext};
 use std::time::Duration;
 
 #[test]
+fn cancelling_restore_before_the_first_read_leaves_queued_pins_on_disk() {
+    let root = tempfile::tempdir().unwrap();
+    let mut owner = super::EditorOwner::new(root.path().into()).unwrap();
+    owner.fixture_hidden = true;
+    let doc = Document::new(ImageData {
+        width: 8,
+        height: 8,
+        rgba: vec![42; 8 * 8 * 4],
+    })
+    .unwrap();
+    for _ in 0..3 {
+        owner
+            .store
+            .create(
+                &doc,
+                super::PinPlacement {
+                    image_only: true,
+                    bounds: [0., 0., 80., 80.],
+                    zoom: 1.,
+                    display: None,
+                },
+            )
+            .unwrap();
+    }
+    let mut app = TestAppContext::single();
+    app.update(|cx| {
+        owner
+            .restore(root.path().into(), Language::English, false, true, cx)
+            .detach();
+        assert_eq!(owner.pending.len(), 3);
+        assert!(!owner.settle(cx).unwrap());
+        assert!(!owner.settle(cx).unwrap());
+        assert!(owner.restore_interrupted());
+        assert_eq!(owner.interrupted.len(), 3);
+        // Withdraw exit before the cancelled tasks have finished draining.
+        owner.restore(root.path().into(), Language::English, false, true, cx).detach();
+        assert!(!owner.restore_interrupted());
+        assert_eq!(owner.pending.iter().filter(|p| !p.cancelled.get()).count(), 3);
+        assert!(!owner.settle(cx).unwrap());
+    });
+    app.run_until_parked();
+    app.update(|cx| assert!(owner.settle(cx).unwrap()));
+    assert!(owner.windows.borrow().is_empty());
+    assert_eq!(owner.store.restore::<Document>().pins.len(), 3);
+}
+
+#[test]
 fn pending_first_save_waits_for_exit_and_close_does_not_restore() {
     let root = tempfile::tempdir().unwrap();
     let store = PinStore::open(root.path().join("pins")).unwrap();

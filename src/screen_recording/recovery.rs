@@ -156,9 +156,46 @@ pub fn find_recordings(root: &Path, output: &Path) -> Result<Vec<RecoverableReco
     if candidates.is_empty() {
         return Ok(Vec::new());
     }
-    let mut runtime = None;
+    // Keep at most two independent probes in flight. Both workers share the same
+    // trusted lease and take the per-session lock before inspecting any media.
+    let parallel = candidates.len() > 1;
+    let queue = Mutex::new(candidates.into_values());
+    let runtime = std::sync::OnceLock::new();
+    let scan = || {
+        let entries = std::iter::from_fn(|| lock(&queue).next());
+        inspect_recordings(root, entries, &runtime)
+    };
+    let mut found = thread::scope(|scope| -> Result<_, String> {
+        let helper = if parallel {
+            thread::Builder::new().spawn_scoped(scope, &scan).ok()
+        } else {
+            None
+        };
+        let mut found = scan()?;
+        if let Some(helper) = helper {
+            found.extend(
+                helper
+                    .join()
+                    .map_err(|_| "Recording recovery worker panicked")??,
+            );
+        }
+        Ok(found)
+    })?;
+    found.sort_by(|a, b| {
+        b.recorded_at
+            .cmp(&a.recorded_at)
+            .then_with(|| a.recovery_directory.cmp(&b.recovery_directory))
+    });
+    Ok(found)
+}
+
+fn inspect_recordings(
+    root: &Path,
+    entries: impl Iterator<Item = RecoverableRecording>,
+    runtime: &std::sync::OnceLock<Result<MediaRuntime, String>>,
+) -> Result<Vec<RecoverableRecording>, String> {
     let mut found = Vec::new();
-    for (_, mut entry) in candidates {
+    for mut entry in entries {
         let Ok(_lease) = sink::SessionLease::acquire(&entry.recovery_directory) else {
             continue;
         };
@@ -189,13 +226,14 @@ pub fn find_recordings(root: &Path, output: &Path) -> Result<Vec<RecoverableReco
         if paths.is_empty() {
             continue;
         }
-        if runtime.is_none() {
-            runtime = Some(
-                MediaRuntime::cached(root.to_path_buf())?
-                    .ok_or("The trusted recording media tools are not available locally")?,
-            );
-        }
-        let runtime = runtime.as_ref().unwrap();
+        let runtime = runtime
+            .get_or_init(|| {
+                MediaRuntime::cached(root.to_path_buf())?.ok_or_else(|| {
+                    "The trusted recording media tools are not available locally".to_owned()
+                })
+            })
+            .as_ref()
+            .map_err(Clone::clone)?;
         runtime
             .lease
             .file("ffmpeg.exe")
@@ -307,11 +345,6 @@ pub fn find_recordings(root: &Path, output: &Path) -> Result<Vec<RecoverableReco
         });
         found.push(entry);
     }
-    found.sort_by(|a, b| {
-        b.recorded_at
-            .cmp(&a.recorded_at)
-            .then_with(|| a.recovery_directory.cmp(&b.recovery_directory))
-    });
     Ok(found)
 }
 

@@ -1,12 +1,11 @@
-import { mediaForPage } from './player.mjs';
-import { xHost, XPlayers } from './x-player.mjs';
+import { mediaForPage, sitePlayers } from './player.mjs';
 
 // Injected in the isolated world, including when automatic page tools are off.
 // Keep no media URLs in the popup, and no strong references to detached players.
-const xPlayers = xHost(location.hostname) && new XPlayers();
+const players = sitePlayers(location.hostname);
 const select = () => {
   const tools = globalThis.ameowPageTools || {};
-  return xPlayers ? (tools.xPlayers || xPlayers).select(tools) : mediaForPage(tools.video);
+  return players ? (tools.sitePlayers || players).select(tools) : mediaForPage(tools.video);
 };
 const initial = !document.hidden && select();
 globalThis.ameowPopupMedia = initial ? bind(initial) : null;

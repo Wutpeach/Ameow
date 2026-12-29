@@ -139,6 +139,7 @@ struct OverlayOpening {
     revision: Option<u64>,
 }
 struct PendingOpen {
+    restore_path: Option<PathBuf>,
     cancelled: Cell<bool>,
     done: Cell<bool>,
     overlay: bool,
@@ -150,10 +151,16 @@ impl Drop for Opening {
     }
 }
 
+enum EditorInput {
+    Capture(Document, PixelRect),
+    Restore(PathBuf, futures::channel::oneshot::Receiver<()>),
+}
+
 pub(crate) struct EditorOwner {
     store: PinStore,
     windows: OverlayPeers,
     pending: Vec<Rc<PendingOpen>>,
+    interrupted: Vec<PathBuf>,
     restoring: Option<futures::future::Shared<Task<Result<(), String>>>>,
     active_peers: OverlayPeers,
     restored: bool,
@@ -184,6 +191,7 @@ impl EditorOwner {
             entry_trace: None,
             windows: Rc::default(),
             pending: Vec::new(),
+            interrupted: Vec::new(),
             restoring: None,
             active_peers: Rc::default(),
             restored: false,
@@ -218,7 +226,14 @@ impl EditorOwner {
                 rgba: snapshot.image.rgba,
             })?;
             self.open_document(
-                doc, bounds, candidates, output_dir, language, night, reduced, None, None, cx,
+                EditorInput::Capture(doc, bounds),
+                candidates,
+                output_dir,
+                language,
+                night,
+                reduced,
+                None,
+                cx,
             )
         })();
         prepared.unwrap_or_else(|error| Task::ready(Err(error)))
@@ -231,47 +246,45 @@ impl EditorOwner {
         reduced: bool,
         cx: &mut App,
     ) -> Task<Result<(), String>> {
-        if self.restored {
+        if self.restored && self.interrupted.is_empty() {
             return Task::ready(Ok(()));
         }
-        let restored = self.store.restore::<Document>();
-        let mut errors = restored
-            .errors
+        let mut errors = Vec::new();
+        let paths = if self.restored {
+            std::mem::take(&mut self.interrupted)
+        } else {
+            self.store.record_paths(&mut errors)
+        };
+        let mut errors = errors
             .into_iter()
             .map(|(p, e)| format!("{}: {e}", p.display()))
             .collect::<Vec<_>>();
         let mut tasks = Vec::new();
-        for pin in restored.pins {
-            if let Err(error) = pin.document.validate() {
-                errors.push(error);
-                continue;
-            }
-            let rect = PixelRect {
-                x: 0,
-                y: 0,
-                width: pin.document.source.width,
-                height: pin.document.source.height,
-            };
+        for path in paths {
+            // Register every pending open before returning, so exit can cancel even
+            // the records that haven't been read yet. Grant one read at a time.
+            let (start, ready) = futures::channel::oneshot::channel();
             match self.open_document(
-                pin.document,
-                rect,
+                EditorInput::Restore(path, ready),
                 CandidateSnapshot::default(),
                 output_dir.clone(),
                 language,
                 night,
                 reduced,
-                Some((pin.id, pin.placement)),
                 None,
                 cx,
             ) {
-                Ok(task) => tasks.push(task),
+                Ok(task) => tasks.push((start, task)),
                 Err(error) => errors.push(error),
             }
         }
         self.restored = true;
+        let previous = self.restoring.take();
         let restoring = cx
             .spawn(async move |_| {
-                for task in tasks {
+                if let Some(previous) = previous { let _ = previous.await; }
+                for (start, task) in tasks {
+                    let _ = start.send(());
                     if let Err(error) = task.await {
                         errors.push(error);
                     }
@@ -303,14 +316,12 @@ impl EditorOwner {
                 rgba: snapshot.image.rgba,
             })?;
             self.open_document(
-                doc,
-                bounds,
+                EditorInput::Capture(doc, bounds),
                 candidates,
                 PathBuf::new(),
                 language,
                 night,
                 true,
-                None,
                 Some(complete),
                 cx,
             )
@@ -319,25 +330,21 @@ impl EditorOwner {
     }
     fn open_document(
         &mut self,
-        doc: Document,
-        desktop: PixelRect,
+        input: EditorInput,
         candidates: CandidateSnapshot,
         output_dir: PathBuf,
         language: Language,
         night: bool,
         reduced: bool,
-        pin: Option<(String, PinPlacement)>,
         complete: Option<SelectionComplete>,
         cx: &mut App,
     ) -> Result<Task<Result<(), String>>, String> {
         let mut displays = cx.displays();
-        if let Some(preferred) = pin.as_ref().and_then(|(_, p)| p.display) {
-            displays.sort_by_key(|d| d.uuid().ok().map(|id| *id.as_bytes()) != Some(preferred));
-        }
+        let capture = matches!(input, EditorInput::Capture(..));
         if displays.is_empty() {
             return Err("No display available".into());
         }
-        let (peers, overlay_closed) = if pin.is_none() {
+        let (peers, overlay_closed) = if capture {
             self.begin_overlay(complete.is_some())
         } else {
             (Rc::default(), None)
@@ -349,8 +356,10 @@ impl EditorOwner {
         #[cfg(not(all(feature = "screen-tools-fixture", debug_assertions)))]
         let hidden = false;
         #[cfg(windows)]
-        let starting_display = if pin.is_none() && complete.is_none() {
-            self.starting_display(&mapping, desktop, hidden)?
+        let starting_display = if let EditorInput::Capture(_, desktop) = &input
+            && complete.is_none()
+        {
+            self.starting_display(&mapping, *desktop, hidden)?
         } else {
             None
         };
@@ -362,7 +371,7 @@ impl EditorOwner {
             displays.sort_by_key(|display| u64::from(display.id()) != id);
         }
         let candidates = Arc::new(candidates);
-        let (pointer_stamp, pointer_error) = if !hidden && pin.is_none() && complete.is_none() {
+        let (pointer_stamp, pointer_error) = if !hidden && capture && complete.is_none() {
             match pointer::capture() {
                 Ok(stamp) => (stamp.map(Arc::new), None),
                 Err(error) => (None, Some(error)),
@@ -370,12 +379,12 @@ impl EditorOwner {
         } else {
             (None, None)
         };
-        let initial_image = if pin.is_none() {
+        let initial_image = if let EditorInput::Capture(doc, desktop) = &input {
             let started = Instant::now();
             let mut pixels = doc.render_full()?;
             if self.selection_controls.pointer && pointer_error.is_none() {
                 if let Some(stamp) = &pointer_stamp {
-                    stamp.paint(&mut pixels, desktop);
+                    stamp.paint(&mut pixels, *desktop);
                 }
             }
             let image = render_image(pixels);
@@ -395,9 +404,13 @@ impl EditorOwner {
         };
         self.pending.retain(|pending| !pending.done.get());
         let pending = Rc::new(PendingOpen {
+            restore_path: match &input {
+                EditorInput::Restore(path, _) => Some(path.clone()),
+                EditorInput::Capture(..) => None,
+            },
             cancelled: Cell::new(false),
             done: Cell::new(false),
-            overlay: pin.is_none(),
+            overlay: capture,
         });
         self.pending.push(pending.clone());
         let opening = Opening(pending);
@@ -410,9 +423,6 @@ impl EditorOwner {
         let entry_trace = self
             .entry_trace
             .filter(|_| std::env::var_os("AMEOW_CAPTURE_TRACE").is_some());
-        let pin_bounds = pin
-            .as_ref()
-            .map(|(_, p)| pin_view::recover(*p, doc.selection, cx));
         #[cfg(all(feature = "screen-tools-fixture", debug_assertions))]
         let cloaked_geometry = self.fixture_cloaked_geometry;
         #[cfg(not(all(feature = "screen-tools-fixture", debug_assertions)))]
@@ -424,10 +434,40 @@ impl EditorOwner {
         let restoring = self.restoring.clone();
         let (completed, completion) = futures::channel::oneshot::channel();
         cx.spawn(async move |cx| {
-        let display_count = displays.len();
-        let mut document = Some(doc);
         let opened = async {
-            if let Some(restoring) = restoring { restoring.await?; }
+            let (doc, desktop, pin) = match input {
+                EditorInput::Capture(doc, desktop) => {
+                    // The host reports restore errors separately. A corrupt PIN must
+                    // not make every subsequent screenshot fail the ordering barrier.
+                    if let Some(restoring) = restoring { let _ = restoring.await; }
+                    (doc, desktop, None)
+                }
+                EditorInput::Restore(path, ready) => {
+                    if ready.await.is_err() || opening.0.cancelled.get() { return Ok(()); }
+                    let reader = store.clone();
+                    let pin = cx.background_executor().spawn(async move {
+                        let pin = reader.load::<Document>(&path)
+                            .map_err(|e| format!("{}: {e}", path.display()))?;
+                        pin.document.validate()?;
+                        Ok::<_, String>(pin)
+                    }).await?;
+                    if opening.0.cancelled.get() { return Ok(()); }
+                    if let Some(preferred) = pin.placement.display {
+                        displays.sort_by_key(|d| d.uuid().ok().map(|id| *id.as_bytes()) != Some(preferred));
+                    }
+                    let rect = PixelRect {
+                        x: 0, y: 0,
+                        width: pin.document.source.width,
+                        height: pin.document.source.height,
+                    };
+                    (pin.document, rect, Some((pin.id, pin.placement)))
+                }
+            };
+            let pin_bounds = pin.as_ref().map(|(_, p)| {
+                cx.update(|cx| pin_view::recover(*p, doc.selection, cx))
+            });
+            let display_count = displays.len();
+            let mut document = Some(doc);
             for (index, display) in displays.into_iter().enumerate() {
                 let closed = cx.update(|cx| peers.borrow().iter().filter_map(|peer| peer.upgrade()).any(|peer| peer.read(cx).closed));
                 if closed { opening.0.cancelled.set(true); }
@@ -933,11 +973,21 @@ impl EditorOwner {
             });
         }
         self.restored = false;
+        self.interrupted.clear();
         Ok(true)
     }
-    pub fn cancel_pending(&self) {
+    pub fn restore_interrupted(&self) -> bool {
+        !self.interrupted.is_empty()
+    }
+    pub fn cancel_pending(&mut self) {
         for pending in &self.pending {
-            pending.cancelled.set(true);
+            // A withdrawn exit must resume only unopened records. Re-enumerating
+            // the store would duplicate open editors, including unsaved edits.
+            if !pending.done.get() && !pending.cancelled.replace(true)
+                && let Some(path) = &pending.restore_path
+            {
+                self.interrupted.push(path.clone());
+            }
         }
     }
     pub fn has_open_work(&self, cx: &App) -> bool {

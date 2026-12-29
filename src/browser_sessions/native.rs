@@ -27,6 +27,7 @@ enum PageOperation {
     SubmitCurrentPage { submission: crate::download::current_page::PageSubmission },
     Submit { url: String, clip: Option<crate::download::request::ClipRange>, quality: Option<crate::download::request::Quality>, exact_short_edge: Option<u64> },
     Appearance {},
+    SubmitAudio { url: String },
     SubmitCover { url: String },
     TaskStatus { task_id: String },
 }
@@ -77,6 +78,11 @@ mod page_protocol_tests {
                 assert!(task["task"]["phase"].is_string());
                 assert!(task["task"]["files"].is_array());
             }
+            let audio = exchange(&client_root, "submit-audio-01", serde_json::json!({"operation":"submit_audio","url":"https://youtu.be/00000000003"}));
+            assert_eq!(audio["ok"], true, "{audio}");
+            assert_eq!(audio["accepted"]["artifact"], "audio");
+            let audio_task = exchange(&client_root, "task-audio-01", serde_json::json!({"operation":"task_status","task_id":audio["accepted"]["task_id"]}));
+            assert_eq!(audio_task["task"]["accepted"]["artifact"], "audio");
             let cover = exchange(&client_root, "submit-cover-01", serde_json::json!({"operation":"submit_cover","url":"https://youtu.be/00000000003"}));
             assert_eq!(cover["ok"], true, "{cover}");
             assert_eq!(cover["accepted"]["artifact"], "cover");
@@ -123,6 +129,7 @@ mod page_protocol_tests {
         assert!(matches!(serde_json::from_value::<PageOperation>(serde_json::json!({"operation":"submit_cover","url":"https://example.com/video"})).unwrap(), PageOperation::SubmitCover { .. }));
         assert!(matches!(serde_json::from_value::<PageOperation>(serde_json::json!({"operation":"task_status","task_id":"instance:1"})).unwrap(), PageOperation::TaskStatus { .. }));
         for operation in [serde_json::json!({"operation":"appearance","url":"https://example.com"}),
+            serde_json::json!({"operation":"submit_audio","url":"https://example.com/video","quality":"Highest"}),
             serde_json::json!({"operation":"submit_cover","url":"https://example.com/video","args":["--write-all-thumbnails"]}),
             serde_json::json!({"operation":"submit_cover","url":"https://example.com/video","output_dir":"private"}),
             serde_json::json!({"operation":"task_status","task_id":"instance:1","output_dir":"private"})] {
@@ -229,7 +236,8 @@ fn serve_with_identity_directory(input: &mut impl Read, output: &mut impl Write,
                         let result = match operation {
                             PageOperation::Submit { url, clip, quality,exact_short_edge } => crate::control::cli::browser_submit_exact(instance.clone(), url, clip, quality,exact_short_edge, message.request_id.clone()),
                             PageOperation::SubmitCurrentPage { submission } => if bytes.len()>crate::download::current_page::MAX_WIRE {Err("E_PAGE_TOO_LARGE".into())}else{crate::control::cli::browser_submit_current_page(instance.clone(),submission,message.request_id.clone())},
-                            PageOperation::SubmitCover { url } => crate::control::cli::browser_cover(instance.clone(), url, message.request_id.clone()),
+                            PageOperation::SubmitCover { url } => crate::control::cli::browser_artifact(instance.clone(), crate::control::Command::SubmitCover { url }, message.request_id.clone()),
+                            PageOperation::SubmitAudio { url } => crate::control::cli::browser_artifact(instance.clone(), crate::control::Command::SubmitAudio { url }, message.request_id.clone()),
                             PageOperation::Appearance {} => unreachable!(),
                             PageOperation::TaskStatus { .. } => unreachable!(),
                             PageOperation::CurrentPageReady {} => unreachable!(),
@@ -261,7 +269,7 @@ fn serve_with_identity_directory(input: &mut impl Read, output: &mut impl Write,
                                 .ok()
                                 .and_then(|p| fs::File::open(p).ok())
                                 .and_then(|f| crate::download::runtime::hash(f).ok());
-                            response["bridge"] = serde_json::json!({"version":env!("CARGO_PKG_VERSION"),"sha256":sha256,"capabilities":["ping","report_failure","page_submit_v1","clip_v1","precise_clip_v1","cat_appearance_v1","quality_submit_v1","cover_submit_v1","task_status_v1","current_page_video_v1","current_page_ready_v1","xhs_official_v1","official_page_v1","indexed_x_video_v1","quality_options_v1","quality_context_v1","exact_quality_v1","quality_port_v1"]});
+                            response["bridge"] = serde_json::json!({"version":env!("CARGO_PKG_VERSION"),"sha256":sha256,"capabilities":["ping","report_failure","page_submit_v1","clip_v1","precise_clip_v1","cat_appearance_v1","quality_submit_v1","audio_submit_v1","cover_submit_v1","task_status_v1","current_page_video_v1","current_page_ready_v1","xhs_official_v1","official_page_v1","indexed_x_video_v1","quality_options_v1","quality_context_v1","exact_quality_v1","quality_port_v1"]});
                         }
                         response
                     }

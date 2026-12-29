@@ -2,6 +2,7 @@ import { captureCurrentWork, captureForSubmit, currentWork } from "./current-pag
 import { HOST } from "./core.mjs";
 import { PAGE_ORIGINS, pageHost, canonicalTarget, clipRange } from "./page-core.mjs";
 import { QUALITY_PRESETS } from './appearance.mjs';
+import { pinterestHost } from './pinterest-player.mjs';
 import { xHost } from './x-player.mjs';
 
 // This function runs in the page world. Return only current work/time evidence.
@@ -178,7 +179,8 @@ export class PageTools {
     if (!sender.documentId || !Number.isSafeInteger(sender.epoch)) throw Error('E_PAGE_TARGET');
     if (message.action === 'popup-options') return this.options(sender,message);
     if (message.action === 'popup-cover') return this.submitCover(message,sender);
-    if (message.action === 'popup-cover-status') return this.taskStatus(message,sender);
+    if (message.action === 'popup-audio') return this.submitAudio(message,sender);
+    if (message.action === 'popup-cover-status' || message.action === 'popup-audio-status') return this.taskStatus(message,sender);
     return this.submit({...message,clip:null},sender);
   }
   async popupMedia(sender) {
@@ -195,15 +197,16 @@ export class PageTools {
     const host = pageHost(sender.url);
     if (!host || sender.frameId !== 0 || !sender.tab?.id || !(sender.popup ? (await this.status(host)).access : await this.enabled(host))) throw Error("E_PAGE_DISABLED");
     const media = sender.popup && await this.popupMedia(sender);
+    if (media && pinterestHost(host)) return canonicalTarget(sender.url,media.evidence);
     if (media && xHost(host)) return canonicalTarget(new URL(sender.url).origin+'/',media.evidence);
-    if (xHost(host)) {
+    if (xHost(host) || pinterestHost(host)) {
       if (!sender.documentId) return null;
       const [result]=await this.api.scripting.executeScript({target:{tabId:sender.tab.id,documentIds:[sender.documentId]},world:'ISOLATED',func:()=>{
         const tools=globalThis.ameowPageTools;
-        if (!tools?.xPlayers || tools.stopped || document.hidden) return null;
-        const media=tools.xPlayers.select(tools);
+        if (!tools?.sitePlayers || tools.stopped || document.hidden) return null;
+        const media=tools.sitePlayers.select(tools);
         if (!media) return null;
-        return {...media.evidence,page_url:location.origin+'/'};
+        return {...media.evidence,page_url:media.evidence.page_url ?? location.origin+'/'};
       }});
       if (result?.documentId!==sender.documentId || pageHost(result.result?.page_url)!==host) return null;
       return canonicalTarget(result.result.page_url,result.result);
@@ -227,7 +230,7 @@ export class PageTools {
     this.pending.add(key);
     try {
       const result = await deliver();
-      if (sender.documentId && !message.clip) setTimeout(()=>this.pending.delete(key),820);
+      if (sender.documentId && (kind !== 'video' || !message.clip)) setTimeout(()=>this.pending.delete(key),820);
       else this.pending.delete(key);
       return result;
     } catch (error) {
@@ -259,7 +262,8 @@ export class PageTools {
       operation={operation:'submit_current_page',submission:{capture,quality:message.quality ?? null,...choice,...reuse}};
       if (new TextEncoder().encode(JSON.stringify(operation)).length>380*1024) throw Error('E_PAGE_TOO_LARGE');
     } else {
-      if (sender.popup || exact!==undefined || currentWork(target) || target.key.startsWith('x:')) await this.confirmBinding(sender,target);
+      // Even a default download can outlive the work or episode that opened the menu.
+      await this.confirmBinding(sender,target);
       if (message.catalogue && !context?.current()) throw Error('E_QUALITY_UNAVAILABLE');
       operation={operation:'submit',url:target.url,clip,...(message.quality===undefined?{}:{quality:message.quality}),...choice};
     }
@@ -303,8 +307,8 @@ export class PageTools {
       capabilities=ping.bridge?.capabilities || [];
     }
     if (target.key.startsWith('x:') && !capabilities.includes('indexed_x_video_v1')) throw Error('E_PAGE_UNSUPPORTED');
-    const fallback={quality:capabilities.includes('quality_submit_v1') ? QUALITY_PRESETS : [], cover:capabilities.includes('cover_submit_v1')};
-    // Cover only needs capability discovery. A catalogue lookup requires a live menu.
+    const fallback={quality:capabilities.includes('quality_submit_v1') ? QUALITY_PRESETS : [], audio:capabilities.includes('audio_submit_v1'), cover:capabilities.includes('cover_submit_v1')};
+    // Audio and cover only need capability discovery. A catalogue lookup requires a live menu.
     if (!message || !capabilities.includes('quality_options_v1')) return fallback;
     try {
       const context=await this.qualityContext(sender,target,message,capabilities);
@@ -336,17 +340,21 @@ export class PageTools {
     }
   }
   async submitCover(message, sender) {
-    return this.once(message,sender,'cover',()=>this.deliverCover(message,sender));
+    return this.once(message,sender,'cover',()=>this.deliverArtifact(message,sender,'cover'));
   }
-  async deliverCover(message,sender) {
+  async submitAudio(message, sender) {
+    return this.once(message,sender,'audio',()=>this.deliverArtifact(message,sender,'audio'));
+  }
+  async deliverArtifact(message,sender,kind) {
     const target = await this.binding(sender);
     if (!target || target.key !== message.key || target.url !== message.url) throw Error('E_PAGE_TARGET');
     if (!/^[a-f0-9-]{36}$/.test(message.request_id || '')) throw Error('E_INVALID_REQUEST');
     const options = await this.options(sender);
-    if (!options.cover) throw Error('E_COVER_UNSUPPORTED');
-    if (sender.popup || target.key.startsWith('x:')) await this.confirmBinding(sender,target);
-    const reply = await this.api.runtime.sendNativeMessage(HOST, {version:1,request_id:message.request_id,operation:{operation:'submit_cover',url:target.url}});
+    if (!options[kind]) throw Error(kind === 'audio' ? 'E_AUDIO_UNSUPPORTED' : 'E_COVER_UNSUPPORTED');
+    await this.confirmBinding(sender,target);
+    const reply = await this.api.runtime.sendNativeMessage(HOST, {version:1,request_id:message.request_id,operation:{operation:'submit_'+kind,url:target.url}});
     if (reply?.version !== 1 || reply.request_id !== message.request_id || !reply.ok || typeof reply.accepted?.task_id !== 'string') throw Error(reply?.error || 'E_BRIDGE');
+    if (kind === 'audio' && reply.accepted.artifact !== kind) throw Error('E_BRIDGE');
     this.remember(reply.accepted.task_id, target, sender); return reply.accepted;
   }
   async taskStatus(message, sender) {

@@ -1,7 +1,6 @@
-import { qualityMenuLevels, qualitySize, clipRange, formatTime, coverDelivery } from "./page-core.mjs";
-import { mediaForPage } from './player.mjs';
+import { qualityMenuLevels, qualitySize, clipRange, formatTime, artifactDelivery, audioStatus } from "./page-core.mjs";
+import { mediaForPage, sitePlayers } from './player.mjs';
 import styles from "./page-ui.css";
-import { xHost, XPlayers } from './x-player.mjs';
 import cat from "../../assets/brand/tray/macos/ameow-menu-bar-white.svg";
 import scissors from "./icons/scissors.svg";
 import markerIn from "./icons/marker-range-in.svg";
@@ -43,6 +42,7 @@ const errors = {
   E_QUALITY_MISMATCH: t('画质不符，未保存。','Resolution mismatch. File not saved.'),
   E_QUALITY_UNVERIFIED: t('无法核实画质，未保存。','Could not verify resolution. File not saved.'),
   E_QUALITY_UNSUPPORTED: "当前浏览器连接不支持选择画质，请更新桌面应用后重试。",
+  E_AUDIO_UNSUPPORTED: t('请更新桌面应用后下载音频。','Update Ameow to download audio.'),
   E_COVER_UNSUPPORTED: "当前浏览器连接不支持下载封面，请更新桌面应用后重试。",
   E_COVER_MISSING: "当前视频没有可下载的封面。",
 };
@@ -82,17 +82,17 @@ class PageVideoTools {
       if (this.binding) this.unbind();
       if (!document.hidden) void this.refresh();
     };
-    if (xHost(location.hostname)) {
-      this.xPlayers=new XPlayers();
-      this.onXPlayer=event=>{
+    this.sitePlayers=sitePlayers(location.hostname);
+    if (this.sitePlayers) {
+      this.onSitePlayer=event=>{
         if (event.target?.closest?.('ameow-page-tools,.ameow-peek')) return;
-        if (event.type==='pointerover' && !event.target?.closest?.('article,[role="dialog"]')) return;
-        clearTimeout(this.xTimer);
-        this.xTimer=setTimeout(()=>void this.refresh(),60);
+        if (event.type==='pointerover' && !event.target?.closest?.('article,[role="dialog"],[data-test-id="pin"],[data-grid-item],[data-pin-id]')) return;
+        clearTimeout(this.siteTimer);
+        this.siteTimer=setTimeout(()=>void this.refresh(),60);
       };
-      for (const name of ['pointerover','play','loadeddata','emptied','scroll']) document.addEventListener(name,this.onXPlayer,true);
+      for (const name of ['pointerover','play','loadeddata','emptied','scroll']) document.addEventListener(name,this.onSitePlayer,true);
     }
-    if (this.xPlayers || ['www.douyin.com','www.xiaohongshu.com','weibo.com','www.weibo.com'].includes(location.hostname)) globalThis.navigation?.addEventListener('currententrychange',this.onEntryChange);
+    if (this.sitePlayers || ['www.douyin.com','www.xiaohongshu.com','weibo.com','www.weibo.com'].includes(location.hostname)) globalThis.navigation?.addEventListener('currententrychange',this.onEntryChange);
     this.onResize = () => { if (this.dialog && !this.closing) this.fitPeek(); };
     window.addEventListener("resize", this.onResize);
     this.onStop = message => {
@@ -119,12 +119,12 @@ class PageVideoTools {
     this.refreshing = true;
     try {
       const href=location.href, epoch=this.bindingEpoch;
-      const select=()=>this.xPlayers ? this.xPlayers.select(this) : mediaForPage(this.video);
+      const select=()=>this.sitePlayers ? this.sitePlayers.select(this) : mediaForPage(this.video);
       const media = select();
       const target = media ? await request("page-binding") : null;
       if (this.stopped || epoch!==this.bindingEpoch) return;
       const after=media && target && select();
-      if (href!==location.href || !media || !target || after?.video!==media.video || (this.xPlayers && (after.target.url!==target.url || media.target.url!==target.url)) || (media.source!==undefined && media.source!==media.video.currentSrc) ||
+      if (href!==location.href || !media || !target || after?.video!==media.video || (this.sitePlayers && (after.target.url!==target.url || media.target.url!==target.url)) || (media.source!==undefined && media.source!==media.video.currentSrc) ||
           (media.stream ? media.stream!==media.video.srcObject : Math.abs(target.duration-media.video.duration)>.5)) { this.unbind(); return; }
       if (this.binding?.key !== target.key || this.video !== media.video || this.player !== media.player || this.boundStream!==media.stream || this.boundSource!==media.source) {
         const changed = this.binding?.key !== target.key;
@@ -161,7 +161,7 @@ class PageVideoTools {
     this.applyAppearance(this.appearance);
     this.select.onclick = () => { this.closeQuality(); this.openPeek(); };
     this.download.onclick = event => { this.closeQuality(); void this.submit(null,undefined,event.isTrusted); };
-    this.quality = iconButton(this.toolbar, "quality", t("选择画质或封面", "Choose quality or cover"), '<span>' + t("画质", "Quality") + '</span><svg viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg>', "quality");
+    this.quality = iconButton(this.toolbar, "quality", t("选择画质、音频或封面", "Choose quality, audio or cover"), '<span>' + t("画质", "Quality") + '</span><svg viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg>', "quality");
     this.quality.setAttribute("aria-expanded", "false");
     this.quality.setAttribute("aria-haspopup", "menu");
     this.quality.inert = true; this.quality.tabIndex = -1;
@@ -332,7 +332,7 @@ class PageVideoTools {
     this.qualityMenu?.remove(); this.qualityMenu=menu;
     menu.className='quality-menu'; menu.setAttribute('role','menu');
     // Video.js and XGPlayer clip their children. Keep the last menu item reachable.
-    if (/^(weibo|douyin|xiaohongshu|x):/.test(key)) {
+    if (/^(weibo|weibo-tv|douyin|xiaohongshu|x|pinterest):/.test(key)) {
       const box=this.player.getBoundingClientRect();
       menu.style.maxHeight='min(440px, '+Math.max(60,Math.floor(Math.min(innerHeight,box.bottom)-box.top-62))+'px)';
       menu.style.maxWidth=Math.max(100,Math.floor(box.width-20))+'px';
@@ -370,15 +370,20 @@ class PageVideoTools {
     const help={Highest:t('最佳可用','Best available'),Balanced:t('最高 1080p','Up to 1080p'),Saver:t('最高 480p','Up to 480p')};
     const label=add(t('按默认下载','Download with default'),'');
     // These actions stay in the same slots. Submission still verifies support.
-    const cover=document.createElement('button');cover.type='button';cover.dataset.cover='';cover.setAttribute('role','menuitem');
-    cover.textContent=t('下载封面','Download cover');
-    let coverRequested=false;
-    cover.onclick=event=>{
-      if (!event.isTrusted || !active()) return;
-      coverRequested=true;
-      void this.submitCover();
+    let artifactRequested=false;
+    const addArtifact=(kind,title)=>{
+      const row=document.createElement('button');
+      row.type='button';row.dataset[kind]='';row.setAttribute('role','menuitem');row.textContent=title;
+      row.onclick=event=>{
+        if (!event.isTrusted || !active()) return;
+        artifactRequested=true;
+        void this.submitArtifact(kind);
+      };
+      menu.insertBefore(row,output);
+      return row;
     };
-    menu.insertBefore(cover,output);
+    const audio=addArtifact('audio',t('仅下载音频','Download audio only'));
+    const cover=addArtifact('cover',t('下载封面','Download cover'));
     this.root.append(menu); this.quality.setAttribute('aria-expanded','true'); this.syncCatMotion();
     if (keyboard) label.parentElement.focus({preventScroll:true});
     let timer;
@@ -388,13 +393,17 @@ class PageVideoTools {
         new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('E_TIMEOUT')),50000)})
       ]);
       if (!active()) return;
+      if (!options.audio) {
+        if (this.root.activeElement===audio) label.parentElement.focus({preventScroll:true});
+        audio.remove();
+      }
       if (!options.cover) {
         if (this.root.activeElement===cover) label.parentElement.focus({preventScroll:true});
         cover.remove();
       }
       catalogue=options.catalogue;
       label.textContent=names[options.default_quality] || '';
-      if (!this.pending && !this.coverTask && !coverRequested) output.textContent='';
+      if (!this.pending && !this.artifactTask && !artifactRequested) output.textContent='';
       const {all:levels,primary}=qualityMenuLevels(options.levels || []);
       const mixed=levels.some(l=>l.audio==='unknown') && levels.some(l=>l.audio && !['unknown','absent'].includes(l.audio));
       const strategies=QUALITY_PRESETS.filter(p=>options.quality?.includes(p));
@@ -435,28 +444,31 @@ class PageVideoTools {
         }
       } else for (const preset of strategies) add(names[preset],help[preset],preset);
       if (this.pending) menu.querySelectorAll('button').forEach(button=>{button.disabled=true});
-      if (!coverRequested && options.cover && this.coverTask?.key===key) void this.pollCover(this.coverTask);
+      if (!artifactRequested && this.artifactTask?.key===key && options[this.artifactTask.kind]) void this.pollArtifact(this.artifactTask);
     } catch (error) {
-      if (!active() || this.pending || this.coverTask || coverRequested) return;
+      if (!active() || this.pending || this.artifactTask || artifactRequested) return;
       if (['E_PAGE_TARGET','E_PAGE_DISABLED'].includes(error.message)) {this.closeQuality();return;}
       output.textContent=error.message==='E_TIMEOUT' ? t('读取超时，可按默认下载或重新打开。','Timed out. Use default or reopen.') : t('未能读取画质，可按默认下载或重新打开。','Could not read resolutions. Use default or reopen.');
     } finally {clearTimeout(timer)}
   }
-  async submitCover() {
+  async submitArtifact(kind) {
+    const audio=kind==='audio';
     if (this.pending || !this.binding) return;
+    clearTimeout(this.artifactTimer);
+    this.artifactTask=null;
     const epoch=this.bindingEpoch;
     const bound = this.binding, menu = this.qualityMenu; this.pending = true;
     menu?.querySelectorAll('button').forEach(button => { button.disabled = true; });
-    const output = menu?.querySelector('p'); if (output) output.textContent = t('正在提交封面…', 'Submitting cover…');
+    const output = menu?.querySelector('p'); if (output) output.textContent = audio ? t('正在提交音频…','Submitting audio…') : t('正在提交封面…', 'Submitting cover…');
     try {
-      const accepted = await request('page-cover', {key:bound.key,url:bound.url,request_id:crypto.randomUUID()});
+      const accepted = await request('page-'+kind, {key:bound.key,url:bound.url,request_id:crypto.randomUUID()});
       if (this.binding?.key === bound.key && output?.isConnected) {
-        output.textContent = t('封面已加入队列', 'Cover added to queue');
-        this.coverTask = {key:bound.key,task_id:accepted.task_id,checks:0};
-        this.coverTimer = setTimeout(() => void this.pollCover(this.coverTask), 1200);
+        output.textContent = audio ? t('音频已加入队列','Audio queued') : t('封面已加入队列', 'Cover added to queue');
+        this.artifactTask = {kind,key:bound.key,task_id:accepted.task_id,checks:0};
+        this.artifactTimer = setTimeout(() => void this.pollArtifact(this.artifactTask), 1200);
       }
     } catch (error) {
-      if (this.binding?.key === bound.key && output?.isConnected) output.textContent = errors[error.message] || t('封面未确认受理，请检查桌面队列后重试。', 'Cover was not confirmed. Check the desktop queue and retry.');
+      if (this.binding?.key === bound.key && output?.isConnected) output.textContent = errors[error.message] || t('未确认受理，请检查桌面队列后重试。', 'Submission was not confirmed. Check the desktop queue and retry.');
     } finally {
       if (epoch===this.bindingEpoch) {
         this.pending=false;
@@ -464,14 +476,14 @@ class PageVideoTools {
       }
     }
   }
-  async pollCover(task) {
-    if (!task || task !== this.coverTask || task.key !== this.binding?.key || this.qualityMenu?.hidden !== false) return;
-    clearTimeout(this.coverTimer);
+  async pollArtifact(task) {
+    if (!task || task !== this.artifactTask || task.key !== this.binding?.key || this.qualityMenu?.hidden !== false) return;
+    clearTimeout(this.artifactTimer);
     const output = this.qualityMenu.querySelector('p');
     try {
       const result = await request('page-task-status', {task_id:task.task_id,key:task.key});
-      if (task !== this.coverTask || task.key !== this.binding?.key || this.qualityMenu?.hidden !== false) return;
-      const state = coverDelivery(result);
+      if (task !== this.artifactTask || task.key !== this.binding?.key || this.qualityMenu?.hidden !== false) return;
+      const state = artifactDelivery(result,task.kind);
       const messages = {
         running:t('正在下载封面…', 'Downloading cover…'), saved:t('封面已保存', 'Cover saved'),
         failed:t('封面下载失败，请在桌面查看原因后重试。', 'Cover download failed. Check the desktop queue and retry.'),
@@ -479,16 +491,16 @@ class PageVideoTools {
         cancelled:t('封面下载已取消', 'Cover download cancelled'),
         unverified:t('封面结果待确认，请查看桌面队列。', 'Cover output is unconfirmed. Check the desktop queue.'),
       };
-      output.textContent = messages[state];
+      output.textContent = task.kind==='audio' ? audioStatus(state,t) : messages[state];
       output.title = state === 'saved' ? result.files.map(file => file.path).join(', ') : result.failure?.reason || result.message || '';
-      if (state === 'running' && ++task.checks < 120) this.coverTimer = setTimeout(() => void this.pollCover(task), 1500);
-      else if (state === 'running') output.textContent = t('封面任务仍在处理中，请在桌面查看进度。', 'The cover task is still running. Check the desktop queue.');
+      if (state === 'running' && ++task.checks < 120) this.artifactTimer = setTimeout(() => void this.pollArtifact(task), 1500);
+      else if (state === 'running') output.textContent = t('任务仍在处理中，请在桌面查看进度。', 'The task is still running. Check the desktop queue.');
     } catch {
-      if (task === this.coverTask && output.isConnected) output.textContent = t('封面已加入队列，暂时无法读取进度，请查看桌面队列。', 'Cover added to queue. Progress is unavailable; check the desktop queue.');
+      if (task === this.artifactTask && output.isConnected) output.textContent = t('已加入队列，暂时无法读取进度，请查看桌面队列。', 'Added to queue. Progress is unavailable; check the desktop queue.');
     }
   }
   closeQuality() {
-    clearTimeout(this.coverTimer);
+    clearTimeout(this.artifactTimer);
     if (this.qualityMenu) this.qualityMenu.hidden = true;
     this.quality?.setAttribute("aria-expanded", "false"); this.syncCatMotion(); this.rest();
   }
@@ -498,7 +510,7 @@ class PageVideoTools {
     try { if (clip !== null) range = clipRange(clip, this.video.duration); }
     catch (error) { this.status(errors[error.message]); return; }
     const currentPage=/^(douyin|xiaohongshu|weibo):/.test(this.binding.key) && clip===null;
-    if ((currentPage || this.xPlayers || quality!==undefined) && !trusted) return;
+    if ((currentPage || this.binding.key.startsWith('weibo-tv:') || this.sitePlayers || quality!==undefined) && !trusted) return;
     const epoch=this.bindingEpoch;
     const exact=typeof quality==='number';
     this.explicitCapture=currentPage;
@@ -553,7 +565,7 @@ class PageVideoTools {
     const from = this.player.getBoundingClientRect();
     this.sourceAspect = location.hostname === "www.xiaohongshu.com" && this.video.videoWidth > 0 && this.video.videoHeight > 0 ? this.video.videoWidth / this.video.videoHeight : from.width / from.height;
     this.placeholder = document.createElement("div");
-    if (this.xPlayers) this.placeholder.className='ameow-x-slot';
+    if (this.sitePlayers) this.placeholder.className=this.sitePlayers.slotClass || 'ameow-x-slot';
     this.placeholder.style.cssText = "width:" + from.width + "px;height:" + from.height + "px;pointer-events:none";
     this.player.before(this.placeholder);
     this.savedStyle = this.player.getAttribute("style");
@@ -1005,7 +1017,7 @@ class PageVideoTools {
     this.catPointerTarget=null; this.catInput='pointer'; this.catStateObserver?.disconnect();
     this.bindingEpoch++; this.pending=false; this.explicitCapture=false; clearTimeout(this.feedbackTimer);
     this.closePeek(true);
-    clearTimeout(this.coverTimer); this.coverTask = null;
+    clearTimeout(this.artifactTimer); this.artifactTask = null;
     document.removeEventListener("pointerdown", this.onQualityOutside, true);
     this.qualityMenu = null; this.quality = null;
     this.feedbackObserver?.disconnect(); this.visibilityObserver?.disconnect(); this.restoreNativeFeedback();
@@ -1016,8 +1028,8 @@ class PageVideoTools {
     this.binding = null; this.boundStream=null; this.boundSource=null;
   }
   stop() {
-    clearTimeout(this.xTimer);
-    if (this.onXPlayer) for (const name of ['pointerover','play','loadeddata','emptied','scroll']) document.removeEventListener(name,this.onXPlayer,true);
+    clearTimeout(this.siteTimer);
+    if (this.onSitePlayer) for (const name of ['pointerover','play','loadeddata','emptied','scroll']) document.removeEventListener(name,this.onSitePlayer,true);
     this.stopped = true; clearTimeout(this.timer); this.unbind();
     document.removeEventListener("visibilitychange", this.onVisibility); chrome.runtime.onMessage.removeListener(this.onStop);
     chrome.storage?.onChanged?.removeListener(this.onAppearance);

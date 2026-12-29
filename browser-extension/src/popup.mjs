@@ -240,11 +240,11 @@ for (const [id, zh, en] of [
   ['session-title','登录态同步','Session sync'], ['tools-title','页面胶囊','Page capsule'],
   ['help-label','使用帮助','Help'], ['confirm-authorize','授权并同步','Allow & sync'],
   ['tools-help','在支持的视频页显示猫头，可直接下载、选画质和切片。无需同步登录态。','Show the cat on supported video pages to download, choose quality or clip a video. Session sync is optional.'],
-  ['usage-help','点击猫头或主按钮按默认画质下载。展开画质菜单的选择仅对本次生效。下载进度和结果可在桌面端查看。','Click the cat or the download button to use the default quality. Menu choices apply once. Check progress and results in the desktop app.']
+  ['usage-help','点击猫头或主按钮按默认画质下载。菜单中的画质、仅下载音频和封面选项仅对本次生效。下载进度和结果可在桌面端查看。','Click the cat or the download button to use the default quality. Quality, audio-only and cover choices apply once. Check progress and results in the desktop app.']
 ]) $(id).textContent = t(zh,en);
 $('toggle-tools').setAttribute('aria-label', t('显示本站页面胶囊','Show the page capsule on this site'));
 $('tools-info').setAttribute('aria-label',t('页面胶囊说明','About the page capsule'));
-$('download-options').title = t('本次画质','Quality for this download');
+$('download-options').title = t('本次下载选项','Download options');
 $('download-options').setAttribute('aria-label',$('download-options').title);
 paintButton($('download'), t('下载当前视频','Download current video'), 'download');
 $('download-options').replaceChildren(makeIcon('chevron'));

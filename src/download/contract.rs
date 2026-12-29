@@ -64,6 +64,7 @@ pub enum AdapterEvent {
 }
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub enum MediaKind {
+    Audio,
     Video,
     Data,
 }
@@ -94,6 +95,7 @@ pub struct VideoOutputExpectation {
 }
 #[derive(Clone, Debug)]
 pub enum VerificationRequirements {
+    Audio,
     Video(VideoExpectation),
     #[cfg(windows)]
     ProbedVideo(VideoExpectation, std::sync::Arc<super::verification::video::LockedProbe>),
@@ -106,7 +108,7 @@ impl VerificationRequirements {
         match self {
             #[cfg(windows)]
             Self::ProbedVideo(video, _) => Some(video.height_cap),
-            Self::Video(video) | Self::Clip { video, .. } => Some(video.height_cap), Self::Media { height_cap } => Some(*height_cap), Self::Data => None }
+            Self::Video(video) | Self::Clip { video, .. } => Some(video.height_cap), Self::Media { height_cap } => Some(*height_cap), Self::Audio | Self::Data => None }
     }
 }
 #[derive(Clone, Debug)]

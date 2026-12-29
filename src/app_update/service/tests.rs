@@ -203,6 +203,39 @@ fn macos_failed_authorization_persists_error_and_requires_manual_retry() {
     assert!(handle.shared.closing.load(Ordering::Acquire));
 }
 #[test]
+fn restart_wait_tracks_empty_setup_quiet_period_and_install_denial() {
+    let root = tempfile::tempdir().unwrap();
+    let (handle, session, queue) = restart_fixture(root.path());
+    let gate = Arc::new(crate::notes::lifecycle::ExitPermit::default());
+    session.attach_host_exit(gate.clone());
+    queue.update_test_preparing(true);
+    handle.poll(&queue, Some(&session));
+    assert_eq!(handle.snapshot().restart_wait, Some(RestartWait::Queue(QueueWait::Components)));
+    assert!(gate.current().is_none());
+    queue.update_test_preparing(false);
+    handle.poll(&queue, Some(&session));
+    assert_eq!(handle.snapshot().restart_wait, Some(RestartWait::QuietPeriod));
+    assert!(gate.current().is_none());
+    let job = queue.submit("https://youtu.be/00000000001".into()).unwrap();
+    queue.update_test_preparing(true);
+    handle.send_tracked(Action::Restart).unwrap();
+    handle.poll(&queue, Some(&session));
+    assert_eq!(handle.tracked().unwrap().phase, "waiting_for_components");
+    queue.update_test_preparing(false);
+    handle.poll(&queue, Some(&session));
+    assert_eq!(handle.tracked().unwrap().phase, "waiting_for_tasks");
+    assert!(gate.current().is_none());
+    assert!(queue.cancel(job));
+    handle.poll(&queue, Some(&session));
+    assert_eq!(handle.tracked().unwrap().phase, "waiting_for_notes");
+    assert!(gate.reject(gate.current().unwrap().id));
+    handle.poll(&queue, Some(&session));
+    assert_eq!(handle.tracked().unwrap().phase, "failed");
+    assert_eq!(handle.snapshot().restart_wait, None);
+    assert!(gate.current().is_none());
+    assert!(queue.submit("https://youtu.be/00000000002".into()).is_ok());
+}
+#[test]
 fn notes_granted_automatic_restart_keeps_permission_during_queue_shutdown() {
     use crate::notes::lifecycle::{ExitPermit, ExitStatus};
     let root = tempfile::tempdir().unwrap();
