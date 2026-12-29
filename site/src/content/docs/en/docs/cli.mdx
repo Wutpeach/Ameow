@@ -119,7 +119,13 @@ If no instance is available, `submit` and `inspect` can start the adjacent ordin
 
 `URL`, `DIR`, and `INSTANCE:JOB` in this table are placeholders. Downloadability depends on the downloader and site. Quality values are `--quality highest`, `--quality balanced`, or `--quality saver`; the output directory must already exist. Submission options affect only this task, not saved defaults.
 
+## Check page extractor status
+
+`ameow-cli --json extractor status` checks the local configuration without starting the desktop app. A false `configured` value means the component is not configured. A true `ready` value means the current file passed verification.
+
 ## For scripts
+
+During quit, restart or update installation, `ameow-cli app status` reports what is still pending. Even with an empty queue, Ameow may be preparing components, releasing resources or waiting for notes to save. `app wait` writes wait hints to standard error except in `--json` mode. Treat the operation as successful only when both `done` and `success` are `true`.
 
 With `--json`, stdout contains one machine result without log messages. `wait` returns exit code 0 for success, 3 for partial success, 4 for failure, 5 for cancellation, and 6 for timeout. See the repository [CLI reference](https://github.com/Wutpeach/Ameow/blob/main/docs/cli.md) for all fields and errors.
 

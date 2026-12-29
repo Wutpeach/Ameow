@@ -1,0 +1,50 @@
+---
+title: "v0.6.0"
+sidebar:
+  label: "v0.6.0 · Unreleased"
+---
+
+0.6.0 is unreleased. The current download is [v0.5.4](https://github.com/Wutpeach/Ameow/releases/tag/v0.5.4). The new features below require 0.6.0.
+
+Open notes, take screenshots and record part of your screen from the desktop cat. In the browser, you can download the current video and choose a different quality just for that download.
+
+**If you already use PIN**, this version can open older PIN recovery records. Once you save them in this version, earlier builds cannot read the updated records. Save important pins as image files before upgrading if you plan to switch back.
+
+## Desktop tools
+
+- Expand the cat and use the shortcuts by the cat in the corner of Full. Keep text and images in floating notes, search earlier notes or keep a reference image in view.
+- Select an area to annotate, copy, save or pin a screenshot. You can also record that area. Screenshot annotations stay out of the recording. If recording stops unexpectedly, try **Recover recordings**.
+- Choose from six cat designs in Settings. **Hide notes from capture** temporarily hides your notes while Ameow captures the screen and restores them afterwards. Other screen-sharing apps may still show them.
+
+## Download from the browser
+
+- On a recognized video page, click the cat by the player to use your default quality. You can also open the extension and choose **Download current video**, even with the page capsule turned off for that site. Open **Download options** to change quality or, when available, choose **Download audio only** or **Download cover**. These choices apply just once.
+- For regular video downloads, the check mark on the cat means Ameow accepted the task. Check progress and results in the desktop app. Full shows the transcoding stage only while Ameow is actually re-encoding media.
+- The extension requests access to all HTTP and HTTPS sites. If your browser restricts access, allow the current site and refresh. Session sync requires separate approval for the displayed site and its subdomains. Turning off the page capsule leaves sync unchanged. Availability and quality still depend on the site and your access.
+
+## Downloads and saved files
+
+- Under **Network & concurrency**, adjust concurrent downloads and connections per task. The default is three concurrent downloads, adjustable from one to six. Lowering the limit lets active tasks finish. You can also set a shared speed limit for HTTP and HTTPS downloads.
+- When saving MP4 files, Ameow can keep compatible SDR HEVC video tracks without re-encoding them.
+- You can change the theme or default quality while your save folder is offline. Opening a saved folder now goes directly to Windows or macOS.
+- When quitting, restarting or installing an update, you can see which tasks, components or note saves are still pending. From the command line, run `ameow-cli app status` to check the reason.
+- The Windows installer finishes the upgrade before offering to launch Ameow. If it cannot finish, it explains what went wrong and how to retry.
+
+## First installation
+
+- **Windows x64** — For most users, run the installer and open Ameow from Start. For portable use, extract the whole ZIP into a writable folder and run the top-level `Ameow.exe`.
+- **Apple Silicon Mac (macOS 13 or later)** — Extract the Mac ZIP, move the whole `Ameow.app` to `/Applications` or `~/Applications` and open it from Finder.
+
+Choose a writable save folder. Ameow fetches download components as needed on first use.
+
+## Upgrading from 0.5.4
+
+**Windows installer** — Download the full new installer, quit Ameow and install into the existing folder. Keep your data and skip uninstalling first. This refreshes the launcher and the Windows uninstaller. An in-app update leaves the old uninstaller in place. If uninstalling 0.5.4 stopped partway through, keep the original folder, close programs using its files and run the full new installer. If that fails, keep the error details for support.
+
+**Windows portable** — Quit, extract the entire ZIP into a new folder and run the top-level `Ameow.exe`. Check shortcuts and startup settings. Keep all files together.
+
+**Mac** — Follow the update prompt or quit and replace the entire `Ameow.app` with the new copy.
+
+**Chrome and Edge extension** — In Settings → Maintenance, choose **Set up extension** and copy the current path. Reload Ameow at `chrome://extensions` or `edge://extensions`. If the path changed, remove the old entry and choose **Load unpacked** to select the new folder. Review the permissions, refresh open pages and check site sync.
+
+See [installation and upgrades](../../downloads/), [desktop tools](../../desktop/tools/) and [browser extension](../../extension/).

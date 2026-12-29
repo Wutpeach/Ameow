@@ -5,15 +5,15 @@
 Ameow 是面向后期和内容创作者的桌面素材下载工具。采集视频和封面，在支持的视频页面圈选片段，也可复用自己授权的浏览器会话。下载进度、队列和保存结果都在桌面浮窗里查看。
 
 <p align="center">
-  <a href="https://github.com/Wutpeach/Ameow/releases/latest"><strong>下载 Ameow</strong></a> ·
+  <a href="https://github.com/Wutpeach/Ameow/releases/tag/v0.5.4"><strong>下载 Ameow</strong></a> ·
   <a href="https://wutpeach.github.io/Ameow/docs/"><strong>使用手册</strong></a> ·
   <a href="README.en.md">English</a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/Wutpeach/Ameow/releases/latest"><img src="https://img.shields.io/github/v/release/Wutpeach/Ameow?style=flat-square&amp;labelColor=30363d&amp;label=&amp;color=0b78d0&amp;logo=github&amp;logoColor=white" alt="Ameow 最新正式版本" height="20"></a>
-  <a href="https://github.com/Wutpeach/Ameow/releases/latest"><img src="https://img.shields.io/badge/Windows-x64-0b78d0?style=flat-square&amp;labelColor=30363d" alt="Windows x64" height="20"></a>
-  <a href="https://github.com/Wutpeach/Ameow/releases/latest"><img src="https://img.shields.io/badge/macOS-arm64-0b78d0?style=flat-square&amp;labelColor=30363d&amp;logo=apple&amp;logoColor=white" alt="macOS Apple Silicon arm64" height="20"></a>
+  <a href="https://github.com/Wutpeach/Ameow/releases/tag/v0.5.4"><img src="https://img.shields.io/github/v/release/Wutpeach/Ameow?style=flat-square&amp;labelColor=30363d&amp;label=&amp;color=0b78d0&amp;logo=github&amp;logoColor=white" alt="Ameow 最新正式版本" height="20"></a>
+  <a href="https://github.com/Wutpeach/Ameow/releases/tag/v0.5.4"><img src="https://img.shields.io/badge/Windows-x64-0b78d0?style=flat-square&amp;labelColor=30363d" alt="Windows x64" height="20"></a>
+  <a href="https://github.com/Wutpeach/Ameow/releases/tag/v0.5.4"><img src="https://img.shields.io/badge/macOS-arm64-0b78d0?style=flat-square&amp;labelColor=30363d&amp;logo=apple&amp;logoColor=white" alt="macOS Apple Silicon arm64" height="20"></a>
   <a href="https://github.com/Wutpeach/Ameow/blob/main/Cargo.toml"><img src="https://img.shields.io/badge/Rust-GPUI-0b78d0?style=flat-square&amp;labelColor=30363d&amp;logo=rust&amp;logoColor=white" alt="Rust / GPUI" height="20"></a>
   <a href="https://github.com/Wutpeach/Ameow/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-MIT-0b78d0?style=flat-square&amp;labelColor=30363d" alt="应用代码 MIT 许可" height="20"></a>
   <a href="https://github.com/Wutpeach/Ameow/actions/workflows/rust.yml?query=branch%3Amain"><img src="https://img.shields.io/github/actions/workflow/status/Wutpeach/Ameow/rust.yml?style=flat-square&amp;labelColor=30363d&amp;branch=main&amp;label=CI&amp;logo=githubactions&amp;logoColor=white" alt="Ameow main 分支 Rust Windows CI 状态" height="20"></a>
@@ -21,9 +21,12 @@ Ameow 是面向后期和内容创作者的桌面素材下载工具。采集视�
 
 ## 能做什么
 
-- **链接采集**：解析视频链接，将结果保存到指定目录。
+0.6.0 尚未发布。当前下载为 [v0.5.4](https://github.com/Wutpeach/Ameow/releases/tag/v0.5.4)，以下新功能需使用 0.6.0。
+
+- **下载视频**：粘贴作品链接，将视频保存到指定目录。
 - **片段下载**：在支持的视频页面，用 Peek 和 Marker 选出需要的一段。
 - **队列与画质**：查看进度、取消任务、重试失败项，选择最高、均衡或省流量。
+- **桌面工具**：从 Full 角落打开便笺、截图或录屏。可标注、复制或钉住截图，在便笺里整理文字和参考图。
 - **浏览器与脚本**：可选扩展提供页面工具和登录态同步；CLI 与桌面共用同一队列。
 
 视频站点可查 [yt-dlp 支持列表](https://github.com/yt-dlp/yt-dlp/blob/master/supportedsites.md)。请优先使用单个视频的作品链接。站点会变化，最终以实际解析与下载结果为准。
@@ -32,8 +35,8 @@ Ameow 是面向后期和内容创作者的桌面素材下载工具。采集视�
 
 | 系统 | 选择的下载包 |
 | --- | --- |
-| Windows x64 | [安装程序或便携 ZIP](https://github.com/Wutpeach/Ameow/releases/latest) |
-| Apple Silicon Mac，macOS 13 或更新 | [Mac ZIP](https://github.com/Wutpeach/Ameow/releases/latest) |
+| Windows x64 | [安装程序或便携 ZIP](https://github.com/Wutpeach/Ameow/releases/tag/v0.5.4) |
+| Apple Silicon Mac，macOS 13 或更新 | [Mac ZIP](https://github.com/Wutpeach/Ameow/releases/tag/v0.5.4) |
 
 Intel Mac 和 Linux 没有对应构建。
 
@@ -43,7 +46,11 @@ Intel Mac 和 Linux 没有对应构建。
 
 详细步骤见[安装指南](https://wutpeach.github.io/Ameow/docs/downloads/)和[使用手册](https://wutpeach.github.io/Ameow/docs/)。
 
-以下动图使用示例数据演示界面。
+从 0.5.4 升级到 0.6.0 时，Windows 安装版请正常退出后用新版完整安装程序覆盖原目录，无需先卸载。应用内更新不会替换旧卸载器。便携版请解压到新目录，Mac 请替换完整 App。
+
+**使用过 PIN 贴图的用户请留意**：新版能打开旧的 PIN 恢复记录。用新版保存后，旧版将无法读取更新后的记录。如果还要回旧版使用，请在升级前把重要贴图另存为图片。
+
+以下动图使用示例数据演示操作。
 
 ## 桌面小猫
 
@@ -71,14 +78,20 @@ Intel Mac 和 Linux 没有对应构建。
   <img src="docs/images/readme/clip-selection.gif" alt="Peek 示例在 1 秒处设置 Marker，并将片段范围扩展至 4 秒；精确开关默认关闭。" width="560">
 </p>
 
-## 登录态同步
+## 在浏览器里下载
 
-页面工具与登录态同步需要 Chrome/Edge 扩展（Chromium 120 或更新）。在设置中点击“配置扩展”，按同页路径与演示加载扩展，再在网页中确认站点范围并授权。
+在可识别的视频页，点击播放器旁的猫头按默认画质下载。也可打开扩展，点击「下载当前视频」，即使本站的页面胶囊已关闭也能用。展开本次下载选项可改选画质，或在可用时选择「仅下载音频」「下载封面」。这些选择只对本次生效。
 
-同步复用浏览器已有会话，不会替你登录，也不验证网站是否仍接受该会话。页面工具开关与站点会话授权彼此独立。
+普通视频提交后，网页猫头上的小勾只表示任务已受理。到桌面端查看进度和结果。只有实际转码时，Full 才会显示「转码中」。
+
+Chrome 或 Edge（Chromium 120 或更新）首次加载时，请在「配置扩展」复制路径，到扩展管理页启用开发者模式，选择「加载已解压的扩展程序」并打开对应目录。
+
+**Chrome 和 Edge 扩展**：在「设置 → 更新与维护」中选择「配置扩展」，复制当前路径。打开 `chrome://extensions` 或 `edge://extensions` 重载 Ameow。若路径变了，先移除旧加载项，再选择「加载已解压的扩展程序」并选中新目录。按提示确认权限，刷新已打开的网页并检查站点同步状态。
+
+浏览器的网站访问与登录态同步分开管理。需要同步时请核对站点及其子域，再选择「授权并同步」。
 
 <p align="center">
-  <img src="docs/images/readme/session-sync.gif" alt="扩展显示当前网页 bilibili.com：切片/下载 工具条保持开启，点击授权后显示已同步；诊断旁提供复制按钮。" width="560">
+  <img src="docs/images/readme/popup-060-zh.png" alt="扩展显示当前站点、下载当前视频、页面胶囊和登录态同步。" width="276">
 </p>
 
 ## 常见问题

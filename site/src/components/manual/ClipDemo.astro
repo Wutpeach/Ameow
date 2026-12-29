@@ -2,7 +2,7 @@
 interface Props { lang?: 'zh' | 'en'; }
 const { lang = 'zh' } = Astro.props;
 const t = (zh: string, en: string) => lang === 'en' ? en : zh;
-const src = import.meta.env.BASE_URL.replace(/\/$/,'') + '/manual/browser/clip.html';
+const src = import.meta.env.BASE_URL.replace(/\/$/,'') + '/manual/browser/clip.html?lang=' + lang;
 ---
 <figure class="clip-demo" data-figure="clip-demo">
   <ameow-clip-demo data-lang={lang} role="group" aria-label={t('在切片界面标记并拖动片段边界', 'Mark and drag clip boundaries in the extension interface')}>

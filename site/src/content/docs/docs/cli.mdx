@@ -119,7 +119,13 @@ task='INSTANCE:JOB'
 
 表中的 `URL`、`DIR`、`INSTANCE:JOB` 均为占位符；URL 是否可下载由实际下载器和站点决定。画质参数为 `--quality highest`、`--quality balanced` 或 `--quality saver`；保存目录必须已存在。提交选项只影响本次任务，不改默认设置。
 
+## 查看页面解析器状态
+
+`ameow-cli --json extractor status` 只查询本机配置和可用状态，不启动桌面应用。`configured` 为 false 表示未配置，`ready` 表示当前文件通过校验。
+
 ## 脚本需要注意
+
+退出、重启或安装更新时，`ameow-cli app status` 会显示当前等待原因。即使队列已空，也可能还在准备组件、清理资源或等待便签保存。`app wait` 把等待提示写到标准错误，`--json` 模式不输出这些提示。脚本只在 `done` 和 `success` 都为 `true` 时把操作视为成功。
 
 `--json` 让 stdout 只输出一个机器结果，日志不混入其中。`wait` 的退出码区分成功 0、部分成功 3、失败 4、取消 5、超时 6；其他错误和完整字段见仓库 [CLI 参考](https://github.com/Wutpeach/Ameow/blob/main/docs/cli.md)。
 

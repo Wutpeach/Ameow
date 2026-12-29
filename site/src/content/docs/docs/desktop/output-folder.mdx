@@ -6,7 +6,7 @@ description: 选择输出目录、拖入文件夹和打开下载结果。
 import { Aside } from '@astrojs/starlight/components';
 import ManualFigure from '../../../../components/manual/ManualFigure.astro';
 
-在设置的下载页选择存在且可写的文件夹，也可打开目录或复制路径。
+在「设置 → 下载 → 素材保存目录」选择存在且可写的文件夹，也可打开目录或复制路径。
 
 <ManualFigure kind="settings-download" />
 
@@ -25,3 +25,5 @@ import ManualFigure from '../../../../components/manual/ManualFigure.astro';
 ## 打开下载结果
 
 双击 Full 空白背景，或在设置中打开当前已确认的目录。保存变更期间不会打开旧目录。若[找不到文件](../../troubleshooting/#files)，先确认任务完成，再检查提交时的位置；应用不会悄悄切换到其他目录。
+
+打开已保存的文件夹时，Ameow 直接交给 Windows 或 macOS 打开。共享盘离线时，系统可能提示无法打开。你仍可修改主题或默认画质，不必先连上共享盘。重新选择目录时会检查目录是否有效，保存文件时也会检查能否写入。

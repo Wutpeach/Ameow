@@ -5,15 +5,15 @@
 Ameow is a desktop media downloader for editors and content creators. Collect videos and cover images, mark clips on supported video pages, and reuse browser sessions you authorize. Follow progress, manage the queue and check saved results from the floating window.
 
 <p align="center">
-  <a href="https://github.com/Wutpeach/Ameow/releases/latest"><strong>Download Ameow</strong></a> ·
+  <a href="https://github.com/Wutpeach/Ameow/releases/tag/v0.5.4"><strong>Download Ameow</strong></a> ·
   <a href="https://wutpeach.github.io/Ameow/en/docs/"><strong>User manual</strong></a> ·
   <a href="README.md">简体中文</a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/Wutpeach/Ameow/releases/latest"><img src="https://img.shields.io/github/v/release/Wutpeach/Ameow?style=flat-square&amp;labelColor=30363d&amp;label=&amp;color=0b78d0&amp;logo=github&amp;logoColor=white" alt="Latest stable Ameow release" height="20"></a>
-  <a href="https://github.com/Wutpeach/Ameow/releases/latest"><img src="https://img.shields.io/badge/Windows-x64-0b78d0?style=flat-square&amp;labelColor=30363d" alt="Windows x64" height="20"></a>
-  <a href="https://github.com/Wutpeach/Ameow/releases/latest"><img src="https://img.shields.io/badge/macOS-arm64-0b78d0?style=flat-square&amp;labelColor=30363d&amp;logo=apple&amp;logoColor=white" alt="macOS Apple Silicon arm64" height="20"></a>
+  <a href="https://github.com/Wutpeach/Ameow/releases/tag/v0.5.4"><img src="https://img.shields.io/github/v/release/Wutpeach/Ameow?style=flat-square&amp;labelColor=30363d&amp;label=&amp;color=0b78d0&amp;logo=github&amp;logoColor=white" alt="Latest stable Ameow release" height="20"></a>
+  <a href="https://github.com/Wutpeach/Ameow/releases/tag/v0.5.4"><img src="https://img.shields.io/badge/Windows-x64-0b78d0?style=flat-square&amp;labelColor=30363d" alt="Windows x64" height="20"></a>
+  <a href="https://github.com/Wutpeach/Ameow/releases/tag/v0.5.4"><img src="https://img.shields.io/badge/macOS-arm64-0b78d0?style=flat-square&amp;labelColor=30363d&amp;logo=apple&amp;logoColor=white" alt="macOS Apple Silicon arm64" height="20"></a>
   <a href="https://github.com/Wutpeach/Ameow/blob/main/Cargo.toml"><img src="https://img.shields.io/badge/Rust-GPUI-0b78d0?style=flat-square&amp;labelColor=30363d&amp;logo=rust&amp;logoColor=white" alt="Rust / GPUI" height="20"></a>
   <a href="https://github.com/Wutpeach/Ameow/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-MIT-0b78d0?style=flat-square&amp;labelColor=30363d" alt="MIT license for the application code" height="20"></a>
   <a href="https://github.com/Wutpeach/Ameow/actions/workflows/rust.yml?query=branch%3Amain"><img src="https://img.shields.io/github/actions/workflow/status/Wutpeach/Ameow/rust.yml?style=flat-square&amp;labelColor=30363d&amp;branch=main&amp;label=CI&amp;logo=githubactions&amp;logoColor=white" alt="Ameow Rust Windows CI on the main branch" height="20"></a>
@@ -21,9 +21,12 @@ Ameow is a desktop media downloader for editors and content creators. Collect vi
 
 ## What you can do
 
-- **Collect media links:** resolve video links and save results to your chosen folder.
+0.6.0 is unreleased. The current download is [v0.5.4](https://github.com/Wutpeach/Ameow/releases/tag/v0.5.4). The new features below require 0.6.0.
+
+- **Download a video:** paste a video link and save the file to your chosen folder.
 - **Download a clip:** use Peek and Marker on supported video pages to select the part you want.
 - **Manage progress and quality:** follow the queue, cancel tasks, retry failures, and choose Highest, Balanced or Data saver.
+- **Desktop tools:** open Notes, Screenshot or Recording from the corner of Full. Annotate, copy or pin screenshots and keep text and reference images in notes.
 - **Use a browser or scripts:** the optional extension adds page tools and session sync; the CLI shares the desktop queue.
 
 Check the [yt-dlp site list](https://github.com/yt-dlp/yt-dlp/blob/master/supportedsites.md) for video support. Use a link to a single video when possible. Websites change; actual support depends on whether the link can be resolved and downloaded.
@@ -32,8 +35,8 @@ Check the [yt-dlp site list](https://github.com/yt-dlp/yt-dlp/blob/master/suppor
 
 | System | Package to choose |
 | --- | --- |
-| Windows x64 | [Installer or portable ZIP](https://github.com/Wutpeach/Ameow/releases/latest) |
-| Apple Silicon Mac, macOS 13 or later | [Mac ZIP](https://github.com/Wutpeach/Ameow/releases/latest) |
+| Windows x64 | [Installer or portable ZIP](https://github.com/Wutpeach/Ameow/releases/tag/v0.5.4) |
+| Apple Silicon Mac, macOS 13 or later | [Mac ZIP](https://github.com/Wutpeach/Ameow/releases/tag/v0.5.4) |
 
 No Intel Mac or Linux build is provided.
 
@@ -43,7 +46,11 @@ No Intel Mac or Linux build is provided.
 
 See the [installation guide](https://wutpeach.github.io/Ameow/en/docs/downloads/) and [user manual](https://wutpeach.github.io/Ameow/en/docs/) for detailed steps.
 
-The following GIFs demonstrate the interface with example data.
+When upgrading from 0.5.4 to 0.6.0 on Windows, quit and run the full installer in the existing folder without uninstalling first. An in-app update leaves the old uninstaller in place. For portable use, extract to a new folder. On Mac, replace the whole app.
+
+**If you already use PIN**, this version can open older PIN recovery records. Once you save them in this version, earlier builds cannot read the updated records. Save important pins as image files before upgrading if you plan to switch back.
+
+The following examples use sample data.
 
 ## Your desktop cat
 
@@ -71,14 +78,20 @@ With the extension loaded, use Peek and Marker on a YouTube or Bilibili page pla
   <img src="docs/images/readme/clip-selection.gif" alt="A Peek example marks one second and extends the range to four seconds, with Precise off by default." width="560">
 </p>
 
-## Browser session sync
+## Download from the browser
 
-Page tools and session sync require the Chrome/Edge extension (Chromium 120 or later). Choose Set up extension in Settings, use the path and demo on that page to load it, then confirm the site scope and authorize it from the webpage.
+On a recognized video page, click the cat by the player to use your default quality. You can also open the extension and choose **Download current video**, even with the page capsule turned off for that site. Open **Download options** to change quality or, when available, choose **Download audio only** or **Download cover**. These choices apply just once.
 
-Sync reuses the browser session you already have. It does not sign you in or verify that the site still accepts the session. The Page tools switch and site-session permission are independent.
+For regular video downloads, the check mark on the cat means Ameow accepted the task. Check progress and results in the desktop app. Full shows the transcoding stage only while Ameow is actually re-encoding media.
+
+For a first installation in Chrome or Edge (Chromium 120 or later), copy the path from **Set up extension** in Ameow. Enable Developer mode on the extensions page and choose **Load unpacked** to open that folder.
+
+**Chrome and Edge extension** — In Settings → Maintenance, choose **Set up extension** and copy the current path. Reload Ameow at `chrome://extensions` or `edge://extensions`. If the path changed, remove the old entry and choose **Load unpacked** to select the new folder. Review the permissions, refresh open pages and check site sync.
+
+Browser site access and session sync are separate. To sync, check the site and its subdomains, then choose **Allow & sync**.
 
 <p align="center">
-  <img src="docs/images/readme/session-sync.gif" alt="The popup shows bilibili.com with the Clip/download toolbar on. Authorize changes to Synced when selected; a copy button is available next to Diagnostics." width="560">
+  <img src="docs/images/readme/popup-060-en.png" alt="The extension shows the current site, Download current video, Page capsule and Session sync." width="276">
 </p>
 
 ## Frequently asked questions

@@ -1,6 +1,6 @@
 # README media
 
-The four GIFs illustrate real product interfaces with isolated example states.
+The GIFs and popup stills illustrate real product interfaces with isolated example states.
 Both READMEs share them, with localized copy and alternative text. They are
 **not live download or account-validation recordings**.
 
@@ -8,8 +8,10 @@ Both READMEs share them, with localized copy and alternative text. They are
 | --- | --- |
 | [Desktop cat](desktop-cat.gif) / [poster](desktop-cat-poster.png) | Native Windows Gallery: Compact idle, Full, then the paw-first Compact entrance. The pointer is an editorial overlay; scene changes are injected. Compact → Full uses an editorial cut; Full → Compact retains the recorded shrink and paw-first entrance. |
 | [Paste a link](paste-link.gif) / [poster](paste-link-poster.png) | Native Gallery's idle, resolving and downloading states for the same synthetic job. Ctrl + V is an editorial hint, with no physical input or clipboard access. Timing does not measure network speed. |
-| [Clip selection](clip-selection.gif) / [poster](clip-poster.png) | The current Peek UI runs in a local example player using Ameow's public homepage dancer clip. A synthetic Marker at 1s and range to 4s, with Precise initially off; no download submission. |
-| [Session sync](session-sync.gif) / [poster](session-sync-poster.png) | The current 240px compact Popup, rendered headlessly from the unchanged product build. One synthetic, already-authorized bilibili.com page moves from Sync status unknown to Synced. Page tools stays on independently, with the copy-only Diagnostics row. The transport adapts the approved preview's safe responses; no permission dialog, Cookie, Native host or account is accessed. |
+| [Clip selection](clip-selection.gif) / [poster](clip-poster.png) | The earlier Peek UI runs in a local example player using Ameow's public homepage dancer clip. A synthetic Marker at 1s and range to 4s, with Precise initially off; no download submission. |
+| [Session sync](session-sync.gif) / [poster](session-sync-poster.png) | The historical 240px compact Popup, rendered headlessly from the unchanged product build. One synthetic, already-authorized bilibili.com page moves from Sync status unknown to Synced. Page tools stays on independently, with the copy-only Diagnostics row. The transport adapts the approved preview's safe responses; no permission dialog, Cookie, Native host or account is accessed. |
+
+The current READMEs use popup-060-zh.png and popup-060-en.png from the 0.6.0 extension rendered in the local manual with a synthetic site. The earlier session GIF is retained for reference only.
 
 The session GIF starts **after site authorization** and shows an explicit sync;
 it does not depict browser permission confirmation or prove that a website will
