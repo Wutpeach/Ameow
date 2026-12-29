@@ -24,6 +24,7 @@ pub use media::{ExportJob, ExportSnapshot, MediaRuntime};
 pub use preferences::{ExportTracks, RecordingControls, RecordingPreferences, RecordingQuality};
 pub use recovery::{find_recordings, mark_discarded};
 use serde::{Deserialize, Serialize};
+pub use sink::{FramePainter, FramePixels};
 use std::{
     fs,
     path::PathBuf,
@@ -215,8 +216,12 @@ impl RecordingSession {
     /// Called on the encoder thread for each output frame with source-clock time and BGRA pixels.
     pub fn set_frame_painter(
         &self,
-        painter: Box<dyn FnMut(Duration, u32, u32, &mut [u8]) -> Result<(), String> + Send>,
+        mut painter: Box<dyn FnMut(Duration, u32, u32, &mut [u8]) -> Result<(), String> + Send>,
     ) {
+        self.set_lazy_frame_painter(Box::new(move |at, w, h, pixels| painter(at, w, h, pixels)));
+    }
+    /// Inspect each output slot before requesting mutable pixels for visible annotations.
+    pub fn set_lazy_frame_painter(&self, painter: FramePainter) {
         self.sink.set_frame_painter(Some(painter));
     }
     pub fn clear_frame_painter(&self) {

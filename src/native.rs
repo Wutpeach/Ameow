@@ -92,7 +92,7 @@ impl NativeResearch {
             "topmost":exstyle & WS_EX_TOPMOST.0 as isize != 0,
             "visible":unsafe { IsWindowVisible(hwnd).as_bool() },
             "bounds":[rect.left, rect.top, rect.right, rect.bottom],
-            "cursor":Native::cursor(), "scale":unsafe { GetDpiForWindow(hwnd) } as f32 / 96.,
+            "cursor":Native::try_cursor(), "scale":unsafe { GetDpiForWindow(hwnd) } as f32 / 96.,
             "pointer_ready":self.last_applied.is_some(),
             "foreground":unsafe { GetForegroundWindow().0 as usize }, "result":result
         }).to_string());
@@ -405,23 +405,18 @@ impl Native {
         let r = info.rcWork;
         [r.left as f32, r.top as f32, r.right as f32, r.bottom as f32]
     }
-    pub fn cursor() -> [f32; 2] {
+    pub fn try_cursor() -> Option<[f32; 2]> {
         #[cfg(any(test, all(feature = "app-update-fixture", debug_assertions)))]
-        if let Some(pointer) = FIXTURE_POINTER.get() { return pointer; }
+        if let Some(pointer) = FIXTURE_POINTER.get() { return Some(pointer); }
         let mut p = POINT::default();
-        unsafe {
-            let result = GetCursorPos(&mut p);
-            // Windows denies cursor access when the development desktop is inactive.
-            #[cfg(all(feature = "dev-tools", debug_assertions))]
-            if result.is_err() { return [-100_000., -100_000.]; }
-            result.expect("cursor");
-        }
-        [p.x as f32, p.y as f32]
+        // An inactive input desktop can deny access. Never use a synthetic drag origin.
+        unsafe { GetCursorPos(&mut p) }.ok()?;
+        Some([p.x as f32, p.y as f32])
     }
     pub fn inside(&self) -> bool {
         // show:false leaves GPUI's CW_USEDEFAULT HWND in temporary bounds. They
         // cannot author a pointer/Full intent until our first atomic apply/show ends.
-        pointer_inside(self.pointer_ready(), Self::cursor(), self.bounds())
+        Self::try_cursor().is_some_and(|p| pointer_inside(self.pointer_ready(), p, self.bounds()))
     }
     fn pointer_ready(&self) -> bool { self.research.borrow().last_applied.is_some() }
     pub fn left_down() -> bool {

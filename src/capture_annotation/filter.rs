@@ -299,8 +299,8 @@ fn blur(bytes: &mut [u8], width: usize, height: usize, radii: [usize; 3]) -> Res
     }
     let mut scratch = buffer(bytes.len())?;
     for radius in radii {
-        box_pass(bytes, &mut scratch, width, height, radius, true);
-        box_pass(&scratch, bytes, width, height, radius, false);
+        horizontal_pass(bytes, &mut scratch, width, radius);
+        vertical_pass(&scratch, bytes, width, height, radius);
     }
     for pixel in bytes.chunks_exact_mut(4) {
         if pixel[3] == 255 {
@@ -318,52 +318,87 @@ fn blur(bytes: &mut [u8], width: usize, height: usize, radii: [usize; 3]) -> Res
     Ok(())
 }
 
-fn box_pass(
-    source: &[u8],
-    target: &mut [u8],
-    width: usize,
-    height: usize,
-    radius: usize,
-    horizontal: bool,
-) {
-    let (lines, length) = if horizontal {
-        (height, width)
-    } else {
-        (width, height)
-    };
-    for line in 0..lines {
-        let index = |at: usize| {
-            if horizontal {
-                (line * width + at) * 4
-            } else {
-                (at * width + line) * 4
-            }
-        };
-        let mut sum = [0u64; 4];
-        for at in 0..=radius.min(length - 1) {
-            let i = index(at);
-            for channel in 0..4 {
-                sum[channel] += u64::from(source[i + channel]);
+// Radius <= 128. With 24 fractional bits the product fits u32 even at
+// 255.5. For count <= 256 the reciprocal error adds less than 1/256 to
+// the quotient. At 257, 2^24 + 1 is divisible by 257, so the error is
+// even smaller. Truncation therefore matches integer division exactly.
+fn average(count: usize) -> impl Fn(u32) -> u8 {
+    let scale = (1u32 << 24).div_ceil(count as u32);
+    move |sum| (((sum + count as u32 / 2) * scale) >> 24) as u8
+}
+
+fn horizontal_pass(source: &[u8], target: &mut [u8], width: usize, radius: usize) {
+    for (row, out) in source
+        .chunks_exact(width * 4)
+        .zip(target.chunks_exact_mut(width * 4))
+    {
+        let mut sum = [0u32; 4];
+        for pixel in row.chunks_exact(4).take(radius + 1) {
+            for c in 0..4 {
+                sum[c] += u32::from(pixel[c]);
             }
         }
-        for at in 0..length {
-            let count = (at + radius + 1).min(length) - at.saturating_sub(radius);
-            let i = index(at);
-            for channel in 0..4 {
-                target[i + channel] = ((sum[channel] + count as u64 / 2) / count as u64) as u8;
+        for (x, pixel) in out.chunks_exact_mut(4).enumerate() {
+            let next = x + radius + 1;
+            let avg = average(next.min(width) - x.saturating_sub(radius));
+            for c in 0..4 {
+                pixel[c] = avg(sum[c]);
             }
-            if at >= radius {
-                let i = index(at - radius);
-                for channel in 0..4 {
-                    sum[channel] -= u64::from(source[i + channel]);
+            if x >= radius {
+                for c in 0..4 {
+                    sum[c] -= u32::from(row[(x - radius) * 4 + c]);
                 }
             }
-            if at + radius + 1 < length {
-                let i = index(at + radius + 1);
-                for channel in 0..4 {
-                    sum[channel] += u64::from(source[i + channel]);
+            if next < width {
+                for c in 0..4 {
+                    sum[c] += u32::from(row[next * 4 + c]);
                 }
             }
+        }
+    }
+}
+
+// Sweep adjacent columns together so a vertical pass consumes complete cache
+// lines. The fixed tile also bounds scratch space on very wide screenshots.
+fn vertical_pass(source: &[u8], target: &mut [u8], width: usize, height: usize, radius: usize) {
+    const TILE: usize = 1024;
+    let stride = width * 4;
+    for left in (0..stride).step_by(TILE) {
+        let len = TILE.min(stride - left);
+        let mut sums = [0u32; TILE];
+        let row = |y: usize| &source[y * stride + left..y * stride + left + len];
+        for y in 0..height.min(radius + 1) {
+            for (sum, &v) in sums.iter_mut().zip(row(y)) {
+                *sum += u32::from(v);
+            }
+        }
+        for y in 0..height {
+            let next = y + radius + 1;
+            let avg = average(next.min(height) - y.saturating_sub(radius));
+            let offset = y * stride + left;
+            for (v, &sum) in target[offset..offset + len].iter_mut().zip(&sums) {
+                *v = avg(sum);
+            }
+            if y >= radius {
+                for (sum, &v) in sums.iter_mut().zip(row(y - radius)) {
+                    *sum -= u32::from(v);
+                }
+            }
+            if next < height {
+                for (sum, &v) in sums.iter_mut().zip(row(next)) {
+                    *sum += u32::from(v);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn box_averages_match_integer_rounding_for_all_supported_windows() {
+    for count in 1..=257 {
+        let avg = average(count);
+        for sum in 0..=255 * count as u32 {
+            assert_eq!(avg(sum), ((sum + count as u32 / 2) / count as u32) as u8);
         }
     }
 }

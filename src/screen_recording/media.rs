@@ -326,14 +326,7 @@ fn encode_capture_inner(runtime: &MediaRuntime, sink: &Arc<NativeSink>) -> Resul
             let frame_time = Duration::from_secs_f64(frames as f64 / f64::from(sink.fps));
             let frame = schedule.at(frame_time, lock(&sink.latest).clone());
             let write_started = trace.then(Instant::now);
-            let pixels = if sink.has_frame_painter() {
-                painted.clear();
-                painted.extend_from_slice(&frame.bgra);
-                sink.paint_frame(frame_time, frame.width, frame.height, &mut painted)?;
-                painted.as_slice()
-            } else {
-                frame.bgra.as_slice()
-            };
+            let pixels = sink.paint_frame(frame_time, &frame, &mut painted)?;
             if frame.width == width && frame.height == height {
                 input
                     .write_all(pixels)
@@ -1043,8 +1036,12 @@ pub(super) fn preview_frame_prepared(
         return Err("Invalid preview time or width".into());
     }
     let (width, height, size) = preview_dimensions(source, edits, max_width)?;
-    let at = at.min(source.duration.saturating_sub(Duration::from_millis(100)));
-    let mut filters = Vec::new();
+    // Keep keyframe preroll: after input seeking, PTS zero is the requested instant.
+    // Stop at the first future frame. Collapse the remaining timestamps into one
+    // fps bucket so its last frame wins without buffering a GOP or assuming CFR.
+    let mut filters = vec![
+        "trim=end_pts=1,settb=AVTB,setpts=N,fps=1:round=down:eof_action=pass,settb=AVTB".into(),
+    ];
     if let Some(file) = overlay {
         filters.push(format!("setpts=PTS+{}/TB", decimal_time(at)));
         filters.push(super::tracks::filter(file));
@@ -1061,6 +1058,7 @@ pub(super) fn preview_frame_prepared(
             "-v".into(),
             "error".into(),
             "-nostdin".into(),
+            "-noaccurate_seek".into(),
             "-ss".into(),
             decimal_time(at),
             "-i".into(),

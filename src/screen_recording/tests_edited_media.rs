@@ -630,3 +630,86 @@ fn edited_media_export_and_frame_painter() {
     );
     println!("Evidence: {}", root.display());
 }
+
+#[test]
+#[ignore = "uses trusted FFmpeg and retained isolated media evidence"]
+fn preview_visible_frame_at_tail_and_between_pts() {
+    let root = super::super::tests::evidence_root("preview-tail");
+    let runtime = super::super::tests::real_runtime();
+    for (name, count, pts, extra) in [
+        ("short", 5, "PTS", 0),
+        ("long-gop", 240, "PTS", 0),
+        ("offset", 5, "PTS+3/TB", 0),
+        ("vfr", 5, "PTS+if(gte(N,3),8,0)", 8),
+    ] {
+        // Lossless 8-bit frame numbers, zero based. One GOP spans the whole clip.
+        let raw = root.join("numbers.gray");
+        let bytes: Vec<_> = (0..count).flat_map(|i| [i as u8; 32 * 32]).collect();
+        fs::write(&raw, bytes).unwrap();
+        let path = root.join(format!("{name}.mp4"));
+        let filter = format!("setpts='{pts}'");
+        runtime
+            .run(
+                "ffmpeg.exe",
+                [
+                    "-v",
+                    "error",
+                    "-f",
+                    "rawvideo",
+                    "-pix_fmt",
+                    "gray",
+                    "-s",
+                    "32x32",
+                    "-r",
+                    "30",
+                    "-i",
+                    "numbers.gray",
+                    "-vf",
+                    &filter,
+                    "-fps_mode",
+                    "passthrough",
+                    "-c:v",
+                    "libx264rgb",
+                    "-g",
+                    "300",
+                    "-crf",
+                    "0",
+                    "-threads",
+                    "2",
+                    path.to_str().unwrap(),
+                ]
+                .into_iter()
+                .map(String::from)
+                .collect(),
+                &root,
+                &Control::default(),
+                1024,
+                Some(Duration::from_secs(30)),
+            )
+            .unwrap();
+        let duration = Duration::from_secs_f64(f64::from(count + extra) / 30.);
+        let source = RecordedSource {
+            path,
+            recovery_directory: root.clone(),
+            duration,
+            width: 32,
+            height: 32,
+            has_system_audio: false,
+        };
+        let original = fs::read(&source.path).unwrap();
+        let last = (count - 1) as u8;
+        for (at, expected) in [
+            (duration, last),
+            (duration - Duration::from_millis(1), last),
+            (Duration::from_millis(34), 1),
+            (Duration::ZERO, 0),
+            (Duration::from_millis(if extra == 0 { 90 } else { 350 }), 2),
+        ] {
+            let frame = source.preview_frame(&runtime, at, 32).unwrap();
+            println!("{name} {at:?} frame {}", frame.rgba[0]);
+            assert_eq!(frame.rgba[0], expected, "{name} {at:?}");
+            assert_eq!(frame.at, at);
+        }
+        assert_eq!(original, fs::read(&source.path).unwrap());
+    }
+}

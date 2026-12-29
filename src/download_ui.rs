@@ -2144,7 +2144,7 @@ impl Prototype {
         if hide {
             self.hide_downloads(cx);
         } else {
-            let cursor = crate::native::Native::cursor();
+            let Some(cursor) = crate::native::Native::try_cursor() else { return };
             let native = self.native.as_ref().unwrap();
             let scale = native.scale_at(cursor);
             let work = native.work_area_at(cursor);
@@ -2405,8 +2405,8 @@ impl Prototype {
                 .when_some(quality_status, |header, status| header.child(status))
                 .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| {
                     this.background_clicks.reset(); window.focus(&this.focus, cx);
-                    this.drag = Some((crate::native::Native::cursor(), this.anchor));
-                    this.model.locks.drag = true; this.model.locks_changed(this.now());
+                    this.drag = crate::native::Native::try_cursor().map(|p| (p, this.anchor));
+                    this.model.locks.drag = this.drag.is_some(); this.model.locks_changed(this.now());
                     cx.stop_propagation(); cx.notify();
                 })))
             .child(close);

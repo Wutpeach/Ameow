@@ -163,7 +163,7 @@ fn paint_visible(
 }
 
 pub(super) fn install_painter(session: &RecordingSession, timeline: Arc<Mutex<Timeline>>) {
-    session.set_frame_painter(Box::new(move |at, width, height, bgra| {
+    session.set_lazy_frame_painter(Box::new(move |at, width, height, bgra| {
         let expected = (width as usize)
             .checked_mul(height as usize)
             .and_then(|n| n.checked_mul(4));
@@ -174,6 +174,9 @@ pub(super) fn install_painter(session: &RecordingSession, timeline: Arc<Mutex<Ti
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .visible(at, width, height);
+        if marks.is_empty() {
+            return Ok(());
+        }
         paint_visible(width, height, bgra, marks)
     }));
 }

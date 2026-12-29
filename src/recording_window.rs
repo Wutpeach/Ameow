@@ -26,9 +26,50 @@ fn stop_requested(exiting: bool, preparation: Option<&Preparation>) -> bool {
     exiting || preparation.is_some_and(Preparation::is_cancelled)
 }
 
+#[derive(Clone, Copy)]
+struct StillRequest {
+    generation: u64,
+    position: Duration,
+}
+
+impl StillRequest {
+    fn decode_at(self, end: Duration) -> Duration {
+        // Playback can stop exactly on the exclusive out point of a trimmed clip.
+        self.position.min(end.saturating_sub(Duration::from_millis(1)))
+    }
+
+    fn current(self, generation: u64, position: Duration, playing: bool) -> bool {
+        !playing && self.generation == generation && self.position == position
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{Preparation, stop_requested};
+    use super::{Duration, Preparation, StillRequest, stop_requested};
+
+    #[test]
+    fn still_at_trim_end_stays_inside_the_export_range() {
+        let end = Duration::from_secs(2);
+        let request = StillRequest {
+            generation: 1,
+            position: end,
+        };
+        assert_eq!(request.decode_at(end), Duration::from_millis(1999));
+        assert_eq!(request.decode_at(end * 2), end);
+    }
+
+    #[test]
+    fn late_still_cannot_replace_reversed_seek_playback_or_reopened_source() {
+        let end = Duration::from_millis(7999);
+        let old = StillRequest {
+            generation: 1,
+            position: end,
+        };
+        assert!(old.current(1, end, false));
+        assert!(!old.current(1, Duration::from_millis(150), false));
+        assert!(!old.current(1, end, true));
+        assert!(!old.current(2, end, false));
+    }
 
     #[test]
     fn late_recording_start_honors_stop_even_after_exit_is_withdrawn() {
@@ -1107,6 +1148,10 @@ impl RecordingWindow {
                 }
             }
         }
+        if self.frame_busy {
+            self.frame_generation += 1;
+            self.frame_requested = None;
+        }
         self.playing = true;
         self.last_tick = Instant::now();
         cx.notify();
@@ -1197,10 +1242,11 @@ impl RecordingWindow {
         let (Some(source), Some(runtime)) = (self.source.clone(), self.runtime.clone()) else {
             return;
         };
-        let position = self
-            .position
-            .min(source.duration.saturating_sub(Duration::from_millis(1)));
-        let generation = self.frame_generation;
+        let request = StillRequest {
+            generation: self.frame_generation,
+            position: self.position,
+        };
+        let position = request.decode_at(self.range.map_or(source.duration, |range| range.end));
         self.frame_requested = Some(self.position);
         self.frame_busy = true;
         let tracks = self.tracks;
@@ -1227,7 +1273,7 @@ impl RecordingWindow {
                 .await;
             let updated = this.update_in(cx, |v, window, cx| {
                 v.frame_busy = false;
-                if generation != v.frame_generation {
+                if !request.current(v.frame_generation, v.position, v.playing) {
                     return;
                 }
                 match frame {
@@ -1333,6 +1379,8 @@ impl RecordingWindow {
             _ => self.position = at.min(source.duration.saturating_sub(Duration::from_millis(1))),
         }
         self.range = Some(range);
+        // A seek supersedes the in-flight still, even on a round trip to the same time.
+        self.frame_generation += 1;
         self.frame_requested = None;
         cx.notify();
     }

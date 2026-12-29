@@ -43,6 +43,7 @@ pub(crate) struct PersistedPin<T> {
     pub document: T,
 }
 
+#[cfg(any(test, all(feature = "screen-tools-fixture", debug_assertions)))]
 pub(crate) struct RestorePins<T> {
     pub pins: Vec<PersistedPin<T>>,
     pub errors: Vec<(PathBuf, String)>,
@@ -122,16 +123,12 @@ impl PinStore {
         self.write(id, &record, true)
     }
 
-    pub fn restore<T: DeserializeOwned>(&self) -> RestorePins<T> {
-        let mut result = RestorePins {
-            pins: Vec::new(),
-            errors: Vec::new(),
-        };
+    pub fn record_paths(&self, errors: &mut Vec<(PathBuf, String)>) -> Vec<PathBuf> {
         let entries = match fs::read_dir(&self.root) {
             Ok(entries) => entries,
             Err(error) => {
-                result.errors.push((self.root.clone(), error.to_string()));
-                return result;
+                errors.push((self.root.clone(), error.to_string()));
+                return Vec::new();
             }
         };
         let mut paths = Vec::new();
@@ -141,10 +138,20 @@ impl PinStore {
                     paths.push(entry.path());
                 }
                 Ok(_) => {}
-                Err(error) => result.errors.push((self.root.clone(), error.to_string())),
+                Err(error) => errors.push((self.root.clone(), error.to_string())),
             }
         }
         paths.sort();
+        paths
+    }
+
+    #[cfg(any(test, all(feature = "screen-tools-fixture", debug_assertions)))]
+    pub fn restore<T: DeserializeOwned>(&self) -> RestorePins<T> {
+        let mut result = RestorePins {
+            pins: Vec::new(),
+            errors: Vec::new(),
+        };
+        let paths = self.record_paths(&mut result.errors);
         for path in paths {
             match self.load(&path) {
                 Ok(pin) => result.pins.push(pin),
@@ -180,7 +187,7 @@ impl PinStore {
         Ok(self.root.join(format!("{id}.json")))
     }
 
-    fn load<T: DeserializeOwned>(&self, path: &Path) -> Result<PersistedPin<T>, String> {
+    pub fn load<T: DeserializeOwned>(&self, path: &Path) -> Result<PersistedPin<T>, String> {
         check_record_file(path)?;
         let reader = BufReader::new(
             File::open(path).map_err(|error| format!("Open PIN recovery record: {error}"))?,

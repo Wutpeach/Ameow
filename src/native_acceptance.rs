@@ -199,7 +199,7 @@ pub(super) fn run() {
                         "motion_reduced":view.model.reduced,
                         "hidden":ui.hidden, "queue_open":ui.queue_open,
                         "keyboard_hold":view.model.keyboard_hold, "full":view.model.target_full,
-                        "fullness":view.model.fullness, "anchor":view.anchor, "cursor":Native::cursor(),
+                        "fullness":view.model.fullness, "anchor":view.anchor, "cursor":Native::try_cursor(),
                         "scale":view.native.as_ref().map(Native::scale), "pointer_step":pointer_step,
                         "positioning":view.shortcut_positioning,
                         "pointer_inside":view.model.pointer, "shortcut_registered":view.shortcut.is_active(),
