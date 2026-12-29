@@ -353,6 +353,31 @@ mod tests {
     }
 
     #[test]
+    fn waiting_and_drain_publish_each_transition_once() -> Result<(), String> {
+        let root = tempfile::tempdir().unwrap();
+        let backend = fake_backend(root.path());
+        let job = backend.submit("https://youtu.be/00000000001".into())?;
+        let before = backend.shared_snapshot();
+        {
+            let mut model = lock(&backend.shared.model);
+            for _ in 0..100 {
+                assert!(model.select_available(&backend.shared, None).is_none());
+                assert_eq!(model.revision, before.revision + 1);
+                assert_eq!(model.records[&job].view.revision, before.jobs[0].revision + 1);
+            }
+            backend.shared.publish(&model);
+        }
+        let waiting = backend.shared_snapshot();
+        assert!(!backend.drain_for_app_update());
+        let draining = backend.shared_snapshot();
+        assert!(draining.app_update_draining);
+        assert_eq!(draining.revision, waiting.revision + 1);
+        assert!(!backend.drain_for_app_update());
+        assert!(Arc::ptr_eq(&draining, &backend.shared_snapshot()));
+        Ok(())
+    }
+
+    #[test]
     fn shared_snapshot_reuses_publication_and_preserves_prior_jobs() -> Result<(), String> {
         let root = tempfile::tempdir().unwrap();
         let backend = fake_backend(root.path());
@@ -639,7 +664,10 @@ mod tests {
             let selected = model.select_available(&backend.shared, None).ok_or("Missing ready job")?;
             assert_eq!(selected.job, second);
             lease.revoke_test_identity();
+            let revision = model.revision;
             assert!(model.claim_available(selected).is_none());
+            assert_eq!(model.revision, revision + 1);
+            assert_eq!(model.records[&second].view.revision, before.revision + 1);
             let record = &model.records[&second];
             assert_eq!(record.view.phase, JobPhase::Preparing);
             assert_eq!(record.view.attempt, before.attempt);
@@ -3293,6 +3321,16 @@ struct Record {
     history: Vec<Failure>,
     cancelled: bool,
 }
+impl Record {
+    fn wait_for_components(&mut self) -> bool {
+        const WAITING: &str = "Waiting for required download components";
+        if self.view.phase == JobPhase::Preparing && self.view.message == WAITING { return false; }
+        self.view.phase = JobPhase::Preparing;
+        self.view.message = WAITING.into();
+        self.view.revision += 1;
+        true
+    }
+}
 struct AvailableLaunch {
     job: u64,
     requirements: super::runtime::TrustedRuntimeRequirements,
@@ -3603,9 +3641,7 @@ impl Model {
                 .or_else(|| prepared.filter(|lease| lease.satisfies(&requirements)).cloned());
             if let Some(lease) = lease {
                 if selected.is_none() { selected = Some(AvailableLaunch { job: *job, requirements, lease }); }
-            } else if record.view.phase != JobPhase::Preparing || record.view.message != "Waiting for required download components" {
-                record.view.phase = JobPhase::Preparing;
-                record.view.message = "Waiting for required download components".into();
+            } else if record.wait_for_components() {
                 self.revision += 1;
             }
         }
@@ -3620,9 +3656,9 @@ impl Model {
     fn claim_available(&mut self, selected: AvailableLaunch) -> Option<AvailableLaunch> {
         if !selected.lease.satisfies(&selected.requirements) {
             if let Some(record) = self.records.get_mut(&selected.job)
-                && !record.view.phase.terminal() && !record.view.slot_owned && !record.cancelled {
-                record.view.phase = JobPhase::Preparing;
-                record.view.message = "Waiting for required download components".into();
+                && !record.view.phase.terminal() && !record.view.slot_owned && !record.cancelled
+                && record.wait_for_components() {
+                self.revision += 1;
             }
             return None;
         }
@@ -4201,6 +4237,7 @@ impl DownloadCoordinator {
             let mut model = lock(&self.shared.model);
             if !model.app_update_draining {
                 model.app_update_draining = true;
+                model.revision += 1;
                 self.shared.publish(&model);
             }
             model.records.values().all(|r| r.view.phase.terminal() && r.view.resources_released)
