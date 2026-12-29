@@ -88,7 +88,7 @@ fn check_directory(archive: &mut File, zip: &mut zip::ZipArchive<File>) -> Resul
         archive.read_exact(&mut header).map_err(io)?;
         let field = |i: usize| u16::from_le_bytes([header[i], header[i + 1]]);
         if header[..4] != *b"PK\x01\x02" || field(38) & 0x400 != 0 || field(8) & 1 != 0
-            || item.is_symlink() || item.name_raw() != item.name().as_bytes()
+            || item.is_symlink() || item.name_raw() != item.name().map_err(|_| malformed())?.as_bytes()
             || item.unix_mode().is_some_and(|m| !matches!(m & 0o170000, 0 | 0o100000 | 0o040000))
             || (field(38) & 0x10 != 0 && !item.is_dir()) { return Err(malformed()); }
         if item.name_raw().len() > 513 { return Err(malformed()); }
@@ -123,7 +123,7 @@ fn inspect(path: &Path, control: &Control) -> Result<Inventory, F> {
     for index in 0..zip.len() {
         if control.is_cancelled() { return Err(F::new(C::YtDlp, S::Extract, E::Cancelled)); }
         let item = zip.by_index_raw(index).map_err(|_| malformed())?;
-        let name = item.name().to_owned();
+        let name = item.name().map_err(|_| malformed())?.into_owned();
         if let Some(mode) = item.unix_mode() {
             let kind = mode & 0o170000;
             if (kind == 0o040000 && !item.is_dir()) || (kind == 0o100000 && item.is_dir()) { return Err(malformed()); }

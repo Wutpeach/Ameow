@@ -283,7 +283,7 @@ fn members(bytes: &[u8], expected: &BTreeSet<String>) -> Result<BTreeMap<String,
     let mut total = 0u64;
     for index in 0..zip.len() {
         let mut entry = zip.by_index(index).map_err(err)?;
-        let name = entry.name().to_string();
+        let name = entry.name().map_err(err)?.into_owned();
         safe_member(&name)?;
         if !expected.contains(&name)
             || !folded.insert(name.to_ascii_lowercase())

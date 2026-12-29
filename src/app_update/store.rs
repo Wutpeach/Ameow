@@ -194,9 +194,9 @@ fn extract_windows(mut file: File, stage: &Path, manifest: &Manifest, trust: &Tr
     let mut total = 0u64;
     for i in 0..zip.len() {
         let mut member = zip.by_index(i).map_err(|_| "E_APP_UPDATE_ZIP")?;
-        let name = member.name().to_string();
+        let name = member.name().map_err(|_| "E_APP_UPDATE_ZIP_MEMBER")?.into_owned();
         if member.is_dir() {
-            if member.enclosed_name().is_none() || member.name().contains('\\') { return Err("E_APP_UPDATE_ZIP_MEMBER".into()); }
+            if member.enclosed_name().is_none() || name.contains('\\') { return Err("E_APP_UPDATE_ZIP_MEMBER".into()); }
             continue;
         }
         if !seen.insert(name.to_ascii_lowercase()) || member.enclosed_name().is_none()

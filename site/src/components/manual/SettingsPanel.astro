@@ -4,26 +4,27 @@ interface Props { page: 'general' | 'download'; en?: boolean; }
 const { page, en = false } = Astro.props;
 const t = (zh: string, english: string) => en ? english : zh;
 const navigation = [
-  { id: 'general', icon: 'sliders' as const, label: t('常规', 'General') },
-  { id: 'download', icon: 'download' as const, label: t('下载', 'Download') },
-  { id: 'components', icon: 'blocks' as const, label: t('组件与诊断', 'Components') },
-  { id: 'about', icon: 'info' as const, label: t('关于', 'About') },
+  ['general', t('常规', 'General')], ['shortcuts', t('快捷键', 'Shortcuts')],
+  ['features', t('功能与入口', 'Features')], ['download', t('下载', 'Downloads')],
+  ['capture', t('截图与录屏', 'Screen tools')], ['notes', t('便签', 'Notes')],
+  ['maintenance', t('更新与维护', 'Maintenance')],
 ];
+
 const preferences = [[t('主题', 'Theme'), t('跟随系统', 'System')], [t('语言', 'Language'), t('跟随系统', 'System')], [t('托盘图标', 'Tray icon'), t('跟随外观', 'Follow appearance')]];
 ---
 <p class="pan-guide">{t('左右滑动查看完整界面', 'Swipe sideways to see the full interface')}</p>
 <div class="viewport" role="region" data-settings-viewport tabindex="0" aria-label={t('下载设置，可横向滚动查看', 'Download settings; scroll horizontally to view')}>
   <div class="panel">
-    <div class="sidebar">{navigation.map(item => <span class:list={['nav', { selected: item.id === page }]}><AppIcon name={item.icon} size={14} /><span>{item.label}</span></span>)}</div>
+    <div class="sidebar">{navigation.map(([id, label]) => <span class:list={['nav', { selected: id === page }]}>{label}</span>)}</div>
     <div class="content">
-      <strong class="title">{page === 'general' ? t('常规', 'General') : t('下载', 'Download')}</strong>
+      <strong class="title">{page === 'general' ? t('常规', 'General') : t('下载', 'Downloads')}</strong>
       {page === 'general' ? <>
         <div class="row"><span>{t('开机启动', 'Launch at login')}</span><span class="switch"><span /></span></div>
         {preferences.map(([label, value]) => <div class="row"><span>{label}</span><span class="select"><span>{value}</span><AppIcon name="down" size={12} /></span></div>)}
         <div class="section-title">{t('快捷键', 'Shortcut')}</div>
         <div class="row"><span>{t('呼出／隐藏 Ameow', 'Show / hide Ameow')}</span><span class="select">Ctrl+Shift+F</span></div>
       </> : <>
-        <div class="row"><span>{t('下载位置', 'Download location')}</span><span class="actions"><span class="icon"><AppIcon name="folderOpen" /></span><span class="change">{t('更改', 'Change')}</span></span></div>
+        <div class="row"><span>{t('素材保存目录', 'Media folder')}</span><span class="actions"><span class="icon"><AppIcon name="folderOpen" /></span><span class="change">{t('更改', 'Change')}</span></span></div>
         <div class="path"><span>C:&#92;Downloads</span><span class="icon"><AppIcon name="copy" /></span></div>
       </>}
     </div>

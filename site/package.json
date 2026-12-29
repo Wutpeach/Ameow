@@ -3,7 +3,7 @@
   "type": "module",
   "version": "0.0.1",
   "engines": {
-    "node": ">=22.19.0"
+    "node": ">=22.23.4"
   },
   "scripts": {
     "dev": "astro dev",
@@ -12,9 +12,15 @@
     "preview": "astro preview",
     "astro": "astro"
   },
+  "overrides": {
+    "svgo": {
+      "css-select": "7.0.0",
+      "css-what": "8.1.0"
+    }
+  },
   "dependencies": {
     "@astrojs/starlight": "^0.41.7",
-    "astro": "^7.3.8",
+    "astro": "^7.4.7",
     "sharp": "0.35.5",
     "starlight-theme-black": "^0.7.1"
   }

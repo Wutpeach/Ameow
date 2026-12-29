@@ -1,3 +1,68 @@
+// src/pinterest-player.mjs
+var pinterestHost = (host2) => host2 === "www.pinterest.com";
+
+// src/page-core.mjs
+var PAGE_ORIGINS = {
+  "www.pinterest.com": "https://www.pinterest.com/*",
+  "x.com": "https://x.com/*",
+  "twitter.com": "https://twitter.com/*",
+  "www.youtube.com": "https://www.youtube.com/*",
+  "www.bilibili.com": "https://www.bilibili.com/*",
+  "www.xiaohongshu.com": "https://www.xiaohongshu.com/*",
+  "www.douyin.com": "https://www.douyin.com/*",
+  "weibo.com": "https://weibo.com/*",
+  "www.weibo.com": "https://www.weibo.com/*"
+};
+function pageHost(value) {
+  try {
+    const u = new URL(value);
+    return u.protocol === "https:" && !u.username && !u.password && Object.hasOwn(PAGE_ORIGINS, u.hostname) ? u.hostname : null;
+  } catch {
+    return null;
+  }
+}
+function audioStatus(state, t2) {
+  return {
+    running: t2("\u6B63\u5728\u4E0B\u8F7D\u97F3\u9891\u2026", "Downloading audio\u2026"),
+    saved: t2("\u97F3\u9891\u5DF2\u4FDD\u5B58", "Audio saved"),
+    failed: t2("\u97F3\u9891\u4E0B\u8F7D\u5931\u8D25\uFF0C\u8BF7\u67E5\u770B\u684C\u9762\u961F\u5217\u3002", "Audio download failed. Check the desktop queue."),
+    missing: t2("\u5F53\u524D\u89C6\u9891\u6CA1\u6709\u53EF\u7528\u97F3\u8F68\u3002", "This video has no available audio track."),
+    cancelled: t2("\u97F3\u9891\u4E0B\u8F7D\u5DF2\u53D6\u6D88", "Audio download cancelled"),
+    unverified: t2("\u8BF7\u5728\u684C\u9762\u961F\u5217\u67E5\u770B\u97F3\u9891\u7ED3\u679C\u3002", "Check the desktop queue for the audio result.")
+  }[state];
+}
+function artifactDelivery(task, kind) {
+  if (!task?.resources_released) return "running";
+  if (task.phase === "Cancelled") return "cancelled";
+  if (["Failure", "Partial"].includes(task.phase)) return task.failure?.code === (kind === "audio" ? "E_AUDIO_MISSING" : "E_COVER_MISSING") ? "missing" : "failed";
+  if (task.phase !== "Success") return "running";
+  if (task.accepted?.artifact !== kind) return "unverified";
+  const extension = kind === "audio" ? /[.](m4a|mp3)$/i : /[.](jpe?g|png|webp|avif|gif|bmp|tiff?)$/i;
+  const verified = task.files?.length === 1 && task.files.every((file) => typeof file.path === "string" && extension.test(file.path) && Number.isSafeInteger(file.bytes) && file.bytes > 0 && /^[a-f0-9]{64}$/i.test(file.sha256 || ""));
+  return verified ? "saved" : "unverified";
+}
+function qualityMenuLevels(levels) {
+  const unique = /* @__PURE__ */ new Map();
+  for (const row of levels) {
+    const edge = row.short_edge;
+    if (!Number.isSafeInteger(edge) || edge < 1 || Math.min(row.width, row.height) !== edge) continue;
+    if (!unique.has(edge)) unique.set(edge, row);
+  }
+  const all = [...unique.values()].sort((a, b) => b.short_edge - a.short_edge);
+  const primary = [...new Set([Infinity, 1080, 720, 480].map((cap) => all.find((row) => row.short_edge <= cap)).filter(Boolean))];
+  return { primary, all };
+}
+function qualitySize({ size_bytes: bytes, size_estimated: estimated }) {
+  if (!Number.isSafeInteger(bytes) || bytes <= 0) return "";
+  const units = ["B", "KB", "MB", "GB", "TB", "PB"];
+  let unit = 0, value = bytes;
+  while (value >= 1e3) {
+    value /= 1e3;
+    unit++;
+  }
+  return (estimated ? "\u2248" : "") + Number(value.toFixed(value < 100 ? 1 : 0)) + " " + units[unit];
+}
+
 // node_modules/tldts-core/dist/es6/src/domain.js
 function shareSameDomainSuffix(hostname, vhost) {
   if (hostname.endsWith(vhost)) {
@@ -849,21 +914,6 @@ function getDomain2(url, options) {
   return parseImpl(url, 3, suffixLookup, options, RESULT).domain;
 }
 
-// src/page-core.mjs
-var PAGE_ORIGINS = {
-  "www.youtube.com": "https://www.youtube.com/*",
-  "www.bilibili.com": "https://www.bilibili.com/*",
-  "www.xiaohongshu.com": "https://www.xiaohongshu.com/*"
-};
-function pageHost(value) {
-  try {
-    const u = new URL(value);
-    return u.protocol === "https:" && !u.username && !u.password && Object.hasOwn(PAGE_ORIGINS, u.hostname) ? u.hostname : null;
-  } catch {
-    return null;
-  }
-}
-
 // src/core.mjs
 var SYNC_ERRORS = Object.freeze({
   E_COOKIE_READ: "\u6D4F\u89C8\u5668\u4F1A\u8BDD\u8BFB\u53D6\u5931\u8D25",
@@ -890,6 +940,248 @@ function siteFromUrl(value) {
   return site2;
 }
 
+// src/appearance.mjs
+var CAT_APPEARANCES = ["classic", "ameow_blue", "apricot", "milk", "ginger", "soot"];
+var QUALITY_PRESETS = ["Highest", "Balanced", "Saver"];
+function normalizeAppearance(value, fallback = { cat_appearance: "classic", theme: "light" }) {
+  const settings = value?.appearance || value?.settings || value?.snapshot?.settings || value || {};
+  const legacy = { follow_appearance: "classic", ameow_blue: "ameow_blue", apricot: "apricot" };
+  const cat = CAT_APPEARANCES.includes(settings.cat_appearance) ? settings.cat_appearance : legacy[settings.tray_icon];
+  return { cat_appearance: cat || fallback.cat_appearance, theme: ["light", "dark"].includes(settings.theme) ? settings.theme : fallback.theme };
+}
+
+// src/popup-download.mjs
+function setupDownload({ tab, host: host2, t: t2, refresh: refresh2, makeIcon: makeIcon2 }) {
+  const byId = (id) => document.getElementById(id);
+  const split = byId("download-split"), main = byId("download"), arrow = byId("download-options");
+  const menu = byId("download-menu"), status2 = byId("download-status");
+  split.hidden = !host2 || pinterestHost(host2);
+  if (!host2) return () => {
+  };
+  const names = { Highest: t2("\u6700\u9AD8", "Best"), Balanced: t2("\u5747\u8861", "Balanced"), Saver: t2("\u7701\u6D41", "Saver") };
+  const changed = t2("\u89C6\u9891\u5DF2\u5207\u6362\uFF0C\u8BF7\u91CD\u65B0\u6253\u5F00\u6269\u5C55\u3002", "Video changed. Reopen the popup.");
+  const retry = t2("\u91CD\u65B0\u8FDE\u63A5", "Reconnect");
+  const label = main.lastChild;
+  const title = label.textContent.trim();
+  main.setAttribute("aria-live", "polite");
+  let target, busy2 = false, acknowledged = false, unavailable = false, generation = 0, connection2 = "checking", timer;
+  function render2() {
+    if (pinterestHost(host2)) split.hidden = !target;
+    const offline = connection2 === "unavailable";
+    main.disabled = busy2 || !offline && !target;
+    arrow.disabled = busy2 || !target || offline;
+    const text = acknowledged ? t2("\u5DF2\u52A0\u5165\u961F\u5217", "Added to queue") : offline ? retry : unavailable ? t2("\u672A\u8BC6\u522B\u5230\u89C6\u9891", "No video found") : title;
+    if (label.textContent !== text) {
+      main.firstElementChild.replaceWith(makeIcon2(acknowledged ? "check" : offline ? "refresh" : "download"));
+      label.textContent = text;
+    }
+  }
+  function notice(text = "", delay = 0) {
+    clearTimeout(timer);
+    status2.hidden = !text;
+    status2.textContent = text;
+    if (delay) timer = setTimeout(() => notice(), delay);
+  }
+  async function request(action, fields = {}) {
+    const result = await chrome.runtime.sendMessage({ action, tab_id: tab.id, page_url: tab.url, ...target, ...fields });
+    if (!result?.ok) throw Error(result?.error || "E_BRIDGE");
+    return result.value;
+  }
+  function close(focus = false) {
+    generation++;
+    menu.hidden = true;
+    arrow.setAttribute("aria-expanded", "false");
+    if (focus) arrow.focus();
+  }
+  function failure(error) {
+    const code = error.message;
+    if (["E_PAGE_TARGET", "E_PAGE_DISABLED", "E_PERMISSION"].includes(code)) {
+      target = null;
+      unavailable = true;
+      notice(code === "E_PERMISSION" ? t2("\u8BF7\u5141\u8BB8\u8BBF\u95EE\u6B64\u7F51\u7AD9\u540E\u91CD\u8BD5\u3002", "Allow access to this site and retry.") : changed);
+    } else if (code.startsWith("E_QUALITY")) notice(t2("\u753B\u8D28\u4E0D\u53EF\u7528\uFF0C\u8BF7\u91CD\u65B0\u9009\u62E9\u3002", "Quality unavailable. Choose again."), 4e3);
+    else if (code === "E_PAGE_PENDING") notice(t2("\u6B64\u89C6\u9891\u6B63\u5728\u63D0\u4EA4\u3002", "Already submitting this video."), 2200);
+    else if (code === "E_CURRENT_PAGE_UNAVAILABLE") notice(t2("\u8BF7\u5148\u5728\u684C\u9762\u7AEF\u914D\u7F6E\u9875\u9762\u89E3\u6790\u5668\u3002", "Set up the page extractor in Ameow first."), 4500);
+    else if (code === "E_AUDIO_UNSUPPORTED") notice(t2("\u8BF7\u66F4\u65B0\u684C\u9762\u5E94\u7528\u540E\u4E0B\u8F7D\u97F3\u9891\u3002", "Update Ameow to download audio."), 4e3);
+    else if (code === "E_COVER_UNSUPPORTED") notice(t2("\u8BF7\u66F4\u65B0\u684C\u9762\u5E94\u7528\u540E\u4E0B\u8F7D\u5C01\u9762\u3002", "Update Ameow to download covers."), 4e3);
+    else notice(t2("\u672A\u786E\u8BA4\u53D7\u7406\uFF0C\u8BF7\u5148\u68C0\u67E5\u684C\u9762\u961F\u5217\u3002", "Check the desktop queue before retrying."), 4500);
+    render2();
+  }
+  async function artifactResult(task_id, kind) {
+    for (let n = 0; n < 30; n++) {
+      await new Promise((resolve) => setTimeout(resolve, 1e3));
+      let task;
+      try {
+        task = await request("popup-" + kind + "-status", { task_id });
+      } catch (error) {
+        if (error.message === "E_PAGE_TARGET") throw error;
+        notice(kind === "audio" ? audioStatus("unverified", t2) : t2("\u5C01\u9762\u5DF2\u53D7\u7406\uFF0C\u8BF7\u5728\u684C\u9762\u7AEF\u67E5\u770B\u7ED3\u679C\u3002", "Cover queued. Check Ameow for the result."), 3500);
+        return;
+      }
+      const state = artifactDelivery(task, kind);
+      if (state === "running") continue;
+      notice(kind === "audio" ? audioStatus(state, t2) : state === "saved" ? t2("\u5C01\u9762\u5DF2\u4FDD\u5B58", "Cover saved") : state === "missing" ? t2("\u6CA1\u6709\u53EF\u7528\u5C01\u9762", "No cover available") : t2("\u5C01\u9762\u672A\u4FDD\u5B58\uFF0C\u8BF7\u68C0\u67E5\u684C\u9762\u961F\u5217\u3002", "Cover not saved. Check the desktop queue."), 3500);
+      return;
+    }
+    notice(kind === "audio" ? audioStatus("unverified", t2) : t2("\u8BF7\u5728\u684C\u9762\u961F\u5217\u67E5\u770B\u5C01\u9762\u7ED3\u679C\u3002", "Check the desktop queue for the cover."), 3500);
+  }
+  async function submit(choice, catalogue) {
+    if (busy2 || !target) return;
+    busy2 = true;
+    close();
+    render2();
+    notice();
+    const artifact = choice === "cover" || choice === "audio";
+    try {
+      const fields = typeof choice === "number" ? { exact_short_edge: choice, catalogue } : artifact ? {} : { quality: choice };
+      const accepted = await request(artifact ? "popup-" + choice : "popup-submit", { ...fields, request_id: crypto.randomUUID() });
+      if (!accepted?.task_id) throw Error("E_BRIDGE");
+      if (artifact) {
+        notice(choice === "audio" ? t2("\u97F3\u9891\u5DF2\u52A0\u5165\u961F\u5217", "Audio queued") : t2("\u5C01\u9762\u5DF2\u52A0\u5165\u961F\u5217", "Cover queued"), 1400);
+        await artifactResult(accepted.task_id, choice);
+      } else {
+        acknowledged = true;
+        render2();
+        await new Promise((resolve) => setTimeout(resolve, 820));
+      }
+    } catch (error) {
+      failure(error);
+    } finally {
+      acknowledged = false;
+      busy2 = false;
+      render2();
+    }
+  }
+  async function open(keyboard) {
+    if (busy2 || !target || arrow.disabled) return;
+    const id = ++generation;
+    const active = () => id === generation && !menu.hidden;
+    menu.replaceChildren();
+    menu.hidden = false;
+    notice();
+    arrow.setAttribute("aria-expanded", "true");
+    let catalogue;
+    function add(name, detail, choice, fn) {
+      const row = document.createElement("button"), info = document.createElement("small");
+      row.type = "button";
+      row.setAttribute("role", "menuitem");
+      row.append(name, info);
+      info.textContent = detail;
+      if (choice != null) row.dataset.choice = choice;
+      row.onclick = (event) => {
+        if (!event.isTrusted || !active()) return;
+        if (fn) fn();
+        else void submit(choice, catalogue);
+      };
+      menu.append(row);
+      return row;
+    }
+    const first = add(t2("\u6309\u9ED8\u8BA4\u4E0B\u8F7D", "Use default"), "");
+    const audio = add(t2("\u4EC5\u4E0B\u8F7D\u97F3\u9891", "Download audio only"), "", "audio");
+    const cover = add(t2("\u4E0B\u8F7D\u5C01\u9762", "Download cover"), "", "cover");
+    const hint = document.createElement("p");
+    hint.textContent = t2("\u6B63\u5728\u8BFB\u53D6\u53EF\u7528\u753B\u8D28\u2026", "Checking resolutions\u2026");
+    menu.append(hint);
+    if (keyboard) first.focus();
+    try {
+      let show = function(rows) {
+        for (const row of rows) {
+          const edge = row.short_edge;
+          const info = [row.audio === "absent" ? t2("\u65E0\u97F3\u8F68", "No audio") : "", qualitySize(row) || row.width + " \xD7 " + row.height].filter(Boolean);
+          add(edge + "p", info.join(" \xB7 "), edge);
+        }
+      };
+      const options = await request("popup-options", { generation: id });
+      if (!active()) return;
+      catalogue = options.catalogue;
+      first.querySelector("small").textContent = names[options.default_quality] || "";
+      if (!options.audio) {
+        if (document.activeElement === audio) first.focus();
+        audio.remove();
+      }
+      if (!options.cover) {
+        if (document.activeElement === cover) first.focus();
+        cover.remove();
+      }
+      const { primary, all } = qualityMenuLevels(options.levels || []);
+      const presets = QUALITY_PRESETS.filter((p) => options.quality?.includes(p));
+      if (!all.length) {
+        hint.textContent = presets.length ? t2("\u672C\u6B21\u7B56\u7565 \xB7 \u672A\u83B7\u53D6\u5230\u5177\u4F53\u753B\u8D28", "Presets only \xB7 No resolutions") : t2("\u4EC5\u652F\u6301\u9ED8\u8BA4\u4E0B\u8F7D", "Default only");
+        const limits = [t2("\u6700\u4F73\u53EF\u7528", "Best available"), t2("\u6700\u9AD8 1080p", "Up to 1080p"), t2("\u6700\u9AD8 480p", "Up to 480p")];
+        for (const preset of presets) add(names[preset], limits[QUALITY_PRESETS.indexOf(preset)], preset);
+        return;
+      }
+      hint.textContent = t2("\u672C\u6B21\u6307\u5B9A", "This download");
+      show(primary);
+      if (primary.length < all.length) add(t2("\u66F4\u591A\u753B\u8D28", "More resolutions"), "\u2304", null, () => {
+        while (hint.nextSibling) hint.nextSibling.remove();
+        show(all);
+        hint.nextSibling.focus();
+      });
+    } catch (error) {
+      if (active()) {
+        close(true);
+        failure(error);
+      }
+    }
+  }
+  main.onclick = (event) => {
+    if (!event.isTrusted || busy2) return;
+    if (connection2 === "unavailable") {
+      close();
+      void refresh2();
+    } else void submit();
+  };
+  arrow.onclick = (event) => {
+    if (event.isTrusted) menu.hidden ? void open(!event.detail) : close();
+  };
+  arrow.onkeydown = (event) => {
+    if (event.isTrusted && event.key === "ArrowDown") {
+      event.preventDefault();
+      if (menu.hidden) void open(true);
+      else menu.querySelector("button")?.focus();
+    }
+  };
+  menu.onkeydown = (event) => {
+    const rows = [...menu.querySelectorAll("button")], index = rows.indexOf(document.activeElement);
+    const next = { ArrowDown: index + 1, ArrowUp: index - 1, Home: 0, End: rows.length - 1 }[event.key];
+    if (next != null) {
+      event.preventDefault();
+      rows[(next + rows.length) % rows.length].focus();
+    }
+  };
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && !menu.hidden) {
+      event.preventDefault();
+      event.stopPropagation();
+      close(true);
+    }
+  }, true);
+  for (const name of ["pointerdown", "focusin"]) document.addEventListener(name, (event) => {
+    if (!menu.hidden && !menu.contains(event.target) && !split.contains(event.target)) close();
+  });
+  chrome.runtime.onMessage?.addListener(({ action, domain }) => {
+    if (action === "quality-invalidated" && (!domain || host2 === domain || host2.endsWith("." + domain))) close();
+  });
+  request("popup-binding").then((value) => {
+    target = value;
+    unavailable = !value;
+    render2();
+  }, (error) => {
+    unavailable = true;
+    if (error.message === "E_PERMISSION") notice(t2("\u8BF7\u5141\u8BB8\u8BBF\u95EE\u6B64\u7F51\u7AD9\u3002", "Allow access to this site."));
+    render2();
+  });
+  return (kind) => {
+    connection2 = kind;
+    if (kind === "unavailable") close();
+    render2();
+  };
+}
+
+// ../assets/download.svg
+var download_default = '<!-- Lucide 0.468.0 download; ISC. Stroke adapted to 1.2px at 16px. -->\r\n<svg\r\n  xmlns="http://www.w3.org/2000/svg"\r\n  width="24"\r\n  height="24"\r\n  viewBox="0 0 24 24"\r\n  fill="none"\r\n  stroke="white"\r\n  stroke-width="1.8"\r\n  stroke-linecap="round"\r\n  stroke-linejoin="round"\r\n>\r\n  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />\r\n  <polyline points="7 10 12 15 17 10" />\r\n  <line x1="12" x2="12" y1="15" y2="3" />\r\n</svg>\r\n';
+
 // ../assets/copy.svg
 var copy_default = '<!-- Lucide copy, rendered at 10px with a 1.2px stroke. ISC license. -->\r\n<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10" viewBox="0 0 16 16" fill="none" stroke="white" stroke-width="1.92" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="6" width="8" height="8" rx="1.333"/><path d="M3.333 10H2.667A1.333 1.333 0 0 1 1.333 8.667v-6A1.333 1.333 0 0 1 2.667 1.333h6A1.333 1.333 0 0 1 10 2.667v.666"/></svg>\r\n';
 
@@ -913,11 +1205,21 @@ var info_default = '<!-- Lucide 0.468.0 info; ISC. Stroke adapted to 1.2px at 16
 var chevron_down_default = '<!-- Lucide 0.468.0 chevron-down; ISC. Stroke adapted to 1.2px at 16px. -->\r\n<svg\r\n  xmlns="http://www.w3.org/2000/svg"\r\n  width="24"\r\n  height="24"\r\n  viewBox="0 0 24 24"\r\n  fill="none"\r\n  stroke="white"\r\n  stroke-width="1.8"\r\n  stroke-linecap="round"\r\n  stroke-linejoin="round"\r\n>\r\n  <path d="m6 9 6 6 6-6" />\r\n</svg>\r\n';
 
 // src/popup.mjs
-var icons = { copy: copy_default, check: check_default, refresh: rotate_ccw_default, alert: circle_alert_default, info: info_default, chevron: chevron_down_default };
+var icons = { download: download_default, copy: copy_default, check: check_default, refresh: rotate_ccw_default, alert: circle_alert_default, info: info_default, chevron: chevron_down_default };
 var $ = (id) => document.getElementById(id);
 var english = (navigator.language || "").toLowerCase().startsWith("en");
 var t = (zh, en) => english ? en : zh;
+function applyAppearance(value) {
+  document.documentElement.dataset.theme = normalizeAppearance(value).theme;
+}
+void chrome.storage?.local?.get("appearance").then((value) => applyAppearance(value.appearance)).catch(() => {
+});
+void chrome.runtime.sendMessage({ action: "appearance" }).then((reply) => {
+  if (reply?.ok) applyAppearance(reply.value);
+}).catch(() => {
+});
 document.documentElement.lang = english ? "en" : "zh-CN";
+var updateConnection;
 var site;
 var current;
 var sourceId;
@@ -961,11 +1263,12 @@ var safeId = (value) => typeof value === "string" && /^[a-zA-Z0-9_-]{1,80}$/.tes
 var safeSource = (value) => ["Microsoft Edge", "Chrome / Chromium"].includes(value) ? value : t("\u672A\u77E5\u6765\u6E90", "Unknown source");
 function connection(kind) {
   connectionState = kind;
+  updateConnection?.(kind);
   const full = kind === "ready" ? t("\u6269\u5C55\u8FDE\u63A5\u5C31\u7EEA", "Extension connection ready") : kind === "unavailable" ? t("\u6269\u5C55\u8FDE\u63A5\u4E0D\u53EF\u7528", "Extension connection unavailable") : kind === "checking" ? t("\u6B63\u5728\u68C0\u67E5\u6269\u5C55\u8FDE\u63A5", "Checking extension connection") : t("\u6269\u5C55\u8FDE\u63A5\u672A\u77E5", "Extension connection unknown");
-  $("connection").textContent = kind === "ready" ? t("\u5C31\u7EEA", "Ready") : kind === "unavailable" ? t("\u672A\u8FDE\u63A5", "Disconnected") : kind === "checking" ? t("\u8FDE\u63A5\u4E2D", "Connecting") : t("\u672A\u77E5", "Unknown");
+  $("connection").textContent = kind === "ready" ? t("\u5DF2\u8FDE\u63A5", "Connected") : kind === "unavailable" ? t("\u672A\u8FDE\u63A5", "Disconnected") : kind === "checking" ? t("\u8FDE\u63A5\u4E2D", "Connecting") : t("\u672A\u77E5", "Unknown");
   $("connection").setAttribute("aria-label", full);
   $("connection-title").textContent = full;
-  $("connection-detail").textContent = kind === "ready" ? t("\u53EF\u540C\u6B65\u672C\u7AD9\u767B\u5F55\u6001\u3002", "Site session sync is available.") : kind === "checking" ? t("\u6B63\u5728\u68C0\u67E5\u6269\u5C55\u8FDE\u63A5\u3002", "Checking extension connection.") : t("\u8BF7\u68C0\u67E5\u6269\u5C55\u914D\u7F6E\u540E\u91CD\u8BD5\u3002", "Check extension setup and retry.");
+  $("connection-detail").textContent = kind === "ready" ? t("\u5DF2\u8FDE\u63A5\u672C\u673A Ameow\u3002\u540C\u6B65\u672C\u7AD9\u767B\u5F55\u6001\u9700\u8981\u5355\u72EC\u6388\u6743\u3002", "Connected to Ameow on this device. Session sync needs separate authorization.") : kind === "checking" ? t("\u6B63\u5728\u68C0\u67E5\u6269\u5C55\u8FDE\u63A5\u3002", "Checking extension connection.") : t("\u8BF7\u68C0\u67E5\u6269\u5C55\u914D\u7F6E\u540E\u91CD\u8BD5\u3002", "Check extension setup and retry.");
   $("connection").toggleAttribute("data-ready", kind === "ready");
   $("connection").toggleAttribute("data-error", kind === "unavailable");
 }
@@ -981,53 +1284,32 @@ function status(text, detail = "", error = false) {
   if (!text && $("session-help").matches(":popover-open")) $("session-help").hidePopover();
   if (text) $("announcement").textContent = text;
 }
-function makeIcon(name, hover = false) {
+function makeIcon(name) {
   const mark = document.createElement("span");
   mark.className = "icon icon-" + name;
   mark.setAttribute("aria-hidden", "true");
-  mark.innerHTML = icons[name] + (hover ? icons.refresh : "");
-  if (hover) mark.lastElementChild.classList.add("icon-alt");
+  mark.innerHTML = icons[name];
   return mark;
 }
-function paintButton(button, text, icon, hover) {
-  const children = [];
-  if (icon) children.push(makeIcon(icon, Boolean(hover)));
+function paintButton(button, text, icon) {
   const label = document.createElement("span");
-  label.className = "action-label";
-  const normal = document.createElement("span");
-  normal.className = "label-default";
-  normal.textContent = text;
-  label.append(normal);
-  if (hover) {
-    const alternate = document.createElement("span");
-    alternate.className = "label-hover";
-    alternate.textContent = hover;
-    alternate.setAttribute("aria-hidden", "true");
-    label.append(alternate);
-  }
-  if (text) children.push(label);
-  button.replaceChildren(...children);
+  label.textContent = text;
+  button.replaceChildren(makeIcon(icon), label);
 }
 function controls() {
   const working = Boolean(busy) || pending && !lastError;
-  $("authorize").disabled = working || !stateKnown;
-  $("sync").disabled = working || !stateKnown;
+  $("authorize").disabled = $("confirm-authorize").disabled = $("sync").disabled = working || !stateKnown;
   $("revoke").disabled = working;
-  $("revoke").textContent = busy === "revoke" ? t("\u79FB\u9664\u4E2D", "Removing") : t("\u79FB\u9664\u6388\u6743", "Remove access");
+  $("revoke").textContent = busy === "revoke" ? t("\u79FB\u9664\u4E2D", "Removing") : t("\u79FB\u9664\u672C\u7AD9\u6388\u6743", "Remove site access");
   $("sync").setAttribute("aria-busy", String(working));
   $("authorize").setAttribute("aria-busy", String(busy === "authorize"));
-  paintButton($("authorize"), busy === "authorize" ? t("\u6388\u6743\u4E2D", "Allowing") : t("\u6388\u6743", "Authorize"), busy === "authorize" ? "refresh" : null);
-  const needsPermission = lastError === "E_PERMISSION";
-  const text = working ? t("\u540C\u6B65\u4E2D", "Syncing") : needsPermission ? t("\u91CD\u65B0\u6388\u6743", "Allow again") : syncedFeedback ? t("\u5DF2\u540C\u6B65", "Synced") : t("\u5DF2\u6388\u6743", "Allowed");
-  const hover = !working && !needsPermission && !syncedFeedback ? t("\u540C\u6B65", "Sync") : null;
-  paintButton($("sync"), text, working ? "refresh" : needsPermission ? null : "check", hover);
-  $("sync").toggleAttribute("data-authorized", Boolean(hover));
-  $("sync").setAttribute("aria-label", working ? t("\u6B63\u5728\u540C\u6B65\u767B\u5F55\u6001", "Syncing site session") : needsPermission ? t("\u91CD\u65B0\u6388\u6743\u5E76\u540C\u6B65\u672C\u7AD9\u767B\u5F55\u6001", "Allow access and sync this site") : t("\u5DF2\u6388\u6743\uFF0C\u70B9\u51FB\u540C\u6B65\u672C\u7AD9\u767B\u5F55\u6001", "Site authorized; sync this site"));
-  $("sync").title = needsPermission ? t("\u91CD\u65B0\u6388\u6743\u5E76\u540C\u6B65", "Allow access and sync") : t("\u70B9\u51FB\u540C\u6B65\u767B\u5F55\u6001", "Sync this site session");
-  $("authorize").setAttribute("aria-label", t("\u6388\u6743\u5E76\u540C\u6B65\u672C\u7AD9\u767B\u5F55\u6001", "Authorize and sync this site"));
+  $("authorize").textContent = busy === "authorize" ? t("\u6388\u6743\u4E2D", "Allowing") : t("\u6388\u6743\u5E76\u540C\u6B65", "Allow & sync");
+  $("sync").textContent = busy === "revoke" ? t("\u79FB\u9664\u4E2D", "Removing") : working ? t("\u540C\u6B65\u4E2D", "Syncing") : lastError ? t("\u91CD\u8BD5", "Retry") : syncedFeedback ? t("\u5DF2\u540C\u6B65", "Synced") : t("\u7ACB\u5373\u540C\u6B65", "Sync now");
+  $("sync").setAttribute("aria-label", t("\u672C\u7AD9\u5DF2\u6388\u6743\uFF0C", "Site authorized, ") + $("sync").textContent);
+  $("sync").title = t("\u540C\u6B65\u672C\u7AD9\u767B\u5F55\u6001", "Sync this site session");
 }
 function recovery(code) {
-  if (code === "E_PERMISSION") return t("\u7AD9\u70B9\u6743\u9650\u5DF2\u79FB\u9664\uFF0C\u8BF7\u91CD\u65B0\u6388\u6743\u540E\u540C\u6B65\u3002", "Site permission was removed. Allow access and sync again.");
+  if (code === "E_PERMISSION") return t("\u8BF7\u5148\u5728\u6D4F\u89C8\u5668\u6269\u5C55\u8BBE\u7F6E\u4E2D\u5141\u8BB8\u8BBF\u95EE\u672C\u7AD9\u3002", "Allow site access in the browser extension settings.");
   if (code === "E_COOKIE_READ") return t("\u65E0\u6CD5\u8BFB\u53D6\u6D4F\u89C8\u5668\u4F1A\u8BDD\uFF0C\u8BF7\u68C0\u67E5\u6D4F\u89C8\u5668\u540E\u91CD\u8BD5\u3002", "Could not read the browser session. Check your browser and retry.");
   if (/^E_BRIDGE(?:_|$)/.test(code || "")) return t("\u6269\u5C55\u8FDE\u63A5\u4E0D\u53EF\u7528\uFF0C\u8BF7\u68C0\u67E5\u6269\u5C55\u914D\u7F6E\u4E0E Ameow \u540E\u91CD\u8BD5\u3002", "Extension connection unavailable. Check extension setup and Ameow, then retry.");
   if (code === "E_SESSION_PROTOCOL") return t("\u6269\u5C55\u8FDE\u63A5\u7EC4\u4EF6\u4E0D\u517C\u5BB9\uFF0C\u8BF7\u66F4\u65B0 Ameow \u540E\u91CD\u8BD5\u3002", "Extension connection is incompatible. Update Ameow and retry.");
@@ -1086,6 +1368,7 @@ function render(state) {
   $("sync").hidden = !own;
   $("revoke").hidden = !own;
   $("site-actions").hidden = !own;
+  if ((own || !valid) && $("authorize-help").matches(":popover-open")) $("authorize-help").hidePopover();
   if (!own && $("site-menu").matches(":popover-open")) $("site-menu").hidePopover();
   $("retry-status").hidden = valid || own;
   const ownRow = own ? current : void 0;
@@ -1125,14 +1408,7 @@ $("retry-status").addEventListener("click", async () => {
   updateDiagnostic();
   $("retry-status").disabled = true;
   try {
-    await refresh();
-  } catch (error) {
-    $("session-loading").hidden = true;
-    $("retry-status").hidden = false;
-    connection("unavailable");
-    lastError = error.message;
-    updateDiagnostic();
-    status(t("\u6269\u5C55\u8FDE\u63A5\u4E0D\u53EF\u7528", "Extension connection unavailable"), t("\u8BF7\u91CD\u8BD5\u3002", "Try again."), true);
+    await loadSession();
   } finally {
     $("retry-status").disabled = false;
   }
@@ -1140,55 +1416,51 @@ $("retry-status").addEventListener("click", async () => {
 $("retry-tools").addEventListener("click", () => {
   void loadTools();
 });
+function diagnosticButton(copied) {
+  const button = $("copy-diagnostic");
+  button.toggleAttribute("data-copied", copied);
+  button.title = copied ? t("\u5DF2\u590D\u5236\u8BCA\u65AD\u62A5\u544A", "Diagnostic report copied") : t("\u590D\u5236\u8BCA\u65AD\u62A5\u544A", "Copy diagnostic report");
+  paintButton(button, copied ? t("\u5DF2\u590D\u5236", "Copied") : t("\u590D\u5236\u8BCA\u65AD", "Copy diagnostics"), copied ? "check" : "copy");
+}
 $("copy-diagnostic").addEventListener("click", async () => {
   clearTimeout(copiedTimer);
   try {
     await navigator.clipboard.writeText(diagnosticReport);
     $("copy-error").hidden = true;
-    paintButton($("copy-diagnostic"), "", "check");
-    $("copy-diagnostic").setAttribute("data-copied", "");
-    $("copy-diagnostic").setAttribute("aria-label", t("\u5DF2\u590D\u5236\u8BCA\u65AD\u62A5\u544A", "Diagnostic report copied"));
-    $("copy-diagnostic").title = t("\u5DF2\u590D\u5236", "Copied");
-    $("announcement").textContent = t("\u8BCA\u65AD\u62A5\u544A\u5DF2\u590D\u5236", "Diagnostic report copied");
-    copiedTimer = setTimeout(() => {
-      paintButton($("copy-diagnostic"), "", "copy");
-      $("copy-diagnostic").removeAttribute("data-copied");
-      $("copy-diagnostic").setAttribute("aria-label", t("\u590D\u5236\u8BCA\u65AD\u62A5\u544A", "Copy diagnostic report"));
-      $("copy-diagnostic").title = t("\u590D\u5236\u8BCA\u65AD\u62A5\u544A", "Copy diagnostic report");
-    }, 2e3);
+    diagnosticButton(true);
+    $("announcement").textContent = $("copy-diagnostic").title;
+    copiedTimer = setTimeout(() => diagnosticButton(false), 2e3);
   } catch {
-    paintButton($("copy-diagnostic"), "", "copy");
-    $("copy-diagnostic").removeAttribute("data-copied");
-    $("copy-diagnostic").setAttribute("aria-label", t("\u590D\u5236\u8BCA\u65AD\u62A5\u544A", "Copy diagnostic report"));
-    $("copy-diagnostic").title = t("\u590D\u5236\u8BCA\u65AD\u62A5\u544A", "Copy diagnostic report");
+    diagnosticButton(false);
     $("copy-error").textContent = t("\u65E0\u6CD5\u590D\u5236\uFF0C\u8BF7\u91CD\u8BD5\u3002", "Could not copy. Try again.");
     $("copy-error").hidden = false;
   }
 });
+var accessHint = () => t("\u8BF7\u5728\u6D4F\u89C8\u5668\u6269\u5C55\u8BBE\u7F6E\u4E2D\u5141\u8BB8 Ameow \u8BBF\u95EE\u672C\u7AD9\uFF0C\u518D\u5237\u65B0\u89C6\u9891\u9875\u3002", "Allow Ameow on this site in your browser, then refresh the video page.");
 $("toggle-tools").addEventListener("click", async () => {
+  const focused = document.activeElement === $("toggle-tools");
   $("toggle-tools").disabled = true;
   try {
-    if (!toolsEnabled && !await chrome.permissions.request({ origins: [PAGE_ORIGINS[host]] })) {
-      $("page-status").textContent = t("\u672A\u542F\u7528\u9875\u9762\u5DE5\u5177\u3002", "Page tools were not enabled.");
-      return;
-    }
     const reply = await chrome.runtime.sendMessage({ action: "pages-set", host, enabled: !toolsEnabled, tab_id: tabId });
     if (!reply?.ok) throw Error();
     toolsEnabled = reply.value.enabled;
     $("toggle-tools").setAttribute("aria-pressed", String(toolsEnabled));
-    $("toggle-tools").setAttribute("aria-label", toolsEnabled ? t("\u5173\u95ED\u9875\u9762\u5DE5\u5177", "Turn off page tools") : t("\u542F\u7528\u9875\u9762\u5DE5\u5177", "Enable page tools"));
     $("page-status").textContent = "";
   } catch {
-    $("page-status").textContent = t("\u9875\u9762\u5DE5\u5177\u672A\u66F4\u65B0\uFF0C\u8BF7\u91CD\u65B0\u6253\u5F00\u6269\u5C55\u540E\u91CD\u8BD5\u3002", "Page tools were not updated. Reopen the extension and try again.");
+    $("page-status").textContent = t("\u9875\u9762\u80F6\u56CA\u672A\u66F4\u65B0\uFF0C\u8BF7\u91CD\u65B0\u6253\u5F00\u6269\u5C55\u540E\u91CD\u8BD5\u3002", "Page tools were not updated. Reopen the extension and try again.");
   } finally {
     $("toggle-tools").disabled = false;
+    if (focused && document.activeElement === document.body) $("toggle-tools").focus();
   }
 });
-for (const action of ["authorize", "sync", "revoke"]) $(action).addEventListener("click", async () => {
+for (const action of ["authorize", "sync", "revoke"]) $(action === "authorize" ? "confirm-authorize" : action).addEventListener("click", async () => {
+  if (action === "authorize") $("authorize-help").hidePopover();
+  if (action === "revoke") $("site-menu").hidePopover();
+  syncedFeedback = false;
   busy = action;
   controls();
   try {
-    const result = await send(action, action === "authorize" ? { replaces: current?.grant_id || null, source_name: sourceName } : { request_permission: action === "sync" && lastError === "E_PERMISSION" });
+    const result = await send(action, action === "authorize" ? { replaces: current?.grant_id || null, source_name: sourceName } : {});
     await refresh();
     if (result[site] !== (action === "revoke" ? "revoked" : "synced")) {
       throw Error(result[site] === "revoked" ? "E_SESSION_REVOKED" : result[site]);
@@ -1210,27 +1482,27 @@ for (const action of ["authorize", "sync", "revoke"]) $(action).addEventListener
   } finally {
     busy = "";
     controls();
-    if (action === "revoke" && !authorized) $("authorize").focus();
+    if (document.activeElement === document.body || document.activeElement === $("site-actions")) $(authorized ? "sync" : "authorize").focus();
   }
 });
 for (const [id, zh, en] of [
-  ["revoke", "\u79FB\u9664\u6388\u6743", "Remove access"],
   ["session-title", "\u767B\u5F55\u6001\u540C\u6B65", "Session sync"],
-  ["diagnostics-title", "\u8BCA\u65AD", "Diagnostics"],
-  ["retry-status", "\u91CD\u8BD5", "Retry"],
-  ["retry-tools", "\u91CD\u8BD5", "Retry"],
-  ["tools-title", "\u5207\u7247/\u4E0B\u8F7D \u5DE5\u5177\u6761", "Clip/download toolbar"]
+  ["tools-title", "\u9875\u9762\u80F6\u56CA", "Page capsule"],
+  ["help-label", "\u4F7F\u7528\u5E2E\u52A9", "Help"],
+  ["confirm-authorize", "\u6388\u6743\u5E76\u540C\u6B65", "Allow & sync"],
+  ["tools-help", "\u5728\u652F\u6301\u7684\u89C6\u9891\u9875\u663E\u793A\u732B\u5934\uFF0C\u53EF\u76F4\u63A5\u4E0B\u8F7D\u3001\u9009\u753B\u8D28\u548C\u5207\u7247\u3002\u65E0\u9700\u540C\u6B65\u767B\u5F55\u6001\u3002", "Show the cat on supported video pages to download, choose quality or clip a video. Session sync is optional."],
+  ["usage-help", "\u70B9\u51FB\u732B\u5934\u6216\u4E3B\u6309\u94AE\u6309\u9ED8\u8BA4\u753B\u8D28\u4E0B\u8F7D\u3002\u83DC\u5355\u4E2D\u7684\u753B\u8D28\u3001\u4EC5\u4E0B\u8F7D\u97F3\u9891\u548C\u5C01\u9762\u9009\u9879\u4EC5\u5BF9\u672C\u6B21\u751F\u6548\u3002\u4E0B\u8F7D\u8FDB\u5EA6\u548C\u7ED3\u679C\u53EF\u5728\u684C\u9762\u7AEF\u67E5\u770B\u3002", "Click the cat or the download button to use the default quality. Quality, audio-only and cover choices apply once. Check progress and results in the desktop app."]
 ]) $(id).textContent = t(zh, en);
-$("tools-info").setAttribute("aria-label", t("\u5DE5\u5177\u6761\u8BF4\u660E", "About the toolbar"));
-$("tools-help").textContent = t("\u5728\u652F\u6301\u7684\u89C6\u9891\u9875\u9762\u663E\u793A\u4E0B\u8F7D\u4E0E\u5207\u7247\u5165\u53E3\u3002", "Show download and clip actions on supported video pages.");
-for (const mark of document.querySelectorAll(".icon")) {
-  const name = [...mark.classList].find((value) => value.startsWith("icon-"))?.slice(5);
-  if (icons[name]) mark.replaceWith(makeIcon(name));
-}
+$("toggle-tools").setAttribute("aria-label", t("\u663E\u793A\u672C\u7AD9\u9875\u9762\u80F6\u56CA", "Show the page capsule on this site"));
+$("tools-info").setAttribute("aria-label", t("\u9875\u9762\u80F6\u56CA\u8BF4\u660E", "About the page capsule"));
+$("download-options").title = t("\u672C\u6B21\u4E0B\u8F7D\u9009\u9879", "Download options");
+$("download-options").setAttribute("aria-label", $("download-options").title);
+paintButton($("download"), t("\u4E0B\u8F7D\u5F53\u524D\u89C6\u9891", "Download current video"), "download");
+$("download-options").replaceChildren(makeIcon("chevron"));
+$("tools-info").replaceChildren(makeIcon("info"));
+diagnosticButton(false);
 $("site-actions").setAttribute("aria-label", t("\u7AD9\u70B9\u9009\u9879", "Site options"));
 $("site-actions").title = t("\u7AD9\u70B9\u9009\u9879", "Site options");
-$("copy-diagnostic").setAttribute("aria-label", t("\u590D\u5236\u8BCA\u65AD\u62A5\u544A", "Copy diagnostic report"));
-$("copy-diagnostic").title = t("\u590D\u5236\u8BCA\u65AD\u62A5\u544A", "Copy diagnostic report");
 $("page-unavailable").textContent = t("\u8BF7\u5728\u7F51\u7AD9\u6253\u5F00", "Open a website");
 $("site").addEventListener("focus", () => {
   if ($("site").matches(":focus-visible") && $("site").scrollWidth > $("site").clientWidth) {
@@ -1266,14 +1538,14 @@ async function loadTools() {
     if (!reply?.ok || typeof reply.value?.enabled !== "boolean") throw Error("E_BRIDGE");
     toolsEnabled = reply.value.enabled;
     $("toggle-tools").setAttribute("aria-pressed", String(toolsEnabled));
-    $("toggle-tools").setAttribute("aria-label", toolsEnabled ? t("\u5173\u95ED\u9875\u9762\u5DE5\u5177", "Turn off page tools") : t("\u542F\u7528\u9875\u9762\u5DE5\u5177", "Enable page tools"));
-    $("toggle-tools").disabled = false;
+    $("toggle-tools").disabled = reply.value.access === false;
     $("toggle-tools").hidden = false;
+    if (reply.value.access === false) $("page-status").textContent = accessHint();
     $("toggle-tools").getBoundingClientRect();
     $("toggle-tools").removeAttribute("data-initial-value");
   } catch {
     if (generation !== toolsGeneration) return;
-    $("page-status").textContent = t("\u9875\u9762\u5DE5\u5177\u72B6\u6001\u4E0D\u53EF\u7528\uFF0C\u8BF7\u91CD\u8BD5\u3002", "Page tools status unavailable. Try again.");
+    $("page-status").textContent = t("\u9875\u9762\u80F6\u56CA\u72B6\u6001\u4E0D\u53EF\u7528\uFF0C\u8BF7\u91CD\u8BD5\u3002", "Page tools status unavailable. Try again.");
     $("retry-tools").hidden = false;
   } finally {
     if (generation === toolsGeneration) $("tools-loading").hidden = true;
@@ -1283,7 +1555,7 @@ async function loadSession() {
   try {
     await refresh();
   } catch (error) {
-    $("session-loading").hidden = true;
+    $("session-loading").hidden = $("authorize").hidden = $("sync").hidden = true;
     $("retry-status").hidden = false;
     connection("unavailable");
     lastError = error.message;
@@ -1312,7 +1584,9 @@ async function loadTab() {
     $("site").textContent = site;
     $("site").title = site;
     $("site").setAttribute("aria-label", site);
-    $("authorize").title = t("\u5141\u8BB8\u540C\u6B65\u672C\u7AD9\u53CA\u5B50\u57DF\u7684\u767B\u5F55\u6001\uFF0C\u4EC5\u7528\u4E8E Ameow \u4E0B\u8F7D", "Allow this site and its subdomains for Ameow downloads");
+    $("authorize-detail").textContent = t("\u5141\u8BB8\u5C06 " + site + " \u53CA\u5B50\u57DF\u7684\u767B\u5F55\u6001\u540C\u6B65\u5230\u672C\u673A Ameow\uFF0C\u7528\u4E8E\u4E0B\u8F7D\uFF1F", "Allow Ameow on this device to sync sessions for " + site + " and its subdomains for downloads?");
+    $("site-detail").textContent = t(site + " \u5DF2\u6388\u6743\uFF0C\u53EF\u968F\u65F6\u624B\u52A8\u540C\u6B65\u3002", site + " is authorized. You can sync manually at any time.");
+    updateConnection = setupDownload({ tab, site, host, t, makeIcon, refresh: loadSession });
     if (host) {
       $("page-tools").hidden = false;
       void loadTools();
@@ -1328,6 +1602,7 @@ async function loadTab() {
     $("authorize").hidden = true;
     $("sync").hidden = true;
     if (error.message === "E_PAGE") {
+      $("download-split").hidden = true;
       $("page-unavailable").hidden = false;
       status(t("\u8BF7\u5728\u666E\u901A\u7F51\u7AD9\u9875\u9762\u6253\u5F00\u6269\u5C55", "Open the extension on a regular website"), "", true);
       $("notice").hidden = true;
@@ -1338,6 +1613,7 @@ async function loadTab() {
   }
 }
 chrome.storage?.onChanged?.addListener((changes, area) => {
+  if (area === "local" && changes.appearance) applyAppearance(changes.appearance.newValue);
   if (area === "local" && site && (changes.grants || changes.source_id)) void loadSession();
 });
 void loadTab();

@@ -5,7 +5,7 @@ description: 构建 Astro / Starlight 站点并同步中英文内容。
 
 ## 启动与构建
 
-文档站位于独立的 `site/`，需要 Node.js >= 22.19.0。从仓库根目录执行：
+文档站位于独立的 `site/`，构建该站点需要 Node.js >= 22.23.4。从仓库根目录执行：
 
 ```sh
 npm ci --prefix site

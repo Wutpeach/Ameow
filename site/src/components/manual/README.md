@@ -25,7 +25,7 @@ The API boundary is page-local: no accounts, Native registration, real permissio
 request or system clipboard. Diagnostic copying writes preview memory. Page tools
 default on; a deliberate off choice is remembered per example site independently
 of session authorization. Theme binding reads the original stylesheet palette.
-Its actual hierarchy is current site, page tools, session sync, then diagnostics.
+The site and connection share one row. The current video action and its per-task options sit above page tools and session sync. The manual intercepts task buttons before submission.
 The previous 941 popup identity remains pinned to aa9bcb78 for recovery.
 
 The former 01c2fad5 native screenshots and video remain historical assets, pinned

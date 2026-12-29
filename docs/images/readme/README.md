@@ -1,15 +1,20 @@
 # README media
 
-The four GIFs illustrate real product interfaces with isolated example states.
-Both READMEs share them, with localized copy and alternative text. They are
-**not live download or account-validation recordings**.
+The Chinese and English READMEs share five pairs of light and dark WebP banners.
+The hero, browser extension, clip, capture and notes scenes feature Soot, Ginger
+and Milk. They illustrate the interface using [Ameow artwork](../../../assets/full-corner/)
+and example content. The scenes are not recordings of downloads or account activity.
+
+## Earlier demonstrations
 
 | GIF / static poster | Source and scope |
 | --- | --- |
 | [Desktop cat](desktop-cat.gif) / [poster](desktop-cat-poster.png) | Native Windows Gallery: Compact idle, Full, then the paw-first Compact entrance. The pointer is an editorial overlay; scene changes are injected. Compact → Full uses an editorial cut; Full → Compact retains the recorded shrink and paw-first entrance. |
 | [Paste a link](paste-link.gif) / [poster](paste-link-poster.png) | Native Gallery's idle, resolving and downloading states for the same synthetic job. Ctrl + V is an editorial hint, with no physical input or clipboard access. Timing does not measure network speed. |
-| [Clip selection](clip-selection.gif) / [poster](clip-poster.png) | The current Peek UI runs in a local example player using Ameow's public homepage dancer clip. A synthetic Marker at 1s and range to 4s, with Precise initially off; no download submission. |
-| [Session sync](session-sync.gif) / [poster](session-sync-poster.png) | The current 240px compact Popup, rendered headlessly from the unchanged product build. One synthetic, already-authorized bilibili.com page moves from Sync status unknown to Synced. Page tools stays on independently, with the copy-only Diagnostics row. The transport adapts the approved preview's safe responses; no permission dialog, Cookie, Native host or account is accessed. |
+| [Clip selection](clip-selection.gif) / [poster](clip-poster.png) | The earlier Peek UI runs in a local example player using Ameow's public homepage dancer clip. A synthetic Marker at 1s and range to 4s, with Precise initially off; no download submission. |
+| [Session sync](session-sync.gif) / [poster](session-sync-poster.png) | The historical 240px compact Popup, rendered headlessly from the unchanged product build. One synthetic, already-authorized bilibili.com page moves from Sync status unknown to Synced. Page tools stays on independently, with the copy-only Diagnostics row. The transport adapts the approved preview's safe responses; no permission dialog, Cookie, Native host or account is accessed. |
+
+These GIFs and posters are retained for the [earlier demonstration scripts](../../readme-media/README.md).
 
 The session GIF starts **after site authorization** and shows an explicit sync;
 it does not depict browser permission confirmation or prove that a website will
@@ -33,8 +38,8 @@ The source hash computed by the extension build is
 popup.js SHA256 is e10a4c9c1558a780efdfa8d3435633aa381a3d587c79dc911bf3dbdec47d1a87.
 The session GIF uses the unchanged product build, a synthetic response and an
 editorial pointer; it does not test account access or sync speed. The clip GIF
-uses the current product Peek bundle and a synthetic range, with no download.
-Both READMEs share the same media. Earlier approved media remain in Git history.
+uses the recorded Peek bundle and a synthetic range, with no download.
+Earlier versions of both READMEs shared these demonstrations.
 Native cat and paste captures retain their original bytes and the cached 0.5.0
 EXE SHA256 e8f2f4bcbcadd40e63b8c1607876b0d0c430d9b5e4466d05452d93776825faf8;
 its exact build commit is unknown.
@@ -53,7 +58,7 @@ example data; the images show interface states rather than live download recordi
 | [quality.png](quality.png) | menu.root |
 | [save-folder.png](save-folder.png) | full.directory-saved |
 
-The README reuses the existing [application icon](../../../site/public/ameow-logo.png).
+The earlier README used the existing [application icon](../../../site/public/ameow-logo.png).
 Artwork provenance remains in the [brand](../../../assets/brand/README.md) and
 [mascot](../../../assets/mascot/README.md) source notes. No application UI was redrawn.
 Third-party terms remain in the [license notices](../../../THIRD_PARTY_NOTICES.md).

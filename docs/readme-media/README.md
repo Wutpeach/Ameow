@@ -1,6 +1,6 @@
 # README media production
 
-Only the README and its four product-interface demonstrations are produced here.
+The current README uses five pairs of light and dark WebP banners. The recording scripts below reproduce earlier demonstrations.
 See [media sources](../images/readme/README.md) for provenance and illustration
 boundaries. Temporary captures, cached GitHub CSS and check results go to ignored
 `.work/`; no product or documentation-site implementation is modified.
@@ -52,17 +52,15 @@ The first command uses the authenticated `gh` CLI for GitHub Markdown rendering
 and caches GitHub's public styles. Browser checks require the two tool paths
 above and FFmpeg/FFprobe. The server binds only to `127.0.0.1`, on
 `README_PREVIEW_PORT` (8871 by default). Use the same unused port for the server
-and checker when another worktree already owns 8871. Its controls switch language, GitHub light/dark and
-GIF/static poster views; they do not change the README. Stop it with Ctrl+C.
+and checker when another worktree already owns 8871. The controls switch languages and GitHub themes without changing the README. Stop it with Ctrl+C.
 
 For a self-contained HTML export, set `README_PREVIEW_FILE` to its absolute path
 and run `check.mjs` directly. No preview server is needed; file-mode checks also
-reject external resource requests. Media crops follow their actual headings,
-so introductory, setup and FAQ sections can change without mislabeling evidence.
+reject external resource requests.
 
 Checks decode every GIF frame with FFmpeg, preserve the unaffected cat and paste GIFs
 and their posters against the reviewed `1ee6e36f` Git baseline, and check
-README image/alt/local-link paths and six badge slots, then inspect both languages
-at desktop and 320px in GitHub light/dark. Tight section screenshots and a short
+README image, alternative text and local link paths for both themes, then inspect both languages
+at desktop and 320px in GitHub light/dark. Full-page screenshots and a short
 result JSON stay in `.work/check/`. These checks verify the media and reading
 surface; they do not repeat Rust, account, browser-permission or download tests.

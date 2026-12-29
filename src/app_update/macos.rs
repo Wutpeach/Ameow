@@ -238,7 +238,7 @@ fn inspect(
         if mode & 0o7000 != 0 {
             return Err("E_APP_UPDATE_ZIP_MODE".into());
         }
-        let name = member_path(member.name(), kind == Kind::Directory)?;
+        let name = member_path(&member.name().map_err(|_| "E_APP_UPDATE_ZIP_PATH")?, kind == Kind::Directory)?;
         if !explicit.insert(name.clone()) {
             return Err("E_APP_UPDATE_ZIP_DUPLICATE".into());
         }

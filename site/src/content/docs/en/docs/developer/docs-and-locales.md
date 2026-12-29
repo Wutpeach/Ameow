@@ -5,7 +5,7 @@ description: Build the Astro / Starlight site and keep both languages in sync.
 
 ## Start and build
 
-The independent site lives in `site/` and requires Node.js >= 22.19.0. From the repository root:
+Building the documentation site in `site/` requires Node.js >= 22.23.4. From the repository root:
 
 ```sh
 npm ci --prefix site

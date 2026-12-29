@@ -11,11 +11,28 @@ const stored = sessionStorage.getItem(preferenceKey);
 let enabled = stored === null ? samples.other_messages.pages_status.value.enabled : stored === 'on';
 const permission = params.get('tools') !== 'permission_unavailable';
 if (!permission) enabled = false;
+// Show the real options but stop every submission at the example boundary.
+document.addEventListener('click', event => {
+  const button = event.target.closest('#download, #download-menu button');
+  if (!button || (button.id !== 'download' && !button.hasAttribute('data-choice') && button.previousElementSibling)) return;
+  event.preventDefault();
+  event.stopImmediatePropagation();
+  const status = document.getElementById('download-status');
+  status.hidden = false;
+  status.textContent = params.get('lang') === 'en'
+    ? 'Example only. No task was sent.' : '演示中不会提交任务。';
+}, true);
 globalThis.chrome = {
   tabs: {query: async () => [structuredClone(samples.tab)]},
   permissions: {request: async () => permission},
   runtime: {sendMessage: async message => {
-    if (message.action === 'pages-status') return {ok:true,value:{enabled}};
+    if (message.action === 'appearance') return {ok:true,value:{theme:document.documentElement.dataset.theme || 'light'}};
+    if (message.action === 'pages-status') return {ok:true,value:{enabled,access:permission}};
+    if (message.action === 'popup-binding') return {ok:true,value:permission ? {key:'manual:video'} : null};
+    if (message.action === 'popup-options') return {ok:true,value:{
+      default_quality:'Balanced', audio:true, cover:true, catalogue:'demo',
+      levels:[1080,720,480].map(short_edge => ({short_edge,height:short_edge,width:Math.round(short_edge*16/9)}))
+    }};
     if (message.action === 'pages-set') { enabled = message.enabled; sessionStorage.setItem(preferenceKey,enabled ? 'on' : 'off'); return {ok:true,value:{enabled}}; }
     if (message.action === 'status') return structuredClone(samples.status_response[state]);
     if (message.action === 'authorize' || message.action === 'sync') {
@@ -27,12 +44,7 @@ globalThis.chrome = {
 };
 addEventListener('message', event => {
   if (event.source !== parent || event.origin !== location.origin || event.data?.kind !== 'manual-theme') return;
-  // Read the exact light/dark palette from the original product stylesheet.
-  const rules = [...document.styleSheets[0].cssRules];
-  const light = rules.find(rule => rule.selectorText === ':root').style.cssText;
-  const dark = rules.find(rule => rule.conditionText?.includes('prefers-color-scheme: dark'))?.cssRules[0].style.cssText || '';
-  document.documentElement.style.cssText = light + (event.data.theme === 'dark' ? ';' + dark : '');
-  document.documentElement.style.colorScheme = event.data.theme;
+  document.documentElement.dataset.theme = event.data.theme;
 });
 addEventListener('load', () => parent.postMessage({kind:'manual-popup-ready'},location.origin));
 new ResizeObserver(() => parent.postMessage({kind:'manual-popup-size',height:document.querySelector('main').getBoundingClientRect().height},location.origin)).observe(document.querySelector('main'));

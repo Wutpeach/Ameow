@@ -1,14 +1,58 @@
 <!doctype html>
 <html lang="zh-CN" data-initializing><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline';"><title>Ameow</title><link rel="stylesheet" href="vendor/popup.css"></head>
-<body data-variant="compact" data-pagefind-ignore="all"><main>
-  <header><h1><span class="cat" aria-hidden="true"></span>Ameow</h1><button id="connection" class="connection" type="button" popovertarget="connection-help" aria-label="扩展连接状态"></button></header>
-  <div class="site-heading"><h2 id="site" tabindex="0"></h2><button id="site-actions" class="icon-button site-actions" popovertarget="site-menu" aria-label="站点选项" hidden><span class="icon icon-chevron" aria-hidden="true"></span></button></div>
-  <section id="page-tools" hidden><div class="setting-row"><div class="setting-label"><span id="tools-title"></span><button id="tools-info" class="icon-button notice" type="button" popovertarget="tools-help" aria-label="工具条说明"><span class="icon icon-info" aria-hidden="true"></span></button></div><span id="tools-loading" class="short-state" role="status"></span><button id="retry-tools" class="session-action" hidden></button><button id="toggle-tools" class="toggle" aria-pressed="false" data-initial-value hidden disabled><span></span></button></div><p id="page-status" role="status" aria-live="polite"></p></section>
-  <section class="session"><div class="setting-row"><div class="setting-label"><span id="session-title"></span><button id="notice" class="icon-button notice" type="button" popovertarget="session-help" aria-label="查看同步提示" hidden><span class="icon icon-alert" aria-hidden="true"></span></button></div><div class="actions"><span id="session-loading" class="short-state" role="status"></span><button id="authorize" class="session-action" hidden disabled></button><button id="sync" class="session-action" hidden></button><button id="retry-status" class="session-action" hidden></button><span id="page-unavailable" class="short-state" hidden></span></div></div></section>
-  <div id="diagnostics" class="diagnostics"><span id="diagnostics-title"></span><button id="copy-diagnostic" class="icon-button" aria-label="复制诊断报告"><span class="icon icon-copy" aria-hidden="true"></span></button></div><p id="copy-error" class="copy-error" role="status" aria-live="polite" hidden></p>
+<body data-variant="compact"><main>
+  <header>
+    <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0M2 12h20M12 2c-6 5-6 15 0 20 6-5 6-15 0-20"/></svg><h1 id="site" tabindex="0"></h1>
+    <button id="connection" class="connection" type="button" popovertarget="connection-help" aria-label="扩展连接状态"></button>
+  </header>
+  <div id="download-split" hidden>
+    <button id="download" disabled></button>
+    <button id="download-options" aria-haspopup="menu" aria-controls="download-menu" aria-expanded="false" disabled></button>
+  </div>
+  <div id="download-menu" role="menu" aria-labelledby="download-options" hidden></div>
+  <p id="download-status" role="status"></p>
+  <div class="settings">
+    <section id="page-tools" hidden>
+      <div class="setting-row">
+        <div class="setting-label">
+          <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M7 6h10a6 6 0 1 1 0 12H7a6 6 0 1 1 0-12Zm9 3a3 3 0 1 1 0 6 3 3 0 1 1 0-6Z"/></svg>
+          <span id="tools-title"></span>
+          <button id="tools-info" class="icon-button" popovertarget="tools-help"></button>
+        </div>
+        <span id="tools-loading" class="short-state" role="status"></span>
+        <button id="retry-tools" class="session-action" hidden></button>
+        <button id="toggle-tools" class="toggle" aria-pressed="false" data-initial-value hidden disabled><span></span></button>
+      </div>
+      <p id="page-status" role="status"></p>
+    </section>
+    <section class="setting-row">
+      <div class="setting-label">
+        <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M16 8a4 4 0 1 1-8 0 4 4 0 1 1 8 0ZM4 21v-1a6 6 0 0 1 6-5h4a6 6 0 0 1 6 5v1"/></svg>
+        <span id="session-title"></span>
+        <button id="notice" class="icon-button" popovertarget="session-help" hidden></button>
+      </div>
+      <div class="session-controls">
+        <div class="actions">
+          <span id="session-loading" class="short-state" role="status"></span>
+          <button id="authorize" class="session-action" popovertarget="authorize-help" hidden disabled></button>
+          <button id="sync" class="session-action" hidden></button>
+          <button id="retry-status" class="session-action" hidden></button>
+          <span id="page-unavailable" class="short-state" hidden></span>
+        </div>
+        <button id="site-actions" class="icon-button" popovertarget="site-menu" hidden><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path stroke-width="3.2" d="M5 12h.2m6.6 0h.2m6.8 0h.2"/></svg></button>
+      </div>
+    </section>
+  </div>
+  <footer>
+    <button id="copy-diagnostic"></button>
+    <button id="help" popovertarget="usage-help"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M22 12A10 10 0 1 1 2 12a10 10 0 0 1 20 0M9 9a3 3 0 1 1 5 2.3c-1.6 1-2 1.5-2 2.4m0 3v.3"/></svg><span id="help-label"></span></button>
+  </footer>
+  <p id="copy-error" role="status" hidden></p>
   <div id="announcement" class="sr-only" role="status" aria-live="polite"></div>
 </main>
-<div id="site-menu" class="popover site-menu" popover><button id="revoke" hidden></button></div>
+<div id="usage-help" class="popover" popover></div>
+<div id="authorize-help" class="popover" popover><p id="authorize-detail"></p><button id="confirm-authorize" autofocus></button></div>
+<div id="site-menu" class="popover" popover><p id="site-detail"></p><button id="revoke" autofocus hidden></button></div>
 <div id="connection-help" class="popover" popover><strong id="connection-title"></strong><p id="connection-detail"></p></div>
 <div id="session-help" class="popover" popover><strong id="status"></strong><p id="status-detail"></p></div>
 <div id="tools-help" class="popover" popover></div>

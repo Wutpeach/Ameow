@@ -49,12 +49,12 @@ export default defineConfig({
 			sidebar: [
 				{ label: '开始使用', translations: { en: 'Get started' }, items: ['docs', 'docs/downloads'] },
 				{ label: '使用指南', translations: { en: 'Using Ameow' }, items: [
-					'docs/desktop/links-and-queue', 'docs/desktop/output-folder',
+					'docs/desktop/tools', 'docs/desktop/links-and-queue', 'docs/desktop/output-folder',
 					'docs/supported-sites', 'docs/desktop/settings', 'docs/extension', 'docs/cli',
 				] },
 				{ label: '遇到问题', translations: { en: 'Get help' }, items: ['docs/troubleshooting'] },
 				{ label: 'Changelog', collapsed: false, items: [
-					'docs/changelog/0-5-4', 'docs/changelog/0-5-3', 'docs/changelog/0-5-2',
+					'docs/changelog/0-6-0', 'docs/changelog/0-5-4', 'docs/changelog/0-5-3', 'docs/changelog/0-5-2',
 					'docs/changelog/0-5-1', 'docs/changelog/0-5-0', 'docs/changelog/0-3-1', 'docs/changelog/0-3-0',
 					'docs/changelog/0-3-0-rc7', 'docs/changelog/0-3-0-rc6', 'docs/changelog/0-3-0-rc5',
 					'docs/changelog/0-3-0-rc4', 'docs/changelog/0-3-0-rc3', 'docs/changelog/0-3-0-rc1',

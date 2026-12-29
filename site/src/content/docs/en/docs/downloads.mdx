@@ -5,7 +5,7 @@ description: Install Ameow for Windows x64 or Apple Silicon Mac.
 
 import { Aside, Steps } from '@astrojs/starlight/components';
 
-Choose the file for your computer:
+These files are for the current public release, **v0.5.4**.
 
 | Platform | File to choose |
 | --- | --- |
@@ -39,19 +39,19 @@ Exit Ameow first, move the complete folder, then check shortcuts and login start
 
 ## Upgrade
 
-Check for application updates in [Settings → About](../desktop/settings/), then follow the download and restart prompts. Download components are managed separately in Components.
+0.6.0 is unreleased. The current download is [v0.5.4](https://github.com/Wutpeach/Ameow/releases/tag/v0.5.4). The new features below require 0.6.0.
 
-**Windows users on 0.5.2 or later** can update the complete app as prompted, or quit Ameow normally, run the new version's complete installer, and select the existing folder. **Windows 0.5.1 users** should use the complete installer to convert the older layout; the old in-app updater cannot perform that step. Portable users should extract the complete new package into a new folder, run its root `Ameow.exe`, and update old shortcuts and login startup. On Mac, update the complete App as prompted. For a manual update, quit normally before replacing the old App with the complete new App.
+**PIN compatibility** — You can open and edit older pins in this version. Earlier versions cannot read new PIN records or older records saved again in this version. If you plan to switch back, save important pins as images first. An image preserves the view, but you cannot use it to restore the editing history in an older version.
 
-A full reinstall does not require uninstalling first or clearing settings, component caches, authorized sessions, or finished downloads. Do not copy only the main program as a substitute for a complete update.
+**Windows installer** — Download the full new installer, quit Ameow and install into the existing folder. Keep your data and skip uninstalling first. This refreshes the launcher and the Windows uninstaller. An in-app update leaves the old uninstaller in place. If uninstalling 0.5.4 stopped partway through, keep the original folder, close programs using its files and run the full new installer. If that fails, keep the error details for support.
 
-<Aside title="The 0.5.3 installer">
-The 0.5.3 installer can recognize an older layout and upgrade in the same folder. It also supports upgrades from the complete 0.5.2 layout and repairs of the same signed version. Exit Ameow normally, run the new installer, and choose the existing folder. User data and unrelated files are kept. If a file is in use, access is denied, or ownership cannot be established, the installer explains what remains incomplete. Keep the folder and follow the retry instructions. This does not extend the capabilities of older in-app updaters.
-</Aside>
+**Windows portable** — Quit, extract the entire ZIP into a new folder and run the top-level `Ameow.exe`. Check shortcuts and startup settings. Keep all files together.
 
-Starting with 0.5.2, both complete Windows packages include the app, CLI, browser connection component and extension; future in-app updates replace the complete set. The complete portable ZIP also serves in-app updates, with no separate single-program update ZIP. Mac continues to update the full App. The two signed update JSON files are for automatic updates and need no manual download.
+**Mac** — Follow the update prompt or quit and replace the entire `Ameow.app` with the new copy.
 
-After updating, set up the extension from Components and copy the current path. Reload Ameow in `chrome://extensions` or `edge://extensions`. If the loaded path changed, remove the old entry and use Load unpacked to select the current folder. Refresh the pages you are using, then check permissions and sync as needed. See [extension setup](../extension/#connection).
+**Chrome and Edge extension** — In Settings → Maintenance, choose **Set up extension** and copy the current path. Reload Ameow at `chrome://extensions` or `edge://extensions`. If the path changed, remove the old entry and choose **Load unpacked** to select the new folder. Review the permissions, refresh open pages and check site sync.
+
+Windows 0.5.1 requires the full installer to migrate its old layout. From 0.5.2, the complete portable ZIP also powers in-app updates. You can skip the update JSON files on both platforms. See [extension setup](../extension/#connection).
 
 ## Windows storage and uninstall
 
@@ -63,6 +63,6 @@ After updating, set up the extension from Components and copy the current path. 
 
 Windows determines the current user’s `LOCALAPPDATA` location. Choosing another installation folder does not move user data. Downloads and clips may temporarily use space on the user data drive even when finished files go to another drive. This version does not add cache location selection, storage beside the installation, or data migration.
 
-Uninstall keeps user data by default. Starting with the 0.5.3 installer, you can select **Also delete user data** to clear settings, authorized browser sessions, download component caches, diagnostics, and Ameow’s temporary task data. **Finished downloads are always kept, including files in the default folder, a custom folder, or a previously used destination. Your browser’s own accounts and cookies are kept too.** You do not need to change the default download location to preserve finished files. Reinstalling requires setup and authorization again. Upgrades do not enable this cleanup.
+Uninstalling keeps user data by default. Leave that default in place if you still have the older uninstaller. Only if you opt in does the new uninstaller remove settings, session copies, component caches, diagnostics and temporary task files it can identify as Ameow’s. It keeps finished downloads and your browser’s accounts and cookies. Upgrading never opts you in.
 
 When another Ameow copy is detected using shared data or browser connections, those resources are kept. Items that cannot be safely removed, are in use, or lack permission are listed; close the programs using them before retrying. Cleanup covers Ameow-managed files and registrations, not execution history maintained by Windows.

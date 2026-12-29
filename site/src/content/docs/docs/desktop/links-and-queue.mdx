@@ -7,6 +7,8 @@ import ManualFigure from '../../../../components/manual/ManualFigure.astro';
 
 复制[支持的媒体链接](../../supported-sites/)，在 Ameow 粘贴。点 Full 左上角的数量查看队列。默认同时下载 3 个任务，可在设置中调整为 1 至 6 个。其余任务排队等待。
 
+普通视频提交后，网页猫头上的小勾只表示任务已受理。到桌面端查看进度和结果。
+
 <ManualFigure kind="queue" />
 
 ## 查看与处理任务
@@ -25,7 +27,7 @@ import ManualFigure from '../../../../components/manual/ManualFigure.astro';
 <details>
 <summary>重试视频或短链接</summary>
 
-- 视频和其他通用入口的手动重试会创建新任务，沿用原链接、画质和目录；同站点直接图片链接也可能走通用入口。
+- 视频和其他通用入口的手动重试会创建新任务，沿用原链接、画质和目录。
 - Bilibili 短链接首次解析失败、尚未识别作品时，可以点击重试重新解析，沿用原链接、画质、目录、片段和编码选择。已识别作品的重试仍核对同一作品；无法解析时，也可提交对应的 BV 或 av 链接。
 
 </details>
@@ -34,12 +36,12 @@ import ManualFigure from '../../../../components/manual/ManualFigure.astro';
 
 ## 窗口与猫咪
 
-猫咪在 Compact 待机，下载信息显示在 Full。浅色主题是黑猫，深色主题是白猫；系统开启减少动态时保持静止。
+猫咪在 Compact 待机，下载信息显示在 Full。在「设置 → 常规」中选择小猫外观，还可按需减少动态效果。
 
 运行时按默认 `Ctrl+Shift+F` 在鼠标处呼出 Full；Full 已获得键盘焦点时再按隐藏，下载继续。隐藏后也可从托盘或 Mac 菜单栏恢复。
 
 右键 Full 可选择[画质](../../supported-sites/#quality)、打开设置、隐藏或退出；双击空白背景打开[已确认的保存目录](../output-folder/)。退出会停止任务并等待安全清理；异常时按提示恢复，收起或 Esc 不会撤销退出。
 
-快捷键可在[常规设置](../settings/#shortcut)修改或清空。呼出本身不会读取剪贴板或提交任务；展开完成后移开鼠标，窗口按当前状态收起或保持展开。
+快捷键可在[快捷键设置](../settings/#shortcut)修改或清空。呼出本身不会读取剪贴板或提交任务；展开完成后移开鼠标，窗口按当前状态收起或保持展开。
 
 下载或保存遇到问题时，查看[排查方法](../../troubleshooting/)。
