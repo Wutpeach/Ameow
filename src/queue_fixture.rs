@@ -113,6 +113,7 @@ pub fn snapshot(jobs: Vec<JobSnapshot>) -> QueueSnapshot {
         verified_runtime_versions: Vec::new(),
             runtime_update: Default::default(),
         preparation_retry_allowed: false,
+        app_update_draining: false,
         stopping: false,
         stopped: false,
         preparation: Default::default(),

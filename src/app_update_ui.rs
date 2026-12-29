@@ -89,6 +89,20 @@ pub fn headline(view: &View, l: Language) -> String {
     }
 }
 pub fn detail(view: &View, l: Language) -> String {
+    use ameow_next::{app_update::service::RestartWait, download::queue::QueueWait};
+    if matches!(view.update.phase, Phase::Ready | Phase::WaitingForTasks)
+        && view.launcher && view.update.error.is_none()
+        && let Some(wait) = view.restart_wait
+    {
+        return match wait {
+            RestartWait::Queue(QueueWait::Components) => l.text("正在准备下载组件，更新需等待准备完成。", "Waiting for download components to finish setup."),
+            RestartWait::Queue(QueueWait::ComponentCleanup) => l.text("正在清理下载组件，暂缓重启。", "Waiting for component cleanup before restarting."),
+            RestartWait::Queue(QueueWait::ComponentOwnerLost) => l.text("无法确认组件已安全停止，暂时不能重启。", "Restart blocked. Component cleanup could not be confirmed."),
+            RestartWait::Queue(QueueWait::Tasks) => l.text("正在等待任务结束并释放资源，当前下载会继续。", "Waiting for tasks to finish and release resources. Current downloads will continue."),
+            RestartWait::Notes => l.text("正在等待笔记保存确认。", "Waiting for Notes to confirm changes are saved."),
+            RestartWait::QuietPeriod => l.text("应用持续空闲后会自动更新。", "Ameow will update automatically after a period of inactivity."),
+        }.into();
+    }
     if view.update.error.as_deref()==Some("E_NOTES_SAVE"){return l.text("笔记尚未保存。请在 Notes 中重试保存，再重启更新。","Notes could not be saved. Retry saving in Notes before restarting to update.").into();}
     match view.update.phase {
         Phase::Downloading=>{
@@ -164,6 +178,24 @@ pub fn preview_view(state: &str) -> View {
 mod update_feedback_tests {
     use super::{detail, headline, preview_view, ready_error_headline, restart_label};
     use crate::ui_text::Language;
+
+    #[test]
+    fn restart_wait_copy_tracks_the_actual_blocker() {
+        use ameow_next::{app_update::service::RestartWait, download::queue::QueueWait};
+        let mut view = preview_view("app-waiting");
+        for (wait, zh, en) in [
+            (RestartWait::Queue(QueueWait::Components), "准备下载组件", "setup"),
+            (RestartWait::Queue(QueueWait::ComponentCleanup), "清理", "cleanup"),
+            (RestartWait::Queue(QueueWait::ComponentOwnerLost), "不能重启", "blocked"),
+            (RestartWait::Queue(QueueWait::Tasks), "释放资源", "resources"),
+            (RestartWait::Notes, "笔记", "Notes"),
+            (RestartWait::QuietPeriod, "空闲", "inactivity"),
+        ] {
+            view.restart_wait = Some(wait);
+            assert!(detail(&view, Language::Chinese).contains(zh));
+            assert!(detail(&view, Language::English).contains(en));
+        }
+    }
 
     #[test]
     fn retry_and_cancelled_authorization_do_not_claim_the_update_is_ready() {

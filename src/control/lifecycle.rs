@@ -147,11 +147,16 @@ impl Lifecycle {
             error: None,
             new_instance_id: None,
         };
-        if self.notes_exit.is_some() {
-            receipt.phase = "waiting_notes".into();
-            write_receipt(root, &receipt).map_err(err)?;
-            self.operation = Some(receipt);
+        if let Some(gate) = &self.notes_exit {
             queue.reserve_app_update();
+            let (phase, request) = Self::wait_for_exit(queue, gate);
+            receipt.phase = phase.into();
+            if let Err(error) = write_receipt(root, &receipt) {
+                if let Some(request) = request { gate.cancel(request.id); }
+                queue.cancel_app_update_drain();
+                return Err(err(error));
+            }
+            self.operation = Some(receipt);
             return Ok(self.snapshot(false));
         }
         self.launch_observer(queue, receipt)
@@ -255,6 +260,8 @@ impl Lifecycle {
                 let mut result = json!(op);
                 result["phase"] = json!(if op.phase == "waiting_notes" {
                     "waiting_for_notes"
+                } else if op.phase != "armed" {
+                    op.phase.as_str()
                 } else if stopped {
                     "queue_stopped"
                 } else {
@@ -268,40 +275,51 @@ impl Lifecycle {
     pub fn exit_ready(&self) -> Option<ExitReady> {
         self.notified.then_some(ExitReady { notes_request: self.notes_request })
     }
+    fn wait_for_exit(
+        queue: &DownloadCoordinator,
+        gate: &crate::notes::lifecycle::ExitPermit,
+    ) -> (&'static str, Option<crate::notes::lifecycle::ExitRequest>) {
+        if let Some(reason) = queue.app_update_wait() {
+            return (reason.phase(), None);
+        }
+        let request = gate.request(crate::notes::lifecycle::ExitKind::Control);
+        ("waiting_notes", Some(request))
+    }
+    fn fail_wait(&mut self, queue: &DownloadCoordinator, error: String) {
+        let mut receipt = self.operation.take().unwrap();
+        receipt.phase = "failed".into();
+        receipt.done = true;
+        receipt.success = Some(false);
+        receipt.error = Some(error);
+        let _ = write_receipt(self.root.as_ref().unwrap(), &receipt);
+        queue.cancel_app_update_drain();
+        let gate = self.notes_exit.as_ref().unwrap();
+        if let Some(request) = gate.current().filter(|r| r.kind == crate::notes::lifecycle::ExitKind::Control) {
+            gate.cancel(request.id);
+        }
+    }
     pub fn poll(&mut self, queue: &DownloadCoordinator) -> bool {
-        if self
-            .operation
-            .as_ref()
-            .is_some_and(|r| r.phase == "waiting_notes")
-        {
-            if !queue.app_update_idle() {
-                return false;
+        if let Some(receipt) = self.operation.as_mut().filter(|r| r.phase != "armed") {
+            let gate = self.notes_exit.as_ref().expect("Notes exit owner");
+            let (phase, request) = Self::wait_for_exit(queue, gate);
+            if receipt.phase != phase {
+                receipt.phase = phase.into();
+                if let Err(error) = write_receipt(self.root.as_ref().unwrap(), receipt) {
+                    self.fail_wait(queue, error);
+                    return false;
+                }
             }
-            let gate = self.notes_exit.as_ref().expect("Notes exit owner").clone();
-            let request = gate.request(crate::notes::lifecycle::ExitKind::Control);
+            let Some(request) = request else { return false; };
             match request.status {
                 crate::notes::lifecycle::ExitStatus::Requested => return false,
                 crate::notes::lifecycle::ExitStatus::Denied => {
-                    let mut receipt = self.operation.take().unwrap();
-                    receipt.phase = "failed".into();
-                    receipt.done = true;
-                    receipt.success = Some(false);
-                    receipt.error = Some("E_NOTES_SAVE".into());
-                    let _ = write_receipt(self.root.as_ref().unwrap(), &receipt);
-                    queue.cancel_app_update_drain();
-                    gate.cancel(request.id);
+                    self.fail_wait(queue, "E_NOTES_SAVE".into());
                     return false;
                 }
                 crate::notes::lifecycle::ExitStatus::Granted => {
-                    let mut receipt = self.operation.take().unwrap();
-                    if let Err(error) = self.launch_observer(queue, receipt.clone()) {
-                        receipt.phase = "failed".into();
-                        receipt.done = true;
-                        receipt.success = Some(false);
-                        receipt.error = Some(error.to_string());
-                        let _ = write_receipt(self.root.as_ref().unwrap(), &receipt);
-                        queue.cancel_app_update_drain();
-                        gate.cancel(request.id);
+                    let receipt = receipt.clone();
+                    if let Err(error) = self.launch_observer(queue, receipt) {
+                        self.fail_wait(queue, error.to_string());
                         return false;
                     }
                     self.notes_request = Some(request);
@@ -511,6 +529,58 @@ fn observer(args: &[std::ffi::OsString]) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn shutdown_wait_tracks_components_queue_and_only_requested_notes() {
+        for action in ["quit", "restart"] {
+            for busy in [false, true] {
+                let root = tempfile::tempdir().unwrap();
+                let queue = DownloadCoordinator::update_test_queue(root.path());
+                let job = busy.then(|| queue.submit("https://youtu.be/00000000001".into()).unwrap());
+                queue.update_test_preparing(true);
+                let gate = std::sync::Arc::new(crate::notes::lifecycle::ExitPermit::default());
+                let mut lifecycle = Lifecycle::default();
+                lifecycle.configure(root.path(), &"b".repeat(32), true);
+                lifecycle.attach_notes_exit(gate.clone());
+                let reply = lifecycle.request(action, true, &queue).unwrap();
+                let id = reply["id"].as_str().unwrap();
+                let saved = || read_receipt(root.path(), id).unwrap().phase;
+                assert_eq!(reply["phase"], "waiting_for_components");
+                assert_eq!(saved(), "waiting_for_components");
+                assert!(!lifecycle.poll(&queue));
+                assert!(gate.current().is_none());
+                assert!(queue.submit("https://youtu.be/00000000002".into()).is_err());
+                queue.update_test_preparing(false);
+                if let Some(job) = job {
+                    assert!(!lifecycle.poll(&queue));
+                    assert_eq!(lifecycle.snapshot(false)["phase"], "waiting_for_tasks");
+                    assert_eq!(saved(), "waiting_for_tasks");
+                    assert!(gate.current().is_none());
+                    assert!(queue.cancel(job));
+                }
+                assert!(!lifecycle.poll(&queue));
+                assert_eq!(saved(), "waiting_notes");
+                assert_eq!(lifecycle.snapshot(false)["phase"], "waiting_for_notes");
+                assert!(!queue.snapshot().stopping);
+                assert!(gate.reject(gate.current().unwrap().id));
+                assert!(!lifecycle.poll(&queue));
+                assert_eq!(saved(), "failed");
+                assert!(gate.current().is_none());
+                assert!(queue.submit("https://youtu.be/00000000002".into()).is_ok());
+            }
+        }
+    }
+    #[test]
+    fn shutdown_wait_receipt_failure_releases_reservation_and_permit() {
+        let root = tempfile::tempdir().unwrap();
+        let queue = DownloadCoordinator::update_test_queue(root.path());
+        let gate = std::sync::Arc::new(crate::notes::lifecycle::ExitPermit::default());
+        let mut lifecycle = Lifecycle::default();
+        lifecycle.configure(&root.path().join("missing"), &"b".repeat(32), true);
+        lifecycle.attach_notes_exit(gate.clone());
+        assert!(lifecycle.request("quit", true, &queue).is_err());
+        assert!(gate.current().is_none());
+        assert!(queue.submit("https://youtu.be/00000000002".into()).is_ok());
+    }
     #[test]
     fn notes_denial_never_stops_queue_or_starts_observer_and_retry_is_fresh() {
         use crate::notes::lifecycle::{ExitKind, ExitPermit, ExitStatus};

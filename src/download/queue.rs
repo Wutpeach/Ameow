@@ -3191,6 +3191,8 @@ pub struct QueueSnapshot {
     pub verified_runtime_versions: Vec<(String, String)>,
     #[serde(default)]
     pub preparation_retry_allowed: bool,
+    #[serde(skip)]
+    pub app_update_draining: bool,
     pub stopping: bool,
     pub stopped: bool,
     pub main_job: Option<u64>,
@@ -3296,6 +3298,23 @@ struct Model {
     stopping: bool,
     stopped: bool,
     app_update_draining: bool,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum QueueWait {
+    Components,
+    ComponentCleanup,
+    ComponentOwnerLost,
+    Tasks,
+}
+impl QueueWait {
+    pub(crate) fn phase(self) -> &'static str {
+        match self {
+            Self::Components => "waiting_for_components",
+            Self::ComponentCleanup => "waiting_for_component_cleanup",
+            Self::ComponentOwnerLost => "component_cleanup_unconfirmed",
+            Self::Tasks => "waiting_for_tasks",
+        }
+    }
 }
 impl Model {
     fn app_update_idle(&self) -> bool {
@@ -3426,6 +3445,7 @@ impl Model {
                 self.verified_runtime_versions.clone()
             } else { Vec::new() },
             preparation_retry_allowed: self.can_retry_preparation(),
+            app_update_draining: self.app_update_draining,
             stopping: self.stopping,
             stopped: self.stopped,
             settings: self.settings.clone(),
@@ -4140,7 +4160,15 @@ impl DownloadCoordinator {
         lock(&self.shared.model).stopped
     }
     /// Reversible waiting phase. Notes permission is required before the later stop.
-    pub fn reserve_app_update(&self){let _ordered=lock(&self.shared.command_gate);lock(&self.shared.model).app_update_draining=true;}
+    pub fn reserve_app_update(&self) {
+        let _ordered = lock(&self.shared.command_gate);
+        let mut model = lock(&self.shared.model);
+        if !model.app_update_draining {
+            model.app_update_draining = true;
+            model.revision += 1;
+            self.shared.publish(&model);
+        }
+    }
     #[cfg(test)]
     pub(crate) fn update_test_queue(root:&std::path::Path)->Self { let queue=tests::fake_backend(root);lock(&queue.shared.model).preparation_requested=false;queue }
     #[cfg(test)]
@@ -4152,6 +4180,27 @@ impl DownloadCoordinator {
     #[cfg(test)]
     pub(crate) fn update_test_stop_owner(&self) {
         self.shared.dispatch_test_exit.store(true, std::sync::atomic::Ordering::Release);
+    }
+    #[cfg(test)]
+    pub(crate) fn update_test_preparing(&self, preparing: bool) {
+        let mut model = lock(&self.shared.model);
+        model.preparation_requested = false;
+        model.preparing = preparing;
+    }
+    /// Classify only a blocked queue, under the same lock as the safety check.
+    pub(crate) fn app_update_wait(&self) -> Option<QueueWait> {
+        let model = lock(&self.shared.model);
+        if model.app_update_idle() {
+            None
+        } else if model.preparation_owner_lost {
+            Some(QueueWait::ComponentOwnerLost)
+        } else if model.preparation_held {
+            Some(QueueWait::ComponentCleanup)
+        } else if model.preparing || model.preparation_requested || model.update_preparing {
+            Some(QueueWait::Components)
+        } else {
+            Some(QueueWait::Tasks)
+        }
     }
     pub fn app_update_idle(&self) -> bool {
         lock(&self.shared.model).app_update_idle()
@@ -4173,7 +4222,11 @@ impl DownloadCoordinator {
         if model.stopping {
             return false;
         }
-        model.app_update_draining = false;
+        if model.app_update_draining {
+            model.app_update_draining = false;
+            model.revision += 1;
+            self.shared.publish(&model);
+        }
         true
     }
     pub fn diagnostic(&self, job: u64) -> Result<String, String> {

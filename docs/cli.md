@@ -226,4 +226,8 @@ if (-not $Install.ok) { throw $Install.error.message }
 
 应用更新偏好返回异步 operation 时，使用 `settings wait --timeout 30` 确认保存。维护回执包含 `operation.id`、`action`、`phase`、`done`、`success` 和 `error`；只有 `done: true` 且 `success: true` 才表示完成。等待失败退出 4，超时退出 6，操作继续。
 
+退出、重启或安装时，`app status` 的 `operation.phase` 会随等待原因变化。即使任务列表为空，也可能仍在准备下载组件（`waiting_for_components`）。`waiting_for_component_cleanup` 表示组件正在清理，`component_cleanup_unconfirmed` 表示无法确认清理完成，安全退出受阻。`waiting_for_tasks` 表示队列仍需收尾或释放资源。只有请求笔记保存确认后才会显示 `waiting_for_notes`（退出和重启的磁盘回执沿用 `waiting_notes`）。
+
+普通 `app wait` 会将观察到的等待提示写到标准错误。`--json` 不输出这些提示。脚本应根据 `done` 和 `success` 判断结果，短暂的阶段可能在两次查询之间完成。
+
 `app install`、`app quit` 和 `app restart` 需保留原回执的 `instance_id` 与 `operation.id`；原 owner 退出后，用 `--instance-id ORIGINAL_INSTANCE --operation-id OPERATION_ID app status` 查询，或配合 `app wait --timeout 300` 等待。安装核对实际接受的安装版本，重启核对新 owner 握手，退出核对进程结束。安装和退出/重启分别仅保留最近一份回执，新操作替换旧回执；超时或缺失回执仍表示结果未确认。

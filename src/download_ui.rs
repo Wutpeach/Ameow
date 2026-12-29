@@ -1815,8 +1815,15 @@ fn preparation_popup_copy(snapshot: &QueueSnapshot, l: crate::ui_text::Language)
         PreparationStage::Probe => l.text("检查中…", "checking…"),
         PreparationStage::Publish => l.text("即将就绪…", "finishing setup…"),
     };
-    (format!("{component} {stage}"), Some(l.text(
-        "准备期间仍可粘贴视频链接。", "You can still paste video links during setup.")))
+    if snapshot.stopping || snapshot.stopped {
+        return (l.text("正在停止组件准备", "Stopping component setup").into(), None);
+    }
+    let message = if snapshot.app_update_draining {
+        l.text("等待组件准备完成，暂不接收新任务。", "Waiting for setup to finish. New tasks are paused.")
+    } else {
+        l.text("准备期间仍可粘贴视频链接。", "You can still paste video links during setup.")
+    };
+    (format!("{component} {stage}"), Some(message))
 }
 use crate::{
     Prototype, indicator,
@@ -4659,6 +4666,7 @@ mod tests {
             verified_runtime_versions: Vec::new(),
             runtime_update: Default::default(),
             preparation_retry_allowed: false,
+            app_update_draining: false,
             stopping: false,
             stopped: false,
             main_job: None,
@@ -4880,6 +4888,10 @@ mod tests {
         snapshot.preparation.phase = PreparationPhase::Verifying;
         snapshot.preparation.stage = PreparationStage::Publish;
         assert!(preparation_popup_copy(&snapshot, Language::Chinese).0.contains("即将就绪"));
+        snapshot.app_update_draining = true;
+        assert!(preparation_popup_copy(&snapshot, Language::Chinese).1.unwrap().contains("暂不接收"));
+        snapshot.stopping = true;
+        assert_eq!(preparation_popup_copy(&snapshot, Language::English), ("Stopping component setup".into(), None));
         snapshot.preparation.phase = PreparationPhase::Ready;
         assert_eq!(preparation_popup_copy(&snapshot, Language::Chinese), ("组件已就绪".into(), None));
         for language in [Language::Chinese, Language::English] {
@@ -5086,6 +5098,7 @@ mod tests {
             verified_runtime_versions: Vec::new(),
             runtime_update: Default::default(),
             preparation_retry_allowed: false,
+            app_update_draining: false,
             stopping: true,
             stopped: false,
             main_job: None,

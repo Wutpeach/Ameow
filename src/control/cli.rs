@@ -763,6 +763,17 @@ fn wait_saved_application(options: &Options, path: &Path, id: &str, expected: &s
     })
 }
 
+fn application_wait_message(phase: &str) -> Option<&'static str> {
+    Some(match phase {
+        "waiting_for_components" => "Waiting for download components to finish setup…",
+        "waiting_for_component_cleanup" => "Waiting for component cleanup…",
+        "component_cleanup_unconfirmed" => "Component cleanup could not be confirmed. Safe exit is blocked.",
+        "waiting_for_tasks" => "Waiting for tasks to finish and release resources…",
+        "waiting_notes" | "waiting_for_notes" => "Waiting for Notes to confirm changes are saved…",
+        "starting_observer" | "armed" | "waiting_for_exit" => "Waiting for desktop exit…",
+        _ => return None,
+    })
+}
 fn wait_saved_application_with(
     options: &Options, path: &Path, id: &str, expected: &str,
     mut hello: impl FnMut(&Path) -> Result<Response, ControlError>,
@@ -770,6 +781,7 @@ fn wait_saved_application_with(
 ) -> Result<(Response, i32), CliError> {
     let timeout = match options.action { Action::WaitMaintenance { timeout, .. } => timeout, _ => None };
     let waiting = matches!(options.action, Action::WaitMaintenance { .. });
+    let mut last_message = None;
     let started = Instant::now();
     loop {
         let (instance, mut operation, installation) = match super::lifecycle::read_receipt(path, id) {
@@ -826,6 +838,13 @@ fn wait_saved_application_with(
             let mut reply = Response::from_result(&req, &instance, Ok(serde_json::json!({"operation":operation})));
             reply.owner = connected_owner;
             return Ok((reply,status));
+        }
+        if !options.json {
+            let message = operation["phase"].as_str().and_then(application_wait_message);
+            if message != last_message && let Some(text) = message {
+                eprintln!("{text}");
+            }
+            last_message = message;
         }
         if timeout.is_some_and(|limit| started.elapsed() >= limit) {
             return Err(ControlError::new("E_WAIT_TIMEOUT", "Timed out waiting for application operation; result remains unconfirmed and operation continues").into());
