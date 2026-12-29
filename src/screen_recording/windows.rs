@@ -305,6 +305,11 @@ pub(super) fn preflight_targets() -> Result<RecordingTargets, String> {
     Ok(targets)
 }
 
+enum CapturedFrame {
+    Pixels(u32, u32, Vec<u8>),
+    RegionUpdated,
+}
+
 struct CaptureSource {
     item: GraphicsCaptureItem,
     pool: Direct3D11CaptureFramePool,
@@ -370,11 +375,13 @@ impl CaptureSource {
     }
     fn next_frame(
         &mut self,
+        sink: &NativeSink,
         device: &IDirect3DDevice,
         d3d: &ID3D11Device,
         context: &ID3D11DeviceContext,
+        region_canvas: Option<(CaptureRect, &mut [u8])>,
         timings: Option<&mut CaptureTimings>,
-    ) -> Result<Option<(u32, u32, Vec<u8>)>, String> {
+    ) -> Result<Option<CapturedFrame>, String> {
         if self.closed.load(Ordering::Acquire) {
             return Err(
                 "The recorded window or display was closed; captured material is retained".into(),
@@ -453,18 +460,39 @@ impl CaptureSource {
             let result = if mapped.pData.is_null() || (mapped.RowPitch as usize) < row_bytes {
                 Err("Native capture returned an invalid pixel stride".into())
             } else {
-                let mut pixels = vec![0; row_bytes * height as usize];
-                for row in 0..height as usize {
-                    unsafe {
-                        ptr::copy_nonoverlapping(
-                            (mapped.pData as *const u8).add(row * mapped.RowPitch as usize),
-                            pixels.as_mut_ptr().add(row * row_bytes),
-                            row_bytes,
-                        )
-                    };
-                }
+                let stride = mapped.RowPitch as usize;
+                // Only read visible bytes while the staging texture is mapped.
+                let row = |y: usize| unsafe {
+                    std::slice::from_raw_parts(mapped.pData.cast::<u8>().add(y * stride), row_bytes)
+                };
                 self.has_frame = true;
-                Ok(Some((width, height, pixels)))
+                if let Some((region, canvas)) = region_canvas {
+                    let bounds = self.bounds.expect("region capture has monitor bounds");
+                    let visible = CaptureRect {
+                        width: width.min(bounds.width),
+                        height: height.min(bounds.height),
+                        ..bounds
+                    };
+                    if let Some(part) = intersection(region, visible) {
+                        let x = (i64::from(part.x) - i64::from(bounds.x)) as usize * 4;
+                        let y = (i64::from(part.y) - i64::from(bounds.y)) as usize;
+                        let left = (i64::from(part.x) - i64::from(region.x)) as usize * 4;
+                        let top = (i64::from(part.y) - i64::from(region.y)) as usize;
+                        let count = part.width as usize * 4;
+                        for i in 0..part.height as usize {
+                            let offset = (top + i) * region.width as usize * 4 + left;
+                            canvas[offset..offset + count]
+                                .copy_from_slice(&row(y + i)[x..x + count]);
+                        }
+                    }
+                    Ok(Some(CapturedFrame::RegionUpdated))
+                } else {
+                    let mut pixels = sink.frame_buffer(row_bytes * height as usize);
+                    for y in 0..height as usize {
+                        pixels.extend_from_slice(row(y));
+                    }
+                    Ok(Some(CapturedFrame::Pixels(width, height, pixels)))
+                }
             };
             unsafe { context.Unmap(staging, 0) };
             if let (Some(timings), Some(readback_started), Some(copy_started)) =
@@ -635,43 +663,26 @@ pub(super) fn capture(options: &RecordingOptions, sink: Arc<NativeSink>) -> Resu
         }
         let mut changed = false;
         for source in &mut sources {
-            if let Some((width, height, pixels)) =
-                source.next_frame(&device, &d3d, &context, timings.as_mut())?
-            {
-                if let (Some(region), Some(canvas), Some(bounds)) =
-                    (region, canvas.as_mut(), source.bounds)
-                {
-                    let visible = CaptureRect {
-                        width: width.min(bounds.width),
-                        height: height.min(bounds.height),
-                        ..bounds
-                    };
-                    if let Some(part) = intersection(region, visible) {
-                        for row in 0..part.height as usize {
-                            let source_offset = (((part.y as i64 - bounds.y as i64) as usize
-                                + row)
-                                * width as usize
-                                + (part.x as i64 - bounds.x as i64) as usize)
-                                * 4;
-                            let destination_offset = (((part.y as i64 - region.y as i64) as usize
-                                + row)
-                                * region.width as usize
-                                + (part.x as i64 - region.x as i64) as usize)
-                                * 4;
-                            let count = part.width as usize * 4;
-                            canvas[destination_offset..destination_offset + count]
-                                .copy_from_slice(&pixels[source_offset..source_offset + count]);
-                        }
-                    }
-                    changed = true;
-                } else {
-                    sink.submit_video(width, height, pixels)?;
+            match source.next_frame(
+                &sink,
+                &device,
+                &d3d,
+                &context,
+                region.zip(canvas.as_deref_mut()),
+                timings.as_mut(),
+            )? {
+                Some(CapturedFrame::Pixels(width, height, pixels)) => {
+                    sink.submit_video(width, height, pixels)?
                 }
+                Some(CapturedFrame::RegionUpdated) => changed = true,
+                None => {}
             }
         }
         if changed && sources.iter().all(|s| s.has_frame) {
             if let (Some(region), Some(canvas)) = (region, &canvas) {
-                sink.submit_video(region.width, region.height, canvas.clone())?;
+                let mut pixels = sink.frame_buffer(canvas.len());
+                pixels.extend_from_slice(canvas);
+                sink.submit_video(region.width, region.height, pixels)?;
             }
         }
         if started.elapsed() > Duration::from_secs(10) && sources.iter().any(|s| !s.has_frame) {

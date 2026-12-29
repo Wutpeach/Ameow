@@ -210,7 +210,7 @@ fn lock<T>(value: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 impl RecordingSession {
     pub fn with_latest_frame<R>(&self, f: impl FnOnce(u32, u32, &[u8]) -> R) -> Option<R> {
-        let frame = lock(&self.sink.latest).clone()?;
+        let frame = lock(&self.sink.video).latest()?;
         Some(f(frame.width, frame.height, &frame.bgra))
     }
     /// Called on the encoder thread for each output frame with source-clock time and BGRA pixels.
