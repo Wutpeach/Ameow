@@ -26,7 +26,7 @@ Ameow is a desktop media downloader for editors and content creators. Collect vi
 - **Download a video:** paste a video link and save the file to your chosen folder.
 - **Download a clip:** use Peek and Marker on supported video pages to select the part you want.
 - **Manage progress and quality:** follow the queue, cancel tasks, retry failures, and choose Highest, Balanced or Data saver.
-- **Desktop tools:** open Notes, Screenshot or Recording from the corner of Full. Annotate, copy or pin screenshots and keep text and reference images in notes.
+- **Desktop tools:** open Notes, Screenshot or Recording from the corner of Full. Keep text and images in notes, and annotate or pin screenshots. In Normal mode, trim a recording before exporting an MP4 or a silent GIF.
 - **Use a browser or scripts:** the optional extension adds page tools and session sync; the CLI shares the desktop queue.
 
 Check the [yt-dlp site list](https://github.com/yt-dlp/yt-dlp/blob/master/supportedsites.md) for video support. Use a link to a single video when possible. Websites change; actual support depends on whether the link can be resolved and downloaded.
@@ -48,7 +48,7 @@ See the [installation guide](https://wutpeach.github.io/Ameow/en/docs/downloads/
 
 When upgrading from 0.5.4 to 0.6.0 on Windows, quit and run the full installer in the existing folder without uninstalling first. An in-app update leaves the old uninstaller in place. For portable use, extract to a new folder. On Mac, replace the whole app.
 
-**If you already use PIN**, this version can open older PIN recovery records. Once you save them in this version, earlier builds cannot read the updated records. Save important pins as image files before upgrading if you plan to switch back.
+**PIN compatibility** — You can open and edit older pins in this version. Earlier versions cannot read new PIN records or older records saved again in this version. If you plan to switch back, save important pins as images first. An image preserves the view, but you cannot use it to restore the editing history in an older version.
 
 The following examples use sample data.
 
