@@ -11,7 +11,7 @@ npm run build
 npm run preview
 ```
 
-The locked docs dependency set requires Node.js 22.19 or newer. The root docs deploy workflow uses Node 22.19.0.
+Building the documentation site requires Node.js 22.23.4 or newer. The root docs deploy workflow uses Node 22.23.4.
 
 The site is managed from the main Ameow repository and deployed to GitHub Pages at:
 
