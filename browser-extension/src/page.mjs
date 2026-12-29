@@ -1,4 +1,5 @@
-import { qualityMenuLevels, qualitySize, clipRange, formatTime, coverDelivery, mediaDelivery } from "./page-core.mjs";
+import { qualityMenuLevels, qualitySize, clipRange, formatTime, coverDelivery } from "./page-core.mjs";
+import { mediaForPage } from './player.mjs';
 import styles from "./page-ui.css";
 import { xHost, XPlayers } from './x-player.mjs';
 import cat from "../../assets/brand/tray/macos/ameow-menu-bar-white.svg";
@@ -33,6 +34,7 @@ const errors = {
   E_CLIP_UNSUPPORTED: "浏览器连接或桌面版本不支持此功能，请更新同一候选后重试。",
   E_CLIP_RANGE: "请设置有效的入点和出点，出点须晚于入点且不超出视频。",
   E_PAGE_TARGET: "当前播放目标已变化或无法准确对应，请回到单个点播视频。",
+  E_PAGE_PENDING: t('已在提交，请稍候。','Already submitting. Please wait.'),
   E_PAGE_DISABLED: "页面工具已关闭，请从扩展重新启用。",
   E_NOT_RUNNING: "未连接到 Ameow，请启动桌面应用后重试。",
   E_REQUEST_REJECTED: "Ameow 未受理，请在桌面查看是否已有相同任务或正在退出。",
@@ -60,55 +62,6 @@ function iconButton(root, action, label, icon, className = "icon") {
   const button = document.createElement("button"); button.type = "button"; button.className = className;
   button.dataset.action = action; button.setAttribute("aria-label", label); button.innerHTML = icon; root.append(button);
   return button;
-}
-function mediaForPage(boundVideo) {
-  const currentSite = ["www.douyin.com","weibo.com","www.weibo.com"].includes(location.hostname);
-  const selector = currentSite ? "video" : location.hostname === "www.youtube.com" ? "#movie_player" : ".bpx-player-container";
-  let scope=document;
-  const visible = el => el.getBoundingClientRect().width > 120 && el.getBoundingClientRect().height > 60 && el.checkVisibility({ checkVisibilityCSS:true, checkOpacity:true });
-  const notePage=location.hostname==='www.xiaohongshu.com';
-  const weibo=['weibo.com','www.weibo.com'].includes(location.hostname);
-  const home=weibo && location.pathname==='/';
-  const layer=weibo && (home || location.pathname==='/newlogin');
-  const activeVideo=el=>{
-    if (!visible(el)) return false;
-    if (!notePage && !weibo && location.hostname!=='www.douyin.com') return true;
-    if (weibo && el.closest?.('.mini-player,.woo-picture-slot')) return false;
-    const box=el.getBoundingClientRect();
-    if (box.bottom<=0 || box.right<=0 || box.top>=globalThis.innerHeight || box.left>=globalThis.innerWidth) return false;
-    return !el.closest?.('[aria-hidden="true"],[data-preload="true"],[data-preloaded="true"],[data-recommendation="true"],[data-recommended="true"]');
-  };
-  if (notePage || layer) {
-    const selector=notePage ? '#noteContainer .player-el, .ameow-peek .player-el, #noteContainer:not(:has(.player-el))' : 'video';
-    const candidates=[...document.querySelectorAll(selector)];
-    const players=notePage ? candidates.filter(root=>visible(root) && [...(root.querySelectorAll?.('video') || [])].some(activeVideo)) : candidates.filter(activeVideo);
-    const foreground=players.filter(el=>el.closest?.('dialog[open],[role="dialog"],[aria-modal="true"],.woo-modal-main,.viewerVideoContainer,.ameow-peek,.note-detail-mask'));
-    const active=foreground.length ? foreground : players;
-    if (active.length!==1) return null;
-    scope=active[0];
-  }
-  if (location.hostname==='www.douyin.com' && location.pathname==='/jingxuan') {
-    const dialogs=[...document.querySelectorAll('dialog[open],[role="dialog"],[aria-modal="true"]')]
-      .filter(el=>visible(el) && [...el.querySelectorAll('video')].some(activeVideo));
-    if (dialogs.length>1) return null;
-    if (dialogs.length) scope=dialogs[0];
-    const slides=[...scope.querySelectorAll('video')].filter(el=>el.closest?.('[data-e2e="feed-active-video"]'));
-    if (slides.length) {
-      const active=slides.filter(activeVideo);
-      if (active.length!==1) return null;
-      scope=active[0].closest('[data-e2e="feed-active-video"]');
-    }
-  }
-  const candidates = notePage || layer ? [scope] : [...scope.querySelectorAll(selector)];
-  const roots = (currentSite ? candidates.filter(activeVideo).map(el => el.parentElement) : candidates).filter(el => el && el.getBoundingClientRect().width > 120 && el.checkVisibility({ checkVisibilityCSS:true, checkOpacity:true }));
-  if (roots.length !== 1) return null;
-  const media = [...roots[0].querySelectorAll("video, bwp-video")].filter(activeVideo);
-  const video = media[0];
-  const ready = video && (video.readyState >= 2 || video === boundVideo && video.readyState >= 1);
-  const stream=notePage && !video?.currentSrc && video?.srcObject;
-  const timed=Number.isFinite(video?.duration) && video.duration>0;
-  const eligible=stream ? stream.active && stream.getVideoTracks?.().length===1 && video.closest('.note-detail-mask[note-id]') : timed;
-  return media.length===1 && ready && eligible ? {player:roots[0],video,stream,source:(currentSite || notePage) ? video.currentSrc : undefined} : null;
 }
 class PageVideoTools {
   constructor() {
@@ -314,8 +267,9 @@ class PageVideoTools {
     if (progress!==null && this.download.hasAttribute('data-cat-active') && this.catReady() && !this.motion.matches) this.playCatMotion(progress);
   }
   catReady() {
-    return this.toolbar.hasAttribute('data-expanded') && parseFloat(getComputedStyle(this.toolbar).width)>=176.99 &&
-      !this.toolbar.getAnimations().some(animation=>animation.transitionProperty==='width' && animation.playState==='running');
+    return this.toolbar.hasAttribute('data-expanded') && !this.toolbar.getAnimations().some(
+      animation => animation.transitionProperty === 'width' && animation.playState !== 'finished'
+    );
   }
   syncCatMotion() {
     if (!this.download) return;
@@ -370,8 +324,9 @@ class PageVideoTools {
     if (!immediate && !this.motion.matches) this.runCatMotion(tracks,110,'reset');
   }
   async openQuality(trusted,keyboard=false) {
-    if (!trusted || !this.binding || this.pending || this.qualityMenu?.hidden===false) return;
+    if (!trusted || !this.binding || this.pending || this.download.disabled || this.qualityMenu?.hidden===false) return;
     this.wake();
+    this.status("");
     const {key,url}=this.binding, generation=this.optionsGeneration=(this.optionsGeneration || 0)+1;
     const menu=document.createElement('div');
     this.qualityMenu?.remove(); this.qualityMenu=menu;
@@ -538,7 +493,7 @@ class PageVideoTools {
     this.quality?.setAttribute("aria-expanded", "false"); this.syncCatMotion(); this.rest();
   }
   async submit(clip, quality, trusted=false, catalogue) {
-    if (this.pending || !this.binding) return;
+    if (this.pending || !this.binding || this.toolbar.dataset.status === "accepted") return;
     let range = null;
     try { if (clip !== null) range = clipRange(clip, this.video.duration); }
     catch (error) { this.status(errors[error.message]); return; }
@@ -553,30 +508,25 @@ class PageVideoTools {
     if (this.precisionButton) this.precisionButton.disabled = true;
     this.status(""); this.updateFields();
     try {
-      const accepted=await request("page-submit", { key: bound.key, url: bound.url, epoch, clip: range, ...(exact?{exact_short_edge:quality,catalogue}:quality===undefined?{}:{quality}), request_id: crypto.randomUUID() });
+      await request("page-submit", { key: bound.key, url: bound.url, epoch, clip: range, ...(exact?{exact_short_edge:quality,catalogue}:quality===undefined?{}:{quality}), request_id: crypto.randomUUID() });
       if (this.bindingEpoch!==epoch || this.binding?.key !== bound.key || this.stopped) return;
-      if (currentPage || exact) {
-        clearTimeout(this.currentTaskTimer);
-        const task=this.currentTask={key:bound.key,task_id:accepted.task_id,checks:0,exact:exact?quality:null};
-        this.currentTaskTimer=setTimeout(()=>void this.pollCurrent(task),1200);
-      }
       this.toolbar.dataset.status = "accepted"; this.download.querySelector(".download-icon").innerHTML = icons.check;
       this.download.setAttribute("aria-label", "已加入队列");
       if (this.submitButton) this.setSubmitStatus("accepted");
       clearTimeout(this.ackTimer); this.ackTimer = setTimeout(() => {
-        if (this.download) { this.renderCat(); this.download.setAttribute("aria-label", "下载"); }
+        if (this.download) { this.download.disabled = false; this.renderCat(); this.download.setAttribute("aria-label", "下载"); }
         if (this.toolbar) delete this.toolbar.dataset.status;
         this.syncCatMotion();
         if (this.submitButton) this.setSubmitStatus();
         this.updateFields(); this.rest();
-      }, 1600);
+      }, clip === null ? 820 : 1600);
     } catch (error) {
       if (epoch===this.bindingEpoch && this.binding?.key === bound.key) { this.status(errors[error.message] || "连接未确认受理。请检查桌面队列后再重试。"); delete this.toolbar.dataset.status; }
     } finally {
       if (epoch===this.bindingEpoch) {
         this.explicitCapture=false;
         this.pending = false;
-        if (this.download) this.download.disabled = false;
+        if (this.download && this.toolbar.dataset.status !== "accepted") this.download.disabled = false;
         this.syncCatMotion();
         if (this.submitButton && this.submitButton.dataset.status !== "accepted") this.setSubmitStatus();
         this.updateFields(); this.rest();
@@ -586,12 +536,17 @@ class PageVideoTools {
   status(text) {
     const output = this.controls?.querySelector(".status") || this.root?.querySelector(".feedback");
     if (output) output.textContent = text || "";
+    if (output && !this.controls) {
+      clearTimeout(this.feedbackTimer);
+      if (text) this.feedbackTimer = setTimeout(() => { output.textContent = ""; }, 4500);
+    }
     this.syncCatMotion();
   }
   openPeek() {
     if (this.boundStream) return;
     if (!this.binding || !this.player.isConnected) return;
-    if (this.dialog) return;
+    if (this.dialog || this.pending) return;
+    this.status("");
     this.view = null;
     this.returnFocus = this.root.activeElement || document.activeElement;
     this.savedScroll = { left: window.scrollX, top: window.scrollY, behavior: "instant" };
@@ -1045,20 +1000,10 @@ class PageVideoTools {
     time.textContent = (position < 0 ? "◀ " : position > 100 ? "▶ " : "") + formatTime(this.video.currentTime * 1000) + " / " + formatTime(this.video.duration * 1000);
     time.setAttribute("aria-label", position < 0 ? t("播放位置在视窗之前", "Playback position is before the view") : position > 100 ? t("播放位置在视窗之后", "Playback position is after the view") : t("播放位置", "Playback position"));
   }
-  async pollCurrent(task) {
-    if (!task || task!==this.currentTask || task.key!==this.binding?.key || this.stopped) return;
-    try {
-      const result=await request('page-task-status',{task_id:task.task_id,key:task.key});
-      if (task!==this.currentTask || task.key!==this.binding?.key) return;
-      const state=mediaDelivery(result,task.exact);
-      this.status((state==='failed' && errors[result.failure?.code]) || {running:t('正在下载…','Downloading…'),saved:t('已保存','Saved'),failed:t('下载失败，请查看桌面队列。','Download failed. Check the desktop queue.'),cancelled:t('下载已取消','Download cancelled'),unverified:t('保存结果待确认，请查看桌面队列。','Output is unconfirmed. Check the desktop queue.')}[state]);
-      if (state==='running' && ++task.checks<120) this.currentTaskTimer=setTimeout(()=>void this.pollCurrent(task),1500);
-    } catch { if (task===this.currentTask) this.status(t('已加入队列，请在桌面查看结果。','Added to queue. Check the desktop for results.')); }
-  }
   unbind() {
     this.stopCatMotion(true); this.catEntryPlayed = false;
     this.catPointerTarget=null; this.catInput='pointer'; this.catStateObserver?.disconnect();
-    this.bindingEpoch++; this.pending=false; this.explicitCapture=false;clearTimeout(this.currentTaskTimer);this.currentTask=null;
+    this.bindingEpoch++; this.pending=false; this.explicitCapture=false; clearTimeout(this.feedbackTimer);
     this.closePeek(true);
     clearTimeout(this.coverTimer); this.coverTask = null;
     document.removeEventListener("pointerdown", this.onQualityOutside, true);

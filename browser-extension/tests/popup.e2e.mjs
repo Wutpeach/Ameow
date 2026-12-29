@@ -15,7 +15,7 @@ const server=createServer(async(req,res)=>{
 });
 await new Promise(done=>server.listen(0,'127.0.0.1',done));
 const origin='http://127.0.0.1:'+server.address().port;
-const browser=await chromium.launch({executablePath:process.env.AMEOW_BROWSER||'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe',headless:true});
+const browser=await chromium.launch({args:['--mute-audio'],executablePath:process.env.AMEOW_BROWSER||'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe',headless:true});
 const row={site:'example.com',source_id:'a'.repeat(32),source_name:'Microsoft Edge',grant_id:'grant',synced_at:1700000000,last_result:{at:1700000001,error:null},cookie_count:3,skipped_partitioned:0};
 const own=current=>({sites:[current],source_id:current.source_id,grant:{}});
 const cases=[
@@ -41,7 +41,7 @@ const cases=[
 ];
 const report={build:JSON.parse(await readFile(resolve(root,'build.json'))),cases:[]};
 try {for(const scenario of cases){
-  const context=await browser.newContext({viewport:{width:240,height:650},locale:scenario.locale||'zh-CN',colorScheme:scenario.theme||'light'});
+  const context=await browser.newContext({viewport:{width:276,height:650},locale:scenario.locale||'zh-CN',colorScheme:scenario.theme||'light'});
   const page=await context.newPage(), errors=[], requests=[];
   await context.route('**/*',route=>{requests.push(route.request().url());return new URL(route.request().url()).origin===origin?route.continue():route.abort();});
   page.on('pageerror',error=>errors.push(error.message));
@@ -58,6 +58,8 @@ try {for(const scenario of cases){
       runtime:{sendMessage:async message=>{
         window.__calls.push(message);
         if(window.__failure===message.action)throw Error('E_BRIDGE');
+        if(message.action==='appearance')return {ok:true,value:{theme:scenario.theme||'light'}};
+        if(message.action==='popup-binding')return {ok:true,value:{key:'fixture',url:scenario.url,epoch:1,documentId:'fixture'}};
         if(message.action==='pages-status'){
           if(scenario.delay)await pause(170);window.__toolsDone=true;
           if(scenario.toolsFailure)throw Error('E_BRIDGE');
@@ -94,12 +96,18 @@ try {for(const scenario of cases){
   const paints=await page.evaluate(()=>{window.__stopPaints=true;return window.__paints;});
   assert(paints.length>0,'Popup never revealed');
   assert(paints.every(frame=>frame.done || !['authorize','sync'].includes(frame.action)),'unconfirmed session action was visible');
-  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),240);
+  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),276);
+  assert.equal(await page.locator('#session-title').evaluate(node=>getComputedStyle(node).fontSize),'13px');
+  if (!scenario.locale) assert.match(await page.locator('#session-title').evaluate(node=>getComputedStyle(node).fontFamily),/^"?Microsoft YaHei UI/);
   assert.equal(await page.locator('.actions button:visible').count(),scenario.name.startsWith('restricted')?0:1);
   assert.equal(await page.locator('pre,details,#diagnostic-report,#scope,#replace-copy').count(),0);
   const startupCalls=await page.evaluate(()=>window.__calls);
-  assert(startupCalls.every(call=>['status','pages-status'].includes(call.action)),'open changed authorization or preference');
-  if(scenario.tools&&!scenario.statusFailure)assert.equal(paints.at(-1).thumb,'matrix(1, 0, 0, 1, 16, 0)');
+  assert(startupCalls.every(call=>['appearance','status','pages-status','popup-binding'].includes(call.action)),'open changed authorization or preference');
+  if(scenario.tools&&!scenario.statusFailure)assert.equal(paints.at(-1).thumb,'matrix(1, 0, 0, 1, 14, 0)');
+  const emptyIcons = await page.locator('main svg:visible').evaluateAll(icons => icons
+    .filter(icon => ![...icon.querySelectorAll('path,circle,line,polyline,rect')].some(mark => mark.getTotalLength() > 0))
+    .map(icon => icon.closest('button')?.id || icon.outerHTML));
+  assert.deepEqual(emptyIcons, [], 'visible Popup icons must contain drawable geometry');
   await page.locator('main').screenshot({path:resolve(evidence,scenario.name+'.png')});
   await page.locator('#copy-diagnostic').click();
   const diagnostic=await page.evaluate(()=>window.__copy.at(-1));
@@ -113,13 +121,13 @@ try {for(const scenario of cases){
   }
   if(scenario.name.startsWith('other-source')){
     assert(!/browser replaces|Use this browser|Using this browser/.test(await page.locator('main').innerText()));
-    await page.locator('#authorize').click();await page.locator('#sync').waitFor();
+    await page.locator('#authorize').click();await page.locator('#confirm-authorize').click();await page.locator('#sync').waitFor();
     const authorize=await page.evaluate(()=>window.__calls.find(call=>call.action==='authorize'));
     assert.equal(authorize.replaces,'grant');assert.equal(authorize.source_name,await page.evaluate(()=>navigator.userAgent.includes('Edg/')?'Microsoft Edge':'Chrome / Chromium'));
   }
   if(scenario.name==='unauthorized-zh'){
-    await page.locator('#authorize').click();await page.locator('#sync').waitFor();
-    await page.waitForFunction(()=>document.querySelector('#sync .label-default').textContent==='已同步');
+    await page.locator('#authorize').click();await page.locator('#confirm-authorize').click();await page.locator('#sync').waitFor();
+    await page.waitForFunction(()=>document.querySelector('#sync').textContent==='已同步');
     const calls=await page.evaluate(()=>window.__calls);
     assert.equal(calls.filter(call=>call.action==='authorize').length,1);
     assert(!calls.some(call=>call.permission),'the worker owns the session permission request');
@@ -141,7 +149,7 @@ try {for(const scenario of cases){
     await page.locator('#toggle-tools').click();assert.equal(await page.locator('#toggle-tools').getAttribute('aria-pressed'),'false');
     assert(!(await page.evaluate(()=>window.__calls)).some(call=>['authorize','sync','revoke'].includes(call.action)));
   }
-  if(scenario.toolsFailure){assert(await page.locator('#retry-tools').isVisible());assert.match(await page.locator('#page-status').innerText(),/页面工具状态不可用/);assert(await page.locator('#authorize').isEnabled());}
+  if(scenario.toolsFailure){assert(await page.locator('#retry-tools').isVisible());assert.match(await page.locator('#page-status').innerText(),/页面胶囊状态不可用/);assert(await page.locator('#authorize').isEnabled());}
   if(scenario.name.startsWith('pending'))assert(await page.locator('#sync').isDisabled());
   if(scenario.name==='initial-error-zh'){
     assert(await page.locator('#sync').isEnabled());
@@ -152,7 +160,7 @@ try {for(const scenario of cases){
     assert((await page.evaluate(()=>window.__calls)).some(call=>call.action==='sync'));
   }
   if(scenario.name==='authorization-revoked-zh'){
-    await page.locator('#authorize').click();
+    await page.locator('#authorize').click();await page.locator('#confirm-authorize').click();
     await page.waitForFunction(()=>document.querySelector('#notice').hasAttribute('data-error'));
     assert(!/登录态已同步/.test(await page.locator('#announcement').innerText()));
     assert.match(await page.locator('#status-detail').innerText(),/授权已变更/);

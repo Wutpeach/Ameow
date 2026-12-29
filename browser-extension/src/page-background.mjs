@@ -69,12 +69,13 @@ function cataloguePort(runtime, dispose) {
   return {read,close};
 }
 export class PageTools {
-  constructor(api) { this.api = api; this.tasks = new Map(); this.contexts = new Map(); this.catalogues = new Map(); }
+  constructor(api) { this.api = api; this.pending = new Set(); this.tasks = new Map(); this.contexts = new Map(); this.catalogues = new Map(); }
   remember(task_id, target, sender) {
     if (this.tasks.size >= 64) this.tasks.delete(this.tasks.keys().next().value);
     this.tasks.set(task_id, {key:target.key,tab_id:sender.tab?.id});
   }
   invalidateQuality(domain) {
+    this.api.runtime?.sendMessage?.({action:'quality-invalidated',domain}).catch(()=>{});
     for (const entry of this.catalogues.values()) {
       if (domain && entry.host!==domain && !entry.host.endsWith('.'+domain)) continue;
       entry.port.close();
@@ -158,9 +159,43 @@ export class PageTools {
     }
     return { enabled };
   }
+  // Only the extension popup route constructs this sender. Never trust a tab,
+  // document or page-tools preference supplied by a content script.
+  async popup(message) {
+    const [tab] = await this.api.tabs.query({active:true, currentWindow:true});
+    const host = pageHost(tab?.url);
+    if (!host || tab.id !== message.tab_id || tab.url !== message.page_url || tab.discarded) throw Error('E_PAGE_TARGET');
+    if (!(await this.status(host)).access) throw Error('E_PERMISSION');
+    const sender = {tab, frameId:0, url:tab.url, popup:true, documentId:message.documentId, epoch:message.epoch};
+    if (message.action === 'popup-binding') {
+      const [probe] = await this.api.scripting.executeScript({target:{tabId:tab.id,frameIds:[0]},func:probePopupPlayer});
+      if (!probe?.documentId) throw Error('E_PAGE_TARGET');
+      sender.documentId = probe.documentId;
+      sender.epoch = null;
+      const target = await this.binding(sender);
+      return target && {...target,documentId:sender.documentId,epoch:sender.epoch};
+    }
+    if (!sender.documentId || !Number.isSafeInteger(sender.epoch)) throw Error('E_PAGE_TARGET');
+    if (message.action === 'popup-options') return this.options(sender,message);
+    if (message.action === 'popup-cover') return this.submitCover(message,sender);
+    if (message.action === 'popup-cover-status') return this.taskStatus(message,sender);
+    return this.submit({...message,clip:null},sender);
+  }
+  async popupMedia(sender) {
+    const [probe] = await this.api.scripting.executeScript({target:{tabId:sender.tab.id,documentIds:[sender.documentId]},
+      func:()=>globalThis.ameowPopupMedia?.()});
+    const [active] = await this.api.tabs.query({active:true,currentWindow:true});
+    const media = probe?.result;
+    if (active?.id!==sender.tab.id || active.url!==sender.url || probe?.documentId!==sender.documentId || !media ||
+        sender.epoch!=null && media.epoch!==sender.epoch) throw Error('E_PAGE_TARGET');
+    sender.epoch = media.epoch;
+    return media;
+  }
   async binding(sender) {
     const host = pageHost(sender.url);
-    if (!host || sender.frameId !== 0 || !sender.tab?.id || !await this.enabled(host)) throw Error("E_PAGE_DISABLED");
+    if (!host || sender.frameId !== 0 || !sender.tab?.id || !(sender.popup ? (await this.status(host)).access : await this.enabled(host))) throw Error("E_PAGE_DISABLED");
+    const media = sender.popup && await this.popupMedia(sender);
+    if (media && xHost(host)) return canonicalTarget(new URL(sender.url).origin+'/',media.evidence);
     if (xHost(host)) {
       if (!sender.documentId) return null;
       const [result]=await this.api.scripting.executeScript({target:{tabId:sender.tab.id,documentIds:[sender.documentId]},world:'ISOLATED',func:()=>{
@@ -179,9 +214,28 @@ export class PageTools {
     if (host === "www.bilibili.com" && !result?.result?.bound) return null;
     // A content script's sender URL can retain its document URL after SPA navigation.
     if (pageHost(result?.result?.page_url) !== host) return null;
+    if (media) await this.popupMedia(sender);
+    if (media && !media.stream && Math.abs(result.result.duration-media.duration)>.5) return null;
     return canonicalTarget(result.result.page_url, result.result);
   }
   async submit(message, sender) {
+    return this.once(message,sender,'video',()=>this.deliver(message,sender));
+  }
+  async once(message,sender,kind,deliver) {
+    const key = JSON.stringify([sender.tab?.id,message.key,kind]);
+    if (this.pending.has(key)) throw Error('E_PAGE_PENDING');
+    this.pending.add(key);
+    try {
+      const result = await deliver();
+      if (sender.documentId && !message.clip) setTimeout(()=>this.pending.delete(key),820);
+      else this.pending.delete(key);
+      return result;
+    } catch (error) {
+      this.pending.delete(key);
+      throw error;
+    }
+  }
+  async deliver(message, sender) {
     const target = await this.binding(sender);
     if (!target || target.key !== message.key || target.url !== message.url) throw Error("E_PAGE_TARGET");
     const clip = message.clip === null ? null : clipRange(message.clip, target.duration);
@@ -205,13 +259,14 @@ export class PageTools {
       operation={operation:'submit_current_page',submission:{capture,quality:message.quality ?? null,...choice,...reuse}};
       if (new TextEncoder().encode(JSON.stringify(operation)).length>380*1024) throw Error('E_PAGE_TOO_LARGE');
     } else {
-      if (exact!==undefined || currentWork(target) || target.key.startsWith('x:')) await this.confirmBinding(sender,target);
+      if (sender.popup || exact!==undefined || currentWork(target) || target.key.startsWith('x:')) await this.confirmBinding(sender,target);
       if (message.catalogue && !context?.current()) throw Error('E_QUALITY_UNAVAILABLE');
       operation={operation:'submit',url:target.url,clip,...(message.quality===undefined?{}:{quality:message.quality}),...choice};
     }
     const reply = await this.api.runtime.sendNativeMessage(HOST, {version:1,request_id:message.request_id,operation});
     if (reply?.version !== 1 || reply.request_id !== message.request_id || !reply.ok || typeof reply.accepted?.task_id !== "string") throw Error(reply?.error || "E_BRIDGE");
-    this.remember(reply.accepted.task_id, target, sender); return reply.accepted;
+    this.remember(reply.accepted.task_id, target, sender);
+    return reply.accepted;
   }
   async confirmBinding(sender,target) {
     const after=await this.binding(sender);
@@ -232,7 +287,7 @@ export class PageTools {
     if (work && !pageReady && work.site!=='xiaohongshu') throw Error('E_CURRENT_PAGE_UNAVAILABLE');
     if (work && pageReady) {
       const capture=await captureForSubmit(this.api,sender,target,intent,official);
-      if (!await this.enabled(pageHost(capture.url))) throw Error('E_PAGE_DISABLED');
+      if (!sender.popup && !await this.enabled(pageHost(capture.url))) throw Error('E_PAGE_DISABLED');
       await this.confirmBinding(sender,target);
       return capture;
     }
@@ -281,12 +336,15 @@ export class PageTools {
     }
   }
   async submitCover(message, sender) {
+    return this.once(message,sender,'cover',()=>this.deliverCover(message,sender));
+  }
+  async deliverCover(message,sender) {
     const target = await this.binding(sender);
     if (!target || target.key !== message.key || target.url !== message.url) throw Error('E_PAGE_TARGET');
     if (!/^[a-f0-9-]{36}$/.test(message.request_id || '')) throw Error('E_INVALID_REQUEST');
     const options = await this.options(sender);
     if (!options.cover) throw Error('E_COVER_UNSUPPORTED');
-    if (target.key.startsWith('x:')) await this.confirmBinding(sender,target);
+    if (sender.popup || target.key.startsWith('x:')) await this.confirmBinding(sender,target);
     const reply = await this.api.runtime.sendNativeMessage(HOST, {version:1,request_id:message.request_id,operation:{operation:'submit_cover',url:target.url}});
     if (reply?.version !== 1 || reply.request_id !== message.request_id || !reply.ok || typeof reply.accepted?.task_id !== 'string') throw Error(reply?.error || 'E_BRIDGE');
     this.remember(reply.accepted.task_id, target, sender); return reply.accepted;
@@ -302,6 +360,7 @@ export class PageTools {
     const reply = await this.api.runtime.sendNativeMessage(HOST, {version:1,request_id,operation:{operation:'task_status',task_id:message.task_id}});
     if (reply?.version !== 1 || !reply.ok || reply.request_id !== request_id || reply.task?.task_id !== message.task_id) throw Error(reply?.error || 'E_BRIDGE');
     if (['Failure','Partial','Cancelled'].includes(reply.task.phase)) this.invalidateQuality(pageHost(target.url));
+    if (sender.popup) await this.confirmBinding(sender,target);
     return reply.task;
   }
 }

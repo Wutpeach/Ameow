@@ -57,9 +57,27 @@ window.__popupPreviewReady = (async () => {
     }},
     runtime: {sendMessage: async message => {
       preview.calls.push(message);
-      if (message.action === 'pages-status') return {ok: true, value: {enabled}};
+      if (message.action === 'appearance') return {ok:true, value:{theme}};
+      if (message.action === 'popup-binding') {
+        if (tools === 'missing') return {ok:false,error:'E_PERMISSION'};
+        return {ok:true,value:site.video === false ? null : {key:'fixture',url:site.url,epoch:1,documentId:'fixture'}};
+      }
+      if (message.action === 'popup-options') {
+        await new Promise(resolve => setTimeout(resolve,180));
+        const levels = [[2160,213],[1440,152],[1080,98],[720,56],[480,32]].map(([height,mb]) => ({
+          short_edge:height,width:Math.round(height*16/9),height,audio:'present',size_bytes:mb*1000000,
+        }));
+        return {ok:true,value:{catalogue:'fixture',levels,default_quality:'Balanced',cover:true}};
+      }
+      if (['popup-submit','popup-cover'].includes(message.action)) return {ok:true,value:{task_id:'fixture:1'}};
+      if (message.action === 'popup-cover-status') return {ok:true,value:{resources_released:true,phase:'Success',accepted:{artifact:'cover'},files:[{path:'preview.jpg',bytes:128,sha256:'a'.repeat(64)}]}};
+      if (message.action === 'pages-status') return {ok:true, value:{enabled,access:tools !== 'missing'}};
       if (message.action === 'pages-set') {enabled = message.enabled; tools = enabled ? 'on' : 'off'; setTimeout(report, 0); return {ok: true, value: {enabled}};}
-      if (message.action === 'status') {setTimeout(() => {responseSettled = true; report();}, 0); return {ok: true, value: state()};}
+      if (message.action === 'status') {
+        if (responseSettled && ['bridge','registration','protocol'].includes(scene)) scene = 'synced';
+        setTimeout(() => {responseSettled = true; report();}, 0);
+        return {ok:true,value:state()};
+      }
       if (['authorize', 'sync', 'revoke'].includes(message.action)) {
         // An explicit action demonstrates a successful recovery, without real permissions or I/O.
         await new Promise(resolve => setTimeout(resolve, 180));
@@ -70,13 +88,7 @@ window.__popupPreviewReady = (async () => {
     }},
   };
   window.chrome = mock;
-  // Use the product's exact root palette; do not rewrite any selectors or dimensions.
-  const rules = [...document.styleSheets[0].cssRules];
-  const light = rules.find(rule => rule.selectorText === ':root').style.cssText;
-  const dark = rules.find(rule => rule.conditionText?.includes('prefers-color-scheme: dark'))?.cssRules[0].style.cssText;
   const theme = params.get('theme') === 'dark' ? 'dark' : 'light';
-  document.documentElement.style.cssText = light + (theme === 'dark' ? ';' + dark : '');
-  document.documentElement.style.colorScheme = theme;
   new ResizeObserver(report).observe(document.querySelector('main'));
   addEventListener('resize',report);
   new MutationObserver(report).observe(document.documentElement, {attributes:true, attributeFilter:['data-initializing']});

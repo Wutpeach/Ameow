@@ -3,9 +3,9 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import vm from 'node:vm';
 
-const source = await readFile(new URL('../src/page.mjs', import.meta.url), 'utf8');
+const source = await readFile(new URL('../src/player.mjs', import.meta.url), 'utf8');
 const begin = source.indexOf('function mediaForPage(');
-const end = source.indexOf('class PageVideoTools', begin);
+const end = source.length;
 assert(begin >= 0 && end > begin);
 const mediaSource = source.slice(begin, end);
 

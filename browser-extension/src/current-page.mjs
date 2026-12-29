@@ -422,7 +422,11 @@ export async function captureForSubmit(api,sender,target,generation,official=fal
   if (!tab.active || tab.discarded) throw Error('E_PAGE_TARGET');
   const token=crypto.randomUUID();
   const execution={tabId:sender.tab.id,documentIds:[sender.documentId]};
-  const [start]=await api.scripting.executeScript({target:execution,world:'ISOLATED',func:(token,key,generation)=>{
+  const [start]=await api.scripting.executeScript({target:execution,world:'ISOLATED',func:(token,key,generation,popupEpoch)=>{
+    if (popupEpoch!=null) {
+      if (globalThis.ameowPopupMedia?.()?.epoch!==popupEpoch) return null;
+      return {token,epoch:popupEpoch};
+    }
     const tools=globalThis.ameowPageTools;
     if (!tools?.binding || tools.binding.key!==key) return null;
     if (generation!=null) {
@@ -430,11 +434,12 @@ export async function captureForSubmit(api,sender,target,generation,official=fal
     } else if (!tools.explicitCapture) return null;
     globalThis.ameowCaptureGuard={token,key:tools.binding.key,epoch:tools.bindingEpoch,url:location.href,generation,video:tools.video,source:tools.video?.currentSrc,stream:tools.video?.srcObject};
     return {token,epoch:tools.bindingEpoch};
-  },args:[token,target.key,generation??null]});
+  },args:[token,target.key,generation??null,sender.popup ? sender.epoch : null]});
   if (start?.documentId!==sender.documentId || start.result?.token!==token) throw Error('E_PAGE_TARGET');
   try {
   const [result]=await api.scripting.executeScript({target:execution,world:'MAIN',func:captureCurrentWork,args:[{...expected,official},true]});
-  const [finish]=await api.scripting.executeScript({target:execution,world:'ISOLATED',func:token=>{
+  const [finish]=await api.scripting.executeScript({target:execution,world:'ISOLATED',func:(token,popupEpoch)=>{
+    if (popupEpoch!=null) return globalThis.ameowPopupMedia?.()?.epoch===popupEpoch;
     const guard=globalThis.ameowCaptureGuard;
     if (guard?.token!==token) return false;
     delete globalThis.ameowCaptureGuard;
@@ -442,7 +447,7 @@ export async function captureForSubmit(api,sender,target,generation,official=fal
     return guard.key===tools?.binding?.key && guard.epoch===tools.bindingEpoch && guard.url===location.href &&
       guard.video===tools.video && guard.source===tools.video?.currentSrc && guard.stream===tools.video?.srcObject && (!guard.video || guard.video.isConnected) &&
       (guard.generation==null ? tools.explicitCapture===true : tools.qualityMenu?.hidden===false && guard.generation===tools.optionsGeneration);
-  },args:[token]});
+  },args:[token,sender.popup ? sender.epoch : null]});
   const currentTab=await api.tabs.get(sender.tab.id);
   if (result?.documentId!==sender.documentId || !result.result || finish?.documentId!==sender.documentId || finish.result!==true || !currentTab.active) throw Error('E_PAGE_TARGET');
   if (result.result.site!==expected.site || result.result.work_id!==expected.id) throw Error('E_PAGE_TARGET');

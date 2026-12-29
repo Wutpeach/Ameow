@@ -1,4 +1,4 @@
-:host { --surface:#fff; --text:#292a2c; --muted:#62656b; --control:#f2f2f3; --hover:#ecedef; --line:#ecedef; --focus:#0285ff; --success:#199a4d; --error:#b8323c; font:13px/1.5 "Segoe UI","Microsoft YaHei UI",sans-serif; color:var(--text); color-scheme:light dark; }
+:host { --surface:#fff; --text:#292a2c; --muted:#62656b; --control:#f2f2f3; --hover:#ecedef; --line:#ecedef; --focus:#000; --success:#199a4d; --error:#b8323c; font:13px/1.5 "Segoe UI","Microsoft YaHei UI",sans-serif; color:var(--text); color-scheme:light dark; }
 * { box-sizing:border-box; }
 button,input { font:inherit; color:inherit; }
 button { cursor:pointer; border:0; border-radius:6px; background:var(--control); min-height:36px; padding:6px 12px; transition:background 150ms ease-out,opacity 110ms ease-out; }
@@ -18,7 +18,7 @@ svg { fill:none; stroke:currentColor; stroke-width:1.8; stroke-linecap:round; st
 .toolbar[data-expanded] .capsule { background:#fff; box-shadow:0 2px 8px #1826321c,0 6px 19px #18263212,inset 0 0 0 1px #788a971a; }
 .toolbar button { position:absolute; top:3px; height:30px; min-height:30px; display:flex; align-items:center; justify-content:center; gap:5px; border-radius:999px; background:transparent; color:inherit; padding:0; white-space:nowrap; }
 .toolbar button:hover { background:#e9edf2; }
-.toolbar button:focus-visible { outline:2px solid #006acb; outline-offset:-3px; }
+.toolbar button:focus-visible { outline:2px solid #000; outline-offset:-3px; }
 .toolbar svg { width:16px; height:16px; flex:none; }
 .toolbar .download { right:0; top:0; width:36px; height:36px; min-height:36px; }
 .toolbar .download:hover { background:transparent; }
@@ -37,8 +37,9 @@ svg { fill:none; stroke:currentColor; stroke-width:1.8; stroke-linecap:round; st
 .toolbar .quality[aria-expanded=true] svg { transform:rotate(180deg); }
 .toolbar .select::after { content:""; position:absolute; right:-3px; top:7px; width:1px; height:15px; background:#e5e7eb; }
 .toolbar[data-expanded] .select,.toolbar[data-expanded] .quality { opacity:1; visibility:visible; pointer-events:auto; transition:opacity 140ms ease-out 35ms; }
+.toolbar[data-status="accepted"] .download { background:#eaf8ef; opacity:1; }
 .toolbar[data-status="accepted"] .download-icon { color:#16733b; }
-.toolbar[data-status="accepted"] .download-icon svg { width:18px; height:18px; fill:none; stroke:currentColor; }
+.toolbar[data-status="accepted"] .download-icon svg { width:19px; height:19px; fill:none; stroke:currentColor; stroke-width:2.4; }
 .toolbar[data-status="pending"] .download-icon { opacity:.65; }
 .quality-menu { position:absolute; right:0; top:42px; width:216px; padding:6px; border:1px solid var(--line); border-radius:14px; background:var(--surface); color:var(--text); box-shadow:0 9px 30px -7px #192a403b,0 2px 5px #172a4412; pointer-events:auto; }
 .quality-menu { max-height:min(440px,calc(100vh - 72px)); overflow-y:auto; overscroll-behavior:contain; }
@@ -50,7 +51,7 @@ svg { fill:none; stroke:currentColor; stroke-width:1.8; stroke-linecap:round; st
 .quality-menu button { display:flex; align-items:center; justify-content:space-between; width:100%; min-height:36px; padding:0 10px; background:transparent; border-radius:10px; }
 .quality-menu button:hover { background:var(--hover); }
 .quality-menu p { margin:0; padding:7px 10px; font-size:12px; color:var(--muted); }
-.feedback { position:absolute; right:0; top:40px; width:max-content; max-width:min(300px,70vw); padding:8px 12px; border-radius:6px; background:var(--surface); color:var(--text); box-shadow:0 3px 12px #0003; }
+.feedback { pointer-events:none; position:absolute; right:0; top:40px; width:max-content; max-width:min(300px,70vw); padding:8px 12px; border-radius:6px; background:var(--surface); color:var(--text); box-shadow:0 3px 12px #0003; }
 .feedback:empty { display:none; }
 .controls { -webkit-user-select:none; user-select:none; padding:8px 10px; background:var(--surface); color:var(--text); font:400 13px/20px "Segoe UI","Microsoft YaHei UI",sans-serif; }
 [hidden] { display:none!important; }
@@ -133,13 +134,13 @@ button[data-tip]:hover::after,button[data-tip]:focus-visible::after { opacity:1;
 :host(:has(.shortcuts:popover-open)) button[data-tip]::after { opacity:0; }
 .status { margin:8px 0 0; color:var(--error); }
 .status:empty { display:none; }
-::selection { background:var(--focus); color:#fff; }
-@media(prefers-color-scheme:dark) { :host { --surface:#232427; --text:#e4e5e7; --muted:#a5a8ad; --control:#2b2c2f; --hover:#36383c; --line:#2e3033; --focus:#3d9aff; --success:#3cbb72; --error:#ee5c61; } }
+::selection { background:var(--focus); color:var(--surface); }
+@media(prefers-color-scheme:dark) { :host { --surface:#232427; --text:#e4e5e7; --muted:#a5a8ad; --control:#2b2c2f; --hover:#36383c; --line:#2e3033; --focus:#fff; --success:#3cbb72; --error:#ee5c61; } }
 @media(max-width:420px) { .controls { -webkit-user-select:none; user-select:none; padding:8px; } .control-row,.tools,.actions { gap:2px; } .tools .icon { width:28px; } .precision { width:auto; padding:0 4px; font-size:12px; } .submit { padding:0 6px; font-size:12px; gap:4px; } }
 @media(prefers-reduced-motion:reduce) { button > svg,button > img,.download-icon,.download-icon svg,.download-label,.toolbar,.toolbar .download,.toolbar .select { transition:none!important; } .toolbar .select { transform:none!important; } .band { transition-duration:60ms; } }
 
-:host([data-theme=dark]) { --surface:#232427; --text:#e4e5e7; --muted:#a5a8ad; --control:#2b2c2f; --hover:#36383c; --line:#2e3033; --focus:#3d9aff; --success:#3cbb72; --error:#ee5c61; color-scheme:dark; }
-:host([data-theme=light]) { --surface:#fff; --text:#292a2c; --muted:#62656b; --control:#f2f2f3; --hover:#ecedef; --line:#ecedef; --focus:#0285ff; --success:#199a4d; --error:#b8323c; color-scheme:light; }
+:host([data-theme=dark]) { --surface:#232427; --text:#e4e5e7; --muted:#a5a8ad; --control:#2b2c2f; --hover:#36383c; --line:#2e3033; --focus:#fff; --success:#3cbb72; --error:#ee5c61; color-scheme:dark; }
+:host([data-theme=light]) { --surface:#fff; --text:#292a2c; --muted:#62656b; --control:#f2f2f3; --hover:#ecedef; --line:#ecedef; --focus:#000; --success:#199a4d; --error:#b8323c; color-scheme:light; }
 @media(prefers-reduced-motion:reduce) { .capsule,.toolbar .quality,.toolbar .quality svg { transition:none!important; } .toolbar .download:active .download-icon { transform:none!important; } }
 
 .quality-menu:has(.with-size) { width:min(274px,calc(100vw - 32px)); }

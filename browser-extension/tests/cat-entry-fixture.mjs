@@ -113,9 +113,16 @@ export function createCatEntryFixture({worker,context,root,pause}) {
     await startCatTrace(page);await move(page,host);await page.mouse.down();await page.mouse.up();await host.locator('.toolbar[data-status=pending]').waitFor();state=await catState(host);assert(state.toolbarWidth<177,'primary action accepts while still opening');assert(!state.highlighted);assert.equal(playing(state).length,0);
     await host.locator('.toolbar[data-status=accepted]').waitFor();assert.equal(playing(await catState(host)).length,0);trace=await stopCatTrace(page);assert(trace.every(s=>!playing(s).length));
     assert.equal((await worker.evaluate(()=>chrome.storage.local.get('fixture_submits'))).fixture_submits.length,count+1);await page.waitForFunction(()=>!window.ameowReadCatState().status);await worker.evaluate(()=>chrome.storage.local.set({fixture_submit_delay_ms:0}));await reset(page,host);result.earlySingleSubmit=true;
+    assert.equal(await host.locator('.feedback').textContent(),'');
+    await host.locator('.toolbar').evaluate(node=>node.setAttribute('data-unseekable',''));
+    await move(page,host);await waitPlaying(page);state=await catState(host);
+    assert.equal(state.toolbarWidth,106);assert(!state.widthTransition);
+    await move(page,host,'.quality');await move(page,host);await waitPlaying(page);
+    await reset(page,host);await host.locator('.toolbar').evaluate(node=>node.removeAttribute('data-unseekable'));
+    result.shortReentryAfterSubmit=true;
     await worker.evaluate(()=>chrome.storage.local.set({fixture_submit_error:'E_REQUEST_REJECTED'}));await move(page,host);await waitPlaying(page);await page.mouse.down();await page.mouse.up();
     await host.locator('.feedback').getByText('Ameow 未受理，请在桌面查看是否已有相同任务或正在退出。',{exact:true}).waitFor();state=await catState(host);assert(!state.highlighted);assert.equal(state.animations.length,0,'failed submission suppresses every artwork track');
-    await worker.evaluate(()=>chrome.storage.local.set({fixture_submit_error:null}));await host.locator('.feedback').evaluate(output=>output.textContent='');await reset(page,host);result.failedStateSuppression=true;
+    await worker.evaluate(()=>chrome.storage.local.set({fixture_submit_error:null}));await host.locator('.feedback').waitFor({state:'hidden',timeout:6000});await reset(page,host);result.failedStateSuppression=true;
     await pause(3100);state=await catState(host);assert(state.dim&&state.toolbarWidth===36,'existing idle dim/collapse behavior');await move(page,host);await waitPlaying(page);assert(!(await catState(host)).dim);await reset(page,host);result.idleDimming=true;
     return result;
   }

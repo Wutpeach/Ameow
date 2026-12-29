@@ -61,7 +61,7 @@ async function visible(id){
     }throw Error('stale binding');
   },id);assert.equal(await cat.count(),1);assert.equal(await page.evaluate(()=>window.reads),0);
 }
-async function popup(){const p=await openActionPopup(worker,cdp,root);assert.equal((await p.metrics()).width,240);return p;}
+async function popup(){const p=await openActionPopup(worker,cdp,root);assert.equal((await p.metrics()).width,276);return p;}
 async function toggle(on){const p=await popup();assert.equal(await p.evaluate('document.querySelector("#toggle-tools").ariaPressed'),String(!on));await p.click('#toggle-tools');for(let n=0;n<50;n++){if(await p.evaluate('document.querySelector("#toggle-tools").ariaPressed')===String(on))break;await page.waitForTimeout(80)}assert.equal(await p.evaluate('document.querySelector("#toggle-tools").ariaPressed'),String(on));await p.close();}
 const audit=()=>worker.evaluate(()=>globalThis.observed);
 try{
@@ -75,7 +75,7 @@ try{
   const pristine=await audit();assert.deepEqual(pristine.reads,[]);assert.deepEqual(pristine.asks,[]);assert(!pristine.operations.some(x=>/submit|quality|sync|authorize/.test(x.op)));report.pristine=pristine;report.passed.push('third-party no injection, list no cat, no automatic sync or lookup');
   const first=await visit(dy);await visible(first);let p=await popup();await p.screenshot('popup.png');await p.close();
   await toggle(false);await cat.waitFor({state:'detached'});await toggle(true);await visible(first);report.passed.push('native popup off and back on in existing tab');
-  p=await popup();await p.click('#authorize');await page.waitForTimeout(700);await p.close();let a=await audit();assert.deepEqual(a.reads,['douyin.com','douyin.com']);assert.equal(a.operations.filter(x=>x.op==='sync').length,1);
+  p=await popup();await p.click('#authorize');await p.click('#confirm-authorize');await page.waitForTimeout(700);await p.close();let a=await audit();assert.deepEqual(a.reads,['douyin.com','douyin.com']);assert.equal(a.operations.filter(x=>x.op==='sync').length,1);
   const change=async (domain,value)=>{
     await context.addCookies([{name:'fixture',value,url:'https://'+domain+'/'}]);
     await page.waitForTimeout(900);
