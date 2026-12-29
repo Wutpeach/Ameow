@@ -643,7 +643,7 @@
       "settings": {
         "navigation": ["常规", "快捷键", "功能与入口", "下载", "截图与录屏", "便签", "更新与维护"],
         "sidebarWidth": 144,
-        "windowsChrome": {"closeSize":24,"closeTop":8,"closeRight":8,"topDragArea":32,"contentBottom":8},
+        "windowsChrome": {"closeSize":24,"closeTop":10,"closeRight":10,"closeIcon":16,"closeHover":0.16,"closePressed":0.26,"topDragArea":36,"dragRightInset":40,"scrollTop":44,"scrollRight":10,"contentBottom":8},
         "macContentInsets": {"top":16,"bottom":12},
         "closeLifecycle": "Windows real settings hide and suspend refresh and scrolling; closed cache reanchors to current main/work area/DPI; visible or merely hidden windows preserve position; reopen reads confirmed owner; only abandoned entry errors clear; previews dispose; Mac unchanged",
         "modalFocus": "independent scroll reveals keyboard focus; close stays outside scrolling content",
@@ -657,7 +657,7 @@
         "menuInset": 4,
         "menuRowHeight": 31,
         "geometrySource": "components.settings-window / components.settings-field",
-        "maintenance": {"components": ["extension", "yt-dlp"], "extensionHelpSteps": 4, "source": "src/settings_maintenance.rs"}
+        "maintenance": {"components": ["extension", "yt-dlp", "Extractor (when configured)"], "versionGap": 4, "actionGap": 2, "updateStatus": "inline check for confirmed current, dot for available, no mark when unknown", "extensionHelpSteps": 4, "source": "src/settings_maintenance.rs"}
       },
       "settingsFilm": {
         "light": [
@@ -672,7 +672,7 @@
         "menuLight": "{colors.desktop-menu-light}",
         "menuDark": "{colors.desktop-menu-dark}"
       },
-      "selection": "Theme follows the Full quality selector; cat appearance uses a single selection contour and has six actual 38px previews in a 3 by 2 grid, 8px gaps, 12px radius, 4px inset and 11px labels; canonical confirmed owner value only; classic adapts theme, colored and crayon coats remain fixed; Windows tray follows appearance and macOS remains template",
+      "selection": "Theme follows the Full quality selector; cat appearance uses a single selection contour and has six actual 38px previews in a 3 by 2 grid, 8px gaps, 12px radius, 4px inset and 11px labels; canonical confirmed owner value only; first three use static Compact SVG with sill at 4x device sampling, classic adapts theme, colored and crayon coats remain fixed; Windows tray follows appearance and macOS remains template",
       "quality": "Settings and Full share confirmed DownloadUi quality and request_quality; pending disables, failure retains previous confirmed value",
       "nativeMaterial": "Native GPUI gradients and neutral controls, not a claim of browser backdrop blur or physical refraction",
       "roundingSource": "DESIGN.md rounded.field/menu/menu-item/settings/theme-card and components.theme-segments/settings-icon"
@@ -699,6 +699,7 @@
       },
       "cornerTools": {
         "origin": [178, 178],
+        "hideDuringScheduledCollapse": true,
         "catHitSize": 34,
         "catSize": 28,
         "iconSize": 18,
@@ -744,7 +745,7 @@
       "compact-crayon-mascot": {"source": "src/mascot.rs", "appearances": ["milk", "ginger", "soot"], "artSizePx": 44, "surfacePx": 60, "alignment": "center", "motion": "static"},
       "download-quality": {
         "menuWidth": "216px", "menuWidthWithSize": "274px", "primaryLevels": ["highest", 1080, 720, 480], "estimatedPrefix": "≈", "menuPadding": "6px", "menuRadius": "14px", "itemMinHeight": "36px",
-        "defaultAction": "immediate", "lookup": "on menu open only", "oneShotExact": "short edge",
+        "defaultAction": "immediate on cat click", "pageMenuDefaultRow": false, "artifactIconSize": "16px", "lookup": "on menu open only", "oneShotExact": "short edge",
         "audioHint": "mixed only", "queueDimensions": "verified file width × height",
         "fullSegments": {"size": "176x32", "labels": ["最高", "均衡", "省流"], "maxShortEdge": [null, 1080, 480]}
       },
@@ -776,7 +777,7 @@
       "browser-popup": {
         "width": "276px",
         "paddingInline": "16px",
-        "brandType": "15px / 600",
+        "header": "site and connection status on one row",
         "siteType": "14px / 500",
         "sectionType": "13px / 400",
         "sectionGap": "4px",
@@ -792,6 +793,7 @@
       },
       "full-corner-cat": {
         "origin": [178, 178],
+        "hideDuringScheduledCollapse": true,
         "hitSize": "34px",
         "catSize": "28px",
         "iconSize": "18px",
@@ -1151,7 +1153,7 @@
       "name": "浏览器 Popup",
       "kind": "panel",
       "refersTo": "browser-popup",
-      "description": "Popup宽276px，左右内边距16px。扩展强调色浅色主题用黑色，深色主题反白，固定白底的胶囊使用黑色焦点描边。连接、成功和错误保留语义色。顶部显示品牌与扩展连接状态，连接不代表桌面在线。站点下方的36px分段按钮按默认下载当前视频，右侧展开本次画质。固定操作立即可用，实际档位异步补齐，无法确定当前作品时不提交。页面胶囊开关和登录态同步分行，已授权时显示立即同步和站点菜单，撤销在菜单内。页脚提供复制诊断、使用帮助。开关和授权状态独立加载、失败可重试，迟到响应不覆盖新结果。支持键盘、深浅主题和减少动态。"
+      "description": "Popup宽276px，左右内边距16px。扩展强调色浅色主题用黑色，深色主题反白，固定白底的胶囊使用黑色焦点描边。连接、成功和错误保留语义色。顶部同一行显示站点与扩展连接状态，长域名保留末尾并可查看全文，连接不代表桌面在线。站点下方的36px分段按钮按默认下载当前视频，右侧展开本次画质。固定操作立即可用，实际档位异步补齐，无法确定当前作品时不提交。页面胶囊开关和登录态同步分行，已授权时显示立即同步和站点菜单，撤销在菜单内。页脚提供复制诊断、使用帮助。开关和授权状态独立加载、失败可重试，迟到响应不覆盖新结果。支持键盘、深浅主题和减少动态。"
     },
     {
       "name": "桌面文字字段",
