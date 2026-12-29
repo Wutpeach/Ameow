@@ -49,7 +49,8 @@ function ownerId(anchor,page) {
 
 export class PinterestPlayers {
   slotClass = 'ameow-pin-slot';
-  constructor() { this.seen = new WeakMap(); }
+  // Popup probes can be reinjected while the same player is changing works.
+  constructor() { this.seen = globalThis.ameowPinBindings ??= new WeakMap(); }
   select(tools) {
     const page = new URL(location.href);
     if (document.hidden || !validPage(page)) return null;
@@ -85,7 +86,9 @@ export class PinterestPlayers {
     const target = pinterestTarget(page,evidence);
     if (!target || (tools.dialog && target.key !== tools.binding?.key)) return null;
     const previous = this.seen.get(video);
-    if (previous && previous.id !== id && previous.source === source) return null;
+    // A recycled element can change its source and its owner in either order.
+    // Keep the last confirmed pair until both sides have changed together.
+    if (previous && (previous.id === id) !== (previous.source === source)) return null;
     this.seen.set(video,{id,source});
     return {video,player:video.parentElement,source,target,evidence};
   }

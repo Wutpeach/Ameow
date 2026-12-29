@@ -276,7 +276,7 @@ impl ScreenTools {
             self.editor = Some(editor);
         }
         self.sync_editor_options(main_for_options.clone(), cx);
-        if restore && !self.pins_restored {
+        if restore && (!self.pins_restored || self.editor.as_ref().is_some_and(|e| e.restore_interrupted())) {
             let restored = self
                 .editor
                 .as_mut()
@@ -1720,8 +1720,8 @@ impl Prototype {
             r.view.update(cx, |v, cx| v.cancel_exit(cx));
         }
         s.restore_shortcuts();
-        let restore_pins =
-            s.preferences.as_ref().is_some_and(|p| p.capture_enabled()) && !s.pins_restored;
+        let restore_pins = s.preferences.as_ref().is_some_and(|p| p.capture_enabled())
+            && (!s.pins_restored || s.editor.as_ref().is_some_and(|e| e.restore_interrupted()));
         let stop_disabled =
             s.preferences.as_ref().is_some_and(|p| !p.capture_enabled()) && s.recorder.is_some();
         if restore_pins {
@@ -1830,7 +1830,7 @@ impl Prototype {
         s.recording_pending = false;
         s.recorder_serial = s.recorder_serial.wrapping_add(1);
         s.recording_serial = s.recording_serial.wrapping_add(1);
-        if let Some(editor) = &s.editor {
+        if let Some(editor) = &mut s.editor {
             editor.cancel_pending();
         }
         s.cancel_snapshot();

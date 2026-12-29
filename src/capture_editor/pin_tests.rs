@@ -34,6 +34,14 @@ fn cancelling_restore_before_the_first_read_leaves_queued_pins_on_disk() {
             .detach();
         assert_eq!(owner.pending.len(), 3);
         assert!(!owner.settle(cx).unwrap());
+        assert!(!owner.settle(cx).unwrap());
+        assert!(owner.restore_interrupted());
+        assert_eq!(owner.interrupted.len(), 3);
+        // Withdraw exit before the cancelled tasks have finished draining.
+        owner.restore(root.path().into(), Language::English, false, true, cx).detach();
+        assert!(!owner.restore_interrupted());
+        assert_eq!(owner.pending.iter().filter(|p| !p.cancelled.get()).count(), 3);
+        assert!(!owner.settle(cx).unwrap());
     });
     app.run_until_parked();
     app.update(|cx| assert!(owner.settle(cx).unwrap()));

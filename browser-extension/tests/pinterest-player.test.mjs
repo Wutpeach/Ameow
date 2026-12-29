@@ -56,6 +56,20 @@ test('image details ignore recommendations and SPA changes require a new matchin
   assert.equal(select().target.key,'pinterest:22');
 });
 
+test('source-first navigation cannot submit the previous Pin or poison the new binding',()=>{
+  for (const href of [url, origin+'/']) {
+    const {select,add} = setup(href);
+    const {video,links} = add(id,true);
+    assert.deepEqual(select().target,target);
+    video.currentSrc = 'blob:replacement';
+    assert.equal(select(),null);
+    assert.equal(select(),null);
+    if (href === url) location.href = origin+'/pin/22/';
+    links[0].getAttribute = ()=>'/pin/22/';
+    assert.equal(select().target.key,'pinterest:22');
+  }
+});
+
 test('feed rejects ambiguous, hidden, mixed, promoted and unowned players',()=>{
   const {select,add,dialogs} = setup(origin+'/');
   const {video,links,root} = add();

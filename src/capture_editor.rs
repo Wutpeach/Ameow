@@ -139,6 +139,7 @@ struct OverlayOpening {
     revision: Option<u64>,
 }
 struct PendingOpen {
+    restore_path: Option<PathBuf>,
     cancelled: Cell<bool>,
     done: Cell<bool>,
     overlay: bool,
@@ -159,6 +160,7 @@ pub(crate) struct EditorOwner {
     store: PinStore,
     windows: OverlayPeers,
     pending: Vec<Rc<PendingOpen>>,
+    interrupted: Vec<PathBuf>,
     restoring: Option<futures::future::Shared<Task<Result<(), String>>>>,
     active_peers: OverlayPeers,
     restored: bool,
@@ -189,6 +191,7 @@ impl EditorOwner {
             entry_trace: None,
             windows: Rc::default(),
             pending: Vec::new(),
+            interrupted: Vec::new(),
             restoring: None,
             active_peers: Rc::default(),
             restored: false,
@@ -243,11 +246,15 @@ impl EditorOwner {
         reduced: bool,
         cx: &mut App,
     ) -> Task<Result<(), String>> {
-        if self.restored {
+        if self.restored && self.interrupted.is_empty() {
             return Task::ready(Ok(()));
         }
         let mut errors = Vec::new();
-        let paths = self.store.record_paths(&mut errors);
+        let paths = if self.restored {
+            std::mem::take(&mut self.interrupted)
+        } else {
+            self.store.record_paths(&mut errors)
+        };
         let mut errors = errors
             .into_iter()
             .map(|(p, e)| format!("{}: {e}", p.display()))
@@ -272,8 +279,10 @@ impl EditorOwner {
             }
         }
         self.restored = true;
+        let previous = self.restoring.take();
         let restoring = cx
             .spawn(async move |_| {
+                if let Some(previous) = previous { let _ = previous.await; }
                 for (start, task) in tasks {
                     let _ = start.send(());
                     if let Err(error) = task.await {
@@ -395,6 +404,10 @@ impl EditorOwner {
         };
         self.pending.retain(|pending| !pending.done.get());
         let pending = Rc::new(PendingOpen {
+            restore_path: match &input {
+                EditorInput::Restore(path, _) => Some(path.clone()),
+                EditorInput::Capture(..) => None,
+            },
             cancelled: Cell::new(false),
             done: Cell::new(false),
             overlay: capture,
@@ -960,11 +973,21 @@ impl EditorOwner {
             });
         }
         self.restored = false;
+        self.interrupted.clear();
         Ok(true)
     }
-    pub fn cancel_pending(&self) {
+    pub fn restore_interrupted(&self) -> bool {
+        !self.interrupted.is_empty()
+    }
+    pub fn cancel_pending(&mut self) {
         for pending in &self.pending {
-            pending.cancelled.set(true);
+            // A withdrawn exit must resume only unopened records. Re-enumerating
+            // the store would duplicate open editors, including unsaved edits.
+            if !pending.done.get() && !pending.cancelled.replace(true)
+                && let Some(path) = &pending.restore_path
+            {
+                self.interrupted.push(path.clone());
+            }
         }
     }
     pub fn has_open_work(&self, cx: &App) -> bool {
