@@ -1,5 +1,7 @@
 import {xHost,xTarget} from './x-player.mjs';
+import {pinterestHost,pinterestTarget} from './pinterest-player.mjs';
 export const PAGE_ORIGINS = {
+  'www.pinterest.com': 'https://www.pinterest.com/*',
   'x.com': 'https://x.com/*',
   'twitter.com': 'https://twitter.com/*',
   "www.youtube.com": "https://www.youtube.com/*",
@@ -12,15 +14,26 @@ export const PAGE_ORIGINS = {
 export function pageHost(value) {
   try { const u = new URL(value); return u.protocol === "https:" && !u.username && !u.password && Object.hasOwn(PAGE_ORIGINS, u.hostname) ? u.hostname : null; } catch { return null; }
 }
-export function coverDelivery(task) {
+export function audioStatus(state,t) {
+  return {
+    running:t('正在下载音频…','Downloading audio…'), saved:t('音频已保存','Audio saved'),
+    failed:t('音频下载失败，请查看桌面队列。','Audio download failed. Check the desktop queue.'),
+    missing:t('当前视频没有可用音轨。','This video has no available audio track.'),
+    cancelled:t('音频下载已取消','Audio download cancelled'),
+    unverified:t('请在桌面队列查看音频结果。','Check the desktop queue for the audio result.'),
+  }[state];
+}
+export function coverDelivery(task) { return artifactDelivery(task,'cover'); }
+export function artifactDelivery(task,kind) {
   if (!task?.resources_released) return 'running';
   if (task.phase === 'Cancelled') return 'cancelled';
-  if (['Failure','Partial'].includes(task.phase)) return task.failure?.code === 'E_COVER_MISSING' ? 'missing' : 'failed';
+  if (['Failure','Partial'].includes(task.phase)) return task.failure?.code === (kind === 'audio' ? 'E_AUDIO_MISSING' : 'E_COVER_MISSING') ? 'missing' : 'failed';
   if (task.phase !== 'Success') return 'running';
-  if (task.accepted?.artifact !== 'cover') return 'unverified';
-  const images = task.files?.length === 1 && task.files.every(file => typeof file.path === 'string'
-    && /[.](jpe?g|png|webp|avif|gif|bmp|tiff?)$/i.test(file.path) && Number.isSafeInteger(file.bytes) && file.bytes > 0 && /^[a-f0-9]{64}$/i.test(file.sha256 || ''));
-  return images ? 'saved' : 'unverified';
+  if (task.accepted?.artifact !== kind) return 'unverified';
+  const extension = kind === 'audio' ? /[.](m4a|mp3)$/i : /[.](jpe?g|png|webp|avif|gif|bmp|tiff?)$/i;
+  const verified = task.files?.length === 1 && task.files.every(file => typeof file.path === 'string'
+    && extension.test(file.path) && Number.isSafeInteger(file.bytes) && file.bytes > 0 && /^[a-f0-9]{64}$/i.test(file.sha256 || ''));
+  return verified ? 'saved' : 'unverified';
 }
 export function clipRange(value, duration) {
   if (!value || Object.keys(value).some(k => !["start_ms", "end_ms", "precise"].includes(k))
@@ -40,6 +53,7 @@ export function canonicalTarget(url, evidence) {
   const host = pageHost(url), u = new URL(url);
   if (!host || !evidence || evidence.ad || evidence.live || !Number.isFinite(evidence.duration) || evidence.duration <= 0 || evidence.count !== 1) return null;
   if (xHost(host)) return xTarget(u,evidence);
+  if (pinterestHost(host)) return pinterestTarget(u,evidence);
   if (host === "www.youtube.com") {
     const id = u.searchParams.get("v");
     if (u.pathname !== "/watch" || u.searchParams.getAll("v").length !== 1 || !/^[\w-]{11}$/.test(id || "") || id !== evidence.id) return null;
@@ -52,6 +66,13 @@ export function canonicalTarget(url, evidence) {
       if (ids.length>1 || ids.length && ids[0]!==evidence.id) return null;
       if (u.pathname==='/jingxuan' ? ids.length!==1 : u.pathname.replace(/[/]$/,'')!=='/video/'+evidence.id) return null;
       return {key:'douyin:'+evidence.id,url:u.origin+'/video/'+evidence.id,duration:evidence.duration};
+    }
+    if (u.pathname.startsWith('/tv/')) {
+      const oid=u.pathname.match(/^[/]tv[/]show[/](1034:[1-9][0-9]{15})[/]?$/)?.[1];
+      if (!oid || oid!==evidence.oid || u.searchParams.has('layerid') || !/^[1-9][0-9]{15}$/.test(evidence.id) ||
+          !/^[1-9][0-9]{0,19}$/.test(evidence.author)) return null;
+      // No current-page capture or session material for this permalink-only path.
+      return {key:'weibo-tv:'+oid+':'+evidence.id,url:u.origin+'/'+evidence.author+'/'+evidence.id,duration:evidence.duration};
     }
     const ids=u.searchParams.getAll('layerid');
     if (ids.length && (ids.length!==1 || !/^[1-9][0-9]{15}$/.test(ids[0]) || ids[0]!==evidence.id)) return null;

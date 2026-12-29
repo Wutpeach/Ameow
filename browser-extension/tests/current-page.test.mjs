@@ -663,3 +663,30 @@ test('XHS pip MediaStream binds only with matching note mask, Pinia and timed VO
   note.isLive=true;await assert.rejects(captureCurrentWork(),/E_PAGE_TARGET/);
   delete note.isLive;note.isAd=true;await assert.rejects(captureCurrentWork(),/E_PAGE_TARGET/);
 });
+
+
+test('Weibo TV binds its player to a verified post permalink, never the video object number',async()=>{
+  const {root,body}=pageFor('weibo');
+  const oid='1034:5096953566920759', mid='5097008983969035', author='2022252207';
+  const page='https://weibo.com/tv/show/'+oid;
+  location.href=page+'?from=tracking';
+  const links=[mid,'OEHE6gEwH'].map(id=>element('a',[],{href:'/'+author+'/'+id}));
+  const owner=element('div',[root,...links]);body.children=[owner];owner.parentElement=body;
+  const data={curWeiboData:{idstr:mid},composerData:{mid,id:mid}};
+  owner.__vue__={$props:{oid},$data:data};
+  const evidence=await captureCurrentWork(null,false);
+  const target=canonicalTarget(location.href,evidence);
+  assert.equal(target.url,'https://weibo.com/'+author+'/'+mid);
+  assert.equal(canonicalTarget(page+'?layerid='+mid,evidence),null);
+  assert.equal(await captureCurrentWork({site:'weibo',id:mid},true),null);
+  location.href=page.replace('0759','0760');
+  assert.equal(await captureCurrentWork(null,false),null);
+  location.href=page;
+  data.composerData.mid='5097008983969036';
+  assert.equal(await captureCurrentWork(null,false),null);
+  data.composerData.mid=mid;
+  links[1].attrs.href='/2022252207/5097008983969036';
+  assert.equal(await captureCurrentWork(null,false),null);
+  owner.children=[root];
+  assert.equal(await captureCurrentWork(null,false),null);
+});

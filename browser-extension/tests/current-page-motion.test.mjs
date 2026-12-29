@@ -70,9 +70,9 @@ test('merged current-work click writes once immediately while opening and restor
   assert.deepEqual(f.calls.map(call=>call.action),['page-submit']);
 });
 
-test('unbind cancels motion, feedback and cover timers and invalidates old capture generation',()=>{
+test('unbind cancels motion, feedback and artifact timers and invalidates old capture generation',()=>{
   const f=fixture();f.tools.explicitCapture=true;
-  for(const name of ['feedbackTimer','coverTimer','collapseTimer','dimTimer','ackTimer']) f.tools[name]=f.context.setTimeout(()=>assert.fail('stale timer ran'),1);
+  for(const name of ['feedbackTimer','artifactTimer','collapseTimer','dimTimer','ackTimer']) f.tools[name]=f.context.setTimeout(()=>assert.fail('stale timer ran'),1);
   f.tools.catStateObserver={disconnect(){f.events.push('cat-observer-disconnected');}};
   f.tools.feedbackObserver={disconnect(){}};f.tools.visibilityObserver={disconnect(){}};f.tools.intersection={disconnect(){}};
   f.tools.closePeek=()=>{assert.equal(f.tools.bindingEpoch,4);assert.equal(f.tools.explicitCapture,false);f.events.push('peek-closed');};

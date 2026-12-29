@@ -1298,6 +1298,7 @@ pub fn phase_label(job: &JobSnapshot) -> String {
         JobPhase::Inspected => "解析完成".into(),
         JobPhase::Success => job.delivered.as_ref().and_then(|file|file.width.zip(file.height)).map(|(width,height)|format!("下载完成 · {width}×{height}")).unwrap_or_else(||"下载完成".into()),
         JobPhase::Failure => match job.failure.as_ref().map(|f| f.code.as_str()) {
+            Some("E_AUDIO_MISSING") => "没有可用音轨".into(),
             Some("E_FORMAT_UNAVAILABLE") => "画质不可用".into(),
             Some("E_QUALITY_UNAVAILABLE") => "画质不可用".into(),
             Some("E_QUALITY_MISMATCH") => "画质不符".into(),
@@ -1469,6 +1470,7 @@ const QUEUE_TRACK_WIDTH: f32 = 122.;
 const QUEUE_STATUS_WIDTH: f32 = QUEUE_CONTENT_WIDTH - QUEUE_TRACK_WIDTH - QUEUE_LINE_GAP;
 fn queue_quality_preference(job: &JobSnapshot, language: crate::ui_text::Language) -> String {
     use ameow_next::download::{quality::QualitySource, request::RequestedArtifact};
+    if job.accepted.artifact == RequestedArtifact::Audio { return language.text("仅音频", "Audio only").into(); }
     if job.accepted.artifact == RequestedArtifact::Cover { return language.text("封面", "Cover").into(); }
     let policy = match job.accepted.intent.quality {
         Quality::Highest => language.text("最高", "Best"),

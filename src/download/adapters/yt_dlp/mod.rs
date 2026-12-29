@@ -10,6 +10,7 @@ mod bounded_http;
 mod attempt_resolution;
 pub(crate) mod official;
 use crate::download::sensitive::SensitiveBytes;
+mod audio;
 pub(crate) mod cover;
 #[cfg(target_os = "macos")]
 pub(crate) mod settlement_macos;
@@ -95,6 +96,7 @@ impl DownloaderAdapter for YtDlpAdapter {
             return cover::execute(request, context);
         }
         let accepted = &request.accepted;
+        let audio_only = accepted.artifact == crate::download::request::RequestedArtifact::Audio;
         let working = context.workspace();
         let mut phase = Phase::Resolving;
         let mut engine_observation = None;
@@ -138,7 +140,8 @@ impl DownloaderAdapter for YtDlpAdapter {
             if context.cancelled() {
                 return Err("Cancelled before media transfer".into());
             }
-            let encoder = crate::download::encoding::select(context, accepted.intent.encoding)?;
+            if audio_only && metadata["acodec"] == "none" { return Err("E_AUDIO_MISSING".into()); }
+            let encoder = if audio_only { None } else { Some(crate::download::encoding::select(context, accepted.intent.encoding)?) };
             phase = Phase::Downloading;
             context.emit(AdapterEvent::Transferring);
             check_generic_destination(accepted, &route)?;
@@ -154,11 +157,11 @@ impl DownloaderAdapter for YtDlpAdapter {
             let section = accepted.intent.clip.is_some();
             #[cfg(windows)]
             let section = section || (private_input && context.current_page.is_some() && official::small(&metadata));
-            aria2::append_args(&mut args, context.optional_tool("aria2c.exe"), section, context.connections_per_task);
+            if !audio_only { aria2::append_args(&mut args, context.optional_tool("aria2c.exe"), section, context.connections_per_task); }
             generic_args(&mut args, accepted, false);
-            let _managed_sources = bounded_http::prepare(&mut args, working, accepted.intent.clip, &metadata)?;
+            let _managed_sources = if audio_only { Vec::new() } else { bounded_http::prepare(&mut args, working, accepted.intent.clip, &metadata)? };
             for arg in &mut args {
-                if arg == "AmeowOutputPolicy:when=before_dl" {
+                if let Some(encoder) = &encoder && arg == "AmeowOutputPolicy:when=before_dl" {
                     *arg = format!("AmeowOutputPolicy:when=before_dl;encoder={}", encoder.name());
                 }
             }
@@ -269,6 +272,10 @@ impl DownloaderAdapter for YtDlpAdapter {
             if let Some(selections) = &selections {
                 check_selection_identities(accepted, &metadata, selections)?;
             }
+            if audio_only {
+                context.emit(AdapterEvent::Finalizing);
+                return audio::extract(context, &canonical_path, proof.identity);
+            }
             let before = selections.as_ref().and_then(|rows| rows.last());
             let mut video = transfer_expectation(&actual, before, accepted.intent.quality)?;
             video.height_cap=accepted.quality_cap();
@@ -295,7 +302,8 @@ impl DownloaderAdapter for YtDlpAdapter {
             if context.cancelled() {
                 Failure::new(FailureCode::Cancelled, "cleanup")
             } else {
-                let mut failure = if matches!(error.as_str(),"E_QUALITY_UNAVAILABLE"|"E_QUALITY_MISMATCH"|"E_QUALITY_UNVERIFIED"){crate::download::diagnostics::known(&error,"verify")}else{diagnostics::classify(&phase, &error)};
+                let mut failure = if error == "E_AUDIO_MISSING" { crate::download::diagnostics::known(&error, "resolve") }
+                else if matches!(error.as_str(),"E_QUALITY_UNAVAILABLE"|"E_QUALITY_MISMATCH"|"E_QUALITY_UNVERIFIED"){crate::download::diagnostics::known(&error,"verify")}else{diagnostics::classify(&phase, &error)};
                 if accepted.exact_short_edge.is_some() && failure.code=="E_FORMAT_UNAVAILABLE" {failure=crate::download::diagnostics::known("E_QUALITY_UNAVAILABLE","resolve");}
                 if failure.engine.is_none() { failure.engine = engine_observation; }
                 failure

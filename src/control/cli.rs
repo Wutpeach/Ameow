@@ -868,7 +868,7 @@ fn execute(options: &Options) -> Result<(Response, i32), CliError> {
     if connection
         .as_ref()
         .is_err_and(|e| e.code == "E_NOT_RUNNING")
-        && matches!(&options.action, Action::Request(Command::Submit { .. } | Command::SubmitCover { .. } | Command::SubmitCurrentPage { .. } | Command::Inspect { .. }))
+        && matches!(&options.action, Action::Request(Command::Submit { .. } | Command::SubmitAudio { .. } | Command::SubmitCover { .. } | Command::SubmitCurrentPage { .. } | Command::Inspect { .. }))
         && !options.no_start
         && options.instance_id.is_none()
     {
@@ -907,7 +907,7 @@ fn execute(options: &Options) -> Result<(Response, i32), CliError> {
         )
         .into());
     }
-    if matches!(&options.action, Action::Request(Command::Submit { .. } | Command::SubmitCover { .. } | Command::SubmitCurrentPage { .. } | Command::Inspect { .. })) {
+    if matches!(&options.action, Action::Request(Command::Submit { .. } | Command::SubmitAudio { .. } | Command::SubmitCover { .. } | Command::SubmitCurrentPage { .. } | Command::Inspect { .. })) {
         if let Action::Request(Command::Submit { clip: Some(range), .. }) = &options.action {
             clip_ready(greeting.result.as_ref().ok_or_else(|| ControlError::new("E_PROTOCOL", "hello omitted result"))?, *range)?;
         }
@@ -941,13 +941,17 @@ fn execute(options: &Options) -> Result<(Response, i32), CliError> {
     if matches!(&options.action, Action::Request(Command::Inspect { .. })) {
         inspection_ready(greeting.result.as_ref().ok_or_else(|| ControlError::new("E_PROTOCOL", "hello omitted result"))?)?;
     }
+    if matches!(&options.action, Action::Request(Command::SubmitAudio { .. }))
+        && greeting.result.as_ref().is_none_or(|state| state["audio_v1"] != true) {
+        return Err(ControlError::new("E_AUDIO_UNSUPPORTED", "Selected owner does not support audio downloads; request was not sent").into());
+    }
     if matches!(&options.action, Action::Request(Command::SubmitCover { .. }))
         && greeting.result.as_ref().is_none_or(|state| state["cover_v1"] != true) {
         return Err(ControlError::new("E_COVER_UNSUPPORTED", "Selected owner does not support cover downloads; request was not sent").into());
     }
     if let Action::Request(command) = &options.action {
         let required = match command {
-            Command::Submit { url, .. } | Command::SubmitCover { url } | Command::QualityOptions { url, .. }
+            Command::Submit { url, .. } | Command::SubmitAudio { url } | Command::SubmitCover { url } | Command::QualityOptions { url, .. }
                 if crate::download::adapters::yt_dlp::indexed_x_video(url) => Some("indexed_x_video_v1"),
             Command::SubmitCurrentPage { .. } | Command::QualityOptions { capture: Some(_), .. } => Some("current_page_video_v1"),
             _ => None,
@@ -1239,12 +1243,12 @@ fn browser_appearance_projects_canonical_identity_and_resolved_system_theme() {
         }
     }
 }
-pub(crate) fn browser_cover(instance_root: Option<PathBuf>, url: String, request_id: String) -> Result<serde_json::Value, String> {
+pub(crate) fn browser_artifact(instance_root: Option<PathBuf>, command: Command, request_id: String) -> Result<serde_json::Value, String> {
     let app = if instance_root.is_some() {
         Some(std::env::current_exe().map_err(|_| "E_LAUNCH")?.with_file_name(if cfg!(windows) { "ameow.exe" } else { "ameow" }))
     } else { None };
     let options = Options { json: true, no_start: false, app, instance_root, request_id: Some(request_id), instance_id: None, operation_id: None,
-        action: Action::Request(Command::SubmitCover { url }) };
+        action: Action::Request(command) };
     let (reply, _) = execute(&options).map_err(|e| e.error.code)?;
     reply.result.filter(|v| v["task_id"].is_string()).ok_or_else(|| "E_PROTOCOL".into())
 }

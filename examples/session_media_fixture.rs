@@ -67,7 +67,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             (None, None) => None,
             _ => return Err("both --start-ms and --end-ms are required".into()),
         };
-        let job = if args.iter().any(|arg| arg == "--cover") {
+        let audio = args.iter().any(|arg| arg == "--audio");
+        let mut retry_audio = audio && args.iter().any(|arg| arg == "--retry-audio-once");
+        let mut job = if audio {
+            if clip.is_some() || args.iter().any(|arg| arg == "--cover") { return Err("audio requires a single complete work".into()); }
+            coordinator.submit_audio(url)?
+        } else if args.iter().any(|arg| arg == "--cover") {
             if clip.is_some() { return Err("cover fixture does not accept clip ranges".into()); }
             coordinator.submit_cover(url)?
         } else { coordinator.submit_clip(url, None, None, clip)? };
@@ -86,6 +91,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 progress_started.get_or_insert_with(Instant::now);
             }
             if item.phase.terminal() {
+                if retry_audio && item.phase == JobPhase::Failure && item.resources_released {
+                    retry_audio = false;
+                    job = coordinator.retry(job)?;
+                    continue;
+                }
                 if item.phase != JobPhase::Success {
                     if let Some(path) = value("--diagnostic-output")
                         && let ameow_next::download::queue::CommandReply::Diagnostic(text) = coordinator.apply(

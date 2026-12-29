@@ -273,6 +273,35 @@ export async function captureCurrentWork(expected, capture = false) {
     }
   } else if (['weibo.com','www.weibo.com'].includes(u.hostname)) {
     site = 'weibo';
+    // TV routes name the video object, not the post. Require both the player
+    // owner and its local permalink to identify the same public post.
+    const tv=u.pathname.match(/^[/]tv[/]show[/](1034:[1-9][0-9]{15})[/]?$/)?.[1];
+    if (tv) {
+      if (capture || u.port || u.hash || u.searchParams.has('layerid')) return null;
+      for (let node=video,depth=0;node && depth<12;node=node.parentElement,depth++) {
+        const component=node.__vue__, oid=component?.$props?.oid;
+        if (oid==null) continue;
+        const data=component.$data;
+        const mid=String(data?.curWeiboData?.idstr ?? '');
+        if (oid!==tv || !ownsVideo(node) || !/^[1-9][0-9]{15}$/.test(mid) ||
+            String(data?.composerData?.mid)!==mid || String(data?.composerData?.id)!==mid) return null;
+        let author;
+        for (const link of node.querySelectorAll('a[href]')) {
+          let post;
+          try { post=new URL(link.getAttribute('href'),u); } catch { continue; }
+          const parts=post.pathname.match(/^[/]([1-9][0-9]*)[/]([A-Za-z0-9]+)[/]?$/);
+          if (!parts) continue;
+          if (post.origin!==u.origin || post.username || post.password || weiboId(parts[2])!==mid ||
+              (author && author!==parts[1])) return null;
+          author=parts[1];
+        }
+        if (!author || !node.isConnected || document.hidden || location.href!==locationAtStart ||
+            video.currentSrc!==sourceAtStart || !activeVideo(video)) return null;
+        playerEligible(component.$props,data.curWeiboData,data.playerOptions);
+        return {page_url:locationAtStart,id:mid,author,oid,ordinary_vod:true,duration,count:1,bound:true};
+      }
+      return null;
+    }
     const match=u.pathname.match(/^\/([1-9][0-9]*)\/([A-Za-z0-9]+)\/?$/);
     const layers=u.searchParams.getAll('layerid');
     if (((layer && !home) || layers.length) && (layers.length!==1 || !/^[1-9][0-9]{15}$/.test(layers[0]))) return null;

@@ -145,3 +145,21 @@ test('only explicit grants match cookie changes, revocation retains browser host
   assert.equal(await sessions.matchingGrant('weibo.com'),undefined);
   assert.deepEqual(saved.grants,{});
 });
+
+
+test('switching a YouTube work or Bilibili part during native discovery invalidates every quick action',async()=>{
+  const targets=[
+    {key:'youtube:laiVuCmEjlg',url:'https://www.youtube.com/watch?v=laiVuCmEjlg'},
+    {key:'bilibili:BV1Et411t74Z:1:73514492',url:'https://www.bilibili.com/video/BV1Et411t74Z/?p=1'},
+  ];
+  for (const target of targets) for(const action of ['submit','submitAudio','submitCover']) {
+    let current=target;
+    const pages=new PageTools({runtime:{sendNativeMessage:async(_host,{operation})=>{
+      assert.equal(operation.operation,'ping');
+      current={...target,key:'other'};
+      return {ok:true,bridge:{capabilities:['page_submit_v1','cover_submit_v1','audio_submit_v1']}};
+    }}});
+    pages.binding=async()=>current;
+    await assert.rejects(pages[action]({...target,request_id:crypto.randomUUID(),clip:null},{}),/E_PAGE_TARGET/);
+  }
+});

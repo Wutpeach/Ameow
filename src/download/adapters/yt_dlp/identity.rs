@@ -4,6 +4,12 @@ use sha2::{Digest, Sha256};
 pub fn attest(accepted: &Accepted, metadata: &Value) -> Result<Identity, String> {
         if let Object::Generic { url } = &accepted.object {
             use crate::download::work_identity::{WorkKey, WorkSite};
+            if let Some(pin) = url.strip_prefix("https://www.pinterest.com/pin/")
+                .and_then(|tail| tail.strip_suffix('/'))
+                .filter(|pin| !pin.is_empty() && pin.bytes().all(|b| b.is_ascii_digit()))
+                && (metadata["extractor_key"] != "Pinterest" || metadata["id"] != pin) {
+                return Err("E_IDENTITY: video does not belong to the requested Pin".into());
+            }
             if super::indexed_x_video(url) {
                 // TwitterIE reports the attachment as id and the parent tweet as display_id.
                 let post = url.rsplit('/').nth(2).unwrap();
@@ -181,6 +187,17 @@ mod tests {
 
     fn generic(url: &str) -> Accepted {
         Accepted::new(DownloadIntent { encoding: Default::default(), clip: None, url: url.into(), quality: Quality::Balanced, output_dir: std::env::temp_dir() }).unwrap()
+    }
+    #[test]
+    fn pinterest_pin_must_match_at_resolution_and_transfer() {
+        let item = generic("https://www.pinterest.com/pin/12345/");
+        let meta = json!({"extractor_key":"Pinterest", "id":"12345"});
+        assert!(proof(&item, &meta).is_ok());
+        for other in [json!({"extractor_key":"Pinterest", "id":"54321"}),
+                      json!({"extractor_key":"Generic", "id":"12345"}), json!({"entries":[]})] {
+            assert!(proof(&item, &other).is_err());
+            assert!(transfer_proof(&item, &meta, &other).is_err());
+        }
     }
     #[test]
     fn indexed_x_video_binds_post_and_selection_through_transfer() {

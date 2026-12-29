@@ -3959,6 +3959,9 @@ impl DownloadCoordinator {
     pub fn inspect(&self, url: String, quality: Quality) -> Result<u64, String> {
         self.submit_kind(url, Some(quality), None, None, true, super::request::RequestedArtifact::Media,None)
     }
+    pub fn submit_audio(&self, url: String) -> Result<u64, String> {
+        self.submit_kind(url, Some(Quality::Highest), None, None, false, super::request::RequestedArtifact::Audio,None)
+    }
     pub fn submit_cover(&self, url: String) -> Result<u64, String> {
         self.submit_kind(url, Some(Quality::Highest), None, None, false, super::request::RequestedArtifact::Cover,None)
     }
@@ -3979,6 +3982,9 @@ impl DownloadCoordinator {
         accepted.quality_source=Some(super::quality::QualitySource::selected(quality,exact));
         let mut model = lock(&self.shared.model);
         accepted.preferred_engine = super::contract::Downloader::YtDlp;
+        if artifact == super::request::RequestedArtifact::Audio && matches!(accepted.object, super::request::Object::Gallery { .. }) {
+            return Err("E_AUDIO_UNSUPPORTED: audio requires one supported video work".into());
+        }
         if artifact == super::request::RequestedArtifact::Cover && matches!(accepted.object, super::request::Object::Gallery { .. }) {
             return Err("E_COVER_UNSUPPORTED: cover requires one supported video work".into());
         }

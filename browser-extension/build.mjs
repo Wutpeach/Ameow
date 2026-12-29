@@ -11,6 +11,7 @@ const extensionId = [...createHash('sha256').update(Buffer.from(manifest.key, 'b
   .map(b => String.fromCharCode(97 + (b >> 4), 97 + (b & 15))).join('');
 const source = createHash('sha256');
 source.update('src/x-player.mjs'); source.update(await readFile(new URL('src/x-player.mjs', import.meta.url)));
+source.update('src/pinterest-player.mjs'); source.update(await readFile(new URL('src/pinterest-player.mjs', import.meta.url)));
 for (const file of ['manifest.json','popup.html','popup.css','build.mjs','package-lock.json','src/core.mjs','src/background.mjs','src/popup.mjs','src/popup-download.mjs','src/player.mjs','src/popup-probe.mjs','src/page.mjs','src/icons/scissors.svg','src/icons/marker-range-in.svg','src/icons/marker-range-out.svg','third-party/lucide-LICENSE','src/page-core.mjs','src/page-background.mjs','src/current-page.mjs','src/page-ui.css','src/page.css','../assets/brand/tray/macos/ameow-menu-bar-white.svg','../assets/brand/ameow.ico']) {
   source.update(file); source.update(await readFile(new URL(file, import.meta.url)));
 }

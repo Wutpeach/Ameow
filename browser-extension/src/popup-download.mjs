@@ -1,11 +1,12 @@
-import { qualityMenuLevels, qualitySize, coverDelivery } from './page-core.mjs';
+import { pinterestHost } from './pinterest-player.mjs';
+import { qualityMenuLevels, qualitySize, artifactDelivery, audioStatus } from './page-core.mjs';
 import { QUALITY_PRESETS } from './appearance.mjs';
 
 export function setupDownload({tab,host,t,refresh,makeIcon}) {
   const byId = id => document.getElementById(id);
   const split = byId('download-split'), main = byId('download'), arrow = byId('download-options');
   const menu = byId('download-menu'), status = byId('download-status');
-  split.hidden = !host;
+  split.hidden = !host || pinterestHost(host);
   if (!host) return () => {};
   const names = {Highest:t('最高','Best'), Balanced:t('均衡','Balanced'), Saver:t('省流','Saver')};
   const changed = t('视频已切换，请重新打开扩展。','Video changed. Reopen the popup.');
@@ -15,6 +16,7 @@ export function setupDownload({tab,host,t,refresh,makeIcon}) {
   main.setAttribute('aria-live','polite');
   let target, busy = false, acknowledged = false, unavailable = false, generation = 0, connection = 'checking', timer;
   function render() {
+    if (pinterestHost(host)) split.hidden = !target;
     const offline = connection === 'unavailable';
     main.disabled = busy || (!offline && !target);
     arrow.disabled = busy || !target || offline;
@@ -50,39 +52,40 @@ export function setupDownload({tab,host,t,refresh,makeIcon}) {
     } else if (code.startsWith('E_QUALITY')) notice(t('画质不可用，请重新选择。','Quality unavailable. Choose again.'),4000);
     else if (code === 'E_PAGE_PENDING') notice(t('此视频正在提交。','Already submitting this video.'),2200);
     else if (code === 'E_CURRENT_PAGE_UNAVAILABLE') notice(t('请先在桌面端配置页面解析器。','Set up the page extractor in Ameow first.'),4500);
+    else if (code === 'E_AUDIO_UNSUPPORTED') notice(t('请更新桌面应用后下载音频。','Update Ameow to download audio.'),4000);
     else if (code === 'E_COVER_UNSUPPORTED') notice(t('请更新桌面应用后下载封面。','Update Ameow to download covers.'),4000);
     else notice(t('未确认受理，请先检查桌面队列。','Check the desktop queue before retrying.'),4500);
     render();
   }
-  async function coverResult(task_id) {
+  async function artifactResult(task_id,kind) {
     for (let n=0; n<30; n++) {
       await new Promise(resolve => setTimeout(resolve,1000));
       let task;
-      try { task = await request('popup-cover-status',{task_id}); }
+      try { task = await request('popup-'+kind+'-status',{task_id}); }
       catch (error) {
         if (error.message === 'E_PAGE_TARGET') throw error;
-        notice(t('封面已受理，请在桌面端查看结果。','Cover queued. Check Ameow for the result.'),3500);
+        notice(kind === 'audio' ? audioStatus('unverified',t) : t('封面已受理，请在桌面端查看结果。','Cover queued. Check Ameow for the result.'),3500);
         return;
       }
-      const state = coverDelivery(task);
+      const state = artifactDelivery(task,kind);
       if (state === 'running') continue;
-      notice(state === 'saved' ? t('封面已保存','Cover saved') : state === 'missing' ? t('没有可用封面','No cover available') : t('封面未保存，请检查桌面队列。','Cover not saved. Check the desktop queue.'),3500);
+      notice(kind === 'audio' ? audioStatus(state,t) : state === 'saved' ? t('封面已保存','Cover saved') : state === 'missing' ? t('没有可用封面','No cover available') : t('封面未保存，请检查桌面队列。','Cover not saved. Check the desktop queue.'),3500);
       return;
     }
-    notice(t('请在桌面队列查看封面结果。','Check the desktop queue for the cover.'),3500);
+    notice(kind === 'audio' ? audioStatus('unverified',t) : t('请在桌面队列查看封面结果。','Check the desktop queue for the cover.'),3500);
   }
   async function submit(choice, catalogue) {
     if (busy || !target) return;
     busy = true;
     close(); render(); notice();
-    const cover = choice === 'cover';
+    const artifact = choice === 'cover' || choice === 'audio';
     try {
-      const fields = typeof choice === 'number' ? {exact_short_edge:choice,catalogue} : cover ? {} : {quality:choice};
-      const accepted = await request(cover ? 'popup-cover' : 'popup-submit',{...fields,request_id:crypto.randomUUID()});
+      const fields = typeof choice === 'number' ? {exact_short_edge:choice,catalogue} : artifact ? {} : {quality:choice};
+      const accepted = await request(artifact ? 'popup-'+choice : 'popup-submit',{...fields,request_id:crypto.randomUUID()});
       if (!accepted?.task_id) throw Error('E_BRIDGE');
-      if (cover) {
-        notice(t('封面已加入队列','Cover queued'),1400);
-        await coverResult(accepted.task_id);
+      if (artifact) {
+        notice(choice === 'audio' ? t('音频已加入队列','Audio queued') : t('封面已加入队列','Cover queued'),1400);
+        await artifactResult(accepted.task_id,choice);
       } else {
         acknowledged = true;
         render();
@@ -111,6 +114,7 @@ export function setupDownload({tab,host,t,refresh,makeIcon}) {
       return row;
     }
     const first = add(t('按默认下载','Use default'),'');
+    const audio = add(t('仅下载音频','Download audio only'),'','audio');
     const cover = add(t('下载封面','Download cover'),'','cover');
     const hint = document.createElement('p');
     hint.textContent = t('正在读取可用画质…','Checking resolutions…'); menu.append(hint);
@@ -120,6 +124,10 @@ export function setupDownload({tab,host,t,refresh,makeIcon}) {
       if (!active()) return;
       catalogue = options.catalogue;
       first.querySelector('small').textContent = names[options.default_quality] || '';
+      if (!options.audio) {
+        if (document.activeElement === audio) first.focus();
+        audio.remove();
+      }
       if (!options.cover) {
         if (document.activeElement === cover) first.focus();
         cover.remove();
