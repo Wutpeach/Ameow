@@ -1,5 +1,6 @@
 //! Optional bounded transfer facts. Never a process/file settlement authority.
 use serde_json::Value;
+use super::{AdapterEvent, Arc, Mutex, ProcessObservation};
 
 pub const DOWNLOAD_TEMPLATE: &str = r#"download:AMEOW_PROGRESS={"status":%(progress.status)j,"format_id":%(info.format_id)j,"downloaded_bytes":%(progress.downloaded_bytes)j,"total_bytes":%(progress.total_bytes)j,"total_bytes_estimate":%(progress.total_bytes_estimate)j,"speed":%(progress.speed)j}"#;
 pub const PP_TEMPLATE: &str = r#"postprocess:AMEOW_PP={"postprocessor":%(progress.postprocessor)j,"status":%(progress.status)j}"#;
@@ -593,12 +594,64 @@ impl ProgressFeed {
     }
 }
 
+pub(super) fn local_output_observer(
+    events: crate::download::adapter::EventSink,
+    encoding_key: Option<String>,
+) -> Arc<dyn Fn(ProcessObservation) + Send + Sync> {
+    // The page transfer is over. Never count local file reads as network progress.
+    let mut feed = ProgressFeed::selected(&Value::Null).with_timeline(Timeline::from_args());
+    feed.postprocessing = true;
+    let feed = Mutex::new(feed);
+    Arc::new(move |event| {
+        if let ProcessObservation::Output { stderr: false, sequence, text } = event {
+            let mut feed = crate::download::lock(&feed);
+            if let Some(sample) = feed.push(false, sequence, &text, crate::download::progress::now_ms()) {
+                events(AdapterEvent::Progress(sample));
+            }
+            if feed.take_encoder_failure() && let Some(key) = &encoding_key {
+                crate::download::encoding::encoder_failed(key);
+            }
+        }
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
     fn encoding(run: u64, state: &str, kind: &str) -> String {
         format!("AMEOW_ENCODING={}\n", json!({"run":run,"state":state,"kind":kind,"encoder":"libx264"}))
+    }
+    #[test]
+    fn local_output_observes_only_actual_encoding_and_recovery_without_percentages() {
+        let (tx, rx) = mpsc::channel();
+        let output = local_output_observer(Arc::new(move |event| {
+            if let AdapterEvent::Progress(sample) = event {
+                tx.send(sample).unwrap();
+            }
+        }), None);
+        let push = |stderr, sequence, text| output(ProcessObservation::Output { stderr, sequence, text });
+        push(true, 1, encoding(1, "begin", "video"));
+        push(false, 1, "copy/remux\n".into());
+        assert!(rx.try_recv().is_err());
+        let begin = encoding(1, "begin", "video");
+        push(false, 2, begin[..8].into());
+        push(false, 3, begin[8..].into());
+        push(false, 4, encoding(1, "end", "video"));
+        push(false, 5, encoding(1, "recovery", "video"));
+        push(false, 6, encoding(2, "begin", "av"));
+        push(false, 7, encoding(2, "end", "av"));
+        push(false, 8, encoding(3, "begin", "audio").replace("libx264", "aac"));
+        push(false, 9, encoding(3, "end", "audio").replace("libx264", "aac"));
+        let phases: Vec<_> = rx.try_iter().map(|sample| {
+            assert_eq!(sample, TransferProgress {
+                phase: sample.phase, observed_at_ms: sample.observed_at_ms, ..Default::default()
+            });
+            sample.phase
+        }).collect();
+        use TransferPhase::{Processing, TranscodeRecovery, Transcoding};
+        assert_eq!(phases, [Transcoding, Processing, TranscodeRecovery, Transcoding,
+            Processing, Transcoding, Processing]);
     }
     #[test]
     fn encoding_markers_are_stdout_bounded_urgent_and_never_completion() {

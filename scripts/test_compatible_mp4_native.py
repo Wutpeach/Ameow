@@ -176,7 +176,7 @@ try:
         if mode == 'merge':
             metadata['formats'] = [
                 dict(format_id='v', ext='mkv', protocol='http', vcodec='vp9', acodec='none',
-                     width=1920, height=1080, fps=30, dynamic_range='SDR',
+                     width=video['width'], height=video['height'], fps=metadata['fps'], dynamic_range='SDR',
                      url=f'http://127.0.0.1:{server.server_port}/merge-video.mkv'),
                 dict(format_id='a', ext='mka', protocol='http', vcodec='none', acodec='aac',
                      url=f'http://127.0.0.1:{server.server_port}/merge-audio.mkv')]

@@ -32,6 +32,26 @@ class OutputPolicy(unittest.TestCase):
         self.assertIn('-enc_time_base:v:0', args)
         self.assertEqual(args[args.index('-enc_time_base:v:0') + 1], 'demux')
 
+    def test_hevc_whole_file_only_preserves_main_and_repairs_risky_audio(self):
+        video = dict(self.video, codec_name='hevc', profile='Main', codec_tag_string='hvc1')
+        for audio in [[], [self.audio]]:
+            _, args, changed = policy._options([video, *audio])
+            self.assertFalse(changed)
+            self.assertIsNone(policy._encoding_kind(args))
+        _, args, changed = policy._options([dict(video, codec_tag_string='hev1')])
+        self.assertTrue(changed)
+        self.assertIn('hvc1', args)
+        self.assertIsNone(policy._encoding_kind(args))
+        for risky in [dict(self.audio, profile='HE-AACv2'), dict(self.audio, codec_name='opus')]:
+            _, args, _ = policy._options([video, self.audio, risky])
+            self.assertEqual(policy._encoding_kind(args), 'audio')
+            self.assertNotIn('-c:a:0', args)
+            self.assertIn('-c:a:1', args)
+            self.assertIn('aac_low', args)
+        self.assertIn('libx264', policy._options([video], whole=False)[1])
+        self.assertIn('libx264', policy._options([dict(video, profile='Main 10')])[1])
+        self.assertEqual(policy._options([dict(video, color_transfer='smpte2084')])[0], 'mkv')
+
     def test_silent_multiple_audio_and_sdr_ten_bit(self):
         self.assertEqual(policy._source([self.video])['audio_channels'], [])
         _, args, _ = policy._options([self.video])

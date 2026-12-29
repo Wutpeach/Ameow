@@ -13,6 +13,15 @@ fn output_receipt_is_separate_from_source_codec_and_rejects_dimension_changes() 
     let source = serde_json::json!({"width":1920,"height":1080,"vcodec":"vp9","acodec":"opus",
         "_ameow_output":{"compatible_mp4":true,"width":1920,"height":1080,"fps":60.,"audio_channels":[6,2]}});
     assert_eq!(selection::expectation(&source, Quality::Highest).codec, Some(crate::download::contract::VideoCodec::Vp9));
+    let mut plan = selection::expectation(&source, Quality::Highest);
+    assert!(apply_output(&mut plan, &source).is_err());
+    for (codec, expected) in [("h264", crate::download::contract::VideoCodec::H264),
+                              ("hevc", crate::download::contract::VideoCodec::Hevc)] {
+        let mut actual = source.clone();
+        actual["_ameow_output"]["video_codec"] = serde_json::json!(codec);
+        apply_output(&mut plan, &actual).unwrap();
+        assert_eq!(plan.codec, Some(expected));
+    }
     let output = output_expectation(&source).unwrap();
     assert!(output.compatible_mp4);
     assert_eq!(output.audio_channels, vec![6, 2]);
@@ -68,8 +77,7 @@ fn native_compatible_outputs_use_production_verifier_and_processing_cancel_settl
     for name in ["copy", "audio", "video", "both", "silent", "multi-audio", "fast", "fast-vp8", "precise", "precise-multi", "merge", "sixty", "quicktime", "hdr-preserve"] {
         let result = read_metadata_file(&media_root.join(name).join("result.json"))?;
         let mut expected = selection::expectation(&result, Quality::Highest);
-        expected.output = Some(output_expectation(&result)?);
-        if expected.output.as_ref().unwrap().compatible_mp4 { expected.codec = Some(crate::download::contract::VideoCodec::H264); }
+        apply_output(&mut expected, &result)?;
         let path = PathBuf::from(result["filepath"].as_str().ok_or("sample path missing")?);
         let workspace = media_root.join(name).join("production-verifier");
         fs::create_dir(&workspace).map_err(|e| e.to_string())?;

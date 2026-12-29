@@ -165,6 +165,18 @@ fn parse_bound(bytes:&[u8],work:&crate::download::work_identity::WorkKey,source_
         duration: primary[0]["duration_seconds"].as_f64().or_else(|| result["work"]["duration_seconds"].as_f64()).filter(|n|n.is_finite() && *n>0.),
     })
 }
+// Hints only. The selected file still goes through the owned-media probe.
+fn delivery_rank(stream: &Value) -> (u8, u8) {
+    let video = stream["video_codec"].as_str().unwrap_or("").to_ascii_lowercase();
+    let audio = stream["audio_codec"].as_str().unwrap_or("").to_ascii_lowercase();
+    let copy = matches!(video.as_str(), "h264" | "avc" | "avc1" | "hevc" | "h265" | "hvc1" | "hev1")
+        || ["avc1.42", "avc1.4d", "avc1.64", "hev1.1.", "hvc1.1."].iter().any(|p| video.starts_with(p));
+    let video_rank = if copy && stream["bit_depth"].as_u64().is_none_or(|n| n == 8)
+        && matches!(stream["dynamic_range"].as_str(), None | Some("SDR" | "sdr")) { 0 }
+        else if matches!(video.as_str(), "" | "unknown" | "none") { 1 } else { 2 };
+    let audio_rank = match audio.as_str() { "mp4a.40.2" | "aac-lc" => 0, "aac" => 1, _ => 2 };
+    (video_rank, audio_rank)
+}
 impl Discovery {
     #[cfg(test)]
     pub(crate) fn comparison_metadata(&self,input:&str)->Value {
@@ -209,7 +221,9 @@ impl Discovery {
                 super::super::quality::short_edge(stream["width"].as_u64(),stream["height"].as_u64()).is_none(),
                 std::cmp::Reverse(super::super::quality::short_edge(stream["width"].as_u64(),stream["height"].as_u64()).unwrap_or(0)),
                 SourceAudio::codec(&stream["audio_codec"]).rank(),
-                match stream["video_codec"].as_str(){Some(codec) if codec.starts_with("avc") || codec.starts_with("h264")=>0, None|Some("unknown"|"none"|"")=>1,_=>2},
+                std::cmp::Reverse(stream["width"].as_u64().max(stream["height"].as_u64())),
+                std::cmp::Reverse(stream["fps"].as_f64().filter(|fps| *fps > 0.).map(f64::to_bits)),
+                delivery_rank(stream),
                 std::cmp::Reverse(stream["bitrate"].as_u64().unwrap_or(0)),
             )
         });
@@ -387,7 +401,7 @@ fn transfer_discovery(request:&crate::download::contract::ExecutionRequest,work:
             let require_audio = matches!(input_source, "anonymous_document" | "authorized_document")
                 && discovery.source_audio == SourceAudio::Unknown;
             let mut artifact = super::yt_dlp::local_output::finalize(
-                &source, &identity, request, &attempt, audio, require_audio,
+                &source, &identity, request, &attempt, audio, require_audio, stream,
             )?;
             artifact.relative_path = std::path::Path::new(&name).join(&artifact.relative_path);
             let receipt = serde_json::json!({"schema":1,"input_source":input_source,"extractor_protocol":1,"extractor_sha256":extractor_sha,"work_alias":work.alias(),"item_sha256":format!("{:x}",sha2::Sha256::digest(discovery.item_id.as_bytes())),"stream_sha256":format!("{:x}",sha2::Sha256::digest(stream["id"].as_str().unwrap_or("").as_bytes())),"source_audio":discovery.source_audio,"selected_audio":audio.selected,"associated_audio_items":discovery.associated_audio.len(),"candidate_index":index,"quality":request.accepted.intent.quality,"exact_short_edge":request.accepted.exact_short_edge,"selected_width":stream["width"].as_u64(),"selected_height":stream["height"].as_u64(),"transfer":routing,"downloader":"yt-dlp","output":"local_only"});
@@ -470,6 +484,18 @@ mod tests {
         page.attach_prepared(PreparedDiscovery::new(discovery.clone()));assert!(page.take_prepared().is_some());assert!(page.take_prepared().is_none());
         page.attach_prepared(PreparedDiscovery{until:std::time::Instant::now()-Duration::from_secs(1),discovery});assert!(page.take_prepared().is_none());
         assert!(page.request().is_ok(),"expired reuse falls back to the fresh captured input");
+    }
+    #[test]
+    fn page_delivery_prefers_copy_then_lc_at_matching_quality() {
+        let mut value = result();
+        value["result"]["work"]["items"][0]["streams"] = serde_json::json!([
+            {"id":"av1","url":"https://media.example.com/1","protocol":"https","width":3840,"height":2160,"video_codec":"av01","audio_codec":"aac"},
+            {"id":"he","url":"https://media.example.com/2","protocol":"https","width":3840,"height":2160,"video_codec":"hev1.1.6","audio_codec":"mp4a.40.29"},
+            {"id":"lc","url":"https://media.example.com/3","protocol":"https","width":3840,"height":2160,"video_codec":"hvc1.1.6","audio_codec":"mp4a.40.2"}
+        ]);
+        let discovery = parse(&serde_json::to_vec(&value).unwrap(), &page()).unwrap();
+        let rows = discovery.choices_exact(crate::download::request::Quality::Highest, Some(2160));
+        assert_eq!(rows.iter().map(|s| s["id"].as_str().unwrap()).collect::<Vec<_>>(), ["lc", "he", "av1"]);
     }
     #[test]fn quality_current_page_prefers_high_unknown_audio_and_exact_short_edge(){
         let mut value=result();

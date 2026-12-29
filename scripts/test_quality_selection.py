@@ -43,12 +43,14 @@ def run(executable, root):
     print('yt-dlp', version, flush=True)
     command = [executable, '--ignore-config', '--no-plugin-dirs', '--no-js-runtimes', '--no-cache-dir',
                '--no-playlist', '--proxy', 'http://127.0.0.1:1', '--abort-on-unavailable-fragments',
-               '--plugin-dirs', plugins, '--use-postprocessor', 'AmeowQuality:when=pre_process',
+               '--plugin-dirs', plugins,
                '--simulate', '--load-info-json', info, '--dump-single-json']
-    def check(mode, rows, expected):
+    def check(mode, rows, expected, precise=False):
         info.write_text(json.dumps(dict(id='owned', title='owned', extractor='generic', extractor_key='Generic',
                                         webpage_url='https://example.invalid/owned', formats=rows)), encoding='utf-8')
-        result = subprocess.run(command + arguments(mode), cwd=root, env=env, capture_output=True, timeout=30)
+        plugin = 'AmeowQuality:when=pre_process' + (';precise=yes' if precise else '')
+        result = subprocess.run(command + ['--use-postprocessor', plugin] + arguments(mode),
+                                cwd=root, env=env, capture_output=True, timeout=30)
         if expected is None:
             assert result.returncode and b'Requested format is not available' in result.stderr, result.stderr
         else:
@@ -80,6 +82,32 @@ def run(executable, root):
     check('Balanced', [silent, audio, low], 'silent+audio')
     check(1080, [silent, audio], 'silent+audio')
     check('Balanced', [silent], 'silent')
+
+    aac720 = video('known720', 1280, 720, 'mp4a.40.2')
+    missing720 = dict(video('unknown720', 1280, 720, ''), abr=0, tbr=4000)
+    missing4k = dict(video('unknown4k', 3840, 2160, ''), abr=0, vcodec='vp9')
+    check('Highest', [aac720, missing720, missing4k], 'unknown4k')
+    check(720, [aac720, missing720, missing4k], 'known720')
+    check('Highest', [aac720, normal], 'normal')
+
+    main = dict(video('main', 3840, 2160, 'mp4a.40.2'), vcodec='hvc1.1.6.L153.B0',
+                dynamic_range='SDR', pix_fmt='yuv420p')
+    vp9 = dict(hi, format_id='vp9', vcodec='vp9', tbr=18000)
+    check('Highest', [normal, main, vp9], 'main')
+    check(2160, [main, dict(hi, vcodec='avc1.6e0033')], 'main')
+    check(2160, [main, dict(hi, dynamic_range='HDR10')], 'high')
+    check(2160, [main, dict(hi, pix_fmt='yuv422p')], 'main')
+    check(2160, [dict(main, fps=30), dict(hi, fps=60, acodec='')], 'high')
+    check(2160, [main, dict(hi, width=4096, acodec='opus')], 'high')
+    check(2160, [main, dict(hi, acodec='opus')], 'main')
+    check(2160, [main, dict(hi, acodec='opus')], 'high', precise=True)
+    lc = dict(audio, format_id='lc', acodec='mp4a.40.2', abr=128)
+    opus = dict(audio, format_id='opus-track', acodec='opus', abr=192)
+    check('Balanced', [silent, lc, opus], 'silent+lc')
+    check('Balanced', [silent, lc, opus, dict(normal, vcodec='vp9')], 'normal')
+    check('Balanced', [silent, dict(lc, audio_channels=2), dict(opus, audio_channels=6)], 'silent+opus-track')
+    check('Highest', [silent, dict(lc, language='fr'), dict(opus, language='en', language_preference=10)], 'silent+opus-track')
+    check(1080, [normal, dict(normal, format_id='he-aac', acodec='mp4a.40.5', tbr=5000)], 'normal')
 
 
 if __name__ == '__main__':

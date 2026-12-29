@@ -350,8 +350,9 @@ fn update(state: &Arc<Mutex<State>>, job: u64, attempt: u64, phase: Phase, _mess
         && !state.snapshot.phase.terminal()
     {
         state.snapshot.phase = phase.clone();
+        // A new candidate can start another transfer within the same attempt.
+        state.snapshot.transfer_progress = None;
         if phase != Phase::Downloading {
-            state.snapshot.transfer_progress = None;
             state.snapshot.gallery_progress = None;
         }
         state.snapshot.message = match phase {
@@ -573,17 +574,11 @@ fn execute(
                 }
             }
             AdapterEvent::Transferring => update(&event_state, job, attempt, Phase::Downloading, String::new()),
-            AdapterEvent::Finalizing => {
-                let mut state = lock(&event_state);
-                if state.snapshot.job_id == job
-                    && state.snapshot.attempt == attempt
-                    && !state.snapshot.phase.terminal()
-                {
-                    state.snapshot.transfer_progress = None;
-                    state.snapshot.revision += 1;
-                    state.publish();
-                }
-            }
+            AdapterEvent::Finalizing => publish_progress(&event_state, job, attempt, progress::TransferProgress {
+                phase: progress::TransferPhase::Processing,
+                observed_at_ms: progress::now_ms(),
+                ..Default::default()
+            }),
             AdapterEvent::Progress(sample) => publish_progress(&event_state, job, attempt, sample),
             AdapterEvent::Files { completed, total } => {
                 let mut state = lock(&event_state);
@@ -1078,6 +1073,9 @@ mod ownership_tests {
         assert!(coordinator.snapshot().transfer_progress.is_none());
         publish_progress(&coordinator.state, 1, 2, sample.clone());
         assert!(coordinator.snapshot().transfer_progress.is_some());
+        update(&coordinator.state, 1, 2, Phase::Downloading, String::new());
+        assert!(coordinator.snapshot().transfer_progress.is_none());
+        publish_progress(&coordinator.state, 1, 2, sample.clone());
         update(&coordinator.state, 1, 2, Phase::Validating, String::new());
         assert!(coordinator.snapshot().transfer_progress.is_none());
         publish_progress(&coordinator.state, 1, 2, sample.clone());

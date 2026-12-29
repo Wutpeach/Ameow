@@ -46,7 +46,7 @@ fn official_capsules_share_query_and_transfer_without_extractor() -> Result<(), 
     let _route=test_support::managed_fixture(vec![canonical.clone()],PROXY.into());
     let work=tempfile::tempdir_in(h.root.path()).unwrap();
     let metadata=serde_json::json!({"id":id,"extractor_key":site.extractor(),"ext":"mp4","protocol":"https","filesize":999,
-        "width":1280,"height":720,"vcodec":"avc1","acodec":"aac","_ameow_output":{"compatible_mp4":true,"width":1280,"height":720,"audio_channels":[2]}});
+        "width":1280,"height":720,"vcodec":"avc1","acodec":"aac","_ameow_output":{"compatible_mp4":true,"video_codec":"h264","width":1280,"height":720,"audio_channels":[2]}});
     fs::write(work.path().join("owned-note.json"),metadata.to_string()).unwrap();
     let context=ExecutionContext { extractor:None,current_page:Some(&page),bandwidth:None,connections_per_task:4,
         media_observations:&Default::default(),authentication:None,workspace:work.path(),lease:&h.lease,requirements:&h.requirements,
