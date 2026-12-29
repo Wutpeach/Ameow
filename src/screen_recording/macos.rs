@@ -1148,7 +1148,7 @@ fn audio_sample(stream: &Object, sample: SampleBuffer, sink: &NativeSink) -> Res
         }
     }
     drop(block);
-    sink.submit_audio(first_sample_at, &packed)
+    sink.submit_audio(first_sample_at, packed)
         .inspect_err(|error| sink.fail(error.clone()))
 }
 

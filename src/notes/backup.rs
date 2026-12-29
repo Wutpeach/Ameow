@@ -23,7 +23,13 @@ struct Manifest {
 pub struct RestoreReceipt {
     pub note_ids: Vec<String>,
 }
+#[cfg(test)]
+thread_local! {
+    static HASH_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 fn hash(bytes: &[u8]) -> String {
+    #[cfg(test)]
+    HASH_CALLS.set(HASH_CALLS.get() + 1);
     format!("{:x}", Sha256::digest(bytes))
 }
 fn read_file(path: &Path, limit: usize) -> Result<Vec<u8>> {
@@ -47,9 +53,9 @@ fn member_limit(name: &str) -> Result<usize> {
         _ => Err("Invalid Notes backup member".into()),
     }
 }
-fn asset_valid(name: &str, bytes: &[u8]) -> Result<()> {
+fn asset_valid(name: &str, digest: &str) -> Result<()> {
     if name.contains("/assets/")
-        && name.rsplit('/').next().and_then(|s| s.split('.').next()) != Some(hash(bytes).as_str())
+        && name.rsplit('/').next().and_then(|s| s.split('.').next()) != Some(digest)
     {
         return Err("图片副本损坏，操作已取消 / Damaged attachment; operation cancelled".into());
     }
@@ -121,8 +127,9 @@ impl Store {
         };
         for (name, path) in paths {
             let bytes = read_file(&path, member_limit(&name)?)?;
-            asset_valid(&name, &bytes)?;
-            manifest.files.insert(name.clone(), hash(&bytes));
+            let digest = hash(&bytes);
+            asset_valid(&name, &digest)?;
+            manifest.files.insert(name.clone(), digest);
             writer
                 .start_file(&name, options)
                 .map_err(|e| e.to_string())?;
@@ -197,7 +204,7 @@ impl Store {
             if bytes.len() > limit || hash(&bytes) != *expected {
                 return Err("备份校验失败，原笔记未改变 / Backup verification failed; existing notes unchanged".into());
             }
-            asset_valid(&name, &bytes)?;
+            asset_valid(&name, expected)?;
             atomic_write(&staging.path().join(&name), &bytes)?;
         }
         let mut copies = Vec::new();
@@ -398,7 +405,10 @@ mod tests {
                 ..Default::default()
             })
             .unwrap();
+        HASH_CALLS.set(0);
         let backup = store.backup_to(tmp.path()).unwrap();
+        // Two notes, one attachment, preferences and workspace.
+        assert_eq!(HASH_CALLS.get(), 5);
         let receiver_tmp = tempfile::tempdir().unwrap();
         let receiver = Store::new(receiver_tmp.path());
         let moved = receiver_tmp.path().join("moved-backup.zip");
@@ -417,7 +427,9 @@ mod tests {
             }
         }
         fs::remove_file(store.asset_path(&note.note_id, &asset).unwrap()).unwrap();
+        HASH_CALLS.set(0);
         let restored = receiver.restore_backup(&backup).unwrap();
+        assert_eq!(HASH_CALLS.get(), 5);
         assert_eq!(restored.note_ids.len(), 2);
         let (notes, errors) = receiver.list();
         assert!(errors.is_empty());
@@ -458,7 +470,9 @@ mod tests {
         note.snapshot = editor.state;
         store.save(&note).unwrap();
         fs::write(store.asset_path(&note.note_id, &asset).unwrap(), b"damaged").unwrap();
+        HASH_CALLS.set(0);
         assert!(store.backup_to(tmp.path()).is_err());
+        assert_eq!(HASH_CALLS.get(), 2);
         fs::remove_file(store.asset_path(&note.note_id, &asset).unwrap()).unwrap();
         assert!(store.backup_to(tmp.path()).is_err());
         assert_eq!(store.list().0.len(), 1);

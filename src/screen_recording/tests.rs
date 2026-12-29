@@ -31,7 +31,7 @@ fn recording_pause_freezes_time_and_discards_input_until_resume() {
     let at = sink.snapshot().elapsed;
     std::thread::sleep(Duration::from_millis(15));
     sink.submit_video(4, 2, vec![9; 32]).unwrap();
-    sink.submit_audio(at, &[1, 0, 2, 0]).unwrap();
+    sink.submit_audio(at, vec![1, 0, 2, 0]).unwrap();
     sink.submit_pointer(10, 10, true, 1).unwrap();
     assert_eq!(sink.snapshot().phase, RecordingPhase::Paused);
     assert_eq!(sink.snapshot().elapsed, at);

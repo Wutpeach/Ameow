@@ -434,32 +434,13 @@ fn screenshot_legacy(source: Source, width: u32, height: u32) -> Result<PixelIma
 }
 
 pub fn capture_desktop() -> Result<DesktopSnapshot, String> {
-    let mappings = displays()?;
-    let mut bounds = mappings[0].physical;
-    for m in &mappings[1..] {
-        bounds = bounds.union(m.physical)?;
-    }
-    let mut image = PixelImage::new(
-        bounds.width,
-        bounds.height,
-        vec![0; PixelImage::byte_len(bounds.width, bounds.height)?],
-    )?;
-    for m in mappings {
-        let pixels = screenshot(
+    super::capture_displays(&displays()?, |m| {
+        screenshot(
             Source::Display(m.id as u32),
             m.physical.width,
             m.physical.height,
-        )?;
-        let offset_x = (i64::from(m.physical.x) - i64::from(bounds.x)) as usize;
-        let offset_y = (i64::from(m.physical.y) - i64::from(bounds.y)) as usize;
-        for y in 0..pixels.height as usize {
-            let dst = ((offset_y + y) * image.width as usize + offset_x) * 4;
-            let src = y * pixels.width as usize * 4;
-            image.rgba[dst..dst + pixels.width as usize * 4]
-                .copy_from_slice(&pixels.rgba[src..src + pixels.width as usize * 4]);
-        }
-    }
-    Ok(DesktopSnapshot { bounds, image })
+        )
+    })
 }
 
 pub fn capture_region(rect: PixelRect) -> Result<PixelImage, String> {
