@@ -216,10 +216,12 @@ impl PinStore {
             .tempfile_in(&self.root)
             .map_err(|error| format!("Prepare PIN recovery record: {error}"))?;
         {
-            let mut writer = BoundedWriter {
-                inner: BufWriter::new(pending.as_file_mut()),
+            // Check complete chunks instead of every JSON digit and separator.
+            // The final partial chunk must pass the same limit before publication.
+            let mut writer = BufWriter::new(BoundedWriter {
+                inner: pending.as_file_mut(),
                 remaining: MAX_RECORD_BYTES,
-            };
+            });
             serde_json::to_writer(&mut writer, record)
                 .map_err(|error| format!("Write PIN recovery record: {error}"))?;
             writer
@@ -301,6 +303,34 @@ mod tests {
             bounds: [-300., 25., 240., 160.],
             zoom: 0.5,
             display: None,
+        }
+    }
+
+    #[test]
+    fn buffered_record_checks_the_last_chunk_before_commit() {
+        for limit in [5, 6] {
+            let mut bytes = Vec::new();
+            let mut writer = BufWriter::with_capacity(
+                4,
+                BoundedWriter {
+                    inner: &mut bytes,
+                    remaining: limit,
+                },
+            );
+            writer.write_all(b"abc").unwrap();
+            writer.write_all(b"def").unwrap();
+            if limit == 5 {
+                assert_eq!(
+                    writer.flush().unwrap_err().kind(),
+                    std::io::ErrorKind::InvalidData
+                );
+                drop(writer);
+                assert_eq!(bytes, b"abc");
+            } else {
+                writer.flush().unwrap();
+                drop(writer);
+                assert_eq!(bytes, b"abcdef");
+            }
         }
     }
 
