@@ -1,4 +1,5 @@
 // Actual browser -> unique native fixture -> owned desktop -> public media.
+import { ensurePageCapsule } from './page-fixture.mjs';
 import { chromium } from 'playwright-core';
 import assert from 'node:assert/strict';
 import { mkdir, access, writeFile, readFile, cp } from 'node:fs/promises';
@@ -57,7 +58,7 @@ try {
     const popup = await context.newPage(); await popup.setViewportSize({ width: 320, height: 600 });
     await popup.addInitScript(tab => { chrome.tabs.query = async () => [tab]; }, { id: tab.id, url: page.url() });
     await popup.goto('chrome-extension://icedkidcbbbijndplfofcbhikohlcool/popup.html'); assert.equal(await popup.evaluate(() => globalThis.ameowFixtureNativeGuard), host);
-    await popup.getByRole('button', { name: '启用页面工具' }).click(); await popup.getByRole('button', { name: '关闭页面工具' }).waitFor(); await popup.close(); await page.bringToFront();
+    await ensurePageCapsule(popup); await popup.close(); await page.bringToFront();
     await page.setViewportSize({ width: 1441, height: 1000 }); await page.setViewportSize({ width: 1440, height: 1000 });
     const toolbar = page.locator('ameow-page-tools'); await toolbar.waitFor({ timeout: 20000 });
     await toolbar.getByRole('button', { name: '下载', exact: true }).hover({position:{x:60,y:14}}); await pause(240);

@@ -1,3 +1,14 @@
+export async function ensurePageCapsule(popup) {
+  // The hidden initial false is a placeholder until pages-status resolves.
+  const ready = 'button#toggle-tools:enabled:not([data-initial-value])';
+  const toggle = popup.locator(ready + ':is([aria-pressed="true"], [aria-pressed="false"])');
+  await toggle.waitFor({ state: 'visible' });
+  if (await toggle.getAttribute('aria-pressed') === 'false') {
+    await popup.locator(ready + '[aria-pressed="false"]').click();
+  }
+  await popup.locator(ready + '[aria-pressed="true"]').waitFor({ state: 'visible' });
+}
+
 // Exercise the remaining I/O controls instead of the removed time editor.
 export async function markRange(page, start = 1.25, end = 4.75) {
   const video = page.locator(".ameow-peek video, .ameow-peek bwp-video");

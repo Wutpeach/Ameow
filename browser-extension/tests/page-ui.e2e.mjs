@@ -1,5 +1,5 @@
 import { formatTime } from '../src/page-core.mjs';
-import { markRange, readDraft } from './page-fixture.mjs';
+import { ensurePageCapsule, markRange, readDraft } from './page-fixture.mjs';
 // Own profiles and public VOD. Browser permission is seeded, not native consent evidence.
 import { chromium } from 'playwright-core';
 import assert from 'node:assert/strict';
@@ -41,7 +41,7 @@ try {
     const popup = await context.newPage(); await popup.setViewportSize({ width: 320, height: 600 });
     await popup.addInitScript(tab => { chrome.tabs.query = async () => [tab]; }, { id: tab.id, url: page.url() });
     await popup.goto('chrome-extension://' + extensionId + '/popup.html'); assert.equal(await popup.evaluate(() => globalThis.ameowFixtureNativeGuard), fixtureHost);
-    await popup.getByRole('button', { name: '启用页面工具' }).click(); await popup.getByRole('button', { name: '关闭页面工具' }).waitFor(); await popup.close(); await page.bringToFront();
+    await ensurePageCapsule(popup); await popup.close(); await page.bringToFront();
     await page.setViewportSize({ width: 1441, height: 1000 }); await page.setViewportSize({ width: 1440, height: 1000 }); await pause();
     const toolbar = page.locator('ameow-page-tools'); await toolbar.waitFor({ timeout: 20000 });
     const cat = toolbar.getByRole('button', { name: '下载', exact: true }), select = toolbar.getByRole('button', { name: '切片', exact: true });

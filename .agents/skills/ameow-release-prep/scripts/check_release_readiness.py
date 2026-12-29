@@ -189,7 +189,7 @@ class Check:
         expected = expected_assets(self.args.version)
         entries = self.assets['assets']
         require(len(entries) == len(expected) and {a['name'] for a in entries} == set(expected),
-                'Candidate must contain the exact six platform assets')
+                f'Expected the exact set of {len(expected)} platform assets for {self.args.version}')
         for item in entries:
             require(item['target'] == expected[item['name']], f'Wrong platform: {item["name"]}')
             relative = PurePosixPath(item['relativePath'])
