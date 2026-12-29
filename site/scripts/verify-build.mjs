@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFile, readdir } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
+import { downloads } from '../src/data/downloads.mjs';
 
 const dist = fileURLToPath(new URL('../dist/', import.meta.url));
 async function files(dir) {
@@ -22,6 +23,9 @@ assert.doesNotMatch(home, /name="robots"\s+content="noindex"/, 'Product homepage
 assert.match(home, /id="top"/, 'Homepage must retain the brand target');
 assert.match(home, /id="get"/, 'Homepage must retain the platform download section');
 assert.equal([...home.matchAll(/href="#get"/g)].length, 1, 'Homepage must have one acquisition CTA');
+for (const url of [downloads.installer, downloads.mac]) {
+  assert.equal(home.split(`href="${url}"`).length - 1, 2, 'Desktop and mobile download links must match: ' + url);
+}
 const required = ['docs', 'en/docs', 'docs/developer', 'en/docs/developer', 'docs/downloads', 'en/docs/downloads', 'docs/extension', 'en/docs/extension', 'docs/cli', 'en/docs/cli'];
 for (const locale of ['docs', 'en/docs']) required.push(locale + '/changelog/0-5-0', locale + '/changelog/0-5-1');
 for (const route of required) assert(pages.has(route + '/index.html'), 'Missing required route: ' + route);
@@ -31,7 +35,11 @@ for (const route of ['docs', 'en/docs']) {
   assert.doesNotMatch(html, /http-equiv\s*=\s*["']refresh/i, route + ' must not redirect');
 }
 for (const route of ['docs/downloads', 'en/docs/downloads']) {
-  assert.match(pages.get(route + '/index.html'), /<ol\b[^>]*\bsl-steps\b/i, route + ' must render Steps');
+  const html = pages.get(route + '/index.html');
+  for (const url of Object.values(downloads)) {
+    assert(html.includes(`href="${url}"`), route + ' missing direct download: ' + url);
+  }
+  assert.match(html, /<ol\b[^>]*\bsl-steps\b/i, route + ' must render Steps');
 }
 const figures = [
   ['', 'start'],

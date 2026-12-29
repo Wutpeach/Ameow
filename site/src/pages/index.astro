@@ -1,5 +1,6 @@
 ---
 import '../styles/homepage.css';
+import { downloads } from '../data/downloads.mjs';
 import { homepageAssets as assets } from '../scripts/homepage-assets.js';
 
 const base = import.meta.env.BASE_URL.endsWith('/') ? import.meta.env.BASE_URL : `${import.meta.env.BASE_URL}/`;
@@ -12,8 +13,8 @@ const manualUrl = `${base}docs/`;
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width,initial-scale=1">
     <meta name="theme-color" content="#2b3fb7">
-    <title>Ameow — 视频和图片，下载到电脑。</title>
-    <meta name="description" content="Ameow，把喜欢的视频与图片保存到电脑。适用于 Windows x64 与 Apple Silicon Mac。">
+    <title>Ameow — 视频和封面，下载到电脑。</title>
+    <meta name="description" content="Ameow，把喜欢的视频和封面保存到电脑。适用于 Windows x64 与 Apple Silicon Mac。">
     <link rel="icon" href={`${base}ameow.ico`} />
     <link rel="canonical" href={new URL(base, Astro.site)} />
   </head>
@@ -30,7 +31,7 @@ const manualUrl = `${base}docs/`;
       <section class="hero scene" id="hero" aria-labelledby="hero-title">
         <div class="hero-copy">
           <h1 id="hero-title">
-            <span>视频和图片，</span>
+            <span>视频和封面，</span>
             <span>下载到电脑。</span>
           </h1>
           <a class="action hero-get" href="#get">获取 Ameow</a>
@@ -96,26 +97,26 @@ const manualUrl = `${base}docs/`;
         </canvas>
         <h2 class="sr-only">开始保存。</h2>
         <div class="get-hotspots">
-          <a class="windows-get" href="https://github.com/Wutpeach/Ameow/releases/download/v0.5.4/Ameow_0.5.4_windows_x64_installer.exe" aria-label="下载 Ameow 0.5.4，Windows x64 安装版">
+          <a class="windows-get" href={downloads.installer} aria-label="下载 Ameow，Windows x64 安装版">
             <span class="sr-only">Windows x64</span>
           </a>
-          <a class="mac-get" href="https://github.com/Wutpeach/Ameow/releases/download/v0.5.4/Ameow-0.5.4-macos-arm64.zip" aria-label="下载 Ameow 0.5.4，macOS Apple Silicon">
+          <a class="mac-get" href={downloads.mac} aria-label="下载 Ameow，macOS Apple Silicon">
             <span class="sr-only">macOS Apple Silicon</span>
           </a>
         </div>
         <div class="mobile-get">
           <h2>开始保存。</h2>
-          <a class="action" href="https://github.com/Wutpeach/Ameow/releases/download/v0.5.4/Ameow_0.5.4_windows_x64_installer.exe">Windows x64</a>
-          <a class="action" href="https://github.com/Wutpeach/Ameow/releases/download/v0.5.4/Ameow-0.5.4-macos-arm64.zip">macOS Apple Silicon</a>
+          <a class="action" href={downloads.installer}>Windows x64</a>
+          <a class="action" href={downloads.mac}>macOS Apple Silicon</a>
         </div>
       </section>
       <section class="about" aria-label="应用说明">
         <div>
           <h2>把链接交给 Ameow。</h2>
-          <p>复制视频或图片链接，在桌面小窗口粘贴。选择画质和保存位置，文件就留在自己的电脑里。</p>
+          <p>在桌面小窗口粘贴视频链接，选择画质和保存位置。下载完成后，打开文件夹就能找到视频。</p>
         </div>
         <div>
-          <p>YouTube、Bilibili 公开单视频，Imgur 图片与相册，Bluesky 单帖图片。其他公开媒体链接可交由下载器尝试。</p>
+          <p>在支持的作品页，用浏览器扩展选取片段，也可以单独下载可用的音频或视频封面。</p>
           <a href={manualUrl} target="_blank" rel="noopener">使用手册</a>
         </div>
       </section>
@@ -137,7 +138,7 @@ const manualUrl = `${base}docs/`;
       </div>
       <div class="footer-meta">
         <small>© 2026 Wutpeach</small>
-        <span>Ameow 0.5.3</span>
+        <a href={`${manualUrl}downloads/`}>安装指南</a>
       </div>
     </footer>
     <button class="motion-toggle" type="button" aria-label="暂停动效" aria-pressed="false" title="暂停动效">

@@ -28,6 +28,7 @@ In PowerShell, replace this path with your actual installation or extraction dir
 
 ~~~powershell
 $Cli = 'D:\Apps\Ameow\ameow-cli.exe'
+& $Cli --version
 & $Cli --help
 ~~~
 
@@ -42,6 +43,7 @@ In a complete `Ameow.app`, the entry is `Contents/MacOS/ameow-cli`. For an app i
 
 ~~~sh
 cli='/Applications/Ameow.app/Contents/MacOS/ameow-cli'
+"$cli" --version
 "$cli" --help
 ~~~
 
@@ -133,14 +135,14 @@ A cancellation receipt with `applied: true` acknowledges intent only. `Held` or 
 
 ## Updates and source builds
 
-Starting with 0.5.2, the complete Windows portable package also serves as the in-app update payload, so the CLI updates with the complete app. On Mac, the CLI updates with the full app bundle and participates in signature checks. Use the app and CLI from the same version; protocol mismatches return an explicit error.
+The complete Windows portable package also serves as the in-app update payload, so the CLI updates with the complete app. On Mac, the CLI updates with the full app bundle and participates in signature checks. Use the app and CLI from the same version; protocol mismatches return an explicit error.
 
 To build from source now, use a separate directory as described in [CLI developer resources](../developer/#cli). Ordinary control does not require `dev-tools`. The separate `ameow-cli dev` entry requires a debug build with `--features dev-tools`; release builds explicitly reject that feature. It is not a setting you can enable in a distributed release.
 
 
 ## Agent workflow
 
-These examples require 0.5.3 or later; 0.5.2 does not support media queries, precise clips or these maintenance commands. Use a matching desktop app and CLI, and replace the example paths and URLs.
+Use the desktop app and CLI from the same installation. Replace the sample paths and URLs with your own. Run `ameow-cli --version` to check the CLI version. If an older build lacks media queries, precise clipping or maintenance commands, update the entire app.
 
 ~~~powershell
 $Cli = 'D:/Apps/Ameow/ameow-cli.exe'
@@ -201,7 +203,7 @@ Read preferences and session status first. Run `settings set` separately when yo
 
 Synchronous preferences such as quality finish when the receipt returns `saved: true`; no operation wait is needed.
 
-Starting with 0.5.4, use `ameow-cli settings set encoding auto`, `ameow-cli settings set encoding hardware`, or `ameow-cli settings set encoding cpu` to save the video encoding preference. You can also invoke them with the full CLI path shown earlier. They correspond to Automatic, GPU, and CPU in Download settings. Ameow uses the CPU if GPU encoding is unavailable. Encoders run only when video needs re-encoding; compatible tracks are copied. Changes affect new tasks. Existing tasks and retries retain the preference from submission.
+Use `ameow-cli settings set encoding auto`, `ameow-cli settings set encoding hardware`, or `ameow-cli settings set encoding cpu` to save the video encoding preference. You can also invoke them with the full CLI path shown earlier. They correspond to Automatic, GPU, and CPU in Download settings. Ameow uses the CPU if GPU encoding is unavailable. Encoders run only when video needs re-encoding; compatible tracks are copied. Changes affect new tasks. Existing tasks and retries retain the preference from submission.
 
 Check components, wait, and read each actual check result:
 

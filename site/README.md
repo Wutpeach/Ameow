@@ -23,13 +23,18 @@ GitHub Pages must be configured to use GitHub Actions as the source.
 
 ## Manual structure
 
-Both languages share seven user pages: quick start and installation; downloads
-and queue, save location, supported links and quality, settings and updates;
-and troubleshooting. A single developer entry leads to source development,
-testing, and site development, keeping those subpages out of the common sidebar.
+Use the same topics in both languages. Keep product instructions in the present
+tense and version history in the Changelog. Add each new entry to both languages
+and the Changelog sidebar in `astro.config.mjs`. Keep historical entries intact.
+
+The homepage and both installation guides import `src/data/downloads.mjs`.
+After verifying the public release, update the version there and match the
+actual asset names, including the aria2 source archive. Keep the existing
+links until their replacements are downloadable. The READMEs use the stable
+GitHub releases/latest page. Run `npm run build` to check the generated links.
 
 Use the existing manual illustrations where they explain an action. Keep
 infrequent details in context instead of adding a page for each state or error.
 Remove obsolete source pages so Pagefind does not retain them in search. Only
 current topics get targeted redirects, configured in `astro.config.mjs`.
-The build checks local references and the presence of the seven figure kinds.
+The build checks local references and the required manual figures.

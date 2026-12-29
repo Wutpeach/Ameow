@@ -4,18 +4,17 @@ description: Install Ameow for Windows x64 or Apple Silicon Mac.
 ---
 
 import { Aside, Steps } from '@astrojs/starlight/components';
-
-These files are for the current public release, **v0.5.4**.
+import { downloads } from '../../../../data/downloads.mjs';
 
 | Platform | File to choose |
 | --- | --- |
-| Windows x64 installer | [Installer](https://github.com/Wutpeach/Ameow/releases/download/v0.5.4/Ameow_0.5.4_windows_x64_installer.exe) |
-| Windows x64 portable | [Portable ZIP](https://github.com/Wutpeach/Ameow/releases/download/v0.5.4/Ameow-0.5.4-windows-x64-portable.zip) |
-| macOS Apple Silicon | [Mac ZIP](https://github.com/Wutpeach/Ameow/releases/download/v0.5.4/Ameow-0.5.4-macos-arm64.zip) |
+| Windows x64 installer | <a href={downloads.installer}>Installer</a> |
+| Windows x64 portable | <a href={downloads.portable}>Portable ZIP</a> |
+| macOS Apple Silicon | <a href={downloads.mac}>Mac ZIP</a> |
 
 Mac requires Apple Silicon and macOS 13 or later. Intel Macs, Universal, and Linux are not supported.
 
-The separate [`Ameow-0.5.4-macos-arm64-aria2-source.tar.gz`](https://github.com/Wutpeach/Ameow/releases/download/v0.5.4/Ameow-0.5.4-macos-arm64-aria2-source.tar.gz) archive holds the matching source and build materials for aria2 bundled with the Mac App and is not needed for ordinary use.
+The <a href={downloads.aria2Source}>aria2 source archive</a> contains source and build materials for the bundled tool. You can skip it when installing Ameow.
 
 ## Windows
 
@@ -39,19 +38,21 @@ Exit Ameow first, move the complete folder, then check shortcuts and login start
 
 ## Upgrade
 
-0.6.0 is unreleased. The current download is [v0.5.4](https://github.com/Wutpeach/Ameow/releases/tag/v0.5.4). The new features below require 0.6.0.
+For routine updates, open Settings → Maintenance and follow the download and restart prompts. Keep your data and installation in place.
 
-**PIN compatibility** — You can open and edit older pins in this version. Earlier versions cannot read new PIN records or older records saved again in this version. If you plan to switch back, save important pins as images first. An image preserves the view, but you cannot use it to restore the editing history in an older version.
+**Windows installer** — In-app updates leave the uninstaller in place. To update the uninstaller or migrate an older layout that cannot update the entire app, quit Ameow and run the full installer in the existing folder. There is no need to uninstall first.
 
-**Windows installer** — Download the full new installer, quit Ameow and install into the existing folder. Keep your data and skip uninstalling first. This refreshes the launcher and the Windows uninstaller. An in-app update leaves the old uninstaller in place. If uninstalling 0.5.4 stopped partway through, keep the original folder, close programs using its files and run the full new installer. If that fails, keep the error details for support.
+If an older uninstaller stopped partway through, keep the original folder, close programs using its files and run the full installer. If that fails, keep the error details for support.
 
-**Windows portable** — Quit, extract the entire ZIP into a new folder and run the top-level `Ameow.exe`. Check shortcuts and startup settings. Keep all files together.
+**Windows portable** — To update manually, quit Ameow and extract the entire ZIP into a new folder. Run the top-level `Ameow.exe`. Check shortcuts and startup settings. Keep all files together.
 
 **Mac** — Follow the update prompt or quit and replace the entire `Ameow.app` with the new copy.
 
-**Chrome and Edge extension** — In Settings → Maintenance, choose **Set up extension** and copy the current path. Reload Ameow at `chrome://extensions` or `edge://extensions`. If the path changed, remove the old entry and choose **Load unpacked** to select the new folder. Review the permissions, refresh open pages and check site sync.
+**[Chrome and Edge extension](../extension/#connection)** — For a manual reload, open Settings → Maintenance, choose **Set up extension** and copy the current path. Reload Ameow at `chrome://extensions` or `edge://extensions`. If the path changed, remove the old entry and choose **Load unpacked** to select the new folder. Review the permissions, refresh open pages and check site sync.
 
-Windows 0.5.1 requires the full installer to migrate its old layout. From 0.5.2, the complete portable ZIP also powers in-app updates. You can skip the update JSON files on both platforms. See [extension setup](../extension/#connection).
+**PIN compatibility** — You can open and edit older pins. Older builds cannot read pins created or saved again in the new format. Save important pins as images before downgrading. Images preserve the picture without the editing history.
+
+The complete Windows portable ZIP also powers in-app updates. You can skip the update JSON files on both platforms.
 
 ## Windows storage and uninstall
 
@@ -61,8 +62,8 @@ Windows 0.5.1 requires the full installer to migrate its old layout. From 0.5.2,
 | `%LOCALAPPDATA%\Ameow` | Settings, authorized sessions, browser connection files, download components and cached archives, component checks, diagnostics, and the `jobs` workspace |
 | Your chosen destination | Finished downloads |
 
-Windows determines the current user’s `LOCALAPPDATA` location. Choosing another installation folder does not move user data. Downloads and clips may temporarily use space on the user data drive even when finished files go to another drive. This version does not add cache location selection, storage beside the installation, or data migration.
+Windows determines the current user’s `LOCALAPPDATA` location. Choosing another installation folder does not move user data. Downloads and clips may temporarily use space on the user data drive even when finished files go to another drive.
 
-Uninstalling keeps user data by default. Leave that default in place if you still have the older uninstaller. Only if you opt in does the new uninstaller remove settings, session copies, component caches, diagnostics and temporary task files it can identify as Ameow’s. It keeps finished downloads and your browser’s accounts and cookies. Upgrading never opts you in.
+Uninstalling keeps user data by default. Leave that default in place if you still have the older uninstaller. Only if you opt in does the uninstaller remove settings, session copies, component caches, diagnostics and temporary task files it can identify as Ameow’s. It keeps finished downloads and your browser’s accounts and cookies. Upgrading never opts you in.
 
 When another Ameow copy is detected using shared data or browser connections, those resources are kept. Items that cannot be safely removed, are in use, or lack permission are listed; close the programs using them before retrying. Cleanup covers Ameow-managed files and registrations, not execution history maintained by Windows.

@@ -6,15 +6,18 @@
 </p>
 
 <p align="center">
+  <a href="https://wutpeach.github.io/Ameow/en/docs/downloads/#windows"><img src="docs/images/readme/badge-windows.svg" alt="Windows x64"></a>&nbsp;<a href="https://wutpeach.github.io/Ameow/en/docs/downloads/#mac"><img src="docs/images/readme/badge-macos.svg" alt="macOS 13+ · Apple Silicon"></a>
+  <a href="Cargo.toml"><img src="docs/images/readme/badge-rust.svg" alt="Rust / GPUI"></a>&nbsp;<a href="LICENSE"><img src="docs/images/readme/badge-license.svg" alt="License MIT"></a>
+</p>
+
+<p align="center">
   Ameow is a desktop downloader that stays out of the way as a little cat.<br>
   Move closer to open the floating window, paste a link, check progress or open your download folder.
 </p>
 
 <p align="center">
-  <a href="https://github.com/Wutpeach/Ameow/releases/tag/v0.5.4"><strong>Download v0.5.4</strong></a> · <a href="https://wutpeach.github.io/Ameow/en/docs/downloads/">Install</a> · <a href="https://wutpeach.github.io/Ameow/en/docs/">Guide</a> · <a href="README.md">中文</a>
+  <a href="https://github.com/Wutpeach/Ameow/releases/latest"><strong>Download latest</strong></a> · <a href="https://wutpeach.github.io/Ameow/en/docs/downloads/">Install</a> · <a href="https://wutpeach.github.io/Ameow/en/docs/">Guide</a> · <a href="README.md">中文</a>
 </p>
-
-<p align="center"><sub>This is a preview of 0.6.0. Some features are not yet available.</sub></p>
 
 <br>
 
@@ -85,8 +88,8 @@
 <h3 align="center">Download and install</h3>
 
 <p align="center">
-  <a href="https://github.com/Wutpeach/Ameow/releases/tag/v0.5.4"><b>Windows x64</b></a> — Choose the installer or the portable ZIP. Extract the entire ZIP before running <code>Ameow.exe</code>.<br>
-  <a href="https://github.com/Wutpeach/Ameow/releases/tag/v0.5.4"><b>Apple Silicon Mac</b></a> — Requires macOS 13 or later. Move the app to Applications.
+  <a href="https://github.com/Wutpeach/Ameow/releases/latest"><b>Windows x64</b></a> — Choose the installer or the portable ZIP. Extract the entire ZIP before running <code>Ameow.exe</code>.<br>
+  <a href="https://github.com/Wutpeach/Ameow/releases/latest"><b>Apple Silicon Mac</b></a> — Requires macOS 13 or later. Move the app to Applications.
 </p>
 
 <p align="center">
@@ -101,9 +104,9 @@
 
 <div align="left">
 
-To upgrade to 0.6.0 on Windows, quit Ameow and run the full installer over the existing installation. You do not need to uninstall first. The in-app updater cannot replace the old uninstaller. For the portable version, extract the ZIP to a new folder. On Mac, replace the entire app.
+Follow the in-app prompts for routine updates. To refresh the Windows uninstaller, quit Ameow and run the full installer in the existing folder without uninstalling first. For manual updates, extract the entire portable ZIP to a new folder or replace the whole app on Mac.
 
-You can edit older pins in 0.6.0. **Older versions cannot read pins you create or save again in 0.6.0.** Before switching back, save important pins as images. Images preserve the picture but not the editing history.
+**Older builds cannot read the new PIN format**, including older pins saved again in that format. Before downgrading, save important pins as images. Images preserve the picture without the editing history.
 
 </div>
 
@@ -120,7 +123,7 @@ You can edit older pins in 0.6.0. **Older versions cannot read pins you create o
 
 In Settings → Maintenance → Set up extension, copy the current path. Open the extensions page in Chrome or Edge, enable Developer mode, click Load unpacked and select that folder. Chromium 120 or later is required.
 
-If the extension is already installed, reload it and refresh the page. If the path has changed, remove the old entry before loading the new folder. To sync a signed-in session, confirm the site and its subdomains.
+When prompted, reload the extension, review site access and refresh the page. If the path changes, remove the old entry and load the new folder. To sync a signed-in session, confirm the site and its subdomains.
 
 You can manage site access and session sync separately. The check mark on the cat means Ameow accepted your request. Check the desktop queue for progress and results.
 
@@ -169,4 +172,4 @@ See the [list of sites supported by yt-dlp](https://github.com/yt-dlp/yt-dlp/blo
   See the <a href="CONTRIBUTING.md">contributing guide</a> to get started. Report problems or suggest changes in <a href="https://github.com/Wutpeach/Ameow/issues">Issues</a>.
 </p>
 
-<p align="center"><sub>The app code is licensed under the <a href="LICENSE">MIT License</a>. See the <a href="THIRD_PARTY_NOTICES.md">third-party notices</a> for terms covering dependencies, download tools and artwork.<br>For offline notices, open <code>versions/&lt;version&gt;/licenses/</code> in the Windows installation or <code>licenses/</code> in the portable folder. On Mac, right-click Ameow.app, choose Show Package Contents and open <code>Contents/Resources/licenses/</code>. Open <code>THIRD_PARTY_NOTICES.html</code>.</sub></p>
+<p align="center"><sub><a href="LICENSE">MIT License</a> · <a href="THIRD_PARTY_NOTICES.md">Third-party notices</a></sub></p>

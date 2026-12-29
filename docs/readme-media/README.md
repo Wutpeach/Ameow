@@ -61,6 +61,7 @@ reject external resource requests.
 Checks decode every GIF frame with FFmpeg, preserve the unaffected cat and paste GIFs
 and their posters against the reviewed `1ee6e36f` Git baseline, and check
 README image, alternative text and local link paths for both themes, then inspect both languages
-at desktop and 320px in GitHub light/dark. Full-page screenshots and a short
+at desktop, 390px and 320px in GitHub light/dark. Check the four badge images
+separately from the five theme-aware banners. Full-page screenshots and a short
 result JSON stay in `.work/check/`. These checks verify the media and reading
 surface; they do not repeat Rust, account, browser-permission or download tests.

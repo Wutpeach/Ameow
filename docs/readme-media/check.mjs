@@ -54,7 +54,7 @@ const module = process.env.PLAYWRIGHT_MODULE || join(root, 'browser-extension/no
 const { chromium } = await import(pathToFileURL(module));
 const browser = await chromium.launch({ headless:true, executablePath:process.env.CHROMIUM_PATH, args:['--disable-extensions','--no-first-run','--mute-audio'] });
 try {
-  for (const lang of ['zh','en']) for (const theme of ['light','dark']) for (const width of [980,320]) {
+  for (const lang of ['zh','en']) for (const theme of ['light','dark']) for (const width of [980,390,320]) {
     const page = await browser.newPage({ viewport:{ width,height:900 }, colorScheme:theme });
     const errors = [];
     const requests = [];
@@ -62,13 +62,31 @@ try {
     page.on('request', r => requests.push(r.url()));
     await page.goto(previewURL(lang, theme), { waitUntil:'networkidle' });
     await page.locator('article img').evaluateAll(images => Promise.all(images.map(image => image.decode())));
-    const metrics = await page.evaluate(() => ({ width:innerWidth, scroll:document.documentElement.scrollWidth, images:[...document.querySelectorAll('article img')].map(i => ({ source:i.currentSrc.startsWith('data:') ? i.currentSrc.split(',')[0] + ',' : i.currentSrc, naturalWidth:i.naturalWidth, width:i.getBoundingClientRect().width, alt:i.alt })), headings:[...document.querySelectorAll('article h3')].map(h => h.textContent), background:getComputedStyle(document.body).backgroundColor }));
+    const metrics = await page.evaluate(() => ({ width:innerWidth, scroll:document.documentElement.scrollWidth, images:[...document.querySelectorAll('article picture img')].map(i => ({ source:i.currentSrc.startsWith('data:') ? i.currentSrc.split(',')[0] + ',' : i.currentSrc, naturalWidth:i.naturalWidth, width:i.getBoundingClientRect().width, alt:i.alt })), headings:[...document.querySelectorAll('article h3')].map(h => h.textContent), background:getComputedStyle(document.body).backgroundColor }));
+    const badges = await page.locator('article a img:not(picture img)').evaluateAll(images => images.map(i => ({
+      alt:i.alt, width:i.naturalWidth, height:i.naturalHeight, top:Math.round(i.getBoundingClientRect().top),
+    })));
+    const links = page.locator('article a[href="https://github.com/Wutpeach/Ameow/releases/latest"]');
+    assert.equal(await links.count(), 3);
+    const nav = links.first().locator('xpath=ancestor::p[1]');
+    const lines = await nav.locator('a').evaluateAll(items => items.map(a => {
+      const range = document.createRange();
+      range.selectNodeContents(a);
+      return [...range.getClientRects()].map(r => Math.round(r.top));
+    }));
+    assert.equal(lines.length, 4);
+    assert(Math.max(...lines.flat()) - Math.min(...lines.flat()) < 8, 'README navigation should fit on one line');
     assert(metrics.scroll <= width, JSON.stringify(metrics));
     assert.equal(metrics.headings.length, 6);
     assert(metrics.images.every(image => image.naturalWidth > 0 && image.width <= width && image.alt));
     assert.deepEqual(errors, []);
     if (process.env.README_PREVIEW_FILE) assert(requests.every(url => /^(file|data):/.test(url)), 'Single-file preview requested an external resource');
     assert.equal(metrics.images.length, 5);
+    assert.equal(badges.length, 4);
+    assert(badges.every(badge => badge.alt && badge.width > 0 && badge.height === 20));
+    assert.equal(badges[0].top, badges[1].top);
+    assert.equal(badges[2].top, badges[3].top);
+    if (width === 980) assert.equal(badges[0].top, badges[3].top);
     for (const image of metrics.images) {
       assert(image.source.endsWith('-' + theme + '.webp') || image.source.startsWith('data:image/webp;'));
     }
@@ -80,7 +98,7 @@ try {
       await section.locator('summary').click();
     }
     await page.locator('article').screenshot({ path:join(output,[lang,theme,width].join('-') + '.png') });
-    report.views.push({ lang,theme,...metrics });
+    report.views.push({ lang,theme,badges,...metrics });
     await page.close();
   }
   report.pass = true;
