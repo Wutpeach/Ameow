@@ -15,9 +15,16 @@ pub(super) const NAME: &str = "ameow-extractor-macos-aarch64";
 pub(super) const MAX_MANIFEST: usize = 8192;
 const MAX_ASSET: usize = 32 * 1024 * 1024;
 
-// Set in a reviewed application change only after independent key handoff.
-// No network discovery, environment fallback, or shared signing identity.
-pub(super) const PRODUCTION: Option<Anchor> = None;
+// Independent of app updates. Neither the network nor the offline bundle supplies this key.
+// SHA-256 of the raw public key: 50458cbf06c8794e0b37e0a246d5d9bfae2a575b94789a6e0ecd7fd9e6ac49d4
+pub(super) const PRODUCTION: Option<Anchor> = Some(Anchor {
+    key: [
+        43, 189, 147, 160, 184, 227, 201, 81, 235, 86, 76, 244, 184, 35, 87, 149, 54, 184, 199,
+        106, 4, 232, 138, 54, 226, 235, 147, 46, 228, 251, 132, 83,
+    ],
+    minimum_sequence: 1,
+    minimum_version: [0, 1, 0],
+});
 #[derive(Clone, Copy)]
 pub(super) struct Anchor {
     pub key: [u8; 32],

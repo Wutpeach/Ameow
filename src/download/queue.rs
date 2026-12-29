@@ -5504,13 +5504,16 @@ fn quality_current_page_first_query_without_downloader_cache() {
 }
 #[cfg(debug_assertions)]
 #[test]
-#[ignore = "requires the pinned development binary in AMEOW_EXTRACTOR_FIXTURE_ROOT/one"]
-fn extractor_first_snapshot_after_independent_restart() {
+#[ignore = "run the test binary from the versioned app layout with a signed offline extractor"]
+fn extractor_first_snapshot_from_signed_offline_layout() {
     let root = tempfile::tempdir().unwrap();
-    let component = std::path::PathBuf::from(std::env::var_os("AMEOW_EXTRACTOR_FIXTURE_ROOT").unwrap()).join("one");
-    crate::download::runtime::stage_local_extractor(root.path(), &component, &Control::default()).unwrap();
+    let status = crate::download::runtime::manage_extractor(
+        root.path(), crate::download::runtime::ExtractorAction::Status, &Control::default(),
+    ).unwrap();
+    assert!(status.ready && !status.local);
     let queue = DownloadCoordinator::update_test_queue(root.path());
     assert_first_snapshot_query(&queue);
+    assert!(!root.path().join("extractor-v1").exists());
 }
 #[cfg(debug_assertions)]
 fn assert_first_snapshot_query(queue: &DownloadCoordinator) {
@@ -5578,13 +5581,39 @@ fn capture()->CaptureWire{CaptureWire{site:WorkSite::Douyin,work_id:"70000000000
  model.expire_current_pages();assert_eq!(model.records[&job].view.phase,JobPhase::Failure);assert!(model.records[&job].view.resources_released);assert!(page.request().is_err());drop(model);
  assert!(queue.retry(job).unwrap_err().starts_with("E_PAGE_CONTEXT_REQUIRED"));
 }
-#[test]fn current_page_missing_optional_component_does_not_disable_url_queue(){
- let root=tempfile::tempdir().unwrap();let queue=DownloadCoordinator::update_test_queue(root.path());
- let mut projected=capture();projected.document_url="https://www.douyin.com/jingxuan?modal_id=7000000000000000001".into();
- assert!(queue.submit_current_page(PageSubmission{cache_context:None,exact_short_edge:None,capture:projected,quality:None}).is_err());
- assert!(queue.submit_current_page(PageSubmission{cache_context:None,exact_short_edge:Some(720),capture:capture(),quality:None}).is_ok());
- assert!(queue.submit("https://youtu.be/00000000001".into()).is_ok());
- assert!(!serde_json::to_string(&queue.snapshot()).unwrap().contains("SYNTHETIC_CAPTURE"));
+#[test]
+fn signed_extractor_waits_for_execution_before_installing() {
+    let root = tempfile::tempdir().unwrap();
+    let queue = DownloadCoordinator::update_test_queue(root.path());
+    let mut projected = capture();
+    projected.document_url = "https://www.douyin.com/jingxuan?modal_id=7000000000000000001".into();
+    assert!(!queue.current_page_ready());
+    queue.submit_current_page(PageSubmission {
+        cache_context: None, exact_short_edge: None, capture: projected, quality: None,
+    }).unwrap();
+    assert_eq!(queue.snapshot().jobs.len(), 1);
+    assert!(!root.path().join("extractor-v1").exists());
+    assert!(!serde_json::to_string(&queue.snapshot()).unwrap().contains("SYNTHETIC_CAPTURE"));
+}
+#[test]
+fn current_page_missing_optional_component_does_not_disable_url_queue() {
+    use crate::download::runtime::{manage_extractor, ExtractorAction};
+    let root = tempfile::tempdir().unwrap();
+    assert!(manage_extractor(root.path(), ExtractorAction::Uninstall, &Control::default()).unwrap().disabled);
+    let queue = DownloadCoordinator::update_test_queue(root.path());
+    let mut projected = capture();
+    projected.document_url = "https://www.douyin.com/jingxuan?modal_id=7000000000000000001".into();
+    let error = queue.submit_current_page(PageSubmission {
+        cache_context: None, exact_short_edge: None, capture: projected, quality: None,
+    }).unwrap_err();
+    assert_eq!(error, "E_EXTRACTOR_UNCONFIGURED");
+    assert!(queue.snapshot().jobs.is_empty());
+    queue.submit_current_page(PageSubmission {
+        cache_context: None, exact_short_edge: Some(720), capture: capture(), quality: None,
+    }).unwrap();
+    queue.submit("https://youtu.be/00000000001".into()).unwrap();
+    assert_eq!(queue.snapshot().jobs.len(), 2);
+    assert!(!serde_json::to_string(&queue.snapshot()).unwrap().contains("SYNTHETIC_CAPTURE"));
 }
 #[test]fn current_page_capture_expiry_does_not_stop_an_owned_download(){
  let root=tempfile::tempdir().unwrap();let queue=DownloadCoordinator::update_test_queue(root.path());
