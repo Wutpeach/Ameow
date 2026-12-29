@@ -28,7 +28,7 @@ await writeFile(join(extension,'fixture-build.json'),JSON.stringify(fixtureBuild
 const context = await chromium.launchPersistentContext(join(root, 'profile'), {
   executablePath, headless: true, locale: "zh-CN", viewport: { width: 1100, height: 900 },
   ignoreDefaultArgs: ['--disable-extensions'],
-  args: ['--headless=new', '--load-extension=' + extension, '--disable-extensions-except=' + extension, '--no-first-run', '--no-default-browser-check'],
+  args: ['--headless=new', '--mute-audio', '--load-extension=' + extension, '--disable-extensions-except=' + extension, '--no-first-run', '--no-default-browser-check'],
 });
 const report = { scope: 'real extension/action host; synthetic intercepted players/media plus one fixture-only long domain origin; unique unregistered guarded native host; no desktop/account/config changes', fixtureBuild, checks: [] };
 const worker = context.serviceWorkers()[0] || await context.waitForEvent('serviceworker');
@@ -138,6 +138,7 @@ try {
     await host.locator('[data-preset=Balanced]').click(); await pause(100);
     let submissions = await worker.evaluate(() => chrome.storage.local.get('fixture_submits'));
     assert.equal(submissions.fixture_submits.at(-1).quality,'Balanced');
+    await host.locator('.toolbar:not([data-status]) .download:enabled').waitFor();
     await host.locator('.download').hover(); await host.locator('.quality').click(); await host.locator('[data-cover]').click();
     await host.locator('.quality-menu').getByText('封面已加入队列',{exact:true}).waitFor();
     await host.locator('.quality-menu').screenshot({path:join(root,site + '-cover-accepted.png')});
@@ -195,7 +196,8 @@ try {
     await open();
     const popup = await actionPopup();
     const before = await popup.metrics();
-    assert.equal(before.width, 240); assert.equal(before.bodyWidth, 240); assert.equal(before.scrollWidth, 240);
+    assert.equal(before.width, 276); assert.equal(before.bodyWidth, 276); assert.equal(before.scrollWidth, 276);
+    assert.equal(await popup.evaluate('getComputedStyle(document.querySelector("#session-title")).fontSize'), '13px');
     await popup.screenshot(site + '-native-popup.png');
     await popup.click('#toggle-tools');
     for (let n = 0; n < 50 && await popup.evaluate('document.querySelector("#toggle-tools").getAttribute("aria-pressed") !== "false"'); n++) await pause(50);
@@ -221,10 +223,10 @@ try {
   const popup = await actionPopup();
   await pause(250);
   const closed = await popup.metrics();
-  assert.equal(closed.site, longDomain); assert.equal(closed.width, 240); assert.equal(closed.scrollWidth, 240);
+  assert.equal(closed.site, longDomain); assert.equal(closed.width, 276); assert.equal(closed.scrollWidth, 276);
   await popup.screenshot('long-domain-native-popup.png');
   await popup.evaluate('document.querySelector("#site").focus()'); await pause(150);
-  const focused = await popup.metrics(); assert.equal(focused.width, 240); assert.equal(focused.scrollWidth, 240); assert.equal(focused.contentHeight,closed.contentHeight);
+  const focused = await popup.metrics(); assert.equal(focused.width, 276); assert.equal(focused.scrollWidth, 276); assert.equal(focused.contentHeight,closed.contentHeight);
   await popup.evaluate('document.querySelector("#copy-diagnostic").focus()');
   const diagnosticScroll = await popup.evaluate('({top:document.scrollingElement.scrollTop,bottom:document.querySelector("#copy-diagnostic").getBoundingClientRect().bottom,height:innerHeight})');
   assert(diagnosticScroll.bottom <= diagnosticScroll.height, 'diagnostic copy remains keyboard reachable');

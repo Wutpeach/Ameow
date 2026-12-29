@@ -37,8 +37,9 @@ svg { fill:none; stroke:currentColor; stroke-width:1.8; stroke-linecap:round; st
 .toolbar .quality[aria-expanded=true] svg { transform:rotate(180deg); }
 .toolbar .select::after { content:""; position:absolute; right:-3px; top:7px; width:1px; height:15px; background:#e5e7eb; }
 .toolbar[data-expanded] .select,.toolbar[data-expanded] .quality { opacity:1; visibility:visible; pointer-events:auto; transition:opacity 140ms ease-out 35ms; }
+.toolbar[data-status="accepted"] .download { background:#eaf8ef; opacity:1; }
 .toolbar[data-status="accepted"] .download-icon { color:#16733b; }
-.toolbar[data-status="accepted"] .download-icon svg { width:18px; height:18px; fill:none; stroke:currentColor; }
+.toolbar[data-status="accepted"] .download-icon svg { width:19px; height:19px; fill:none; stroke:currentColor; stroke-width:2.4; }
 .toolbar[data-status="pending"] .download-icon { opacity:.65; }
 .quality-menu { position:absolute; right:0; top:42px; width:216px; padding:6px; border:1px solid var(--line); border-radius:14px; background:var(--surface); color:var(--text); box-shadow:0 9px 30px -7px #192a403b,0 2px 5px #172a4412; pointer-events:auto; }
 .quality-menu { max-height:min(440px,calc(100vh - 72px)); overflow-y:auto; overscroll-behavior:contain; }
@@ -50,7 +51,7 @@ svg { fill:none; stroke:currentColor; stroke-width:1.8; stroke-linecap:round; st
 .quality-menu button { display:flex; align-items:center; justify-content:space-between; width:100%; min-height:36px; padding:0 10px; background:transparent; border-radius:10px; }
 .quality-menu button:hover { background:var(--hover); }
 .quality-menu p { margin:0; padding:7px 10px; font-size:12px; color:var(--muted); }
-.feedback { position:absolute; right:0; top:40px; width:max-content; max-width:min(300px,70vw); padding:8px 12px; border-radius:6px; background:var(--surface); color:var(--text); box-shadow:0 3px 12px #0003; }
+.feedback { pointer-events:none; position:absolute; right:0; top:40px; width:max-content; max-width:min(300px,70vw); padding:8px 12px; border-radius:6px; background:var(--surface); color:var(--text); box-shadow:0 3px 12px #0003; }
 .feedback:empty { display:none; }
 .controls { -webkit-user-select:none; user-select:none; padding:8px 10px; background:var(--surface); color:var(--text); font:400 13px/20px "Segoe UI","Microsoft YaHei UI",sans-serif; }
 [hidden] { display:none!important; }

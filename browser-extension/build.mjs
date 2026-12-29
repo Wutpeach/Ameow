@@ -11,10 +11,10 @@ const extensionId = [...createHash('sha256').update(Buffer.from(manifest.key, 'b
   .map(b => String.fromCharCode(97 + (b >> 4), 97 + (b & 15))).join('');
 const source = createHash('sha256');
 source.update('src/x-player.mjs'); source.update(await readFile(new URL('src/x-player.mjs', import.meta.url)));
-for (const file of ['manifest.json','popup.html','popup.css','build.mjs','package-lock.json','src/core.mjs','src/background.mjs','src/popup.mjs','src/page.mjs','src/icons/scissors.svg','src/icons/marker-range-in.svg','src/icons/marker-range-out.svg','third-party/lucide-LICENSE','src/page-core.mjs','src/page-background.mjs','src/current-page.mjs','src/page-ui.css','src/page.css','../assets/brand/tray/macos/ameow-menu-bar-white.svg','../assets/brand/ameow.ico']) {
+for (const file of ['manifest.json','popup.html','popup.css','build.mjs','package-lock.json','src/core.mjs','src/background.mjs','src/popup.mjs','src/popup-download.mjs','src/player.mjs','src/popup-probe.mjs','src/page.mjs','src/icons/scissors.svg','src/icons/marker-range-in.svg','src/icons/marker-range-out.svg','third-party/lucide-LICENSE','src/page-core.mjs','src/page-background.mjs','src/current-page.mjs','src/page-ui.css','src/page.css','../assets/brand/tray/macos/ameow-menu-bar-white.svg','../assets/brand/ameow.ico']) {
   source.update(file); source.update(await readFile(new URL(file, import.meta.url)));
 }
-for(const name of ['copy','check','rotate-ccw','circle-alert','info','chevron-down']) {
+for(const name of ['download','copy','check','rotate-ccw','circle-alert','info','chevron-down']) {
   const file='../assets/'+name+'.svg'; source.update(file); source.update(await readFile(new URL(file,import.meta.url)));
 }
 for (const file of ['src/appearance.mjs','src/cat-art.mjs','src/classic-cat.mjs',...['light','night','blue','apricot'].map(name=>'../assets/mascot/'+name+'-02-corner.svg'),...(await readdir(new URL('src/cats/', import.meta.url))).sort().map(name => 'src/cats/' + name)]) {
@@ -24,8 +24,14 @@ source.update('src/reload.mjs'); source.update(await readFile(new URL('src/reloa
 const identity = { version: manifest.version, extensionId, sourceSha256: source.digest('hex'),
   capabilities: ['self_reload_v1', 'session_sync_v1', 'page_tools_v1', 'page_submit_v1', 'clip_v1', 'precise_clip_v1', 'cat_appearance_v1', 'quality_submit_v1', 'cover_submit_v1', 'task_status_v1', 'current_page_video_v1', 'current_page_ready_v1', 'quality_options_v1', 'exact_quality_v1', 'quality_context_v1', 'indexed_x_video_v1'] };
 await mkdir(out, { recursive: true });
-await build({ entryPoints: ['src/background.mjs', 'src/popup.mjs'], outdir: fileURLToPath(out), bundle: true, format: 'esm', target: 'chrome120', minify: false, loader:{'.svg':'text','.png':'dataurl'},
+await build({ entryPoints: ['src/popup.mjs'], outdir: fileURLToPath(out), bundle: true, format: 'esm', target: 'chrome120', minify: false, loader:{'.svg':'text','.png':'dataurl'},
   define: { __AMEOW_EXTENSION_IDENTITY__: JSON.stringify(identity) } });
+// executeScript serializes a function without its imports. Bundle the shared
+// selectors inside that function and keep the signed file set unchanged.
+const probe = await build({entryPoints:['src/popup-probe.mjs'],bundle:true,format:'iife',target:'chrome120',write:false});
+await build({entryPoints:['src/background.mjs'],outdir:fileURLToPath(out),bundle:true,format:'esm',target:'chrome120',
+  banner:{js:'function probePopupPlayer() {\n'+probe.outputFiles[0].text+'\n}'},
+  define:{__AMEOW_EXTENSION_IDENTITY__:JSON.stringify(identity)}});
 await build({ entryPoints: ['src/page.mjs'], outdir: fileURLToPath(out), bundle: true, format: 'iife', target: 'chrome120', loader: { ".svg": "text", ".css": "text", '.png':'dataurl' } });
 await mkdir(new URL('cats/', out), {recursive:true});
 for (const name of await readdir(new URL('src/cats/', import.meta.url))) if (name.endsWith('.png')) await copyFile(new URL('src/cats/' + name, import.meta.url), new URL('cats/' + name, out));

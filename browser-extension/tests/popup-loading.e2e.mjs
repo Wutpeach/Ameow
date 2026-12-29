@@ -16,10 +16,10 @@ const server = createServer(async (request,response) => {
 });
 await new Promise(done => server.listen(0,'127.0.0.1',done));
 const origin = 'http://127.0.0.1:' + server.address().port;
-const browser = await chromium.launch({executablePath:process.env.AMEOW_BROWSER || 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe',headless:true});
+const browser = await chromium.launch({args:['--mute-audio'],executablePath:process.env.AMEOW_BROWSER || 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe',headless:true});
 const report = [];
 async function open(scenario) {
-  const context = await browser.newContext({viewport:{width:240,height:400},locale:'zh-CN',colorScheme:'light'});
+  const context = await browser.newContext({viewport:{width:276,height:400},locale:'zh-CN',colorScheme:'light'});
   const page = await context.newPage(), errors = [];
   page.on('pageerror', error => errors.push(error.message));
   await context.route('**/*', route => new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
@@ -36,6 +36,8 @@ async function open(scenario) {
       permissions:{request:async () => true},
       runtime:{sendMessage:async message => {
         calls.push(message.action);
+        if (message.action === 'appearance') return {ok:true,value:{theme:'light'}};
+        if (message.action === 'popup-binding') return {ok:true,value:{key:'fixture',url:message.page_url,epoch:1,documentId:'fixture'}};
         if (message.action === 'pages-status') {
           if (scenario === 'tools' && !toolsCount++) return hold('__oldTools');
           return {ok:true,value:{enabled:true}};
@@ -82,7 +84,7 @@ try {
     await page.locator('#authorize').waitFor({state:'visible'});
     await page.evaluate(() => window.__rejectOld(Error('late old failure')));
     await page.waitForTimeout(50);
-    assert.equal(await page.locator('#connection').innerText(),'就绪');
+    assert.equal(await page.locator('#connection').innerText(),'已连接');
     assert.deepEqual(errors,[]); await context.close();
     report.push({scenario:'superseded rejection cannot overwrite fresh status',result:'PASS'});
   }
@@ -100,14 +102,14 @@ try {
     await page.locator('#authorize').waitFor({state:'visible'});
     await page.evaluate(() => window.__oldSession({ok:true,value:{sites:[],source_id:'a'.repeat(32),error:'E_BRIDGE'}}));
     await page.waitForTimeout(100);
-    assert.equal(await page.locator('#connection').innerText(),'就绪');
+    assert.equal(await page.locator('#connection').innerText(),'已连接');
     assert(await page.locator('#authorize').isEnabled());
     assert.deepEqual(errors,[]);
     report.push({scenario:'session timeout, independent tools, keyboard retry, stale reply',calls:await page.evaluate(()=>__calls)});
     await context.close();
     const reopened = await open('normal');
     await reopened.page.locator('#authorize').waitFor({state:'visible'});
-    assert.equal(await reopened.page.locator('#connection').innerText(),'就绪');
+    assert.equal(await reopened.page.locator('#connection').innerText(),'已连接');
     assert.deepEqual(reopened.errors,[]); await reopened.context.close();
     report.push({scenario:'close and reopen',result:'PASS'});
   }

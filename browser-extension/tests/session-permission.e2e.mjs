@@ -79,8 +79,8 @@ try{
     for(let n=0;n<100&&!await evaluate(ready);n++)await new Promise(resolve=>setTimeout(resolve,50));
     assert(await evaluate(ready));
     return {evaluate,
-      async click(){
-        const point=await evaluate('(()=>{const r=document.querySelector("#authorize").getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2}})()');
+      async click(selector){
+        const point=await evaluate('(()=>{const r=document.querySelector("'+selector+'").getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2}})()');
         await send('Input.dispatchMouseEvent',{type:'mousePressed',button:'left',clickCount:1,...point});
         await send('Input.dispatchMouseEvent',{type:'mouseReleased',button:'left',clickCount:1,...point});
       },
@@ -92,7 +92,8 @@ try{
     };
   }
   const page=await openPopup();
-  await page.click();
+  await page.click('#authorize');
+  await page.click('#confirm-authorize');
   await until(()=>typeof globalThis.releaseAccess==='function');
   assert.equal(await worker.evaluate(()=>operations.includes('authorize')),false);
   await page.close(); // Destroy the requester before the permission result reaches the continuation.
@@ -106,11 +107,11 @@ try{
   const reopened=await openPopup();
   assert.equal(await reopened.evaluate('document.querySelector("#sync").disabled'),false);
   assert.equal(await reopened.evaluate('document.querySelector("#authorize").hidden'),true);
-  assert.equal(await reopened.evaluate('innerWidth'),240);
+  assert.equal(await reopened.evaluate('innerWidth'),276);
   await reopened.screenshot(); await reopened.close();
   report.checks.push('Popup authorizes sync independently of install access',
     'already-granted permission completes authorize and sync once after the real action Popup closes',
-    'reopen shows persisted authorization with an enabled sync button at 240px');
+    'reopen shows persisted authorization with an enabled sync button at 276px');
   report.operations=state.operations; report.browserVersion=context.browser().version();
   report.limitation='Installation prompts and real account data not tested.';
   report.result='PASS';

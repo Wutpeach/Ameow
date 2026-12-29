@@ -2,13 +2,13 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import vm from 'node:vm';
-import {clipRange,mediaDelivery} from '../src/page-core.mjs';
+import {clipRange} from '../src/page-core.mjs';
 
 const source=await readFile(new URL('../src/page.mjs',import.meta.url),'utf8');
 const classSource=source.slice(source.indexOf('class PageVideoTools'),source.lastIndexOf('if (!globalThis.ameowPageTools)'));
 function fixture() {
   const timers=new Map(),calls=[],events=[];
-  const context={clipRange,mediaDelivery,crypto,t:(_zh,en)=>en,icons:{check:'checked'},errors:{},document:{hidden:false,removeEventListener(){}},
+  const context={clipRange,crypto,t:(_zh,en)=>en,icons:{check:'checked'},errors:{},document:{hidden:false,removeEventListener(){}},
     setTimeout(fn,ms){const token={};timers.set(token,{fn,ms});return token;},clearTimeout(token){timers.delete(token);},
     getComputedStyle:node=>({width:String(node.width)}),
     request:async(action,value)=>{calls.push({action,value});return action==='page-submit' ? {task_id:'owned:1'} : {phase:'Success',resources_released:true,accepted:{},files:[{path:'owned.mp4',bytes:20,sha256:'a'.repeat(64)}]};},
@@ -45,7 +45,7 @@ test('merged cat entry waits for actual expansion and replays only after leaving
   assert.equal(f.download.hasAttribute('data-cat-active'),true);assert.equal(f.events.filter(e=>e==='play').length,3);
 });
 
-test('merged current-work click writes once immediately while opening and saved feedback suppresses motion',async()=>{
+test('merged current-work click writes once immediately while opening and restores motion without polling',async()=>{
   const f=fixture();let release;
   const request=f.context.request;f.context.request=async(action,value)=>{if(action==='page-submit') {f.calls.push({action,value});return new Promise(resolve=>{release=resolve;});}return request(action,value);};
   await f.tools.submit(null,undefined,false);assert.equal(f.calls.length,0);
@@ -56,21 +56,28 @@ test('merged current-work click writes once immediately while opening and saved 
   release({task_id:'owned:1'});await pending;
   assert.equal(f.tools.explicitCapture,false);assert.equal(f.toolbar.dataset.status,'accepted');
   assert.equal(f.events.filter(e=>e==='play').length,0);
-  await f.tools.pollCurrent(f.tools.currentTask);assert.equal(f.feedback.textContent,'Saved');
-  const ack=[...f.timers.values()].find(timer=>timer.ms===1600);ack.fn();
-  assert.equal(f.toolbar.dataset.status,undefined);assert.equal(f.download.hasAttribute('data-cat-active'),false);
-  assert.equal(f.events.filter(e=>e==='play').length,0);assert.equal(f.calls.filter(call=>call.action==='page-submit').length,1);
+  assert.equal(f.download.disabled,true);
+  await f.tools.submit(null,'Balanced',true);
+  assert.deepEqual([...f.timers.values()].map(timer=>timer.ms),[820]);
+  f.toolbar.width=106;
+  [...f.timers.values()][0].fn();
+  assert.equal(f.toolbar.dataset.status,undefined);assert.equal(f.download.disabled,false);
+  assert.equal(f.feedback.textContent,'');assert.equal(f.download.hasAttribute('data-cat-active'),true);
+  assert.equal(f.events.filter(e=>e==='play').length,0);
+  f.tools.catPointerTarget=null;f.tools.syncCatMotion();
+  f.tools.catPointerTarget=f.download;f.tools.syncCatMotion();
+  assert.equal(f.events.filter(e=>e==='play').length,1);
+  assert.deepEqual(f.calls.map(call=>call.action),['page-submit']);
 });
 
-test('merged unbind cancels motion and task polling before closing Peek and invalidates old capture generation',async()=>{
-  const f=fixture(),oldTask={key:f.tools.binding.key,task_id:'owned:1',checks:0};
-  f.tools.currentTask=oldTask;f.tools.explicitCapture=true;
-  for(const name of ['currentTaskTimer','coverTimer','collapseTimer','dimTimer','ackTimer']) f.tools[name]=f.context.setTimeout(()=>assert.fail('stale timer ran'),1);
+test('unbind cancels motion, feedback and cover timers and invalidates old capture generation',()=>{
+  const f=fixture();f.tools.explicitCapture=true;
+  for(const name of ['feedbackTimer','coverTimer','collapseTimer','dimTimer','ackTimer']) f.tools[name]=f.context.setTimeout(()=>assert.fail('stale timer ran'),1);
   f.tools.catStateObserver={disconnect(){f.events.push('cat-observer-disconnected');}};
   f.tools.feedbackObserver={disconnect(){}};f.tools.visibilityObserver={disconnect(){}};f.tools.intersection={disconnect(){}};
-  f.tools.closePeek=()=>{assert.equal(f.tools.bindingEpoch,4);assert.equal(f.tools.explicitCapture,false);assert.equal(f.tools.currentTask,null);f.events.push('peek-closed');};
+  f.tools.closePeek=()=>{assert.equal(f.tools.bindingEpoch,4);assert.equal(f.tools.explicitCapture,false);f.events.push('peek-closed');};
   f.tools.restoreNativeFeedback=()=>{};
-  f.tools.unbind();await f.tools.pollCurrent(oldTask);
+  f.tools.unbind();
   assert.equal(f.tools.binding,null);assert.equal(f.tools.catPointerTarget,null);assert.equal(f.tools.catInput,'pointer');
   assert.equal(f.timers.size,0);assert.equal(f.calls.length,0);
   assert.ok(f.events.indexOf('stop-now')<f.events.indexOf('peek-closed'));

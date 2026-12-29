@@ -78,7 +78,7 @@ async function launch(profile='profile') {
   });
 }
 async function popup(browserContext=context) {
-  const page = await browserContext.newPage(); await page.setViewportSize({ width: 240, height: 430 });
+  const page = await browserContext.newPage(); await page.setViewportSize({ width: 276, height: 430 });
   // A tab displaying the popup cannot inherit the toolbar popup's active-tab context.
   // Only this API result is replaced, with the local fixture page's public identity.
   await page.addInitScript(() => { chrome.tabs.query = async () => [{ url: 'https://www.example.com/fixture' }]; });
@@ -106,7 +106,7 @@ try {
     { name: 'unrelated', value: 'UNAUTHORIZED_SYNTHETIC', domain: '.evil.net', path: '/', secure: true },
   ]);
   let page = await popup();
-  await page.locator('#authorize').click();
+  await page.locator('#authorize').click();await page.locator('#confirm-authorize').click();
   await until(() => desktopSessions()?.sites?.find(s => s.site === 'example.com' && s.cookie_count === 1), 'first browser authorization reaches desktop');
   assert.equal(desktopSessions().sites[0].source_name,values.browser==='edge'?'Microsoft Edge':'Chrome / Chromium');
   snapshot('v1');
@@ -150,7 +150,7 @@ try {
     const otherPage=await popup(otherContext);
     const local=await otherPage.evaluate(()=>chrome.storage.local.get('source_id'));assert.notEqual(local.source_id,original);
     assert.equal(desktopSessions().sites[0].source_id,original,'a fresh profile does not silently replace the source');
-    await otherPage.locator('#authorize').click();
+    await otherPage.locator('#authorize').click();await otherPage.locator('#confirm-authorize').click();
     await until(()=>otherPage.locator('#sync').isEnabled(),'replacement handler finishes');
     evidence.sourceReplacementStatus=await otherPage.locator('#status').textContent();
     evidence.sourceReplacementState=await otherPage.evaluate(async()=>{const s=await chrome.storage.local.get('grants');const g=s.grants?.['example.com'];return {localGrantPresent:Boolean(g),error:g?.error||null,pending:g?.pending||false};});

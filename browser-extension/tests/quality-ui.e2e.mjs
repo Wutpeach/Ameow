@@ -76,6 +76,12 @@ try{
  await p.keyboard.press('Escape');assert(await focused(quality));report.keyboard=true;
  await scene('late');await open();await p.waitForTimeout(100);await menu.locator('button').first().click();await p.waitForTimeout(500);report.whileReading=await calls();assert.equal(report.whileReading.filter(x=>x.op==='submit_current_page').length,1);
  await p.evaluate(()=>switchWork('7000000000000000002'));await p.waitForTimeout(1100);await cat.waitFor();await scene('late');await open();await p.waitForTimeout(150);await p.evaluate(()=>switchWork('7000000000000000003'));await p.waitForTimeout(2100);assert.equal(await menu.isVisible(),false);
- await check('normal');await menu.locator('[data-preset="1080"]').click();await capsule.locator('.feedback').getByText(/画质不符|Resolution mismatch/).waitFor();report.exact=await calls();assert.deepEqual(report.exact.filter(x=>x.op==='submit_current_page'),[{op:'submit_current_page',id:'7000000000000000003',exact:1080,policy:null}]);
+ await check('normal');await menu.locator('[data-preset="1080"]').click();
+ await capsule.locator('.toolbar[data-status=accepted]').waitFor();
+ await capsule.locator('.toolbar:not([data-status]) .download:enabled').waitFor();
+ await p.waitForTimeout(700); // Cross the previous 1.2s first status check.
+ assert.equal(await capsule.locator('.feedback').textContent(),'');
+ report.exact=await calls();assert.equal(report.exact.filter(x=>x.op==='task_status').length,0);
+ assert.deepEqual(report.exact.filter(x=>x.op==='submit_current_page'),[{op:'submit_current_page',id:'7000000000000000003',exact:1080,policy:null}]);
  report.ok=true;
 }finally{await writeFile(join(dir,'report.json'),JSON.stringify(report,null,2));await context.close()}

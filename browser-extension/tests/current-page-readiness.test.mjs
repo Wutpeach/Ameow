@@ -122,8 +122,9 @@ test('unready signed XHS shares never go to metadata inspection; explicit URL su
   f.pages.api.runtime.sendNativeMessage=async(h,m)=>m.operation.operation==='current_page_ready' ? {version:1,request_id:m.request_id,ok:true,current_page:{ready:false}} : send(h,m);
   assert.equal((await f.pages.options(f.sender,f.options)).reason,'policy');
   assert.equal(f.queries.length,0);assert.equal(f.reads(),0);
-  await f.pages.submit(f.message,f.sender);assert.equal(f.writes.length,1);assert.equal(f.writes[0].url,f.message.url);
   await assert.rejects(()=>f.pages.submit({...f.message,quality:undefined,exact_short_edge:720},f.sender),/E_QUALITY_UNAVAILABLE/);
+  await f.pages.submit(f.message,f.sender);assert.equal(f.writes.length,1);assert.equal(f.writes[0].url,f.message.url);
+  await assert.rejects(()=>f.pages.submit(f.message,f.sender),/E_PAGE_PENDING/);
   assert.equal(f.writes.length,1);
 });
 

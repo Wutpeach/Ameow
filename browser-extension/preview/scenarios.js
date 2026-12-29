@@ -1,5 +1,5 @@
 export const scenarios = [
-  ['unauthorized', '未授权', '页面工具默认开启，登录态尚未授权。'],
+  ['unauthorized', '未授权', '页面胶囊默认开启，登录态尚未授权。'],
   ['synced', '已同步', '已有当前浏览器的快照，最近同步成功。'],
   ['pending', '正在同步', '已建立授权，首轮同步仍在进行。'],
   ['empty', '没有可用会话', '最近同步成功，但可用 Cookie 数为零。'],
@@ -15,6 +15,8 @@ export const scenarios = [
 export const sites = {
   bilibili: {label: 'bilibili.com', url: 'https://www.bilibili.com/video/BV1xx411c7mD', domain: 'bilibili.com', tools: true},
   youtube: {label: 'youtube.com', url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ', domain: 'youtube.com', tools: true},
+  douyin: {label:'douyin.com',url:'https://www.douyin.com/video/1234567890123456789',domain:'douyin.com',tools:true},
+  list: {label:'无视频 · douyin.com',url:'https://www.douyin.com/',domain:'douyin.com',tools:true,video:false},
   ordinary: {label: '普通站点 · example.com', url: 'https://example.com/preview', domain: 'example.com', tools: false},
   long: {label: '超长域名', url: 'https://this-is-an-unusually-long-website-name-which-must-stay-readable.example/path', domain: 'this-is-an-unusually-long-website-name-which-must-stay-readable.example', tools: false},
   restricted: {label: '浏览器内部页面', url: 'chrome://newtab/', domain: null, tools: false},

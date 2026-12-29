@@ -76,6 +76,11 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
     return true;
   }
   if (sender.id !== chrome.runtime.id || sender.url !== chrome.runtime.getURL('popup.html')) return false;
+  if (['popup-binding','popup-options','popup-submit','popup-cover','popup-cover-status'].includes(message.action)) {
+    track(pages.popup(message)).then(value=>respond({ok:true,value}),error=>respond({ok:false,
+      error:/^E_[A-Z_]+$/.test(error.message) ? error.message : 'E_BRIDGE'}));
+    return true;
+  }
   const action = {
     appearance: () => appearance.refresh(true),
     "pages-status": () => pages.status(message.host),

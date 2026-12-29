@@ -9,15 +9,15 @@ async function openPopup(sessions) {
   const elements = new Map();
   const element = () => ({textContent:'',attrs:new Map(),handlers:new Map(),classList:{add(){}},lastElementChild:{classList:{add(){}}},
     addEventListener(name,handler){this.handlers.set(name,handler);},setAttribute(name,value){this.attrs.set(name,value);},removeAttribute(name){this.attrs.delete(name);},
-    toggleAttribute(name,on){if(on)this.attrs.set(name,'');else this.attrs.delete(name);},append(){},replaceChildren(){},matches(){return false;},getBoundingClientRect(){return {width:240,height:217};}});
+    toggleAttribute(name,on){if(on)this.attrs.set(name,'');else this.attrs.delete(name);},append(){},replaceChildren(){},matches(){return false;},getBoundingClientRect(){return {width:276,height:217};}});
   const document = {documentElement:{removeAttribute(){}},createElement:element,querySelectorAll(){return [];},querySelector(){return this.getElementById('main');},getElementById(id) {
     if (!elements.has(id)) elements.set(id,element());
     return elements.get(id);
   }};
   const chrome = {tabs:{query:async()=>[{url:'https://www.example.com/fixture'}]},runtime:{sendMessage:async()=>({ok:true,value:await sessions.status('example.com')})}};
   let diagnostic;
-  const svg=Object.fromEntries(['copyIcon','checkIcon','refreshIcon','alertIcon','infoIcon','chevronIcon'].map(name=>[name,'<svg></svg>']));
-  await vm.runInNewContext('(async()=>{' + popup + '})()', {...svg,document,chrome,navigator:{userAgent:'Edg/156',clipboard:{writeText:async text=>{diagnostic=text;}}},siteFromUrl,scope,SYNC_ERRORS,PAGE_ORIGINS,pageHost,Date,setTimeout:()=>0,clearTimeout(){},requestAnimationFrame:callback=>callback()});
+  const svg=Object.fromEntries(['downloadIcon','copyIcon','checkIcon','refreshIcon','alertIcon','infoIcon','chevronIcon'].map(name=>[name,'<svg></svg>']));
+  await vm.runInNewContext('(async()=>{' + popup + '})()', {...svg,setupDownload:()=>()=>{},document,chrome,navigator:{userAgent:'Edg/156',clipboard:{writeText:async text=>{diagnostic=text;}}},siteFromUrl,scope,SYNC_ERRORS,PAGE_ORIGINS,pageHost,Date,setTimeout:()=>0,clearTimeout(){},requestAnimationFrame:callback=>callback()});
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(elements.get('session-loading').hidden,true,'the session region must finish reading before copying its diagnostic');
   await elements.get('copy-diagnostic').handlers.get('click')();
