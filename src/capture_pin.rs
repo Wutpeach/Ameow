@@ -1,13 +1,22 @@
+#[path = "capture_pin/pixels.rs"]
+mod pixels;
+
+use pixels::{CachedSource, PinPayload, Source};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{
+    collections::HashMap,
     fs::{self, File},
     io::{BufReader, BufWriter, Write},
     path::{Path, PathBuf},
-    sync::atomic::{AtomicU64, Ordering},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
     time::{SystemTime, UNIX_EPOCH},
 };
 
-const SCHEMA: u32 = 1;
+const INLINE: u32 = 1;
+const SPLIT: u32 = 2;
 const MAX_RECORD_BYTES: u64 = 1024 * 1024 * 1024;
 static NEXT_ID: AtomicU64 = AtomicU64::new(0);
 
@@ -40,6 +49,8 @@ pub(crate) struct PersistedPin<T> {
     schema: u32,
     pub id: String,
     pub placement: PinPlacement,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    source: Option<Source>,
     pub document: T,
 }
 
@@ -52,6 +63,9 @@ pub(crate) struct RestorePins<T> {
 #[derive(Clone)]
 pub(crate) struct PinStore {
     root: PathBuf,
+    // A known inline document maps to None. Only an absent key needs a
+    // descriptor read, so closing a restored legacy PIN skips its large JSON.
+    sources: Arc<Mutex<HashMap<String, Option<CachedSource>>>>,
 }
 
 impl PinStore {
@@ -60,11 +74,14 @@ impl PinStore {
         let root = root
             .canonicalize()
             .map_err(|error| format!("Resolve PIN directory: {error}"))?;
-        Ok(Self { root })
+        Ok(Self {
+            root,
+            sources: Default::default(),
+        })
     }
 
     #[cfg(any(test, all(feature = "screen-tools-fixture", debug_assertions)))]
-    pub fn create<T: Serialize>(
+    pub fn create<T: PinPayload>(
         &self,
         document: &T,
         placement: PinPlacement,
@@ -83,7 +100,7 @@ impl PinStore {
         Ok(format!("{epoch:x}-{:x}-{serial:x}", std::process::id()))
     }
 
-    pub fn create_reserved<T: Serialize>(
+    pub fn create_reserved<T: PinPayload>(
         &self,
         id: &str,
         document: &T,
@@ -91,21 +108,15 @@ impl PinStore {
     ) -> Result<(), String> {
         placement.validate()?;
         let path = self.path(id)?;
-        if path.exists() {
+        if path.try_exists().map_err(|e| e.to_string())? {
             // A previous commit may have succeeded before directory sync failed.
-            let _: PersistedPin<serde::de::IgnoredAny> = self.load(&path)?;
+            self.read_record::<serde::de::IgnoredAny>(&path)?;
             return self.save(id, document, placement);
         }
-        let record = PersistedPin {
-            schema: SCHEMA,
-            id: id.to_owned(),
-            placement,
-            document,
-        };
-        self.write(id, &record, false)
+        self.commit(id, document, placement, false)
     }
 
-    pub fn save<T: Serialize>(
+    pub fn save<T: PinPayload>(
         &self,
         id: &str,
         document: &T,
@@ -114,13 +125,60 @@ impl PinStore {
         placement.validate()?;
         let path = self.path(id)?;
         check_record_file(&path)?;
+        self.commit(id, document, placement, true)
+    }
+
+    fn commit<T: PinPayload>(
+        &self,
+        id: &str,
+        document: &T,
+        placement: PinPlacement,
+        replace: bool,
+    ) -> Result<(), String> {
+        let old = if replace {
+            self.previous_source(id)?
+        } else {
+            None
+        };
+        let image = document.image()?;
+        let mut staged = None;
+        let source = if let Some(image) = image {
+            if let Some(previous) = old
+                .as_ref()
+                .filter(|cached| cached.matches(&self.root, id, image))
+            {
+                Some(previous.source.clone())
+            } else {
+                let (source, file) = Source::stage(&self.root, id, image)?;
+                staged = Some(file);
+                Some(source)
+            }
+        } else {
+            None
+        };
         let record = PersistedPin {
-            schema: SCHEMA,
+            schema: if source.is_some() { SPLIT } else { INLINE },
             id: id.to_owned(),
             placement,
-            document,
+            source,
+            document: document.edits(),
         };
-        self.write(id, &record, true)
+        let remaining = MAX_RECORD_BYTES - image.map_or(0, |image| image.rgba.len() as u64);
+        let retired = if staged.is_some()
+            && let Some(old) = old
+        {
+            old.prepare_remove(&self.root, id)?
+        } else {
+            None
+        };
+        self.write(id, &record, replace, remaining, staged)?;
+        if let (Some(source), Some(image)) = (record.source, image) {
+            self.remember(id, Some(source), image);
+            if let Some(retired) = retired {
+                retired.remove()?;
+            }
+        }
+        Ok(())
     }
 
     pub fn record_paths(&self, errors: &mut Vec<(PathBuf, String)>) -> Vec<PathBuf> {
@@ -146,7 +204,7 @@ impl PinStore {
     }
 
     #[cfg(any(test, all(feature = "screen-tools-fixture", debug_assertions)))]
-    pub fn restore<T: DeserializeOwned>(&self) -> RestorePins<T> {
+    pub fn restore<T: PinPayload + DeserializeOwned>(&self) -> RestorePins<T> {
         let mut result = RestorePins {
             pins: Vec::new(),
             errors: Vec::new(),
@@ -171,8 +229,17 @@ impl PinStore {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
             Err(error) => return Err(format!("Inspect PIN recovery record: {error}")),
         }
+        let retired = match self.previous_source(id)? {
+            Some(source) => source.prepare_remove(&self.root, id)?,
+            None => None,
+        };
         fs::remove_file(path).map_err(|error| format!("Close PIN recovery record: {error}"))?;
-        sync_directory(&self.root)
+        sync_directory(&self.root)?;
+        if let Some(retired) = retired {
+            retired.remove()?;
+        }
+        self.sources.lock().unwrap().remove(id);
+        Ok(())
     }
 
     fn path(&self, id: &str) -> Result<PathBuf, String> {
@@ -187,20 +254,36 @@ impl PinStore {
         Ok(self.root.join(format!("{id}.json")))
     }
 
-    pub fn load<T: DeserializeOwned>(&self, path: &Path) -> Result<PersistedPin<T>, String> {
+    pub fn load<T: PinPayload + DeserializeOwned>(
+        &self,
+        path: &Path,
+    ) -> Result<PersistedPin<T>, String> {
+        T::read(self, path)
+    }
+
+    fn read_record<T: DeserializeOwned>(&self, path: &Path) -> Result<PersistedPin<T>, String> {
+        if path.parent() != Some(self.root.as_path()) {
+            return Err("PIN recovery record is outside its directory".into());
+        }
         check_record_file(path)?;
         let reader = BufReader::new(
             File::open(path).map_err(|error| format!("Open PIN recovery record: {error}"))?,
         );
         let record: PersistedPin<T> = serde_json::from_reader(reader)
             .map_err(|error| format!("Read PIN recovery record: {error}"))?;
-        if record.schema != SCHEMA {
+        if !matches!(
+            (record.schema, record.source.is_some()),
+            (INLINE, false) | (SPLIT, true)
+        ) {
             return Err(format!("Unsupported PIN schema {}", record.schema));
         }
         if self.path(&record.id)? != path {
             return Err("PIN recovery identity does not match its filename".into());
         }
         record.placement.validate()?;
+        if let Some(source) = &record.source {
+            source.path(&self.root, &record.id)?;
+        }
         Ok(record)
     }
 
@@ -209,6 +292,8 @@ impl PinStore {
         id: &str,
         record: &PersistedPin<T>,
         replace: bool,
+        remaining: u64,
+        staged: Option<tempfile::NamedTempFile>,
     ) -> Result<(), String> {
         let path = self.path(id)?;
         let mut pending = tempfile::Builder::new()
@@ -220,7 +305,7 @@ impl PinStore {
             // The final partial chunk must pass the same limit before publication.
             let mut writer = BufWriter::new(BoundedWriter {
                 inner: pending.as_file_mut(),
-                remaining: MAX_RECORD_BYTES,
+                remaining,
             });
             serde_json::to_writer(&mut writer, record)
                 .map_err(|error| format!("Write PIN recovery record: {error}"))?;
@@ -232,16 +317,29 @@ impl PinStore {
             .as_file()
             .sync_all()
             .map_err(|error| format!("Sync PIN recovery record: {error}"))?;
-        if replace {
+        // Only the descriptor commits a revision. Until publication, a new
+        // image is temporary and never referenced by the previous descriptor.
+        let new_path = staged
+            .map(|file| file.into_temp_path().keep())
+            .transpose()
+            .map_err(|e| format!("Publish PIN pixels: {e}"))?;
+        let published = if replace {
             pending.persist(path)
         } else {
             pending.persist_noclobber(path)
+        };
+        if let Err(error) = published {
+            if let Some(path) = new_path {
+                let _ = fs::remove_file(path);
+            }
+            return Err(format!("Commit PIN recovery record: {}", error.error));
         }
-        .map_err(|error| format!("Commit PIN recovery record: {}", error.error))?;
         #[cfg(all(feature = "screen-tools-fixture", debug_assertions))]
         if std::env::var_os("AMEOW_CAPTURE_TRACE").is_some() {
             eprintln!("capture_trace phase=pin_commit id={id} replace={replace}");
         }
+        // Invalidate even if the directory sync fails after publication.
+        self.sources.lock().unwrap().remove(id);
         sync_directory(&self.root)
     }
 }
@@ -273,13 +371,13 @@ impl<W: Write> Write for BoundedWriter<W> {
     }
 }
 
-fn check_record_file(path: &Path) -> Result<(), String> {
+fn check_record_file(path: &Path) -> Result<u64, String> {
     let metadata = fs::symlink_metadata(path)
         .map_err(|error| format!("Inspect PIN recovery record: {error}"))?;
     if !metadata.file_type().is_file() || metadata.len() > MAX_RECORD_BYTES {
         return Err("PIN recovery record is not a supported regular file".into());
     }
-    Ok(())
+    Ok(metadata.len())
 }
 
 fn sync_directory(path: &Path) -> Result<(), String> {
@@ -375,6 +473,7 @@ mod tests {
     #[test]
     fn failed_serialization_leaves_previous_pin_available_for_retry() {
         struct Fails;
+        impl PinPayload for Fails {}
         impl Serialize for Fails {
             fn serialize<S: serde::Serializer>(&self, _: S) -> Result<S::Ok, S::Error> {
                 Err(serde::ser::Error::custom("injected write failure"))
