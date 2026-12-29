@@ -211,10 +211,12 @@ impl Coordinator {
         }
     }
     fn snapshot(&self) -> Snapshot {
+        (*self.shared_snapshot()).clone()
+    }
+    fn shared_snapshot(&self) -> Arc<Snapshot> {
         // Projection lock never surrounds filesystem/process/authority operations. The full
         // previous authoritative snapshot remains readable during a slow atomic publication.
-        let snapshot = { lock(&self.published).clone() };
-        (*snapshot).clone()
+        lock(&self.published).clone()
     }
     // The logical queue owns admission, shared preparation and the actual attempt join.
     fn start_prepared(

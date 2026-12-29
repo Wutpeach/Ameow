@@ -353,6 +353,27 @@ mod tests {
     }
 
     #[test]
+    fn shared_snapshot_reuses_publication_and_preserves_prior_jobs() -> Result<(), String> {
+        let root = tempfile::tempdir().unwrap();
+        let backend = fake_backend(root.path());
+        let job = backend.submit("https://youtu.be/00000000001".into())?;
+        let before = backend.shared_snapshot();
+        for _ in 0..100 {
+            assert!(backend.shared.poll_attempts().is_empty());
+            assert!(Arc::ptr_eq(&before, &backend.shared_snapshot()));
+        }
+        assert!(backend.submit("".into()).is_err());
+        assert_eq!(backend.shared_snapshot().jobs.len(), 1);
+        backend.submit("https://youtu.be/00000000002".into())?;
+        let after = backend.shared_snapshot();
+        assert!(after.revision > before.revision);
+        assert_eq!(before.jobs.len(), 1);
+        assert_eq!(before.jobs[0].job_id, job);
+        assert_eq!(after.jobs.len(), 2);
+        Ok(())
+    }
+
+    #[test]
     fn download_preferences_control_fifo_admission_and_preserve_owners_when_lowered() -> Result<(), String> {
         let root = tempfile::tempdir().unwrap();
         let backend = fake_backend(root.path());
@@ -3582,9 +3603,10 @@ impl Model {
                 .or_else(|| prepared.filter(|lease| lease.satisfies(&requirements)).cloned());
             if let Some(lease) = lease {
                 if selected.is_none() { selected = Some(AvailableLaunch { job: *job, requirements, lease }); }
-            } else {
+            } else if record.view.phase != JobPhase::Preparing || record.view.message != "Waiting for required download components" {
                 record.view.phase = JobPhase::Preparing;
                 record.view.message = "Waiting for required download components".into();
+                self.revision += 1;
             }
         }
         let mut selected = selected?;
@@ -3751,6 +3773,24 @@ type PreparationTest = Arc<
         + Sync,
 >;
 impl Shared {
+    fn poll_attempts(&self) -> Vec<(u64, RunningAttempt)> {
+        let mut model = lock(&self.model);
+        let revision = model.revision;
+        let running: Vec<_> = model.records.iter()
+            .filter_map(|(&job, record)| record.running.as_ref().map(|run| {
+                (job, run.owner.is_finished(), run.runner.shared_snapshot())
+            })).collect();
+        let mut finished = Vec::new();
+        for (job, ready, snapshot) in running {
+            project_attempt(&mut model, job, &snapshot);
+            // Held attempts keep their slot until their actual owner finishes.
+            if ready && let Some(attempt) = model.records.get_mut(&job).unwrap().running.take() {
+                finished.push((job, attempt));
+            }
+        }
+        if model.revision != revision { self.publish(&model); }
+        finished
+    }
     fn publish(&self, model: &Model) {
         let mut snapshot = model.snapshot();
         snapshot.preparation_held &= *lock(&self.preparation_owner_live);
@@ -3882,8 +3922,11 @@ impl DownloadCoordinator {
         assert!(self.shared.manager.root.is_file());
     }
     pub fn snapshot(&self) -> QueueSnapshot {
-        let view = lock(&self.shared.published).clone();
-        (*view).clone()
+        (*self.shared_snapshot()).clone()
+    }
+    /// Share the immutable publication without copying jobs and their event histories.
+    pub fn shared_snapshot(&self) -> Arc<QueueSnapshot> {
+        lock(&self.shared.published).clone()
     }
     #[cfg(target_os = "macos")]
     pub fn app_update_owner_progress(&self) -> u64 {
@@ -4156,7 +4199,10 @@ impl DownloadCoordinator {
         let _ordered = lock(&self.shared.command_gate);
         let safe_to_stop = {
             let mut model = lock(&self.shared.model);
-            model.app_update_draining = true;
+            if !model.app_update_draining {
+                model.app_update_draining = true;
+                self.shared.publish(&model);
+            }
             model.records.values().all(|r| r.view.phase.terminal() && r.view.resources_released)
                 && model.active() == 0 && !model.preparing && !model.preparation_held
                 && !model.preparation_owner_lost && model.update_request.is_none()
@@ -4826,32 +4872,7 @@ fn dispatch(shared: Arc<Shared>) {
             break;
         }
 
-        // Join only finished owners. Held attempt remains in its exact owning thread and retains slot.
-        let finished: Vec<_> = {
-            let mut model = lock(&shared.model);
-            let jobs: Vec<_> = model.records.keys().copied().collect();
-            let mut finished = Vec::new();
-            for job in jobs {
-                let ready = model.records.get(&job).and_then(|r| r.running.as_ref())
-                    .is_some_and(|r| r.owner.is_finished());
-                let snapshot = model
-                    .records
-                    .get(&job)
-                    .and_then(|r| r.running.as_ref())
-                    .map(|attempt| attempt.runner.snapshot());
-                if let Some(snapshot) = snapshot {
-                    project_attempt(&mut model, job, &snapshot);
-                    if ready
-                        && let Some(attempt) =
-                            model.records.get_mut(&job).and_then(|r| r.running.take())
-                    {
-                        finished.push((job, attempt));
-                    }
-                }
-            }
-            shared.publish(&model);
-            finished
-        };
+        let finished = shared.poll_attempts();
         for (job, attempt) in finished {
             let joined = attempt.owner.join();
             let snapshot = attempt.runner.snapshot();
@@ -5023,6 +5044,7 @@ fn dispatch(shared: Arc<Shared>) {
                     true
                 } else {
                     model.mark_preparation_owner_lost();
+                    shared.publish(&model);
                     false
                 }
             };
@@ -5052,8 +5074,8 @@ fn dispatch(shared: Arc<Shared>) {
                     record.view.message = "Preparing shared official runtime".into();
                     record.view.revision += 1;
                 }
+                shared.publish(&model);
             }
-            shared.publish(&model);
             need
         };
         if need_preparation {
@@ -5277,7 +5299,11 @@ fn dispatch(shared: Arc<Shared>) {
         if candidate.is_none() {
             loop {
                 let mut model = lock(&shared.model);
-                let Some(selected) = model.select_available(&shared, prepared.as_ref()) else { break; };
+                let revision = model.revision;
+                let Some(selected) = model.select_available(&shared, prepared.as_ref()) else {
+                    if model.revision != revision { shared.publish(&model); }
+                    break;
+                };
                 let job = selected.job;
                 let runner = Arc::new(Coordinator::with_services(shared.services.clone()));
                 #[cfg(test)]

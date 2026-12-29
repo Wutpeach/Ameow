@@ -224,7 +224,7 @@ impl Maintenance {
         if self.lifecycle.poll(queue) { self.exit_ready = self.lifecycle.exit_ready(); }
     }
     pub fn settings(&self, queue: &DownloadCoordinator) -> Value {
-        let mut result = json!(queue.snapshot().settings);
+        let mut result = json!(queue.shared_snapshot().settings);
         if let Some(updates) = &self.updates {
             let view = updates.snapshot();
             result["app_update"] = if updates.preferences_known() {json!(view.preferences)} else {Value::Null};
@@ -325,7 +325,7 @@ impl Maintenance {
             native.begin().map_err(rejected)?;
         }
         let saved = (|| {
-            let mut settings = queue.snapshot().settings;
+            let mut settings = queue.shared_snapshot().settings.clone();
             match key {
                 "download" => {
                     settings.download = serde_json::from_value(value.clone()).map_err(|error| ControlError::new("E_INVALID_REQUEST", format!("Invalid download preferences: {error}")))?;
@@ -436,7 +436,7 @@ impl Maintenance {
                 saved
                     .as_ref()
                     .ok()
-                    .map(|settings| (settings.clone(), queue.snapshot().revision)),
+                    .map(|settings| (settings.clone(), queue.shared_snapshot().revision)),
             )
             .map_err(|error| {
                 ControlError::new(
@@ -450,7 +450,7 @@ impl Maintenance {
         Ok(result)
     }
     pub fn components(&self, queue: &DownloadCoordinator) -> Value {
-        let snapshot = queue.snapshot();
+        let snapshot = queue.shared_snapshot();
         let entries: Vec<_> = [Downloader::YtDlp].iter().map(|&component| {
             let check = self.upstream.as_ref().map(|owner| owner.snapshot_for(component));
             json!({"component":component.label(),"update":snapshot.component_update(component),
@@ -462,7 +462,7 @@ impl Maintenance {
         let Some(operation) = &self.component_operation else {
             return Value::Null;
         };
-        let snapshot = queue.snapshot();
+        let snapshot = queue.shared_snapshot();
         let results: Vec<_> = operation.targets.iter().map(|&component| {
             if let Some((_, result)) = operation.settled.borrow().iter().find(|(target, _)| *target == component) { return result.clone(); }
             if let Some((_, error)) = operation.rejected.iter().find(|(item,_)| *item == component) {
@@ -545,7 +545,7 @@ impl Maintenance {
                     None
                 } else {
                     let check = upstream.snapshot_for(component);
-                    let current = queue.snapshot().component_update(component).active_version;
+                    let current = queue.shared_snapshot().component_update(component).active_version;
                     let Some(Ok(version)) = check.result else {
                         return Err(rejected(
                             "Check this component successfully before updating",
@@ -671,14 +671,14 @@ impl Maintenance {
             |updates| json!(updates.snapshot()),
         );
         result["operation"] = if self.lifecycle_pending() {
-            self.lifecycle.snapshot(queue.snapshot().stopped)
+            self.lifecycle.snapshot(queue.shared_snapshot().stopped)
         } else {
             self.updates
                 .as_ref()
                 .map_or(Value::Null, |updates| json!(updates.tracked()))
         };
         self.retain_install_status(&mut result);
-        result["queue_stopped"] = json!(queue.snapshot().stopped);
+        result["queue_stopped"] = json!(queue.shared_snapshot().stopped);
         result
     }
     fn retain_install_before_action(&self) -> Result<(), ControlError> {

@@ -568,7 +568,7 @@ impl Prototype {
     fn cat_appearance(&self) -> ameow_next::cat_appearance::CatAppearance {
         #[cfg(any(test, all(feature = "app-update-fixture", debug_assertions)))]
         if let Some(appearance) = self.fixture_appearance { return appearance; }
-        self.downloads.as_ref().and_then(|ui| ui.settings())
+        self.downloads.as_ref().and_then(|ui| ui.settings_ref())
             .map(|settings| settings.appearance()).unwrap_or_default()
     }
     fn clear_directory_drag(&mut self) {
@@ -598,7 +598,7 @@ impl Prototype {
         }));
     }
     fn refresh_preferences(&mut self,cx:&mut Context<Self>) {
-        if self.shortcut_allowed && let Some(settings) = self.downloads.as_ref().and_then(|ui| ui.settings()) {
+        if self.shortcut_allowed && let Some(settings) = self.downloads.as_ref().and_then(|ui| ui.settings_ref()) {
             self.shortcut.observe(&settings.shortcut);
             self.notes_shortcut.observe(&settings.notes_shortcut);
         }
@@ -611,7 +611,7 @@ impl Prototype {
             if self.model.reduced != reduced { self.model.set_reduced(reduced, now); }
             self.last_system_preferences_ms = now;
         }
-        if let Some(settings) = self.downloads.as_ref().and_then(|ui| ui.settings()) {
+        if let Some(settings) = self.downloads.as_ref().and_then(|ui| ui.settings_ref()) {
             (self.night, self.language) = self.system_preferences.effective(settings.theme, settings.language);
         }
         if let Some(ui) = &mut self.downloads { ui.language = self.language; }
@@ -662,7 +662,7 @@ impl Prototype {
         if self.surface_menu.is_open() { return; }
         if !self.model.target_full || self.model.fullness < 0.999 { return; }
         if self.downloads.as_ref().is_some_and(|ui| ui.queue_open || ui.exit_open) { return; }
-        let quality = self.downloads.as_ref().and_then(|ui| ui.settings()).map(|s| s.quality);
+        let quality = self.downloads.as_ref().and_then(|ui| ui.settings_ref()).map(|s| s.quality);
         self.full_info_pinned = false;
         if let Some(ui) = &mut self.downloads { ui.preparation_hovered = false; }
         self.surface_menu.open(quality, self.now());
@@ -791,7 +791,7 @@ impl Prototype {
         }
         if self.preview.is_none() {
             let ready = self.model.locks.drop && self.directory_drag.as_ref().is_some_and(|(_, ready)| *ready)
-                && self.downloads.as_ref().is_some_and(|ui| ui.background_actions_available() && ui.settings().is_some())
+                && self.downloads.as_ref().is_some_and(|ui| ui.background_actions_available() && ui.settings_ref().is_some())
                 && !self.surface_menu.is_open();
             self.model.directory_hover(ready, now);
         }

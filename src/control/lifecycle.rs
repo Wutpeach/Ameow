@@ -252,7 +252,7 @@ impl Lifecycle {
         // Close GUI and CLI admission before acknowledging the request. The next
         // desktop poll may process a GUI command before it polls this lifecycle.
         queue.drain_for_app_update();
-        Ok(self.snapshot(queue.snapshot().stopped))
+        Ok(self.snapshot(queue.shared_snapshot().stopped))
     }
     pub fn snapshot(&self, stopped: bool) -> Value {
         match &self.operation {
