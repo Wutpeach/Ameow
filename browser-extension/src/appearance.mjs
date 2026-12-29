@@ -23,7 +23,8 @@ export class Appearance {
     return this.pending;
   }
   async read() {
-    const previous = await this.current();
+    const {appearance:cached} = await this.api.storage.local.get('appearance');
+    const previous = normalizeAppearance(cached);
     let timeout;
     try {
       const request_id = crypto.randomUUID();
@@ -31,7 +32,9 @@ export class Appearance {
         new Promise((_, reject) => { timeout = setTimeout(() => reject(Error('E_BRIDGE')), 5000); })]);
       if (reply?.version !== 1 || !reply.ok || reply.request_id && reply.request_id !== request_id || !reply.appearance && !reply.settings) return previous;
       const appearance = normalizeAppearance(reply, previous);
-      await this.api.storage.local.set({appearance});
+      if (cached?.cat_appearance !== appearance.cat_appearance || cached.theme !== appearance.theme || Object.keys(cached).length !== 2) {
+        await this.api.storage.local.set({appearance});
+      }
       if (this.renderIcon) await this.renderIcon(appearance);
       return appearance;
     } catch { return previous; } finally { clearTimeout(timeout); }
