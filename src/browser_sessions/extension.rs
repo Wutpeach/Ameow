@@ -170,7 +170,7 @@ fn load(data_root: &Path) -> Result<State> {
     Ok(state)
 }
 
-fn write(data_root: &Path, action: impl FnOnce(&mut State) -> Result<()>) -> Result<()> {
+fn write(data_root: &Path, action: impl FnOnce(&mut State) -> Result<bool>) -> Result<()> {
     let directory = data_root.join("extension-update");
     protection::directory(&directory)?;
     let lock = OpenOptions::new()
@@ -182,7 +182,7 @@ fn write(data_root: &Path, action: impl FnOnce(&mut State) -> Result<()>) -> Res
         .map_err(|_| storage())?;
     lock.try_lock().map_err(|_| storage())?;
     let mut state = load(data_root)?;
-    action(&mut state)?;
+    if !action(&mut state)? { return Ok(()); }
     let bytes = serde_json::to_vec(&state).map_err(|_| storage())?;
     if bytes.len() as u64 > MAX_JSON {
         return Err(storage());
@@ -236,6 +236,12 @@ pub fn report_loaded(
             .as_ref()
             .filter(|a| !identity.matches(a))
             .map(Identity::key);
+        if state.last_source.as_deref() == Some(source_id)
+            && state.reports.get(source_id).is_some_and(|report|
+                report.loaded == identity && report.pending_target == pending_target)
+        {
+            return Ok(false);
+        }
         state.reports.insert(
             source_id.to_owned(),
             Observation {
@@ -244,7 +250,7 @@ pub fn report_loaded(
             },
         );
         state.last_source = Some(source_id.to_owned());
-        Ok(())
+        Ok(true)
     })
 }
 
@@ -254,14 +260,15 @@ pub fn mark_seen(data_root: &Path, extension_directory: &Path) -> Result<()> {
         return Ok(());
     };
     write(data_root, |state| {
-        if state
+        if state.seen.as_ref() != Some(&available.version) && state
             .reports
             .values()
             .any(|r| r.pending_target.is_some() && !r.loaded.matches(&available))
         {
             state.seen = Some(available.version);
+            return Ok(true);
         }
-        Ok(())
+        Ok(false)
     })
 }
 
@@ -290,6 +297,25 @@ mod tests {
             b"// synthetic compiled worker fixture",
         )
         .unwrap();
+    }
+    #[test]
+    fn unchanged_reports_and_views_do_not_replace_state() {
+        let root = tempfile::tempdir().unwrap();
+        let files = root.path().join("extension");
+        let path = root.path().join("extension-update/state.json");
+        let source = "1".repeat(32);
+        install(&files, &identity('b'));
+        mark_seen(root.path(), &files).unwrap();
+        assert!(!path.exists());
+        report_loaded(root.path(), &files, &source, identity('a')).unwrap();
+        mark_seen(root.path(), &files).unwrap();
+        let stamp = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+        fs::File::options().write(true).open(&path).unwrap().set_modified(stamp).unwrap();
+        report_loaded(root.path(), &files, &source, identity('a')).unwrap();
+        mark_seen(root.path(), &files).unwrap();
+        assert_eq!(fs::metadata(&path).unwrap().modified().unwrap(), stamp);
+        fs::write(&path, b"invalid").unwrap();
+        assert!(report_loaded(root.path(), &files, &source, identity('a')).is_err());
     }
     #[test]
     fn disk_replacement_and_viewing_do_not_confirm_or_create_a_reload() {
