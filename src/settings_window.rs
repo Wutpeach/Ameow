@@ -288,6 +288,7 @@ impl Page {
 }
 struct PreferenceSelect {
     kind: PreferenceKind, trigger: FocusHandle, menu: FocusHandle, open: bool, cursor: usize,
+    trigger_focused: bool,
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ButtonStyle {
@@ -477,7 +478,7 @@ impl SettingsWindow {
             select_subscriptions.push(cx.on_focus_out(&menu, window, move |this, _, _, cx| {
                 if this.selects[index].open { this.selects[index].open = false; cx.notify(); }
             }));
-            PreferenceSelect { kind, trigger, menu, open: false, cursor: kind.selected(&projection).unwrap_or(0) }
+            PreferenceSelect { kind, trigger, menu, trigger_focused: false, open: false, cursor: kind.selected(&projection).unwrap_or(0) }
         }).collect();
         let mut control_focus = HashMap::new();
         let mut shortcut_subscriptions = Vec::new();
@@ -729,9 +730,11 @@ impl SettingsWindow {
         container.relative().flex_none()
             .child(gpui_base::Button::new(id).disabled(self.passive.get()).track_focus(&focus).accessibility_label(label)
                 .size(px(tokens::SMALL_ICON_BUTTON_SIZE)).flex().items_center().justify_center().rounded(px(4.))
-                .border_1().border_color(transparent_black()).cursor_pointer()
-                .hover(move |s| tokens::icon_hover(s, p)).active(move |s| s.bg(p.border))
-                .focus(move |s| s.border_color(p.neutral))
+                .border_1().border_color(transparent_black())
+                .when(open, |s| s.bg(p.badge))
+                .when(!self.passive.get(), |s| s.cursor_pointer()
+                    .hover(move |s| tokens::icon_hover(s, p)).active(move |s| s.bg(p.border))
+                    .when(self.keyboard_focus, |s| s.focus(move |s| s.border_color(p.blue))))
                 .when(!open, |s| s.tooltip_above(&self.tooltips, move |_, cx| cx.new(|_| HelpTooltip {
                     text: tooltip.clone(), night: p.night,
                 }).into()))
@@ -963,12 +966,14 @@ impl SettingsWindow {
         let trigger_bounds = Rc::new(Cell::new(None::<Bounds<Pixels>>));
         let measured_trigger = trigger_bounds.clone();
         let trigger = div().id(("preference-trigger", index)).h(px(32.)).w_full().px(px(10.)).rounded(px(tokens::FIELD_RADIUS))
-            .border_1().border_color(if open { p.blue } else { material.control_edge() }).bg(material.control_fill())
+            .border_1().border_color(if enabled && self.keyboard_focus && (open || select.trigger_focused) { p.blue } else { material.control_edge() })
+            .bg(if open { p.badge } else { material.control_fill() })
             .flex().items_center().justify_between().gap(px(8.)).text_size(px(12.))
             .text_color(if enabled { p.primary_text() } else { p.disabled_text() })
             .child(value_label.clone())
             .child(svg().path("icons/chevron-down.svg").size(px(12.)).text_color(p.neutral))
-            .when(enabled, |s| s.cursor_pointer().on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .when(enabled, |s| s.cursor_pointer().hover(move |s| s.bg(p.badge)).active(move |s| s.bg(p.border))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(cx.listener(move |this, _, window, cx| this.set_preference_open(index, !open, window, cx))));
         let mut root = gpui_base::Select::new(id).open(open).disabled(!enabled)
             .focus_handle(&select.trigger).content_focus_handle(&select.menu)
@@ -1845,6 +1850,7 @@ impl Render for SettingsWindow {
         #[cfg(all(windows, feature="app-update-fixture", debug_assertions))]
         latency::mark("first-render-enter");
         self.advance_settings_wheel(window);
+        for select in &mut self.selects { select.trigger_focused = select.trigger.is_focused(window); }
         tokens::sync_kit_theme(self.projection.night, cx);
         self.motion.begin(self.projection.reduced);
         let p = Palette::new(self.projection.night);
@@ -1950,15 +1956,12 @@ impl Render for SettingsWindow {
             .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 this.wheel.clear();
                 this.update_interaction(cx);
+                if !this.keyboard_focus { this.keyboard_focus = true; cx.notify(); }
                 if this.overlay.is_some() {
                     this.extension_take_over();
                     if event.keystroke.key == "escape" { this.close_settings_overlay(window,cx); cx.stop_propagation(); return; }
                 }
                 if this.shortcut_key(event, window, cx) { cx.stop_propagation(); return; }
-                if !this.keyboard_focus {
-                    this.keyboard_focus = true;
-                    cx.notify();
-                }
                 if this.notices_key(&event.keystroke.key, window, cx) {
                     cx.stop_propagation();
                     return;

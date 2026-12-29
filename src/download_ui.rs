@@ -2586,7 +2586,7 @@ impl Prototype {
                 .when(!cancel, |button| button
                     .hover(move |s| crate::tokens::icon_hover(s, p))
                     .active(move |s| s.bg(p.border)))
-                .focus(move |s| s.border_color(p.blue))
+                .when(self.corner_keyboard, |b| b.focus(move |s| s.border_color(p.blue)))
                 .on_mouse_down(MouseButton::Left, cx.listener(|_, _, _, cx| cx.stop_propagation()))
                 // GPUI sends focused Enter/Space key-up through this same click handler.
                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -2746,7 +2746,8 @@ impl Prototype {
                         .accessibility_label(ui.language.text("返回", "Back"))
                         .size(px(24.)).flex_none().flex().items_center().justify_center()
                         .rounded_full().border_1().border_color(transparent_black()).text_color(p.neutral)
-                        .cursor_pointer().hover(move |s| crate::tokens::icon_hover(s, p)).focus(move |s| s.border_color(p.neutral))
+                        .cursor_pointer().hover(move |s| crate::tokens::icon_hover(s, p)).active(move |s| s.bg(p.border))
+                        .when(self.corner_keyboard, |b| b.focus(move |s| s.border_color(p.blue)))
                         .tooltip_above(&self.tooltips, {
                             let label = ui.language.text("返回", "Back");
                             move |_, cx| cx.new(|_| crate::settings_window::HelpTooltip { text: label.into(), night: p.night }).into()
@@ -2821,7 +2822,7 @@ impl Prototype {
                 .cursor_pointer()
                 .when(!dismiss && !retry, |button| button.bg(p.badge)
                     .hover(move |s| crate::tokens::icon_hover(s, p)).active(move |s| s.bg(p.border)))
-                .focus(move |s| s.border_color(p.neutral))
+                .when(self.corner_keyboard, |b| b.focus(move |s| s.border_color(p.blue)))
                 .when(!dismiss, |button| button.tooltip_above(&self.tooltips, move |_, cx| cx.new(|_| crate::settings_window::HelpTooltip {
                     text: label.clone(), night: p.night,
                 }).into()))
@@ -2863,6 +2864,7 @@ impl Prototype {
     fn application_update_button(
         &self,
         update: &ameow_next::app_update::service::View,
+        popup_open: bool,
         language: crate::ui_text::Language,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -2872,7 +2874,7 @@ impl Prototype {
         let headline = crate::app_update_ui::headline(update, language);
         let detail = crate::app_update_ui::detail(update, language);
         let tooltip = if detail.is_empty() { headline.clone() } else { format!("{headline}\n{detail}") };
-        gpui_base::Button::new("application-update")
+        gpui_base::Button::new("application-update").tab_stop(popup_open)
             .accessibility_label(format!("{headline}，{label}"))
             .disabled(!enabled)
             .w_full().min_h(px(36.)).h_auto().px(px(10.)).py(px(8.))
@@ -2880,7 +2882,7 @@ impl Prototype {
             .rounded(px(8.)).border_1().border_color(transparent_black())
             .text_color(p.primary_text()).text_size(px(10.)).line_height(px(14.))
             .when(enabled, |button| button.cursor_pointer().hover(move |s| s.bg(p.badge)).active(move |s| s.bg(p.border)))
-            .focus(move |s| s.border_color(p.neutral))
+            .when(enabled && self.corner_keyboard, |b| b.focus(move |s| s.border_color(p.blue)))
             .tooltip_above(&self.tooltips, move |_, cx| cx.new(|_| crate::settings_window::HelpTooltip {
                 text: tooltip.clone(), night: p.night,
             }).into())
@@ -2990,12 +2992,13 @@ impl Prototype {
                 .child(div().flex_1().min_w(px(0.)).font_weight(FontWeight::MEDIUM)
                     .text_size(px(10.)).line_height(px(14.)).text_color(p.primary_text()).child(headline));
             if failed {
-                title = title.child(gpui_base::Button::new("preparation-copy")
+                title = title.child(gpui_base::Button::new("preparation-copy").tab_stop(popup.open)
                         .accessibility_label(copy_label).disabled(ui.preparation_copy_pending)
                         .size(px(24.)).flex_none().flex().items_center().justify_center()
                         .rounded(px(4.)).border_1().border_color(transparent_black())
-                        .cursor_pointer().hover(move |s| crate::tokens::icon_hover(s, p)).active(move |s| s.bg(p.border))
-                        .focus(move |s| s.border_color(p.neutral))
+                        .when(!ui.preparation_copy_pending, |b| b.cursor_pointer()
+                            .hover(move |s| crate::tokens::icon_hover(s, p)).active(move |s| s.bg(p.border))
+                            .when(self.corner_keyboard, |b| b.focus(move |s| s.border_color(p.blue))))
                         .opacity(if ui.preparation_copy_pending { 0.5 } else { 1. })
                         .tooltip_above(&self.tooltips, move |_, cx| cx.new(|_| crate::settings_window::HelpTooltip {
                             text: copy_label.into(), night: p.night,
@@ -3029,12 +3032,12 @@ impl Prototype {
             }
             if failed && can_retry {
                 component_details = component_details.child(div().flex().justify_end().child(
-                    gpui_base::Button::new("preparation-retry")
+                    gpui_base::Button::new("preparation-retry").tab_stop(popup.open)
                         .accessibility_label(ui.language.text("重试准备组件", "Retry component setup"))
                         .min_h(px(24.)).px(px(8.)).flex().items_center().rounded(px(crate::tokens::MENU_ITEM_RADIUS))
                         .border_1().border_color(transparent_black()).bg(p.badge)
                         .text_size(px(10.)).text_color(p.primary_text()).cursor_pointer()
-                        .hover(move |s| s.bg(p.border)).focus(move |s| s.border_color(p.neutral))
+                        .hover(move |s| s.bg(p.border)).when(self.corner_keyboard, |b| b.focus(move |s| s.border_color(p.blue)))
                         .child(ui.language.text("重试", "Retry"))
                         .on_mouse_down(MouseButton::Left, cx.listener(|_, _, _, cx| cx.stop_propagation()))
                         .on_click(cx.listener(|this, _, _, cx| {
@@ -3051,17 +3054,17 @@ impl Prototype {
         if update_attention {
             details = details.child(div()
                 .when(component_visible, |s| s.border_t_1().border_color(p.border))
-                .child(self.application_update_button(&update, ui.language, cx)));
+                .child(self.application_update_button(&update, popup.open, ui.language, cx)));
         }
         if extension_attention {
             let label = ui.language.text("浏览器扩展需要重载", "Reload browser extension");
-            details = details.child(gpui_base::Button::new("extension-update")
+            details = details.child(gpui_base::Button::new("extension-update").tab_stop(popup.open)
                 .accessibility_label(label).w_full().min_h(px(36.)).h_auto().px(px(10.)).py(px(8.))
                 .flex().items_start().justify_start().gap(px(6.)).rounded(px(crate::tokens::MENU_ITEM_RADIUS)).border_1().border_color(transparent_black())
                 .when(component_visible || update_attention, |s| s.border_t_1().border_color(p.border))
                 .text_color(p.primary_text()).text_size(px(10.)).line_height(px(14.))
                 .cursor_pointer().hover(move |s| s.bg(p.badge)).active(move |s| s.bg(p.border))
-                .focus(move |s| s.border_color(p.neutral))
+                .when(self.corner_keyboard, |b| b.focus(move |s| s.border_color(p.blue)))
                 .child(svg().path("icons/blocks.svg").size(px(12.)).mt(px(1.)).flex_none().text_color(p.neutral))
                 .child(div().flex_1().min_w(px(0.)).child(label))
                 .on_mouse_down(MouseButton::Left, cx.listener(|_, _, _, cx| cx.stop_propagation()))
@@ -3098,12 +3101,13 @@ impl Prototype {
                 gpui_base::Button::new("component-preparation-status")
                     .track_focus(&self.info_focus)
                     .accessibility_label(ui.full_notification_label())
+                    .when(self.full_info_pinned, |b| b.bg(p.badge))
                     .relative().size(px(24.)).flex_none().rounded_full()
                     .border_1().border_color(transparent_black())
                     .cursor_pointer()
                     .hover(move |s| crate::tokens::icon_hover(s, p))
                     .active(move |s| s.bg(p.border))
-                    .focus(move |s| s.border_color(p.neutral))
+                    .when(self.corner_keyboard, |b| b.focus(move |s| s.border_color(p.blue)))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.full_info_pinned = !this.full_info_pinned;
                         if let Some(ui) = &mut this.downloads { ui.preparation_hovered = this.full_info_pinned; }

@@ -1356,6 +1356,7 @@ impl Render for Prototype {
             }))
             .capture_any_mouse_down(cx.listener(|this, event: &MouseDownEvent, window, cx| {
                 this.corner_keyboard = false;
+                this.surface_menu.set_keyboard(false);
                 if this.corner.is_open() && !this.full_bounds.contains("corner-cat", event.position)
                     && !(0..this.corner_actions.len()).any(|i| this.full_bounds.contains(&format!("corner-tool-{i}"), event.position)) {
                     this.corner.close(this.now(), this.model.reduced);
@@ -1378,6 +1379,7 @@ impl Render for Prototype {
                 if let Some(ui) = &this.downloads { ui.updates.user_interaction(); }
                 if (event.keystroke.key == "f10" && event.keystroke.modifiers.shift) || event.keystroke.key == "contextmenu" {
                     this.show_context_menu(cx);
+                    this.surface_menu.set_keyboard(true);
                     if this.surface_menu.is_open() { window.focus(&this.menu_focus[this.surface_menu.selected], cx); }
                     cx.stop_propagation(); return;
                 }
@@ -1407,7 +1409,8 @@ impl Render for Prototype {
                 } else if this.corner_key(event.keystroke.key.as_str(), window, cx) {
                     cx.stop_propagation();
                 } else if event.keystroke.key == "tab"
-                    && (this.corner.visible() || this.downloads.as_ref().is_some_and(|ui| ui.queue_open))
+                    && (this.corner.visible() || this.preparation_indicator_visible()
+                        || this.downloads.as_ref().is_some_and(|ui| ui.queue_open || ui.exit_open))
                 {
                     if event.keystroke.modifiers.shift { window.focus_prev(cx); }
                     else { window.focus_next(cx); }

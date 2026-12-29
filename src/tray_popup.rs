@@ -386,6 +386,9 @@ impl Render for TrayPopup {
                 spread_radius: px(0.),
             }])
             .track_focus(&self.focus)
+            .capture_any_mouse_down(cx.listener(|this, _, _, cx| {
+                if this.keyboard { this.keyboard = false; cx.notify(); }
+            }))
             .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 match event.keystroke.key.as_str() {
                     "escape" => {
