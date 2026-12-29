@@ -313,6 +313,10 @@ impl Model {
         self.reduced = reduced;
         if reduced { self.tick(now); }
     }
+    /// The leave grace keeps Full geometry but has already scheduled Compact.
+    pub fn retaining_full(&self) -> bool {
+        self.target_full && self.collapse.is_none()
+    }
     fn schedule_leave(&mut self, now: u64) {
         if !self.pointer && !self.blocked() && self.target_full {
             self.collapse = Some(Deadline {
