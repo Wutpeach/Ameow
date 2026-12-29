@@ -74,7 +74,8 @@ pub fn display_path(path: &str) -> String {
 #[cfg(target_os = "macos")]
 fn command(path: &Path) -> std::process::Command {
     let mut command = std::process::Command::new("/usr/bin/open");
-    command.arg("--").arg(path);
+    // Keep directory syntax even if the saved path has since been replaced by a file.
+    command.arg("--").arg(path.join(""));
     command
 }
 
@@ -102,10 +103,26 @@ mod tests {
 
     #[test]
     fn directory_is_one_exact_argument_without_shell_interpretation() {
-        let path = Path::new("目录 空格/--作品");
+        let path = Path::new("/Users/Shared/目录 空格/--作品");
         let command = command(path);
         let args: Vec<_> = command.get_args().collect();
         assert_eq!(command.get_program(), OsStr::new("/usr/bin/open"));
-        assert_eq!(args, [OsStr::new("--"), path.as_os_str()]);
+        assert_eq!(args, [OsStr::new("--"), OsStr::new("/Users/Shared/目录 空格/--作品/")]);
+        for root in ["/", "/Volumes/Media/"] {
+            assert_eq!(super::command(Path::new(root)).get_args().nth(1), Some(OsStr::new(root)));
+        }
+    }
+
+    #[test]
+    fn directory_argument_rejects_replacement_file_at_filesystem_boundary() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("output");
+        std::fs::create_dir(&path).unwrap();
+        let open = command(&path);
+        let arg = Path::new(open.get_args().nth(1).unwrap());
+        assert!(arg.is_absolute() && arg.is_dir());
+        std::fs::remove_dir(&path).unwrap();
+        std::fs::write(&path, b"ordinary file").unwrap();
+        assert_eq!(arg.metadata().unwrap_err().kind(), io::ErrorKind::NotADirectory);
     }
 }
