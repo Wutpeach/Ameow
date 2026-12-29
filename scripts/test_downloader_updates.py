@@ -324,8 +324,309 @@ class RecommendationCompatibility(unittest.TestCase):
                 self.assertTrue(all((root / name).read_bytes() == data for name, data in before.items()))
 
 
+class PullRequestMetadata(unittest.TestCase):
+    def setUp(self):
+        import yaml
+        from contextlib import chdir
+        jobs = yaml.load((u.ROOT / '.github/workflows/pr-checks.yml').read_bytes(), Loader=yaml.BaseLoader)['jobs']
+        self.scope = jobs['scope']
+        self.native = jobs['downloader-native']
+        self.steps = {step['id']: step for step in self.scope['steps'] if 'id' in step}
+        lines = self.steps['pinned']['run'].splitlines()
+        self.assertEqual(lines[0], "/usr/bin/python3 -I -B <<'PY'")
+        self.code = '\n'.join(lines[1:-1])
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(chdir(self.root))
+        self.output = self.root / 'yt-release.json'
+        self.enterContext(patch.dict(os.environ, RUNNER_TEMP=str(self.root), GITHUB_OUTPUT=str(self.root / 'output')))
+        self.tag = u.component(json.loads(snapshot()[u.WINDOWS]), 'yt-dlp')['version']
+        self.packages = assets(self.tag)
+        self.url = u.API + 'tags/' + self.tag
+        self.raw = dict(tag_name=self.tag, draft=False, prerelease=False, assets=[
+            dict(name=name, browser_download_url=self.packages['yt-dlp-' + target].url,
+                 size=len(self.packages['yt-dlp-' + target].data)) for target, name in u.PACKAGES])
+        for name, data in u.generate(snapshot(), {'yt-dlp': self.tag}, self.packages, '0.9.0').files.items():
+            path = self.root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
+        bridge = Path('src/download/adapters/yt_dlp/aria2.py')
+        bridge.parent.mkdir(parents=True)
+        bridge.write_bytes((u.ROOT / bridge).read_bytes())
+        self.opener = self.enterContext(patch('urllib.request.build_opener'))
+        self.http = self.opener.return_value.open
+        self.git = self.enterContext(patch.object(u.subprocess, 'check_output'))
+
+    def execute(self, path=u.WINDOWS):
+        def diff(command):
+            self.assertNotIn(u.TOKEN, os.environ)
+            self.assertEqual(command[0:2], ['/usr/bin/git', 'diff'])
+            return path.encode() + b'\0'
+        self.git.side_effect = diff
+        self.http.return_value = http_response(self.url, json.dumps(self.raw).encode())
+        with patch.dict(os.environ, {u.TOKEN: 'test-secret'}):
+            exec(self.code, {})
+
+    def test_trusted_step_precedes_pr_code_and_matches_native_scope(self):
+        import ast
+        import inspect
+        import pr_checks
+        self.assertEqual(list(self.steps), ['pinned', 'descriptor', 'paths'])
+        self.assertEqual(self.steps['descriptor']['with']['retention-days'], '1')
+        self.assertIn('steps.descriptor.outputs.artifact-id', self.scope['outputs']['metadata'])
+        self.assertIn('needs.scope.outputs.metadata', str(self.native))
+        self.assertIn('--validate-current --release-metadata', str(self.native))
+        self.assertNotIn(u.TOKEN, str(self.native))
+        def path_set(source):
+            values, = [node for node in ast.walk(ast.parse(source)) if isinstance(node, ast.Set)]
+            return ast.literal_eval(values)
+        self.assertEqual(path_set(self.code), path_set(inspect.getsource(pr_checks.downloader_native)))
+        with self.assertRaises(SystemExit) as skipped:
+            self.execute('docs/notes.md')
+        self.assertEqual(skipped.exception.code, 0)
+        self.http.assert_not_called()
+        self.assertFalse(self.output.exists())
+
+    def test_single_authenticated_read_and_native_checks_without_any_api_fallback(self):
+        public = json.dumps(self.raw, sort_keys=True).encode()
+        self.raw.update(body='test-secret')
+        self.raw['assets'][0]['label'] = 'test-secret'
+        self.execute()
+        self.http.assert_called_once()
+        request = self.http.call_args.args[0]
+        self.assertEqual(request.full_url, self.url)
+        self.assertEqual(request.get_header('Authorization'), 'Bearer test-secret')
+        self.assertEqual(self.output.read_bytes(), public)
+        self.assertEqual((self.root / 'output').read_text(), 'needed=true\n')
+        for destination in (self.url, 'https://github.com/elsewhere'):
+            with self.assertRaises(ValueError):
+                self.opener.call_args.args[0].redirect_request(request, None, 302, '', {}, destination)
+        payload = {'SHA2-256SUMS.sig': b'sig', 'SHA2-256SUMS': b''}
+        for target, name in u.PACKAGES:
+            asset = self.packages['yt-dlp-' + target]
+            payload[name] = asset.data
+            payload['SHA2-256SUMS'] += f'{asset.sha256}  {name}\n'.encode()
+        args = ['check', '--validate-current', '--release-metadata', str(self.output), '--platform', 'windows']
+        discover = u.discover
+        with (patch.object(u, 'discover', side_effect=lambda **kw: discover(root=self.root, **kw)),
+              patch.object(u, 'metadata') as api, patch.object(u, 'emit') as emit,
+              patch.object(u, 'fetch', side_effect=lambda url, *a, **kw: payload[url.split('/')[-1]]),
+              patch.object(u, 'verify_signature') as signature, patch.object(u, 'probe') as probe,
+              patch.object(u, 'validate_manifest_records', wraps=u.validate_manifest_records) as records):
+            self.assertEqual(u.main(args), 0)
+            signature.assert_called_once()
+            records.assert_called_once()
+            probe.assert_called_once()
+            payload['yt-dlp'] = b'!' + payload['yt-dlp'][1:]
+            self.assertEqual(u.main(args), 1)
+            self.assertIn('E_ASSET', emit.call_args.args[0].reason)
+            probe.assert_called_once()
+            api.assert_not_called()
+
+    def test_invalid_descriptor_or_mode_never_falls_back(self):
+        with (patch.object(u, 'metadata') as api, patch.object(u, 'fetch') as fetch, patch.object(u, 'emit'),
+              patch.object(u, 'open_pr') as writer):
+            args = ['--release-metadata', str(self.output)]
+            for mode in ['check', 'open-pr', 'stage', 'discover', 'finalize', 'verify']:
+                self.assertEqual(u.main([mode, *args]), 1)
+            for data in (None, b'[]', b'!' * 4097, json.dumps(dict(self.raw, draft=True)).encode()):
+                if data is not None:
+                    self.output.write_bytes(data)
+                self.assertEqual(u.main(['check', '--validate-current', *args]), 1)
+            writer.assert_not_called()
+            api.assert_not_called()
+            fetch.assert_not_called()
+
+    def test_bad_pin_or_release_fails_closed(self):
+        original = copy.deepcopy(self.raw)
+        for change in [dict(tag_name='2020.01.01'), dict(draft=True), dict(prerelease=True), dict(assets=[]),
+                       dict(assets=original['assets'] * 2),
+                       *[dict(assets=[dict(original['assets'][0], **bad), original['assets'][1]])
+                         for bad in (dict(size=True), dict(size=0), dict(size=2**30), dict(browser_download_url='bad'))]]:
+            self.raw = dict(original, **change)
+            with self.assertRaises(SystemExit) as error:
+                self.execute()
+            self.assertNotEqual(error.exception.code, 0)
+            self.assertFalse(self.output.exists())
+        self.http.reset_mock()
+        for tag in ('2026.02.30', '2026.12.12?x', '2025.01.01'):
+            for path in (u.WINDOWS, u.MAC):
+                data = json.loads(snapshot()[path])
+                if path == u.WINDOWS or tag != '2025.01.01':
+                    u.component(data, 'yt-dlp')['version'] = tag
+                Path(path).write_bytes(json.dumps(data).encode())
+            with self.assertRaises(SystemExit):
+                self.execute()
+        self.http.assert_not_called()
+
+    def test_http_denial_is_single_attempt_and_sanitized(self):
+        for status, headers, limited in [(403, {}, False), (403, {'X-RateLimit-Remaining': '0'}, True),
+                                         (429, {'Retry-After': 'test-secret'}, True)]:
+            self.http.reset_mock()
+            self.http.side_effect = HTTPError(self.url, status, 'test-secret', headers, io.BytesIO(b'test-secret'))
+            with self.assertRaises(SystemExit) as error:
+                self.execute()
+            self.http.assert_called_once()
+            self.assertEqual('rate-limited' in str(error.exception), limited)
+            self.assertNotIn('secret', str(error.exception))
+            self.assertFalse(self.output.exists())
+
+
+class Staging(unittest.TestCase):
+    def test_one_discovery_reverified_offline_with_distinct_native_receipts(self):
+        packages = assets()
+        raw = dict(tag_name='2099.12.31', prerelease=False, draft=False, assets=[], body='private-marker')
+        downloads = {'SHA2-256SUMS.sig': b'signature', 'SHA2-256SUMS': b''}
+        for target, name in u.PACKAGES:
+            asset = packages['yt-dlp-' + target]
+            raw['assets'].append(dict(name=name, size=len(asset.data), browser_download_url=asset.url))
+            downloads[name] = asset.data
+            downloads['SHA2-256SUMS'] += f'{asset.sha256}  {name}\n'.encode()
+        with (tempfile.TemporaryDirectory() as temp, patch.object(u, 'metadata', return_value=raw) as api,
+              patch.object(u, 'validate_aria2_version'), patch.object(u, 'verify_signature') as signature,
+              patch.object(u, 'fetch', side_effect=lambda url, *a, **kw: downloads[url.split('/')[-1]]) as fetch,
+              patch.object(u, 'python_archive') as python, patch.object(u, 'probe') as probe,
+              patch.object(u, 'step_output') as output, patch.object(u, 'emit') as emit):
+            directory = Path(temp) / 'inputs'
+            final = Path(temp) / 'candidate'
+            args = ['--inputs', str(directory), '--candidate-dir', str(final), '--python-path', str(Path(temp) / 'py')]
+            self.assertEqual(u.main(['discover', *args]), 0)
+            output.assert_called_once_with('changed', 'true')
+            fetch.assert_not_called()
+            self.assertNotIn(b'private-marker', (directory / 'release.json').read_bytes())
+            self.assertEqual(u.main(['stage', *args]), 0)
+            python.assert_called_once()
+            self.assertTrue(python.call_args.kwargs['stage'])
+            self.assertEqual(fetch.call_count, 4)
+            api.assert_called_once_with(u.API + 'latest')
+            api.side_effect = fetch.side_effect = AssertionError('No online rediscovery')
+            identity = output.call_args.args[1]
+            args += ['--identity', identity]
+            before_probe = output.call_count
+            probe.side_effect = RuntimeError('Controlled native probe failure')
+            self.assertEqual(u.main(['verify', '--platform', 'windows', *args]), 1)
+            self.assertEqual(output.call_count, before_probe)
+            self.assertEqual(emit.call_args.args[0].status, 'failed')
+            self.assertTrue(emit.call_args.args[0].reason.startswith('E_PROBE:'))
+            self.assertFalse(final.exists())
+            probe.side_effect = None
+            emit.reset_mock()
+            receipts = []
+            for target in ['windows', 'macos']:
+                self.assertEqual(u.main(['verify', '--platform', target, *args]), 0)
+                self.assertEqual(probe.call_args.args[2], target)
+                receipts.append(output.call_args.args[1])
+            self.assertEqual(signature.call_count, 4)  # Stage, failed probe and both native consumers.
+            self.assertNotEqual(*receipts)
+            emit.assert_not_called()
+            for win, mac in [('', receipts[1]), receipts[::-1], [receipts[0]] * 2]:
+                self.assertEqual(u.main(['finalize', *args, '--windows-digest', win, '--macos-digest', mac]), 1)
+                self.assertFalse(final.exists())
+            finalize = ['finalize', *args, '--windows-digest', receipts[0], '--macos-digest', receipts[1]]
+            for name in u.INPUTS:
+                path = directory / name
+                original = path.read_bytes()
+                path.write_bytes(original + b' ')
+                self.assertEqual(u.main(finalize), 1)
+                self.assertFalse(final.exists())
+                path.write_bytes(original)
+            signature.reset_mock()
+            with patch.object(u, 'generate', wraps=u.generate) as generate:
+                self.assertEqual(u.main(finalize), 0)
+                generate.assert_called_once()
+                signature.assert_called_once()
+            self.assertEqual({p.name for p in final.iterdir()},
+                             {'candidate.patch', 'candidate.json', 'result.json', 'validation.md'})
+            item, result = u.load_candidate(final)
+            self.assertEqual(item.files, u.generate(snapshot(), item.versions, packages, '0.9.0').files)
+            self.assertEqual(result.status, 'candidate')
+            self.assertEqual(result.schema, 1)
+            self.assertEqual(api.call_count, 1)
+            self.assertEqual(fetch.call_count, 4)
+            altered = dict(item.before)
+            altered[u.ASSET_NOTICES] += b' '
+            changed = u.Candidate(item.versions, altered, item.files, ())
+            self.assertNotEqual(u.material_digest(directory, changed), identity)
+
+    def test_python_crosses_only_the_verified_mac_boundary(self):
+        item = candidate()
+        pin = json.loads(item.before[u.MAC])
+        u.component(pin, 'python').update(bytes=4, sha256=hashlib.sha256(b'good').hexdigest().upper())
+        item.before[u.MAC] = json.dumps(pin).encode()
+        with tempfile.TemporaryDirectory() as temp, patch.object(u, 'fetch', return_value=b'good') as fetch:
+            path = Path(temp) / 'python.tar.gz'
+            u.python_archive(item, path, stage=True)
+            self.assertEqual(u.python_archive(item, path), b'good')
+            path.write_bytes(b'evil')
+            with self.assertRaises(ValueError):
+                u.python_archive(item, path)
+            fetch.assert_called_once()
+
+    def test_bad_local_tag_precedes_metadata_and_no_token_is_required(self):
+        with tempfile.TemporaryDirectory() as temp, patch.object(u, 'metadata') as api:
+            root = Path(temp)
+            for name, data in snapshot().items():
+                path = root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                if name == u.WINDOWS:
+                    manifest = json.loads(data)
+                    u.component(manifest, 'yt-dlp')['version'] = '2026.02.30'
+                    data = json.dumps(manifest).encode()
+                path.write_bytes(data)
+            with self.assertRaises(u.UpdateFailure):
+                u.discover(root, validate_current=True)
+            api.assert_not_called()
+        with patch.dict(os.environ, {u.TOKEN: ''}), patch.object(u, 'build_opener') as opener:
+            opener.return_value.open.return_value = http_response(u.API + 'latest', b'{}')
+            self.assertEqual(u.metadata(u.API + 'latest'), {})
+            self.assertFalse(opener.return_value.open.call_args.args[0].has_header('Authorization'))
+
+    def test_daily_unchanged_and_downgrade_never_stage(self):
+        current = u.component(json.loads(snapshot()[u.WINDOWS]), 'yt-dlp')['version']
+        for value, status in [(current, 'no_change'), ('2026.11.23', 'failed')]:
+            raw = dict(tag_name=value, draft=False, prerelease=False, assets=[])
+            with (patch.object(u, 'metadata', return_value=raw), patch.object(u, 'fetch') as fetch,
+                  patch.object(u, 'emit') as emit, patch.object(u, 'step_output') as output,
+                  patch.object(u, 'probe') as probe):
+                self.assertEqual(u.main(['discover']), int(status == 'failed'))
+                self.assertEqual(emit.call_args.args[0].status, status)
+                fetch.assert_not_called()
+                output.assert_not_called()
+                probe.assert_not_called()
+
+    def test_workflow_gates_and_writer_boundary(self):
+        import yaml
+        workflows = u.ROOT / '.github/workflows'
+        daily, pr = [yaml.load((workflows / path).read_bytes(), Loader=yaml.BaseLoader)
+                     for path in ('downloader-updates.yml', 'pr-checks.yml')]
+        self.assertEqual(daily['on']['schedule'], [{'cron': '23 0 * * *'}])
+        self.assertIn('workflow_dispatch', daily['on'])
+        jobs = daily['jobs']
+        self.assertEqual(daily['permissions'], {'contents': 'read'})
+        self.assertEqual([name for name, job in jobs.items() if 'permissions' in job], ['pull-request'])
+        self.assertEqual(jobs['pull-request']['needs'], 'candidate')
+        self.assertEqual(jobs['candidate']['needs'], ['discovery', 'windows', 'macos'])
+        self.assertTrue(jobs['discovery']['runs-on'].startswith('ubuntu'))
+        authenticated = [step['id'] for job in jobs.values() for step in job['steps'] if u.TOKEN in step.get('env', {})]
+        self.assertEqual(authenticated, ['latest'])
+        for target in ('windows', 'macos'):
+            self.assertEqual(jobs[target]['needs'], 'discovery')
+            self.assertEqual(jobs[target]['if'], "needs.discovery.outputs.changed == 'true'")
+            self.assertIn('receipt', jobs[target]['outputs'])
+        self.assertEqual(str(jobs).count('test_downloader_updates.py'), 1)
+        self.assertEqual(pr['on'], 'pull_request')
+        self.assertEqual(pr['permissions'], {'contents': 'read'})
+        for job in ('checks', 'downloader-native'):
+            self.assertEqual(pr['jobs'][job]['needs'], 'scope')
+        native = pr['jobs']['downloader-native']
+        self.assertEqual([item['platform'] for item in native['strategy']['matrix']['include']], ['windows', 'macos'])
+        self.assertIn('--validate-current', str(native))
+        self.assertNotIn('test_downloader_updates.py', str(native))
+        self.assertIn('--needs-rust', str(pr['jobs']['checks']))
+        self.assertNotIn('--needs-rust', str(pr['jobs']['scope']))
+
+
 class Automation(unittest.TestCase):
-    def writer(self, root, existing=False, denied=False, changed=True):
+    def writer(self, root, existing=False, denied=False, changed=True, newer=False, advanced=False):
         item = candidate()
         for name, data in item.before.items():
             path = root / name
@@ -343,7 +644,14 @@ class Automation(unittest.TestCase):
                 return json.dumps({'default_branch': 'main'})
             if command[:3] == ['gh', 'pr', 'list']:
                 return json.dumps([dict(url=url, number=1, headRepositoryOwner=dict(login='Wutpeach'))] if existing else [])
+            if command[:2] == ['git', 'show']:
+                manifest = json.loads(item.files[command[2].split(':', 1)[1]])
+                if newer:
+                    u.component(manifest, 'yt-dlp')['version'] = '2100.01.01'
+                return json.dumps(manifest)
             if command[:2] == ['git', 'rev-parse']:
+                if advanced and command[-1] == 'origin/main':
+                    return 'new-main'
                 return '.git/MERGE_HEAD' if '--git-path' in command else 'same-synthetic-head'
             if command[:2] == ['git', 'ls-remote']:
                 return 'synthetic-existing-branch' if existing else ''
@@ -375,6 +683,14 @@ class Automation(unittest.TestCase):
                                  or '--force' in c or '--force-with-lease' in c for c in commands + repeated))
             self.assertTrue(all(c[-1] == 'HEAD:refs/heads/' + u.BRANCH
                                 for c in commands + repeated if c[:2] == ['git', 'push']))
+
+    def test_writer_never_resets_newer_branch_or_advanced_main(self):
+        for flags in [dict(newer=True), dict(advanced=True)]:
+            with tempfile.TemporaryDirectory() as temporary:
+                result, commands, _ = self.writer(Path(temporary), existing=True, **flags)
+                self.assertEqual(result.status, 'candidate')
+                self.assertTrue(result.reason)
+                self.assertFalse(any(cmd[1] in ('checkout', 'push', 'read-tree') or 'edit' in cmd for cmd in commands))
 
     def test_denied_writer_retains_candidate_and_never_claims_a_pr(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -427,7 +743,7 @@ class Trust(unittest.TestCase):
             redirect = u.Redirects().redirect_request(request, None, 302, 'redirect', {}, resolved)
             self.assertEqual(redirect.full_url, resolved)
             if len(attempts) < 3:
-                raise HTTPError(resolved, 403 if len(attempts) == 1 else 429,
+                raise HTTPError(resolved, 503 if len(attempts) == 1 else 502,
                                 'credential-secret', {'Retry-After': '600' if len(attempts) == 1 else 'header-secret'},
                                 io.BytesIO(b'response-body-secret'))
             return http_response(resolved)
@@ -440,13 +756,48 @@ class Trust(unittest.TestCase):
         self.assertEqual(attempts, [initial] * 3)
         self.assertEqual([call.args[0] for call in sleep.call_args_list], [5, 2])
         self.assertEqual(diagnostic.getvalue().splitlines(), [
-            'downloader HTTP host=github.com status=403 attempt=1/3',
-            'downloader HTTP host=github.com status=429 attempt=2/3'])
+            'downloader HTTP host=github.com status=503 attempt=1/3',
+            'downloader HTTP host=github.com status=502 attempt=2/3'])
         self.assertNotIn('secret', diagnostic.getvalue())
         self.assertNotIn('https://', diagnostic.getvalue())
 
+    def test_metadata_credentials_are_scoped_and_no_redirect_or_child_inherits_them(self):
+        with patch.dict(os.environ, {u.TOKEN: 'test-secret'}), patch.object(u, 'build_opener') as opener:
+            for url in (u.API + 'latest', u.API + 'tags/2026.12.12'):
+                opener.return_value.open.return_value = http_response(url, b'{}')
+                u.metadata(url)
+                request = opener.return_value.open.call_args.args[0]
+                self.assertEqual(request.get_header('Authorization'), 'Bearer test-secret')
+                for other in (u.API + 'latest', 'https://github.com/asset'):
+                    with self.assertRaises(ValueError):
+                        u.Redirects().redirect_request(request, None, 302, 'redirect', {}, other)
+            for bad in ('latest?extra', 'tags/2026.02.30', 'tags/2026.01.01/extra', '../other'):
+                with self.assertRaises(ValueError):
+                    u.metadata(u.API + bad)
+            self.assertEqual(opener.return_value.open.call_count, 2)
+            for name in ('yt-dlp', 'yt-dlp_win.zip', 'SHA2-256SUMS.sig', 'python.tar.gz'):
+                url = 'https://github.com/' + name
+                opener.return_value.open.return_value = http_response(url)
+                u.fetch(url)
+                self.assertFalse(opener.return_value.open.call_args.args[0].has_header('Authorization'))
+            with patch.object(u.subprocess, 'run') as child:
+                u.run(['dummy'])
+                self.assertNotIn(u.TOKEN, child.call_args.kwargs['env'])
+
+    def test_rate_limit_and_generic_denial_stop_without_secret_or_short_retry(self):
+        for headers, limited in [({}, False), ({'X-RateLimit-Remaining': '0', 'X-RateLimit-Reset': '999999'}, True),
+                                 ({'Retry-After': '600'}, True), ({'X-RateLimit-Remaining': '45'}, False)]:
+            with patch.object(u, 'build_opener') as opener, patch.object(u.time, 'sleep') as sleep,                     redirect_stderr(io.StringIO()) as diagnostic, patch.dict(os.environ, {u.TOKEN: 'test-secret'}):
+                opener.return_value.open.side_effect = HTTPError(u.API + 'latest', 403, 'test-secret', headers, io.BytesIO())
+                with self.assertRaises(HTTPError):
+                    u.metadata(u.API + 'latest')
+                self.assertEqual('rate-limited' in diagnostic.getvalue(), limited)
+                self.assertNotIn('secret', diagnostic.getvalue())
+                self.assertEqual(opener.return_value.open.call_count, 1)
+                sleep.assert_not_called()
+
     def test_persistent_and_permanent_http_failures_are_bounded(self):
-        for status, maximum in [(403, 3), (408, 3), (425, 3), (429, 3), (500, 3),
+        for status, maximum in [(403, 1), (408, 3), (425, 3), (429, 1), (500, 3),
                                 (502, 3), (503, 3), (504, 3), (404, 1), (401, 1)]:
             with self.subTest(status=status), patch.object(u, 'build_opener') as opener, \
                     patch.object(u.time, 'sleep') as sleep, redirect_stderr(io.StringIO()) as diagnostic:

@@ -36,7 +36,9 @@ ALLOWED = (WINDOWS, MAC, NOTICES, MAC_NOTICES, ASSET_NOTICES, LICENSE_INPUTS)
 BRANCH = 'automation/downloader-updates'
 HOSTS = {'api.github.com', 'github.com', 'release-assets.githubusercontent.com'}
 HTTP_ATTEMPTS = 3
-RETRYABLE_HTTP = {403, 408, 425, 429, 500, 502, 503, 504}
+API = 'https://api.github.com/repos/yt-dlp/yt-dlp/releases/'
+TOKEN = 'DOWNLOADER_METADATA_TOKEN'
+RETRYABLE_HTTP = {408, 425, 500, 502, 503, 504}
 MAX_RETRY_DELAY = 5
 FINGERPRINTS = {'yt-dlp': 'ac0cbbe6848d6a873464af4e57cf65933b5a7581'}
 
@@ -107,6 +109,8 @@ def checked_url(url):
 
 class Redirects(HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if req.has_header('Authorization'):
+            raise ValueError('Authenticated metadata redirect rejected')
         checked_url(newurl)
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
@@ -127,13 +131,22 @@ def retry_delay(headers, attempt):
     return min(MAX_RETRY_DELAY, max(0, delay))
 
 
-def fetch(url, limit=128 * 1024 * 1024, size=None):
+def fetch(url, limit=128 * 1024 * 1024, size=None, *, metadata_request=False):
     request = Request(checked_url(url), headers={'User-Agent': 'Mozilla/5.0 (compatible; Ameow/1.0; +https://github.com/Wutpeach/Ameow)'})
+    if metadata_request:
+        if url != API + 'latest':
+            if not url.startswith(API + 'tags/'):
+                raise ValueError('Unexpected release API endpoint')
+            version('yt-dlp', url.removeprefix(API + 'tags/'))
+        if token := os.environ.get(TOKEN):
+            request.add_unredirected_header('Authorization', 'Bearer ' + token)
     hostname = urlparse(url).hostname
     for attempt in range(1, HTTP_ATTEMPTS + 1):
         try:
             with build_opener(Redirects()).open(request, timeout=120) as response:
                 checked_url(response.url)
+                if metadata_request and response.url != url:
+                    raise ValueError('Unexpected metadata destination')
                 length = response.headers.get('Content-Length')
                 if length is not None and (int(length) > limit or (size is not None and int(length) != size)):
                     raise ValueError('Download length mismatch')
@@ -144,7 +157,14 @@ def fetch(url, limit=128 * 1024 * 1024, size=None):
                     raise ValueError('Truncated download')
                 return data
         except HTTPError as error:
-            print(f'downloader HTTP host={hostname} status={error.code} attempt={attempt}/{HTTP_ATTEMPTS}', file=sys.stderr)
+            headers = error.headers or {}
+            limited = error.code == 429 or (error.code == 403 and (
+                headers.get('X-RateLimit-Remaining') == '0' or headers.get('Retry-After')))
+            diagnostic = ' rate-limited' if limited else ''
+            if limited and headers.get('X-RateLimit-Reset'):
+                diagnostic += ' reset-provided'
+            print(f'downloader HTTP host={hostname} status={error.code} attempt={attempt}/{HTTP_ATTEMPTS}{diagnostic}',
+                  file=sys.stderr)
             delay = retry_delay(error.headers, attempt)
             error.close()
             if error.code not in RETRYABLE_HTTP or attempt == HTTP_ATTEMPTS:
@@ -153,7 +173,7 @@ def fetch(url, limit=128 * 1024 * 1024, size=None):
 
 
 def metadata(url):
-    return json.loads(fetch(url, 4 * 1024 * 1024))
+    return json.loads(fetch(url, 4 * 1024 * 1024, metadata_request=True))
 
 
 def release(name, raw):
@@ -270,11 +290,13 @@ def checksum(sums, name):
     return matches[0]
 
 
-def signed_asset(url, size, sums, name):
+def signed_asset(url, size, sums, name, read=None):
     if type(size) is not int or not 0 < size <= 128 * 1024 * 1024:
         raise ValueError('Invalid asset size')
     expected = checksum(sums, name)
-    asset = Asset(checked_url(url), fetch(url, size=size))
+    asset = Asset(checked_url(url), (read or fetch)(url, size=size))
+    if len(asset.data) != size:
+        raise ValueError('Asset size mismatch')
     if asset.sha256 != expected:
         raise ValueError(f'Signed checksum mismatch for {name}')
     return asset
@@ -433,7 +455,7 @@ def generate(before, versions, assets, ejs):
     row = rows[0].replace(old['version'], value)
     parts = row.split('|')
     win = assets['yt-dlp-windows']
-    entry = windows_files(win, value)[0]
+    entry = component(json.loads(files[WINDOWS]), 'yt-dlp')['files'][0]
     parts[2] = f' {value} official yt-dlp_win.zip directory package; archive SHA-256 {win.sha256}; launcher SHA-256 {entry["sha256"]} '
     parts[3] = re.sub(r'EJS [0-9.]+', f'EJS {ejs}', parts[3])
     parts[3] = re.sub(r'https://github.com/yt-dlp/ejs/tree/[0-9.]+', f'https://github.com/yt-dlp/ejs/tree/{ejs}', parts[3])
@@ -483,39 +505,109 @@ def validate_aria2_version(value, root=ROOT):
             raise ValueError(f'{platform} aria2 bridge requires review for this yt-dlp version')
 
 
-def discover(root=ROOT, validate_current=False):
+PACKAGES = [('windows', 'yt-dlp_win.zip'), ('macos', 'yt-dlp')]
+INPUTS = {'release.json', 'SHA2-256SUMS', 'SHA2-256SUMS.sig', 'yt-dlp_win.zip', 'yt-dlp'}
+
+
+def material_digest(directory, candidate):
+    if directory.is_symlink() or {p.name for p in directory.iterdir()} != INPUTS:
+        raise ValueError('Unexpected input set')
+    digest = hashlib.sha256(candidate.digest.encode())
+    for name in sorted(INPUTS):
+        path = directory / name
+        if path.is_symlink() or not path.is_file():
+            raise ValueError('Expected regular input')
+        digest.update(hashlib.sha256(path.read_bytes()).digest())
+    return digest.hexdigest()
+
+
+def receipt(identity, target):
+    return hashlib.sha256(f'{identity}:{target}'.encode()).hexdigest()
+
+
+def release_asset(items, base, filename):
+    matches = [item for item in items if item.get('name') == filename]
+    url = base + '/' + filename
+    if len(matches) != 1 or matches[0].get('browser_download_url') != url:
+        raise ValueError('Unexpected official asset')
+    size = matches[0]['size']
+    if type(size) is not int or not 0 < size <= 128 * 1024 * 1024:
+        raise ValueError('Invalid asset size')
+    return dict(name=filename, size=size, browser_download_url=url)
+
+
+def discover(root=ROOT, validate_current=False, *, mode='check', directory=None, release_metadata=None):
     versions, code = {}, 'E_METADATA'
     try:
         before = {path: (root / path).read_bytes() for path in ALLOWED}
         windows, mac = (json.loads(before[path]) for path in (WINDOWS, MAC))
         current = component(windows, 'yt-dlp')
+        version('yt-dlp', current['version'])
         endpoint = 'tags/' + current['version'] if validate_current else 'latest'
-        value, items = release('yt-dlp', metadata('https://api.github.com/repos/yt-dlp/yt-dlp/releases/' + endpoint))
+        online = mode in ('check', 'discover')
+        if online and release_metadata is None:
+            raw = metadata(API + endpoint)
+        else:
+            descriptor = release_metadata if release_metadata is not None else directory / 'release.json'
+            if (descriptor.parent.is_symlink() or descriptor.is_symlink() or not descriptor.is_file()
+                    or descriptor.stat().st_size > 4096):
+                raise ValueError('Invalid release descriptor')
+            raw = json.loads(descriptor.read_bytes())
+        value, items = release('yt-dlp', raw)
+        if validate_current and value != current['version']:
+            raise ValueError('Unexpected release tag')
         versions['yt-dlp'] = value
         code = 'E_RECOMMENDATION'
         for manifest in (windows, mac):
             if version('yt-dlp', value) < version('yt-dlp', component(manifest, 'yt-dlp')['version']):
                 raise ValueError('Upstream stable is older than recommendation')
         base = 'https://github.com/yt-dlp/yt-dlp/releases/download/' + value
-        changed = current['version'] != value or component(mac, 'yt-dlp')['version'] != value or current['url'] != base + '/yt-dlp_win.zip'
+        changed = any(pin['version'] != value or pin['url'] != base + '/' + filename
+                      for pin, filename in [(current, 'yt-dlp_win.zip'), (component(mac, 'yt-dlp'), 'yt-dlp')])
         code = 'E_COMPATIBILITY'
         validate_aria2_version(value, root)
         if not changed and not validate_current:
+            if not online:
+                raise ValueError('Stale update inputs')
             return versions, None, {}
+        if mode != 'check' or release_metadata is not None:
+            code = 'E_METADATA'
+            # Keep only public fields. Consumers require the same canonical descriptor.
+            records = [release_asset(items, base, filename) for _, filename in PACKAGES]
+            encoded = json.dumps(dict(tag_name=value, draft=False, prerelease=False, assets=records),
+                                 sort_keys=True).encode()
+            if mode == 'discover':
+                directory.mkdir(parents=True)
+                (directory / 'release.json').write_bytes(encoded)
+                return versions, None, {'changed': True}
+            if descriptor.read_bytes() != encoded:
+                raise ValueError('Unexpected release descriptor')
+
+        def read(url, limit=128 * 1024 * 1024, size=None):
+            if online:
+                return fetch(url, limit, size=size)
+            path = directory / url.rsplit('/', 1)[1]
+            if mode == 'stage':
+                data = fetch(url, limit, size=size)
+                with path.open('xb') as stream:
+                    stream.write(data)
+                return data
+            if path.is_symlink() or not path.is_file() or not 0 < path.stat().st_size <= limit:
+                raise ValueError('Invalid staged input')
+            return path.read_bytes()
+
         code = 'E_DOWNLOAD'
-        sums = fetch(base + '/SHA2-256SUMS', 1024 * 1024)
-        signature = fetch(base + '/SHA2-256SUMS.sig', 4096)
+        sums = read(base + '/SHA2-256SUMS', 1024 * 1024)
+        signature = read(base + '/SHA2-256SUMS.sig', 4096)
         code = 'E_SIGNATURE'
         verify_signature('yt-dlp', sums, signature, root)
         code = 'E_ASSET'
         assets = {}
-        for target, filename in [('windows', 'yt-dlp_win.zip'), ('macos', 'yt-dlp')]:
-            records = [item for item in items if item.get('name') == filename]
-            if len(records) != 1 or records[0].get('browser_download_url') != base + '/' + filename:
-                raise ValueError('Unexpected official asset')
-            assets['yt-dlp-' + target] = signed_asset(base + '/' + filename, records[0]['size'], sums, filename)
+        for target, filename in PACKAGES:
+            record = release_asset(items, base, filename)
+            assets['yt-dlp-' + target] = signed_asset(record['browser_download_url'], record['size'],
+                                                      sums, filename, read)
         code = 'E_COMPATIBILITY'
-        windows_files(assets['yt-dlp-windows'], value)
         ejs = inspect_yt(assets['yt-dlp-macos'], component(mac, 'python')['version'], component(mac, 'deno')['version'])
         if component(windows, 'deno')['version'] != component(mac, 'deno')['version']:
             raise ValueError('Deno pins differ')
@@ -530,11 +622,28 @@ def discover(root=ROOT, validate_current=False):
 
 
 def run(command, cwd=None):
-    return subprocess.run(command, cwd=cwd, check=True, text=True, stdout=subprocess.PIPE,
+    env = {k: v for k, v in os.environ.items() if k != TOKEN}
+    return subprocess.run(command, cwd=cwd, env=env, check=True, text=True, stdout=subprocess.PIPE,
                           stderr=subprocess.PIPE, timeout=120).stdout.strip()
 
 
-def probe(candidate, assets, target):
+def python_archive(candidate, path=None, stage=False):
+    pin = component(json.loads(candidate.before[MAC]), 'python')
+    if path is not None and not stage:
+        if path.is_symlink() or not path.is_file() or path.stat().st_size != pin['bytes']:
+            raise ValueError('Invalid fixed Python input')
+        archive = path.read_bytes()
+    else:
+        archive = fetch(pin['url'], size=pin['bytes'])
+    if len(archive) != pin['bytes'] or hashlib.sha256(archive).hexdigest().upper() != pin['sha256']:
+        raise ValueError('Fixed Python archive hash mismatch')
+    if stage:
+        with path.open('xb') as stream:
+            stream.write(archive)
+    return archive
+
+
+def probe(candidate, assets, target, python_path=None):
     if target == 'windows' and sys.platform != 'win32':
         raise ValueError('Windows probe requires Windows')
     if target == 'macos' and (sys.platform != 'darwin' or platform.machine() != 'arm64'):
@@ -552,9 +661,7 @@ def probe(candidate, assets, target):
             command = [str(directory / 'yt-dlp.exe'), '--ignore-config', '--version']
         else:
             python = component(json.loads(candidate.before[MAC]), 'python')
-            archive = fetch(python['url'], size=python['bytes'])
-            if hashlib.sha256(archive).hexdigest().upper() != python['sha256']:
-                raise ValueError('Fixed Python archive hash mismatch')
+            archive = python_archive(candidate, python_path)
             with tarfile.open(fileobj=io.BytesIO(archive), mode='r:gz') as tar:
                 tar.extractall(directory, filter='data')
             interpreter = directory / python['files'][0]['name']
@@ -645,6 +752,11 @@ def open_pr(directory, root=ROOT):
         remote = run(['git', 'ls-remote', '--heads', 'origin', BRANCH], root)
         if remote:
             run(['git', 'fetch', 'origin', BRANCH], root)
+            for path in (WINDOWS, MAC):
+                previous = json.loads(run(['git', 'show', 'FETCH_HEAD:' + path], root))
+                if version('yt-dlp', component(previous, 'yt-dlp')['version']) > version('yt-dlp', candidate.versions['yt-dlp']):
+                    result.reason = 'Newer recommendation already on the managed branch; retain candidate'
+                    return result
             run(['git', 'checkout', '-B', BRANCH, 'FETCH_HEAD'], root)
             # Record main ancestry so the PR diff contains only the candidate.
             run(['git', 'merge', '--strategy=ours', '--no-commit', '--no-ff', f'origin/{default}'], root)
@@ -706,39 +818,72 @@ def emit(result, candidate=None):
                 stream.write(f'\nPull request: {result.pr_url}\n')
 
 
+def step_output(key, value):
+    print(f'{key}={value}')
+    if output := os.environ.get('GITHUB_OUTPUT'):
+        with open(output, 'a', encoding='utf-8') as stream:
+            print(f'{key}={value}', file=stream)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('mode', choices=['check', 'finalize', 'open-pr'])
+    parser.add_argument('mode', choices=['discover', 'stage', 'verify', 'check', 'finalize', 'open-pr'])
     parser.add_argument('--platform', choices=['windows', 'macos'])
+    parser.add_argument('--release-metadata', type=Path)
     parser.add_argument('--validate-current', action='store_true')
     parser.add_argument('--candidate-dir', type=Path, default=Path('evidence/downloader-candidate'))
+    parser.add_argument('--inputs', type=Path, default=Path('evidence/downloader-inputs'))
+    parser.add_argument('--python-path', type=Path, default=Path('evidence/python.tar.gz'))
+    parser.add_argument('--identity')
     parser.add_argument('--windows-digest')
     parser.add_argument('--macos-digest')
     args = parser.parse_args(argv)
     versions = {}
     code = 'E_METADATA'
     try:
+        if args.release_metadata is not None and (args.mode != 'check' or not args.validate_current):
+            raise ValueError('Release metadata requires check --validate-current')
         if args.mode == 'open-pr':
             code = 'E_PR'
             emit(open_pr(args.candidate_dir))
             return 0
-        versions, candidate, assets = discover(validate_current=args.validate_current)
+        if args.validate_current and args.mode != 'check':
+            raise ValueError('Current pin checks cannot publish')
+        versions, candidate, assets = discover(validate_current=args.validate_current,
+                                                mode=args.mode, directory=args.inputs,
+                                                release_metadata=args.release_metadata)
         code = 'E_VALIDATION'
+        if args.mode == 'discover' and assets:
+            step_output('changed', 'true')
+            return 0
         if candidate is None:
-            if args.mode == 'finalize' and (args.windows_digest or args.macos_digest):
-                raise ValueError('Stable release changed after native validation')
+            if args.mode not in ('check', 'discover'):
+                raise ValueError('Missing update candidate')
             emit(result_for('no_change', versions))
             return 0
+        if args.mode != 'check':
+            identity = material_digest(args.inputs, candidate)
+            if args.mode == 'stage':
+                code = 'E_PYTHON'
+                python_archive(candidate, args.python_path, stage=True)
+                step_output('identity', identity)
+                return 0
+            if identity != args.identity:
+                raise ValueError('Input or candidate digest mismatch')
         validation = list(candidate.validation)
-        if args.mode == 'check':
+        if args.mode in ('check', 'verify'):
             code = 'E_PROBE'
             if not args.platform:
                 raise ValueError('A real platform probe is required')
+            if args.mode == 'verify':
+                probe(candidate, assets, args.platform, args.python_path)
+                step_output('receipt', receipt(identity, args.platform))
+                return 0
             probe(candidate, assets, args.platform)
             validation.append(f'{args.platform} actual candidate --version probes')
         else:
-            code = 'E_VALIDATION'
-            if args.validate_current or args.windows_digest != candidate.digest or args.macos_digest != candidate.digest:
+            if (args.windows_digest != receipt(identity, 'windows')
+                    or args.macos_digest != receipt(identity, 'macos')):
                 raise ValueError('Independent platform validations do not match candidate bytes')
             validation.extend(['windows actual candidate --version probes',
                                'macos arm64 managed Python and official zipapp probe',
