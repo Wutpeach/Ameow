@@ -45,7 +45,7 @@ pub fn verify(
 ) -> Result<VerifiedMedia, String> {
     inspect(
         path, workspace, Some(expected), false, lease, control, observer, probe_tool,
-    )
+    ).map(|(media, _)| media)
 }
 pub fn verify_clip(
     path: &Path, workspace: &Path, expected: &VideoExpectation,
@@ -53,9 +53,17 @@ pub fn verify_clip(
     observer: Arc<dyn Fn(ProcessObservation) + Send + Sync>, probe_tool: &str,
 ) -> Result<VerifiedMedia, String> {
     range.validate()?;
-    let media = verify(path, workspace, expected, lease, control, observer.clone(), probe_tool)?;
-    let info: Value = serde_json::from_slice(&fs::read(workspace.join("ffprobe.json")).map_err(|e| e.to_string())?)
-        .map_err(|_| "E_MEDIA_UNVERIFIED: clip probe unavailable")?;
+    let (media, info) = inspect(path, workspace, Some(expected), false, lease, control, observer.clone(), probe_tool)?;
+    // The archive remains diagnostic evidence, not an intermediate transport
+    // for the probe result already validated by this invocation.
+    verify_clip_timing(&info, range, source_duration, ||
+        decoded_duration(path, workspace, lease, control, observer, Decode::Clip))?;
+    Ok(media)
+}
+fn verify_clip_timing(
+    info: &Value, range: crate::download::request::ClipRange, source_duration: Option<f64>,
+    decode: impl FnOnce() -> Result<f64, String>,
+) -> Result<(), String> {
     let duration = positive(&info["format"]["duration"]).ok_or("E_MEDIA_UNVERIFIED: clip duration missing")?;
     let frame_seconds = info["streams"].as_array().and_then(|streams| streams.iter().find(|s| s["codec_type"] == "video"))
         .and_then(|stream| stream["avg_frame_rate"].as_str()).and_then(|rate| rate.split_once('/'))
@@ -65,9 +73,9 @@ pub fn verify_clip(
         Some(frame_seconds.ok_or("E_MEDIA_UNVERIFIED: precise clip frame timing unavailable")? + 0.05)
     } else { None };
     validate_clip_duration(duration, range, source_duration, tolerance)?;
-    let decoded = decoded_duration(path, workspace, lease, control, observer, Decode::Clip)?;
+    let decoded = decode()?;
     validate_clip_duration(decoded, range, source_duration, tolerance)?;
-    Ok(media)
+    Ok(())
 }
 fn validate_clip_duration(duration: f64, range: crate::download::request::ClipRange, source_duration: Option<f64>, precise_tolerance: Option<f64>) -> Result<(), String> {
     // Fast copy keeps a 10s preroll budget plus 0.5s for packet/mux rounding, independent of source length.
@@ -88,6 +96,34 @@ fn validate_clip_duration(duration: f64, range: crate::download::request::ClipRa
 #[cfg(test)]
 mod clip_tests {
     use super::*;
+    #[test]
+    fn clip_timing_uses_probe_info_and_decodes_at_most_once() {
+        use crate::download::request::ClipRange;
+        use serde_json::json;
+        let range = ClipRange { start_ms: 1000, end_ms: 4000, precise: true };
+        let info = json!({"format":{"duration":"3.0"},"streams":[{"codec_type":"video","avg_frame_rate":"25/1"}]});
+        for (decoded, expected) in [(Ok(3.), Ok(())),
+            (Ok(9.), Err("E_MEDIA_INVALID: precise clip differs from the selected duration".into())),
+            (Err("E_MEDIA_INVALID: damaged packets".into()), Err("E_MEDIA_INVALID: damaged packets".into()))] {
+            let mut calls = 0;
+            let result = verify_clip_timing(&info, range, Some(600.), || { calls += 1; decoded });
+            assert_eq!(result, expected);
+            assert_eq!(calls, 1);
+        }
+        for invalid in [json!({}),
+            json!({"format":{"duration":"3.0"},"streams":[]}),
+            json!({"format":{"duration":"9.0"},"streams":[{"codec_type":"video","avg_frame_rate":"25/1"}]})] {
+            let mut calls = 0;
+            assert!(verify_clip_timing(&invalid, range, Some(600.), || { calls += 1; Ok(3.) }).is_err());
+            assert_eq!(calls, 0);
+        }
+        // Fast cut accepts bounded preroll without requiring frame timing.
+        let fast = ClipRange { precise: false, ..range };
+        let info = json!({"format":{"duration":"13.019"}});
+        let mut calls = 0;
+        assert!(verify_clip_timing(&info, fast, Some(600.), || { calls += 1; Ok(13.019) }).is_ok());
+        assert_eq!(calls, 1);
+    }
     #[test]
     fn fast_clip_allows_gop_slack_but_rejects_whole_or_truncated_output() {
         let range = crate::download::request::ClipRange { start_ms: 301250, end_ms: 309750, precise: false };
@@ -149,7 +185,7 @@ pub(super) fn verify_media(
         control,
         observer,
         probe_tool,
-    )
+    ).map(|(media, _)| media)
 }
 pub(super) fn inspect(
     path: &Path,
@@ -160,7 +196,7 @@ pub(super) fn inspect(
     control: &Control,
     observer: Arc<dyn Fn(ProcessObservation) + Send + Sync>,
     probe_tool: &str,
-) -> Result<VerifiedMedia, String> {
+) -> Result<(VerifiedMedia, Value), String> {
     let mut media = crate::download::output::verify_workspace_data(path, workspace)?;
     // A trusted MP4 output name cannot trigger image2 suffix guessing. Avoid
     // creating a second link that would prevent exclusive file handoff.
@@ -237,12 +273,12 @@ pub(super) fn inspect(
         let duration = decoded_duration(&probe_path, workspace, lease, control, observer, Decode::Audio)?;
         media.kind = MediaKind::Audio;
         media.facts = VerifiedFacts { extension: Some(ext.into()), audio_present: true, duration_seconds: Some(duration), ..Default::default() };
-        return Ok(media);
+        return Ok((media, info));
     };
     if allow_image && is_image(&info) {
         super::image::decode(&probe_path, workspace, lease, control, observer)?;
         media.facts.extension = actual_extension(&info);
-        return Ok(media);
+        return Ok((media, info));
     }
     media.facts = facts(&info, expected)?;
     if media.facts.duration_seconds.is_none() {
@@ -256,7 +292,7 @@ pub(super) fn inspect(
         )?);
     }
     media.kind = MediaKind::Video;
-    Ok(media)
+    Ok((media, info))
 }
 fn positive(value: &Value) -> Option<f64> {
     value
