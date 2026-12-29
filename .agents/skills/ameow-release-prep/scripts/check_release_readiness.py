@@ -18,10 +18,9 @@ SOURCE_ROOTS = ('Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', 'vendor/acces
                 'assets', 'browser-extension', 'distribution/notices', 'distribution/license-inputs.json')
 WINDOWS_SOURCE_ROOTS = SOURCE_ROOTS + ('distribution/legacy-windows-0.5.1.json', 'scripts/aria2-slim.conf',
                                       'scripts/aria2_windows', 'scripts/build_aria2_macos.sh')
-MAC_SOURCE_ROOTS = ('Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', 'build.rs', 'build_support',
-                    'src', 'assets', 'browser-extension', 'distribution/macos-license-inputs.json')
+MAC_SOURCE_ROOTS = SOURCE_ROOTS + ('distribution/macos-license-inputs.json', 'scripts/stage_macos_licenses.py')
 EXTRA_INPUTS = ('scripts/package_portable.ps1', 'scripts/package_windows.ps1',
-                'scripts/package_macos.sh', '.github/workflows/rust.yml', '.cargo',
+                'scripts/package_macos.sh', 'scripts/stage_macos_licenses.py', '.github/workflows/rust.yml', '.cargo',
                 '.gitattributes', 'distribution/ameow.iss', 'distribution/languages',
                 'distribution/ameow-wizard-large.png', 'distribution/macos-license-inputs.json',
                 'site/public/ameow-logo.png')
@@ -64,7 +63,7 @@ def input_change(path):
 def development_input_change(path, platform=None):
     roots = SOURCE_ROOTS if platform == 'mac' else WINDOWS_SOURCE_ROOTS
     return (under(path, roots + ('.cargo', '.gitattributes', 'distribution/macos-license-inputs.json'))
-            or platform != 'windows' and path in ('scripts/package_macos.sh', 'site/public/ameow-logo.png'))
+            or platform != 'windows' and path in ('scripts/package_macos.sh', 'scripts/stage_macos_licenses.py', 'site/public/ameow-logo.png'))
 
 
 def known_non_input(path):

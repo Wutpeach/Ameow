@@ -67,6 +67,7 @@ cp "$executable" "$bundle/Contents/MacOS/ameow"
 cp "$updater" "$bundle/Contents/MacOS/ameow-updater"
 cp "$cli" "$bundle/Contents/MacOS/ameow-cli"
 cp "$browser_host" "$bundle/Contents/MacOS/ameow-browser-host"
+python3 -I -B "$repository/scripts/stage_macos_licenses.py" "$bundle/Contents/Resources/licenses"
 cp -R "$repository/browser-extension/dist" "$bundle/Contents/Resources/browser-extension"
 if [[ -n $aria_archive ]]; then
     node "$repository/scripts/package_aria2_macos.mjs" \

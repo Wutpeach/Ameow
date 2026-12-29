@@ -70,10 +70,22 @@ The 2026-11-10 dependency review recorded zip 2.4.2 stream/extract/password advi
 
 ## License material
 
-The Windows payload carries Ameow MIT, JetBrains Mono OFL, adapted icon terms and
-`rust-notices.txt`, plus a short third-party index and the build-pinned material
-manifest. The same checked full texts are embedded in **About → Third-party
-licenses**. Identical complete Rust/standard-library license texts are stored once
+Windows keeps Ameow MIT in the version slot's LICENSE and the remaining
+texts in `versions/<version>/licenses/`, including `aria2-windows.txt` and GPLv3.
+Portable ZIPs mirror these files at the root for the 0.5.2–0.5.4 consumers.
+On macOS, package_macos.sh uses the system Python 3 to stage the shared materials and
+distribution/macos-license-inputs.json into Contents/Resources/licenses/ before
+signing. Open THIRD_PARTY_NOTICES.md there for the index. The extension keeps
+its own LICENSES.txt. Application binaries do not contain the assembled notices.
+
+`rust-macos.txt` supplements `rust-notices.txt` with Apple Silicon normal/build
+packages absent from the Windows graph. On dependency changes, compare
+`cargo tree --locked --target aarch64-apple-darwin -e normal,build` on an Apple
+Silicon Mac with both indexes. Cross-target queries from Windows miss native
+build dependencies. Recheck locked crate licenses, COPYRIGHT/NOTICE files, repository
+supplements and all shared T references before updating the Mac hashes.
+
+Identical complete Rust/standard-library license texts are stored once
 per material set and mapped from their components; different copyright notices
 remain intact. Every referenced text is contiguous and readable offline.
 

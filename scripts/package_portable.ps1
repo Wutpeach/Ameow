@@ -144,8 +144,6 @@ try {
     foreach ($binary in @(@('ameow','Ameow'),@('ameow-launcher','AmeowLauncher'),@('ameow-cli','ameow-cli'),@('ameow-browser-host','ameow-browser-host'),@('ameow-release','ameow-release'))) {
         Copy-Item -LiteralPath (Join-Path $targetRoot "$platform/release/$($binary[0]).exe") -Destination (Join-Path $outputRoot "$($binary[1]).exe")
     }
-    & python -I -B (Join-Path $PSScriptRoot 'aria2_windows/check_app.py') $outputRoot
-    if ($LASTEXITCODE -ne 0) { throw 'E_RELEASE_ARIA2_BUNDLE: expected one pinned archive and notices in Ameow.exe.' }
     $appPath = Join-Path $outputRoot 'Ameow.exe'
     if ([Diagnostics.FileVersionInfo]::GetVersionInfo($appPath).ProductVersion -cne $version) { throw 'PE product version differs from Cargo version.' }
     $materials = @()
@@ -169,6 +167,8 @@ try {
         if ($record.sha256 -ine $material.sha256) { throw 'Staged material bytes changed.' }
         $materials += $record
     }
+    & python -I -B (Join-Path $PSScriptRoot 'aria2_windows/check_app.py') $outputRoot
+    if ($LASTEXITCODE -ne 0) { throw 'E_RELEASE_ARIA2_BUNDLE: expected one pinned archive in Ameow.exe and separate license files.' }
     # Source audit stays in Git; the shipped index pins its exact build source.
     $licenseIndex = Join-Path $outputRoot 'licenses/license-inputs.json'
     Write-Json $licenseIndex ([ordered]@{schema=1;source=[ordered]@{repository='https://github.com/Wutpeach/Ameow';commit=$head;tree=$tree;dirty=$dirty;materialInventorySha256=(File-Record $requirementsPath).sha256};materials=@($requirements.materials)})

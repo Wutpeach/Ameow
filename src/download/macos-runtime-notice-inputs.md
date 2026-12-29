@@ -2,9 +2,8 @@
 
 These records describe macOS Apple Silicon tools acquired on demand. They do
 not establish complete third-party notice or corresponding-source coverage, or
-approve public distribution. The Rust package inventory in the common notice
-describes the Windows dependency graph; the macOS graph still needs its own
-attribution review.
+approve public distribution. See rust-notices.txt and rust-macos.txt for the
+shared and additional Rust dependencies.
 
 ## Pinned acquired materials
 
@@ -17,7 +16,7 @@ correspondence or redistribution rights.
 | aria2 | 1.37.0, Ameow source build | Optional App-bundled archive, source bundle://aria2c.tgz. The original GPL-2.0-or-later COPYING, AUTHORS and build script are inside the archive. Source is unmodified official release-1.37.0 (02f2d0d8472b3c38c29b4dba8c75ebd5fdd2899a), tar.xz SHA-256 60a420ad7085eb616cb6e2bdf0a7206d68ff3d37fb5a956dc44242eb2f79b66b. Uses AppleTLS, system zlib and system frameworks only; actual library closure is checked by scripts/build_aria2_macos.sh. See docs/aria2-runtime.md for build and source obligations. |
 | Astral python-build-standalone CPython | 3.13.18+20261201, Apple Silicon `install_only` | CPython `python/lib/python3.13/LICENSE.txt`; the archive also includes pip 26.3 and its vendored license files, preserved in the companion text. Additional bundled native library notices and complete source correspondence remain to be inventoried. |
 | Deno | 2.9.10, official arm64 ZIP | MIT source license at https://github.com/denoland/deno/blob/v2.9.10/LICENSE.md, unchanged from 2.9.8; binary third-party terms remain separate. |
-| Martin Riedl FFmpeg and ffprobe | 9.0.2, macOS arm64 release created 2026-09-20 | Both report GPL-3.0-or-later; their separately downloaded ZIPs contain only the respective executable. The GPLv3 text follows in the offline notice. The publisher's build configuration enables GPL, version 3 and OpenSSL; bundled libraries have their own licenses and exact corresponding-source obligations still need review. |
+| Martin Riedl FFmpeg and ffprobe | 9.0.2, macOS arm64 release created 2026-09-20 | Both report GPL-3.0-or-later; their separately downloaded ZIPs contain only the respective executable. See runtime-GPL-3.0.txt for GPLv3. The publisher's build configuration enables GPL, version 3 and OpenSSL; bundled libraries have their own licenses and exact corresponding-source obligations still need review. |
 
 The fixed publisher release and dependency report are:
 
@@ -86,7 +85,7 @@ a required trusted root is unavailable. These are limited samples, not proof
 for arbitrary media or older macOS.
 
 Before claiming complete coverage, review all native Python dependencies, the
-macOS Rust graph, yt-dlp and Deno bundled notices, the FFmpeg build's individual
+yt-dlp and Deno bundled notices, the FFmpeg build's individual
 library licenses and corresponding sources, and the applicable obligations for
 the actual delivery model.
 

@@ -13,6 +13,7 @@ class PullRequestChecks(unittest.TestCase):
             ({'distribution/legacy-windows-0.5.1.json'}, {'receipt'}),
             ({'src/main.rs'}, {'receipt'}),
             ({'scripts/compact_licenses.py'}, {'licenses'}),
+            ({'scripts/stage_macos_licenses.py'}, {'receipt', 'licenses'}),
             ({'Cargo.lock'}, {'receipt', 'licenses'}),
             ({'Cargo.toml', 'docs/notes.md'}, {'receipt', 'licenses'}),
             ({'.github/workflows/pr-checks.yml'}, {'receipt', 'routing', 'downloaders'}),

@@ -66,7 +66,6 @@ impl SettingsWindow {
                 self.finish_shortcut(cx);
                 self.wheel.clear();
                 self.page = page;
-                self.notices_open = false;
                 self.overlay = None;
                 self.help_open = None;
                 self.component_menu_open = false;
@@ -245,7 +244,6 @@ impl SettingsWindow {
                 self.overlay = Some(maintenance::Overlay::Diagnostics);
                 cx.notify();
             }
-            "licenses" => self.open_notices(window, cx),
             "rate" => {
                 let rate = command["bytes_per_second"]
                     .as_u64()

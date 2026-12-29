@@ -3,20 +3,64 @@ import json
 import hashlib
 import copy
 from pathlib import Path
+import re
 import shutil
 import tempfile
 import unittest
 
 import compact_licenses as notices
+from stage_macos_licenses import stage_macos
 
 
 class CompactLicenses(unittest.TestCase):
     def test_distribution_material_hashes_match_shipped_sources(self):
         materials = json.loads((notices.ROOT / 'distribution/license-inputs.json').read_text('utf-8'))
+        self.assertEqual({m['destination'] for m in materials['materials']}, {
+            'LICENSE', 'licenses/THIRD_PARTY_NOTICES.md', 'licenses/JetBrains-Mono-OFL.txt',
+            'licenses/icon-licenses.txt', 'licenses/rust-notices.txt', 'licenses/aria2-windows.txt',
+            'licenses/runtime-GPL-3.0.txt',
+        })
         for material in materials['materials']:
             with self.subTest(source=material['source']):
                 self.assertEqual(hashlib.sha256((notices.ROOT / material['source']).read_bytes()).hexdigest(),
                                  material['sha256'].lower())
+
+    def test_mac_resources_have_readable_terms_and_resolvable_text_ids(self):
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory) / 'licenses'
+            stage_macos(folder)
+            files = {p.name: p.read_text('utf8') for p in folder.iterdir()}
+            self.assertEqual(set(files), {
+                'Ameow-MIT.txt', 'JetBrains-Mono-OFL.txt', 'icon-licenses.txt',
+                'THIRD_PARTY_NOTICES.md', 'rust-notices.txt', 'rust-macos.txt',
+                'macos-runtime-licenses.txt', 'macos-runtime-notice-inputs.md',
+                'runtime-GPL-3.0.txt', 'deno-MIT.txt', 'yt-dlp-zipapp.txt',
+            })
+            for name in files.keys() - {'THIRD_PARTY_NOTICES.md'}:
+                self.assertIn(name, files['THIRD_PARTY_NOTICES.md'])
+            self.assertEqual((folder / 'rust-notices.txt').read_bytes(), notices.generate())
+            for label in ['CPython', 'aria2 1.37.0', 'AUTHORS', 'GPL-2.0-or-later']:
+                self.assertIn(label, files['macos-runtime-licenses.txt'])
+            self.assertIn('Version 3, 29 June 2007', files['runtime-GPL-3.0.txt'])
+            extra = files['rust-macos.txt']
+            self.assertIn('cbindgen@', extra)
+            self.assertIn('objc2@', extra)
+            self.assertIn('Rust 1.100.1 standard library:', files['rust-notices.txt'])
+            for ref in re.findall(r'(?m): ([TM]\d+)$', extra):
+                body = extra if ref.startswith('M') else files['rust-notices.txt']
+                self.assertEqual(body.splitlines().count(ref), 1, ref)
+
+    def test_mac_rejects_modified_runtime_material(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for inventory in ['distribution/license-inputs.json', 'distribution/macos-license-inputs.json']:
+                for source in [inventory] + [m['source'] for m in json.loads(
+                        (notices.ROOT / inventory).read_bytes())['materials']]:
+                    (root / source).parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copyfile(notices.ROOT / source, root / source)
+            (root / 'src/download/macos-runtime-licenses.txt').write_bytes(b'changed')
+            with self.assertRaisesRegex(ValueError, 'hash mismatch'):
+                stage_macos(root / 'licenses', root)
 
     def test_repinning_lock_cannot_hide_changed_package_or_license_archive_sources(self):
         inputs = json.loads((notices.ROOT / notices.INPUTS).read_text())

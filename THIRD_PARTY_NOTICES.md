@@ -1,43 +1,35 @@
-# Third-party notices
+# Ameow — third-party notices
 
-Ameow {{VERSION}}
+离线查看：在本目录用文本编辑器打开下列文件。Rust 许可按组件名和版本索引，
+按整行查找对应的 T 或 M 编号即可阅读完整条款。
 
-Full license and copyright material is available offline in Settings → About →
-Third-party licenses and in the adjacent files. Rust notices share identical
-full texts while preserving each component, copyright and complete license wording.
-The package license-inputs.json identifies the exact source commit and material
-hashes. Original source texts and the full engineering audit remain in that source
-commit under distribution/notices; those audit files are not needed to read the
-licenses offline.
+Open the files below in a text editor. In Rust notices, look up the component
+and version, then find the matching text number on its own line.
 
-## Ameow — MIT
+- Ameow MIT — Windows: ../LICENSE, macOS: Ameow-MIT.txt
+- JetBrains Mono, SIL Open Font License — JetBrains-Mono-OFL.txt
+- Icons, ISC and Feather MIT — icon-licenses.txt
+- Rust dependencies and standard library — rust-notices.txt (T numbers)
+- Browser extension — see LICENSES.txt in the browser-extension folder
 
-<!-- include: LICENSE -->
+## Windows
 
-## JetBrains Mono — SIL Open Font License
+- aria2, authors, GPLv2 and linked libraries — aria2-windows.txt
+- GPLv3 — runtime-GPL-3.0.txt
+- Source commit and material hashes — license-inputs.json
 
-<!-- include: assets/fonts/OFL.txt -->
+## macOS
 
-## Icons — ISC and Feather MIT
+- Additional Rust dependencies — rust-macos.txt (M numbers, T numbers above)
+- aria2, GPLv2, authors, CPython and pip — macos-runtime-licenses.txt
+- Runtime sources and scope — macos-runtime-notice-inputs.md
+- FFmpeg and ffprobe GPLv3 — runtime-GPL-3.0.txt
+- Deno and yt-dlp — deno-MIT.txt and yt-dlp-zipapp.txt
 
-<!-- include: distribution/notices/icon-licenses.txt -->
-
-## Rust dependencies and standard library
-
-The Windows normal/build dependency graph is retained conservatively, including
-build tools and procedural macros; it is not a claim that every package is linked.
-Original license-text hashes, component mappings, standard-library notices and
-complete shared terms follow.
-
-<!-- include: distribution/notices/rust-notices.txt -->
-
-## Separately acquired tools
-
-yt-dlp, FFmpeg and Deno are acquired from upstream on demand; they are
-not members of the Windows portable ZIP. Their own licenses and source obligations
-remain separate. The matching source commit records acquisition versions, hashes
-and license references in assets/runtime-manifest.json and
-distribution/notices/runtime-acquisition.md.
+The Rust inventory includes build tools and procedural macros. Inclusion does
+not imply that every package is linked. On-demand downloads have separate
+licenses and source obligations. The matching source tree retains the original
+texts, hashes and audits in distribution/notices.
 
 ## Source review limits
 
@@ -52,5 +44,3 @@ Exact historical tags for three
 icons, brand redistribution rights, applicable MSVC terms and separately acquired
 runtime/source obligations remain in the source audit. These notices do not
 constitute legal approval or claim that those open questions have been resolved.
-
-End of third-party notices for Ameow {{VERSION}}.

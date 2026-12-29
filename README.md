@@ -169,4 +169,4 @@
   参与开发请阅读<a href="CONTRIBUTING.md">贡献指南</a>，遇到问题或有建议，欢迎提交到 <a href="https://github.com/Wutpeach/Ameow/issues">Issues</a>。
 </p>
 
-<p align="center"><sub>应用代码采用 <a href="LICENSE">MIT 许可</a>。依赖、下载组件和素材遵循各自的<a href="THIRD_PARTY_NOTICES.md">第三方声明</a>。</sub></p>
+<p align="center"><sub>应用代码采用 <a href="LICENSE">MIT 许可</a>。依赖、下载组件和素材遵循各自的<a href="THIRD_PARTY_NOTICES.md">第三方声明</a>。<br>离线查看许可，请在 Windows 安装目录打开 <code>versions/&lt;版本&gt;/licenses/</code>（便携版也可直接打开 <code>licenses/</code>）。在 Mac 上，右键点击 Ameow.app，选择“显示包内容”，打开 <code>Contents/Resources/licenses/</code>。</sub></p>

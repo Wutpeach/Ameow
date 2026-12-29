@@ -23,12 +23,19 @@ def verify(folder):
     member, = c['files']
     require(c['url'] == 'bundle://aria2c.zip' and member['name'] == member['archive_path'] == 'aria2c.exe',
             'expected bundled Windows archive')
+    materials = json.loads((ROOT / 'distribution/license-inputs.json').read_bytes())['materials']
+    texts = {r['destination']: (folder / r['destination']).read_bytes() for r in materials}
+    require({'licenses/aria2-windows.txt', 'licenses/runtime-GPL-3.0.txt',
+             'licenses/rust-notices.txt'} <= texts.keys(), 'missing Windows license materials')
+    for item in materials:
+        body = texts[item['destination']]
+        require(hashlib.sha256(body).hexdigest() == item['sha256'].lower(), item['destination'])
+        require(body.decode('utf8').strip() and b'\0' not in body, 'invalid notice text')
     hits = []
     for path in folder.glob('*.exe'):
         with path.open('rb') as file, mmap.mmap(file.fileno(), 0, access=mmap.ACCESS_READ) as mapped:
-            if path.name.lower() == 'ameow.exe':
-                for name in ['distribution/notices/aria2/windows-slim2.txt', 'assets/runtime-GPL-3.0.txt']:
-                    require(mapped.find((ROOT / name).read_bytes()) >= 0, f'missing offline notice: {name}')
+            for name, body in texts.items():
+                require(mapped.find(body) < 0, f'{path.name}: embedded notice {name}')
             pos = 0
             while (pos := mapped.find(b'PK\x03\x04', pos)) != -1:
                 if mapped[pos + 30:pos + 40] == b'aria2c.exe':

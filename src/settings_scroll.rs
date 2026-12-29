@@ -3,7 +3,7 @@ use crate::wheel_motion::{Frame, WheelMotion, discrete_lines};
 use std::time::Instant;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-struct Scope(Page, bool, Option<maintenance::Overlay>);
+struct Scope(Page, Option<maintenance::Overlay>);
 
 #[derive(Default)]
 pub(super) struct WheelState {
@@ -33,50 +33,13 @@ impl WheelState {
     }
 }
 
-enum Surface {
-    Scroll(ScrollHandle),
-    List(ListState),
-}
-impl Surface {
-    fn offset(&self) -> Point<Pixels> {
-        match self {
-            Self::Scroll(scroll) => scroll.offset(),
-            Self::List(list) => list.scroll_px_offset_for_scrollbar(),
-        }
-    }
-    fn maximum(&self) -> Pixels {
-        match self {
-            Self::Scroll(scroll) => scroll.max_offset().y,
-            Self::List(list) => list.max_offset_for_scrollbar().y,
-        }
-    }
-    fn bounds(&self) -> Bounds<Pixels> {
-        match self {
-            Self::Scroll(scroll) => scroll.bounds(),
-            Self::List(list) => list.viewport_bounds(),
-        }
-    }
-    fn set_offset(&self, offset: Point<Pixels>) {
-        match self {
-            Self::Scroll(scroll) => scroll.set_offset(offset),
-            Self::List(list) => list.set_offset_from_scrollbar(offset),
-        }
-    }
-}
-
 impl SettingsWindow {
     fn scroll_scope(&self) -> Scope {
-        Scope(self.page, self.notices_open, self.overlay)
+        Scope(self.page, self.overlay)
     }
 
-    fn scroll_surface(&self) -> Surface {
-        if self.overlay.is_some() {
-            Surface::Scroll(self.overlay_scroll.clone())
-        } else if self.notices_open {
-            Surface::List(self.notices_scroll.clone())
-        } else {
-            Surface::Scroll(self.scroll.clone())
-        }
+    fn scroll_surface(&self) -> ScrollHandle {
+        if self.overlay.is_some() { self.overlay_scroll.clone() } else { self.scroll.clone() }
     }
 
     fn scroll_motion_allowed(&self) -> bool {
@@ -84,7 +47,6 @@ impl SettingsWindow {
             && !self.projection.reduced
             && !self.selects.iter().any(|select| select.open)
             && !self.browser_ui.has_selected()
-            && (!self.notices_open || !self.notices_scroll.is_scrollbar_dragging())
     }
 
     pub(super) fn advance_settings_wheel(&mut self, window: &Window) {
@@ -98,7 +60,7 @@ impl SettingsWindow {
         let offset = surface.offset();
         let Some(frame) = self
             .wheel
-            .frame(offset.y, surface.maximum(), Instant::now())
+            .frame(offset.y, surface.max_offset().y, Instant::now())
         else {
             return;
         };
@@ -140,7 +102,7 @@ impl SettingsWindow {
         self.wheel.motion = WheelMotion::retarget(
             self.wheel.motion.take(),
             current,
-            surface.maximum(),
+            surface.max_offset().y,
             delta,
             Instant::now(),
         );
@@ -175,7 +137,7 @@ impl SettingsWindow {
         let surface = self.scroll_surface();
         let bounds = surface.bounds();
         serde_json::json!({
-            "offset_y": f32::from(surface.offset().y), "maximum_y": f32::from(surface.maximum()),
+            "offset_y": f32::from(surface.offset().y), "maximum_y": f32::from(surface.max_offset().y),
             "moving": self.wheel.motion.is_some(),
             "viewport": [f32::from(bounds.origin.x), f32::from(bounds.origin.y), f32::from(bounds.size.width), f32::from(bounds.size.height)],
         })
@@ -227,14 +189,12 @@ mod tests {
     }
 
     #[test]
-    fn page_notice_and_overlay_changes_cancel_the_old_destination() {
-        let initial = Scope(Page::General, false, None);
+    fn page_and_overlay_changes_cancel_the_old_destination() {
+        let initial = Scope(Page::General, None);
         for next in [
-            Scope(Page::Notes, false, None),
-            Scope(Page::General, true, None),
+            Scope(Page::Notes, None),
             Scope(
                 Page::General,
-                false,
                 Some(maintenance::Overlay::Diagnostics),
             ),
         ] {
@@ -246,7 +206,7 @@ mod tests {
 
     #[test]
     fn hidden_close_reduced_motion_and_input_cancellation_cannot_resume() {
-        let scope = Scope(Page::General, false, None);
+        let scope = Scope(Page::General, None);
         let mut wheel = moving(scope);
         wheel.sync(scope, false);
         wheel.sync(scope, true);
@@ -259,7 +219,7 @@ mod tests {
 
     #[test]
     fn same_page_refresh_keeps_the_original_destination() {
-        let scope = Scope(Page::General, false, None);
+        let scope = Scope(Page::General, None);
         let now = Instant::now();
         let mut wheel = WheelState {
             scope: Some(scope),

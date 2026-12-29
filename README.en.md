@@ -169,4 +169,4 @@ See the [list of sites supported by yt-dlp](https://github.com/yt-dlp/yt-dlp/blo
   See the <a href="CONTRIBUTING.md">contributing guide</a> to get started. Report problems or suggest changes in <a href="https://github.com/Wutpeach/Ameow/issues">Issues</a>.
 </p>
 
-<p align="center"><sub>The app code is licensed under the <a href="LICENSE">MIT License</a>. See the <a href="THIRD_PARTY_NOTICES.md">third-party notices</a> for terms covering dependencies, download tools and artwork.</sub></p>
+<p align="center"><sub>The app code is licensed under the <a href="LICENSE">MIT License</a>. See the <a href="THIRD_PARTY_NOTICES.md">third-party notices</a> for terms covering dependencies, download tools and artwork.<br>For offline notices, open <code>versions/&lt;version&gt;/licenses/</code> in the Windows installation or <code>licenses/</code> in the portable folder. On Mac, right-click Ameow.app, choose Show Package Contents and open <code>Contents/Resources/licenses/</code>.</sub></p>

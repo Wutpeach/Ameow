@@ -6,7 +6,7 @@
       "obligation": "Describe pinned components, license material and unresolved source and notice coverage.",
       "source": "src/download/macos-runtime-notice-inputs.md",
       "destination": "licenses/macos-runtime-notice-inputs.md",
-      "sha256": "3DCB43072BADDBAA7F1178635318E44D3C094EBEE1363AAACB4FD1D1757BA3CE"
+      "sha256": "4A1A859BFD1CC12C60643061B6435C7A50DA8F4B08FEC02231A0052BC4886D2D"
     },
     {
       "kind": "macOS Python and aria2 license texts",
@@ -21,6 +21,21 @@
       "source": "assets/runtime-GPL-3.0.txt",
       "destination": "licenses/runtime-GPL-3.0.txt",
       "sha256": "8CEB4B9EE5ADEDDE47B31E975C1D90C73AD27B6B165A1DCD80C7C545EB65B903"
+    },
+    {
+      "source": "distribution/notices/rust-macos.txt",
+      "destination": "licenses/rust-macos.txt",
+      "sha256": "056B889EDFACECDC52E6D8131582BEF3A17F7C968BF1240A4D69DFB85E672DAC"
+    },
+    {
+      "source": "distribution/notices/yt-dlp-zipapp.txt",
+      "destination": "licenses/yt-dlp-zipapp.txt",
+      "sha256": "C5275C4E7F61FD59A47E4C6379A0E503E72AEC8F968FD8AA6D5ACE51BB3D1064"
+    },
+    {
+      "source": "distribution/notices/deno-MIT.txt",
+      "destination": "licenses/deno-MIT.txt",
+      "sha256": "F62497FFFECC0852960C8D3E6934B9DB86D16396E9B604072E923892CAE3A588"
     }
   ]
 }

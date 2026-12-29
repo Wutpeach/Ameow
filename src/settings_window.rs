@@ -36,8 +36,6 @@ use windows::Win32::{
 mod browser_sessions_ui;
 #[path = "settings_components.rs"]
 mod components;
-#[path = "settings_notices.rs"]
-mod notices;
 #[path = "settings_scroll.rs"]
 mod scroll_motion;
 #[path = "settings_shortcut.rs"]
@@ -331,8 +329,8 @@ pub struct SettingsWindow {
     _select_subscriptions: Vec<Subscription>,
     motion: crate::ui_motion::Motion,
     tooltips: crate::ui_tooltip::Host,
-    shown_page: (Page, bool),
-    previous_page: Option<(Page, bool)>,
+    shown_page: Page,
+    previous_page: Option<Page>,
     passive: Cell<bool>,
     _help_focus_subscriptions: Vec<Subscription>,
     preview_select: Option<PreferenceKind>,
@@ -348,10 +346,6 @@ pub struct SettingsWindow {
     upstream_feedback: [Option<(std::time::Instant, bool)>; 2],
     title_language: Language,
     update_notice_deadline: Option<std::time::Instant>,
-    notices_open: bool,
-    notices_focus: FocusHandle,
-    notices_scroll: ListState,
-    notices_copied: Option<bool>,
     copy_feedback: HashMap<&'static str, std::time::Instant>,
     browser_ui: browser_sessions_ui::BrowserUi,
     overlay: Option<maintenance::Overlay>,
@@ -536,7 +530,7 @@ impl SettingsWindow {
             _select_subscriptions: select_subscriptions,
             motion: crate::ui_motion::Motion::default(),
             tooltips: crate::ui_tooltip::Host::new(cx),
-            shown_page: (Page::General, false), previous_page: None, passive: Cell::new(false),
+            shown_page: Page::General, previous_page: None, passive: Cell::new(false),
             _help_focus_subscriptions: help_focus_subscriptions,
             preview_select: None,
             keyboard_focus: false,
@@ -550,10 +544,6 @@ impl SettingsWindow {
             help_open: None,
             upstream_feedback: [None; 2],
             update_notice_deadline: None,
-            notices_open: false,
-            notices_focus: cx.focus_handle().tab_index(0).tab_stop(true),
-            notices_scroll: ListState::new(ameow_next::third_party_notices::TEXT.lines().count(), ListAlignment::Top, px(100.)),
-            notices_copied: None,
             copy_feedback: HashMap::new(),
             browser_ui: browser_sessions_ui::BrowserUi::default(),
             overlay: None,
@@ -624,7 +614,7 @@ impl SettingsWindow {
             fixture::close_trace("resources-released",window);
             self.components_visible = false;
             self.motion = crate::ui_motion::Motion::default();
-            self.shown_page = (Page::General, false);
+            self.shown_page = Page::General;
             self.previous_page = None;
             let target = hwnd(window);
             cx.defer(move |_| unsafe {
@@ -1379,7 +1369,6 @@ impl SettingsWindow {
                     if page == Page::UpdatesMaintenance { this.components_seen.clear(); this.mark_components_seen(cx); }
                     this.browser_ui.clear_menu();
                     this.finish_shortcut(cx);
-                    this.notices_open = false;
                     this.component_menu_open = false;
                     this.help_open = None;
                     this.scroll.set_offset(point(px(0.), px(0.)));
@@ -1395,7 +1384,6 @@ impl SettingsWindow {
                 if page == Page::UpdatesMaintenance { this.components_seen.clear(); this.mark_components_seen(cx); }
                 this.browser_ui.clear_menu();
                 this.finish_shortcut(cx);
-                this.notices_open = false;
                 this.component_menu_open = false;
                 this.help_open = None;
                 this.scroll.set_offset(point(px(0.), px(0.)));
@@ -1414,7 +1402,6 @@ impl SettingsWindow {
                 this.copy_feedback.remove(id);
                 match id {
                     "path" if this.notice.as_ref().is_some_and(|(message, danger)| !danger && message == "完整路径已复制") => this.notice = None,
-                    "notices" if this.notices_copied == Some(true) => this.notices_copied = None,
                     "component" if this.projection.preview && this.projection.preparation_status.as_ref()
                         .is_some_and(|(message, danger)| !danger && message == "已复制组件诊断") => this.projection.preparation_status = None,
                     _ => {},
@@ -1833,11 +1820,11 @@ impl Render for SettingsWindow {
         let reveal = self.reveal_focus.clone();
         let scroll = self.scroll.clone();
         let nav_y = self.motion.value("settings-nav", self.page as u8 as f32 * 41.);
-        let next_page = (self.page, self.notices_open);
+        let next_page = self.page;
         if self.shown_page != next_page { self.previous_page = Some(self.shown_page); self.shown_page = next_page; }
-        let arrival = self.motion.change("settings-page", format!("{}:{}", self.page as u8, self.notices_open));
+        let arrival = self.motion.change("settings-page", self.page.id().to_owned());
         if arrival >= 0.999 { self.previous_page = None; }
-        let build = |this: &Self, page: Page, notices: bool, cx: &mut Context<Self>| {
+        let build = |this: &Self, page: Page, cx: &mut Context<Self>| {
             match page {
                 Page::General => this.general_page(cx),
                 Page::Shortcuts => this.shortcut_section(cx),
@@ -1845,14 +1832,13 @@ impl Render for SettingsWindow {
                 Page::Download => this.download_page(cx),
                 Page::Capture => this.capture_page(cx),
                 Page::Notes => this.notes_page(cx),
-                Page::UpdatesMaintenance if notices => this.notices_page(cx),
                 Page::UpdatesMaintenance => this.maintenance_page(cx),
             }
         };
-        let forward = self.previous_page.is_none_or(|(page, notices)| (self.page as u8, self.notices_open) >= (page as u8, notices));
+        let forward = self.previous_page.is_none_or(|page| self.page as u8 >= page as u8);
         let direction = if forward { 1. } else { -1. };
         self.passive.set(self.overlay.is_some());
-        let current = build(self, self.page, self.notices_open, cx);
+        let current = build(self, self.page, cx);
         self.passive.set(false);
         if let Some(kind) = self.preview_select.take() {
             let trigger = match kind {
@@ -1879,17 +1865,17 @@ impl Render for SettingsWindow {
                 }); });
             }
         }
-        let mut content = div().relative().w_full().when(self.notices_open, |s| s.h_full());
-        if let Some((old_page, notices)) = self.previous_page {
+        let mut content = div().relative().w_full();
+        if let Some(old_page) = self.previous_page {
             self.passive.set(true);
-            let outgoing = build(self, old_page, notices, cx);
+            let outgoing = build(self, old_page, cx);
             self.passive.set(false);
             content = content.child(div().id("settings-outgoing-page").absolute().inset_0().overflow_hidden()
                 .top(px(if self.projection.reduced { 0. } else { -direction * arrival * 5. })).opacity(1. - arrival)
                 .capture_any_mouse_down(|_, _, cx| cx.stop_propagation())
                 .capture_key_down(|_, _, cx| cx.stop_propagation()).child(outgoing));
         }
-        content = content.child(div().relative().w_full().when(self.notices_open, |s| s.h_full())
+        content = content.child(div().relative().w_full()
             .top(px(if self.projection.reduced { 0. } else { direction * (1. - arrival) * 5. })).opacity(arrival).child(current));
         let root = div().on_children_prepainted(move |_, _, _| reveal.set(false))
             .id("settings-root")
@@ -1936,10 +1922,6 @@ impl Render for SettingsWindow {
                     if event.keystroke.key == "escape" { this.close_settings_overlay(window,cx); cx.stop_propagation(); return; }
                 }
                 if this.shortcut_key(event, window, cx) { cx.stop_propagation(); return; }
-                if this.notices_key(&event.keystroke.key, window, cx) {
-                    cx.stop_propagation();
-                    return;
-                }
                 if event.keystroke.key == "escape" && this.close_browser_site_menu(window, cx) { cx.stop_propagation(); return; }
                 if event.keystroke.key == "escape" && this.help_open.take().is_some() {
                     cx.notify(); cx.stop_propagation(); return;
@@ -2053,8 +2035,7 @@ impl Render for SettingsWindow {
                             .pt(px(0.))
                             .pb(px(if cfg!(windows) { 8. } else { 12. }))
                             .track_focus(&self.focus)
-                            .when(!self.notices_open, |s| s.overflow_y_scroll())
-                            .when(self.notices_open, |s| s.overflow_hidden())
+                            .overflow_y_scroll()
                             .track_scroll(&self.scroll)
                             .on_scroll(cx.listener(|this, _, _, cx| {
                                 if this.component_menu_open || this.help_open.is_some() {
@@ -2375,7 +2356,6 @@ impl Prototype {
                     view.page = Page::UpdatesMaintenance;
                     view.extractor.refresh = true;
                     view.mark_components_seen(cx);
-                    view.notices_open = false;
                     view.help_open = None;
                     view.scroll.set_offset(point(px(0.), px(0.)));
                     cx.notify();
@@ -2396,7 +2376,6 @@ impl Prototype {
                     view.page = Page::UpdatesMaintenance;
                     view.extractor.refresh = true;
                     view.mark_components_seen(cx);
-                    view.notices_open = false;
                     view.scroll.set_offset(point(px(0.), px(0.)));
                     if view.projection.app_update.update.phase == ameow_next::app_update::Phase::WaitingForTasks {
                         view.show_update_notice(cx);
@@ -2541,19 +2520,13 @@ impl Prototype {
                     _ => None,
                 };
                 view.update_notice_deadline = None;
-                view.notices_open = scene.state.starts_with("third-party-licenses");
                 view.copy_feedback.clear();
-                view.notices_copied = match scene.state.as_str() {
-                    "third-party-licenses-copied" => Some(true),
-                    "third-party-licenses-copy-failed" => Some(false),
-                    _ => None,
-                };
                 view.component_downloader = Default::default();
                 view.component_menu_open = matches!(scene.state.as_str(), "version-menu" | "restore-menu");
                 view.page = match scene.surface.as_str() {
                     _ if scene.state.starts_with("browser-connect") => Page::UpdatesMaintenance,
                     _ if scene.state.starts_with("shortcut") => Page::Shortcuts,
-                    _ if scene.state.starts_with("app-") || scene.state.starts_with("third-party-licenses") || scene.state == "about" => Page::UpdatesMaintenance,
+                    _ if scene.state.starts_with("app-") || scene.state == "about" => Page::UpdatesMaintenance,
                     "components" | "diagnostics" => Page::UpdatesMaintenance,
                     _ if scene.state.starts_with("shortcut-") || matches!(scene.state.as_str(), "general" | "theme-menu" | "language-menu" | "tray-menu" | "startup-enabled" | "startup-unavailable" | "startup-pending") => Page::General,
                     _ => Page::Download,

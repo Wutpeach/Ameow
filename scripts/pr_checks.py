@@ -153,7 +153,9 @@ def checks(paths):
     if core or any(receipts.input_change(path) or path.startswith(READINESS + '/') for path in paths):
         yield [sys.executable, '-B', f'{READINESS}/test_release_readiness.py']
     materials = json.loads((ROOT / 'distribution/license-inputs.json').read_bytes())['materials']
+    materials += json.loads((ROOT / 'distribution/macos-license-inputs.json').read_bytes())['materials']
     license_inputs = {item['source'] for item in materials} | {
+        'distribution/macos-license-inputs.json', 'scripts/stage_macos_licenses.py',
         'Cargo.lock', 'Cargo.toml', 'rust-toolchain.toml', 'distribution/license-inputs.json',
         'scripts/compact_licenses.py', 'scripts/test_compact_licenses.py', '.gitattributes',
     }

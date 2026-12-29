@@ -2,11 +2,11 @@
   "schema": 1,
   "materials": [
     {
-      "kind": "embedded third-party notice source",
-      "obligation": "Preserve the versioned source and checked local full texts.",
+      "kind": "Offline notice index",
+      "obligation": "Identify the adjacent full texts and applicable platform.",
       "source": "THIRD_PARTY_NOTICES.md",
       "destination": "licenses/THIRD_PARTY_NOTICES.md",
-      "sha256": "B84DE88A3F397D3F287EE95B027C4066CE6778C6189D76D52A53CB855654625E"
+      "sha256": "74699BE18AEFC43FD40C3F9E67C9AD4A0DF26ECEF1B326A73FA1C264D6823641"
     },
     {
       "kind": "Ameow-owned code",
@@ -34,12 +34,23 @@
       "obligation": "Preserve all component/copyright/NOTICE mappings and complete shared license texts offline; original sources and source hashes remain versioned in the repository.",
       "source": "distribution/notices/rust-notices.txt",
       "destination": "licenses/rust-notices.txt",
-      "sha256": "99cf31f94cf4aeba511d152ea1944fbc8c757f6469cb1c90f2815ab93cb816a5"
+      "sha256": "99CF31F94CF4AEBA511D152EA1944FBC8C757F6469CB1C90F2815AB93CB816A5"
+    },
+    {
+      "platform": "windows",
+      "source": "distribution/notices/aria2/windows-slim2.txt",
+      "destination": "licenses/aria2-windows.txt",
+      "sha256": "9467779F3B775E0F9C1687D68F1C54CCB800F86342D040CBD9FD59ACA1FF04D5"
+    },
+    {
+      "platform": "windows",
+      "source": "assets/runtime-GPL-3.0.txt",
+      "destination": "licenses/runtime-GPL-3.0.txt",
+      "sha256": "8CEB4B9EE5ADEDDE47B31E975C1D90C73AD27B6B165A1DCD80C7C545EB65B903"
     }
   ],
   "notes": [
     "The full dependency/source inventory, original standard-library HTML and compiler provenance are engineering audit records retained in the exact source commit, not additional shipped license requirements.",
-    "Complete required license/copyright/NOTICE wording remains offline in the named files and application About view.",
-    "Root/version mirrors remain required by published 0.5.2 update consumers."
+    "Portable Windows ZIPs retain the root and version mirrors required by 0.5.2 through 0.5.4."
   ]
 }
