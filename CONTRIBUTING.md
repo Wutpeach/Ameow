@@ -123,6 +123,6 @@ It loads current Popup sources at actual dimensions with selectable synthetic
 states, themes and languages. See the [Popup preview guide](browser-extension/preview/README.md)
 for use and checks.
 
-The site requires Node >=22.19.0. Use `npm ci --prefix site`, `npm --prefix site run dev` or `npm --prefix site run build`; no root Node package is needed.
+Building the documentation site requires Node >=22.23.4. Use `npm ci --prefix site`, `npm --prefix site run dev` or `npm --prefix site run build`; no root Node package is needed.
 
 Keep development discussions and delivery results in the relevant Issue/PR. Use a separate task directory or the ignored root `evidence/` directory for temporary validation output; `docs/` holds maintained engineering guides. Historical reports describe their original candidates and environments. Preserve unrelated working changes, user data and existing release assets.

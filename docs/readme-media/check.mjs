@@ -10,9 +10,9 @@ const output = join(root, 'docs/readme-media/.work/check');
 const port = Number(process.env.README_PREVIEW_PORT || 8871);
 if (!Number.isInteger(port) || port < 1024 || port > 65535) throw Error('README_PREVIEW_PORT must be an integer from 1024 to 65535');
 const origin = `http://127.0.0.1:${port}`;
-const previewURL = (lang = 'zh', theme = 'light', still = false) => {
+const previewURL = (lang = 'zh', theme = 'light') => {
   const url = process.env.README_PREVIEW_FILE ? pathToFileURL(resolve(process.env.README_PREVIEW_FILE)) : new URL(origin);
-  url.searchParams.set('lang', lang); url.searchParams.set('theme', theme); url.searchParams.set('static', still ? '1' : '0');
+  url.searchParams.set('lang', lang); url.searchParams.set('theme', theme);
   return url.href;
 };
 await mkdir(output, { recursive: true });
@@ -44,16 +44,15 @@ for (const [name, expected] of Object.entries(preserved)) {
 }
 for (const file of ['README.md', 'README.en.md']) {
   const source = await readFile(join(root,file), 'utf8');
-  assert.equal((source.match(/https:\/\/img\.shields\.io\//g) || []).length, 6);
-  assert.equal((source.match(/<img[^>]+src="docs\/images\/readme\/[^\"]+\.gif"/g) || []).length, 4);
-  for (const match of source.matchAll(/(?:src|href)="([^\"]+)"|\]\(([^)]+)\)/g)) {
+  assert.equal(source.split('<picture>').length - 1, 5);
+  for (const match of source.matchAll(/(?:src|srcset|href)="([^\"]+)"|\]\(([^)]+)\)/g)) {
     const link = match[1] || match[2];
     if (!/^https?:/.test(link)) await stat(join(root,link));
   }
 }
-const module = process.env.PLAYWRIGHT_MODULE || 'D:/Ameow-handoffs/issue50-marker-toggle-20261120/candidate-ui-ec57a670-r7/payload/node_modules/playwright-core/index.mjs';
+const module = process.env.PLAYWRIGHT_MODULE || join(root, 'browser-extension/node_modules/playwright-core/index.mjs');
 const { chromium } = await import(pathToFileURL(module));
-const browser = await chromium.launch({ headless:true, executablePath:process.env.CHROMIUM_PATH || 'C:/Users/Administrator/AppData/Local/ms-playwright/chromium-1223/chrome-win64/chrome.exe', args:['--disable-extensions','--no-first-run'] });
+const browser = await chromium.launch({ headless:true, executablePath:process.env.CHROMIUM_PATH, args:['--disable-extensions','--no-first-run','--mute-audio'] });
 try {
   for (const lang of ['zh','en']) for (const theme of ['light','dark']) for (const width of [980,320]) {
     const page = await browser.newPage({ viewport:{ width,height:900 }, colorScheme:theme });
@@ -61,29 +60,29 @@ try {
     const requests = [];
     page.on('pageerror', e => errors.push(e.message));
     page.on('request', r => requests.push(r.url()));
-    await page.goto(previewURL(lang, theme, true), { waitUntil:'networkidle' });
+    await page.goto(previewURL(lang, theme), { waitUntil:'networkidle' });
     await page.locator('article img').evaluateAll(images => Promise.all(images.map(image => image.decode())));
-    const metrics = await page.evaluate(() => ({ width:innerWidth, scroll:document.documentElement.scrollWidth, images:[...document.querySelectorAll('article img')].map(i => ({ source:i.dataset.readmeSrc || i.getAttribute('src'), naturalWidth:i.naturalWidth, width:i.getBoundingClientRect().width, alt:i.alt })), headings:[...document.querySelectorAll('article h2')].map(h => h.textContent), background:getComputedStyle(document.body).backgroundColor }));
+    const metrics = await page.evaluate(() => ({ width:innerWidth, scroll:document.documentElement.scrollWidth, images:[...document.querySelectorAll('article img')].map(i => ({ source:i.currentSrc.startsWith('data:') ? i.currentSrc.split(',')[0] + ',' : i.currentSrc, naturalWidth:i.naturalWidth, width:i.getBoundingClientRect().width, alt:i.alt })), headings:[...document.querySelectorAll('article h3')].map(h => h.textContent), background:getComputedStyle(document.body).backgroundColor }));
     assert(metrics.scroll <= width, JSON.stringify(metrics));
-    assert(metrics.headings.length >= images.length);
+    assert.equal(metrics.headings.length, 6);
     assert(metrics.images.every(image => image.naturalWidth > 0 && image.width <= width && image.alt));
     assert.deepEqual(errors, []);
     if (process.env.README_PREVIEW_FILE) assert(requests.every(url => /^(file|data):/.test(url)), 'Single-file preview requested an external resource');
-    // Tight section crops keep review evidence readable on phones and desktop.
-    const crops = await page.locator('article img').evaluateAll(nodes => nodes.filter(i => (i.dataset.readmeSrc || i.getAttribute('src')).startsWith('docs/images/readme/')).map(i => { const h=[...document.querySelectorAll('article h2, article h3')].filter(h => h.compareDocumentPosition(i) & Node.DOCUMENT_POSITION_FOLLOWING).at(-1); if (!h) throw Error('Missing media heading'); const a=h.getBoundingClientRect(), image=i.getBoundingClientRect(); return { x:Math.max(0,a.x), y:a.y+scrollY, width:a.width, height:image.bottom-a.y }; }));
-    assert.equal(crops.length, images.length);
-    for (let i=0;i<crops.length;i++) await page.screenshot({ path:join(output,[lang,theme,width,images[i]].join('-') + '.png'), clip:crops[i], fullPage:true });
-    const header = await page.locator('article h2').first().boundingBox();
-    await page.screenshot({ path:join(output,[lang,theme,width,'intro'].join('-') + '.png'), clip:{x:0,y:0,width,height:Math.ceil(header.y)} });
+    assert.equal(metrics.images.length, 5);
+    for (const image of metrics.images) {
+      assert(image.source.endsWith('-' + theme + '.webp') || image.source.startsWith('data:image/webp;'));
+    }
+    const sections = page.locator('article details');
+    assert.equal(await sections.count(), 4);
+    for (const section of await sections.all()) {
+      await section.locator('summary').click();
+      assert(await section.evaluate(el => el.open && document.documentElement.scrollWidth <= innerWidth));
+      await section.locator('summary').click();
+    }
+    await page.locator('article').screenshot({ path:join(output,[lang,theme,width].join('-') + '.png') });
     report.views.push({ lang,theme,...metrics });
     await page.close();
   }
-  // The GIF reading view uses the same four native GitHub image slots.
-  const page = await browser.newPage({ viewport:{width:320,height:900} });
-  await page.goto(previewURL());
-  const gifImages = page.locator('article img[src$=".gif"], article img[data-readme-src$=".gif"]');
-  await gifImages.evaluateAll(images => Promise.all(images.map(i => i.decode())));
-  assert.equal(await gifImages.count(),4);
   report.pass = true;
 } finally { await browser.close(); await writeFile(join(output,'result.json'), JSON.stringify(report,null,2)); }
 console.log(JSON.stringify({pass:report.pass,media:report.media,views:report.views.length,output},null,2));

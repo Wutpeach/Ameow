@@ -6,7 +6,7 @@ description: Choose the output folder, drop a folder, and open downloaded files.
 import { Aside } from '@astrojs/starlight/components';
 import ManualFigure from '../../../../../components/manual/ManualFigure.astro';
 
-In Download settings, choose an existing writable folder, open it, or copy its path.
+In Settings → Downloads → Media folder, choose an existing writable folder, open it, or copy its path.
 
 <ManualFigure kind="settings-download" lang="en" />
 
@@ -25,3 +25,5 @@ New tasks use the new location. Queued tasks and retries keep their submission f
 ## Open downloaded files
 
 Double-click Full's empty background or open the current confirmed folder from settings. The old folder does not open while a change is being saved. If [files are missing](../../troubleshooting/#files), confirm the task completed and check its submission folder. Ameow does not silently switch to another destination.
+
+When you open a saved folder, Ameow asks Windows or macOS to open it directly. If a network share is offline, the system may report an error. You can still change preferences such as theme or default quality without reconnecting the drive. Ameow checks the folder when you select it and checks that it can write when saving files.

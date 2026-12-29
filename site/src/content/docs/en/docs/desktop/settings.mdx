@@ -7,13 +7,13 @@ import ManualFigure from '../../../../../components/manual/ManualFigure.astro';
 
 Open settings from Full's right-click menu, the Windows tray, or the Mac menu bar. Closing settings does not quit the app.
 
-Choose theme, language, and tray icon in General. Choose quality in [Full's right-click menu](../../supported-sites/#quality). Download settings manage the [save location](../output-folder/).
+Choose theme, language, and cat design in General. Choose quality in [Full's right-click menu](../../supported-sites/#quality). Download settings manage the [save location](../output-folder/).
 
 <span id="shortcut"></span>
 
 ## Summon shortcut
 
-Record Show / hide Ameow in General. The default is `Ctrl+Shift+F`.
+Record Show / hide Ameow under Shortcuts. The default is `Ctrl+Shift+F`.
 
 <ManualFigure kind="shortcut" lang="en" />
 
@@ -26,6 +26,12 @@ An occupied combination or failed save keeps the previous preference. If the ori
 
 </details>
 
+## Network and concurrency
+
+Under Downloads, choose one to six concurrent downloads (default three). Lowering the limit lets active tasks finish. The connection limit per task applies to new transfers. Sites may impose a lower limit. All HTTP and HTTPS downloads share the speed limit.
+
+Use Features to choose the tools in the corner of Full. See [Notes, screenshots and recording](../tools/).
+
 ## Video encoding
 
 <span id="encoding"></span>
@@ -36,16 +42,18 @@ An encoder runs only when video needs re-encoding. Compatible tracks are copied.
 
 An identified hardware encoder failure can trigger one CPU recovery attempt within the current operation. Cancellation, network problems, login failures, and other download errors do not trigger this recovery. See [Downloads and queue](../links-and-queue/) for encoding status and progress.
 
+<span id="browser-sessions"></span>
+
 ## Browser sessions
 
-In Components, select the Set up extension wrench on the first row and copy the displayed path. Follow [Install and connect](../../extension/#connection) to load the extension in your browser.
+In Maintenance, select the Set up extension wrench on the first row and copy the displayed path. Follow [Install and connect](../../extension/#connection) to load the extension in your browser.
 
 Authorized sites appear as brand badges and names in Download settings. Hover or focus a site to see its status. For help with a sync problem, expand diagnostics and copy the report. See [Browser session sync](../../extension/#sessions) for authorization and removal.
 
 
 ## Update the app
 
-Check in About, then follow the download and restart prompts. With Automatic updates on, Ameow downloads in the background and restarts to install at a suitable idle time after tasks finish and resources are released. Turning it off keeps checks active and leaves downloading and installation to you. Update notifications independently controls the app update reminder at the lower-left of Full without changing automatic update policy. You can also download or restart an update directly from that popover.
+Check in Maintenance, then follow the download and restart prompts. With Automatic updates on, Ameow downloads in the background and restarts to install at a suitable idle time after tasks finish and resources are released. Turning it off keeps checks active and leaves downloading and installation to you. Update notifications independently controls the app update reminder at the lower-left of Full without changing automatic update policy. You can also download or restart an update directly from that popover.
 
 <details>
 <summary>Update and recovery details</summary>
@@ -58,14 +66,12 @@ Starting with 0.5.2, Windows launches a complete new version through the root Am
 
 ## Manage download components
 
-Ameow prepares components on first use. The check icon at the top of Components checks yt-dlp. When an installable update is available, use that row’s update arrow to download, verify and switch; hover to see the target version. The yt-dlp row’s menu can restore Ameow’s recommended version. Checking or opening the page does not install anything.
-
-The navigation dot marks an unseen version and clears after viewing; a component-row dot means an update is still available. Optional downloader updates appear only in Settings. Other runtime components follow Ameow updates. The browser extension is the first row. After its files update, reload it in the browser and refresh your pages as prompted; Full’s extension entry opens that row directly.
+Ameow prepares components as needed. Open Maintenance to check for yt-dlp updates. Review the status on its row, then choose whether to install the update or restore the recommended version. Checking alone does not install anything. After an extension update, follow the [reload steps](../../extension/#connection) and refresh open pages.
 
 <details>
 <summary>Component preparation and recovery</summary>
 
-Components are prepared for the current task's needs. Videos can run when their required components are healthy. Tasks waiting for required components keep their quality, folder, and clip range, then continue after preparation succeeds. Preparation does not occupy the three media execution slots.
+Components are prepared for the current task's needs. Videos can run when their required components are healthy. Tasks waiting for required components keep their quality, folder, and clip range, then continue after preparation succeeds. Preparation does not count toward the concurrent download limit.
 
 Healthy installations receive lightweight checks. Problems trigger verification and repair of the affected components. Temporary network failures receive up to three attempts per round, waiting 15 seconds after the first failure and 60 seconds after the second. After those attempts stop, manual retry remains available. Tasks share the attempt budget during one run; restarting can begin a new round. Follow the prompt for local permission, disk, or copy problems instead of repeatedly downloading. Media tasks that have already failed still need explicit retry.
 

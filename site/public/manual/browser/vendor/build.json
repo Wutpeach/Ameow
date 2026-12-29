@@ -1,12 +1,23 @@
 {
-  "version": "0.5.3",
+  "version": "0.6.0",
   "extensionId": "icedkidcbbbijndplfofcbhikohlcool",
-  "sourceSha256": "8e4ffdd0693eae66478ff6de48e201afdc4f89138778e31bccafdbafdaa60723",
+  "sourceSha256": "cc2d2e86dbd9d4442483b10d775e57a728463a36cd5001d5ee8bc08bfb3b4185",
   "capabilities": [
+    "self_reload_v1",
     "session_sync_v1",
     "page_tools_v1",
     "page_submit_v1",
     "clip_v1",
-    "precise_clip_v1"
+    "precise_clip_v1",
+    "cat_appearance_v1",
+    "quality_submit_v1",
+    "cover_submit_v1",
+    "task_status_v1",
+    "current_page_video_v1",
+    "current_page_ready_v1",
+    "quality_options_v1",
+    "exact_quality_v1",
+    "quality_context_v1",
+    "indexed_x_video_v1"
   ]
 }

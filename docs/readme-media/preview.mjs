@@ -39,24 +39,22 @@ const server = createServer(async (request, response) => {
     if (url.pathname === '/') {
       const lang = url.searchParams.get('lang') === 'en' ? 'en' : 'zh';
       const theme = url.searchParams.get('theme') === 'dark' ? 'dark' : 'light';
-      const still = url.searchParams.get('static') === '1';
-      let article = await readFile(join(output, lang + '.html'), 'utf8');
-      if (still) for (const [gif, poster] of [['desktop-cat','desktop-cat-poster'],['paste-link','paste-link-poster'],['clip-selection','clip-poster'],['session-sync','session-sync-poster']]) article = article.replaceAll(gif + '.gif', poster + '.png');
-      const query = (l, t, s) => `/?lang=${l}&amp;theme=${t}&amp;static=${s ? 1 : 0}`;
+      const article = await readFile(join(output, lang + '.html'), 'utf8');
+      const query = (l, t) => `/?lang=${l}&amp;theme=${t}`;
       response.setHeader('Content-Type', 'text/html; charset=utf-8');
-      response.end(`<!doctype html><html lang="${lang === 'en' ? 'en' : 'zh-CN'}" data-color-mode="${theme}" data-light-theme="light" data-dark-theme="dark"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Ameow README review</title>${css.map((_, index) => `<link rel="stylesheet" href="/review/github-${index}.css">`).join('')}<style>body{margin:0;background:var(--bgColor-default);color:var(--fgColor-default)}.review-nav{max-width:896px;margin:auto;padding:16px;display:flex;flex-wrap:wrap;gap:16px;font-size:13px}article{max-width:896px;margin:auto;padding:32px}@media(max-width:600px){article{padding:16px}.review-nav{gap:12px}}</style></head><body><nav class="review-nav" aria-label="Review controls"><a href="${query('zh',theme,still)}">简体中文</a><a href="${query('en',theme,still)}">English</a><a href="${query(lang,'light',still)}">GitHub light</a><a href="${query(lang,'dark',still)}">GitHub dark</a><a href="${query(lang,theme,!still)}">${still ? 'Play GIFs' : 'Static posters'}</a></nav><article class="markdown-body">${article}</article></body></html>`);
+      response.end(`<!doctype html><html lang="${lang === 'en' ? 'en' : 'zh-CN'}" data-color-mode="${theme}" data-light-theme="light" data-dark-theme="dark"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Ameow README review</title>${css.map((_, index) => `<link rel="stylesheet" href="/review/github-${index}.css">`).join('')}<style>body{margin:0;background:var(--bgColor-default);color:var(--fgColor-default)}.review-nav{max-width:896px;margin:auto;padding:16px;display:flex;flex-wrap:wrap;gap:16px;font-size:13px}article{max-width:896px;margin:auto;padding:32px}@media(max-width:600px){article{padding:16px}.review-nav{gap:12px}}</style></head><body><nav class="review-nav" aria-label="Review controls"><a href="${query('zh',theme)}">简体中文</a><a href="${query('en',theme)}">English</a><a href="${query(lang,'light')}">GitHub light</a><a href="${query(lang,'dark')}">GitHub dark</a></nav><article class="markdown-body">${article}</article></body></html>`);
       return;
     }
     const path = decodeURIComponent(url.pathname);
     let file;
     if (/^\/review\/github-\d+\.css$/.test(path)) file = join(output, path.slice(8));
-    else if (/^\/docs\/images\/readme\/[a-z0-9-]+\.(gif|png)$/.test(path)) file = join(root, path.slice(1));
+    else if (/^\/docs\/images\/readme\/[a-z0-9-]+\.(gif|png|webp)$/.test(path)) file = join(root, path.slice(1));
     else if (path === '/site/public/ameow-logo.png') file = join(root, path.slice(1));
     else if (['/README.md','/README.en.md','/CONTRIBUTING.md','/THIRD_PARTY_NOTICES.md','/docs/images/readme/README.md'].includes(path)) file = join(root, path.slice(1));
     if (!file) { response.writeHead(404); response.end('Not found'); return; }
-    const types = { '.css':'text/css', '.gif':'image/gif', '.png':'image/png', '.md':'text/plain; charset=utf-8' };
+    const types = { '.css':'text/css', '.gif':'image/gif', '.png':'image/png', '.webp':'image/webp', '.md':'text/plain; charset=utf-8' };
     response.setHeader('Content-Type', types[extname(file)]);
     response.end(await readFile(file));
   } catch (error) { response.writeHead(error.code === 'ENOENT' ? 404 : 500); response.end(error.message); }
 });
-server.listen(port, '127.0.0.1', () => console.log(`README review: http://127.0.0.1:${port}/ (Chinese/English, GitHub light/dark, GIFs/posters)`));
+server.listen(port, '127.0.0.1', () => console.log(`README review: http://127.0.0.1:${port}/ (Chinese/English, GitHub light/dark)`));

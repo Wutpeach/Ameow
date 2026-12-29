@@ -7,6 +7,8 @@ import ManualFigure from '../../../../../components/manual/ManualFigure.astro';
 
 Copy a [supported media link](../../supported-sites/) and paste it into Ameow. Select the count at Full's top-left to open the queue. By default, three downloads run at once. You can choose one to six in Settings. Additional tasks wait in the queue.
 
+For regular video downloads, the check mark on the cat means Ameow accepted the task. Check progress and results in the desktop app.
+
 <ManualFigure kind="queue" lang="en" />
 
 ## Check and manage tasks
@@ -25,7 +27,7 @@ Eligible ordinary HTTP(S) files can use multiple connections through aria2, and 
 <details>
 <summary>Retrying videos and short links</summary>
 
-- Manual retries for videos and other generic entries create a new task with the original link, quality, and folder. Direct image links from these sites may also use the generic entry.
+- Manual retries for videos and other generic entries create a new task with the original link, quality, and folder.
 - If a Bilibili short link fails before its work is identified, Retry can resolve it again with the original link, quality, folder, clip range, and encoding preference. An already identified work is still checked on retry. If resolution keeps failing, you can also submit the corresponding BV or av link.
 
 </details>
@@ -34,12 +36,12 @@ Eligible ordinary HTTP(S) files can use multiple connections through aria2, and 
 
 ## Window and cat
 
-The cat rests in Compact; download information appears in Full. Light theme shows a black cat, Dark a white cat. The cat stays still with the system's reduced-motion setting enabled.
+The cat rests in Compact; download information appears in Full. Choose a cat design and adjust motion in Settings → General.
 
 While Ameow is running, press the default `Ctrl+Shift+F` to summon Full at the pointer. Press again while Full has keyboard focus to hide it; downloads continue. You can also restore a hidden window from the tray or Mac menu bar.
 
 Right-click Full to choose [quality](../../supported-sites/#quality), open settings, hide, or quit. Double-click its empty background to open the [confirmed destination](../output-folder/). Quitting stops tasks and waits for safe cleanup; follow recovery prompts if needed. Collapsing the view or pressing Esc does not cancel quitting.
 
-Change or clear the shortcut in [General settings](../settings/#shortcut). Summoning does not read the clipboard or submit a task. After expansion, moving the pointer away collapses or retains the window according to its current state.
+Change or clear the shortcut in [Shortcuts](../settings/#shortcut). Summoning does not read the clipboard or submit a task. After expansion, moving the pointer away collapses or retains the window according to its current state.
 
 For download or saving problems, see [Troubleshooting](../../troubleshooting/).

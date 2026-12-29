@@ -1,114 +1,172 @@
-<h1 align="center"><img src="site/public/ameow-logo.png" alt="Ameow 应用图标" width="48" align="middle"> Ameow</h1>
-
-<p align="center">桌面上的下载小猫，贴个链接就开工。</p>
-
-Ameow 是面向后期和内容创作者的桌面素材下载工具。采集视频和封面，在支持的视频页面圈选片段，也可复用自己授权的浏览器会话。下载进度、队列和保存结果都在桌面浮窗里查看。
-
 <p align="center">
-  <a href="https://github.com/Wutpeach/Ameow/releases/latest"><strong>下载 Ameow</strong></a> ·
-  <a href="https://wutpeach.github.io/Ameow/docs/"><strong>使用手册</strong></a> ·
-  <a href="README.en.md">English</a>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/readme/v7-hero-dark.webp">
+    <img src="docs/images/readme/v7-hero-light.webp" width="100%" alt="Ameow 桌面下载工具。贴个链接就开工。猫咪外观设置、下载进度与队列示意。">
+  </picture>
 </p>
 
 <p align="center">
-  <a href="https://github.com/Wutpeach/Ameow/releases/latest"><img src="https://img.shields.io/github/v/release/Wutpeach/Ameow?style=flat-square&amp;labelColor=30363d&amp;label=&amp;color=0b78d0&amp;logo=github&amp;logoColor=white" alt="Ameow 最新正式版本" height="20"></a>
-  <a href="https://github.com/Wutpeach/Ameow/releases/latest"><img src="https://img.shields.io/badge/Windows-x64-0b78d0?style=flat-square&amp;labelColor=30363d" alt="Windows x64" height="20"></a>
-  <a href="https://github.com/Wutpeach/Ameow/releases/latest"><img src="https://img.shields.io/badge/macOS-arm64-0b78d0?style=flat-square&amp;labelColor=30363d&amp;logo=apple&amp;logoColor=white" alt="macOS Apple Silicon arm64" height="20"></a>
-  <a href="https://github.com/Wutpeach/Ameow/blob/main/Cargo.toml"><img src="https://img.shields.io/badge/Rust-GPUI-0b78d0?style=flat-square&amp;labelColor=30363d&amp;logo=rust&amp;logoColor=white" alt="Rust / GPUI" height="20"></a>
-  <a href="https://github.com/Wutpeach/Ameow/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-MIT-0b78d0?style=flat-square&amp;labelColor=30363d" alt="应用代码 MIT 许可" height="20"></a>
-  <a href="https://github.com/Wutpeach/Ameow/actions/workflows/rust.yml?query=branch%3Amain"><img src="https://img.shields.io/github/actions/workflow/status/Wutpeach/Ameow/rust.yml?style=flat-square&amp;labelColor=30363d&amp;branch=main&amp;label=CI&amp;logo=githubactions&amp;logoColor=white" alt="Ameow main 分支 Rust Windows CI 状态" height="20"></a>
+  Ameow 是一款桌面下载工具，平时只在屏幕上留下一只小猫。<br>
+  鼠标靠近，浮窗展开。粘贴链接、查看进度、打开保存目录，都在这里。
 </p>
-
-## 能做什么
-
-- **链接采集**：解析视频链接，将结果保存到指定目录。
-- **片段下载**：在支持的视频页面，用 Peek 和 Marker 选出需要的一段。
-- **队列与画质**：查看进度、取消任务、重试失败项，选择最高、均衡或省流量。
-- **浏览器与脚本**：可选扩展提供页面工具和登录态同步；CLI 与桌面共用同一队列。
-
-视频站点可查 [yt-dlp 支持列表](https://github.com/yt-dlp/yt-dlp/blob/master/supportedsites.md)。请优先使用单个视频的作品链接。站点会变化，最终以实际解析与下载结果为准。
-
-## 下载与上手
-
-| 系统 | 选择的下载包 |
-| --- | --- |
-| Windows x64 | [安装程序或便携 ZIP](https://github.com/Wutpeach/Ameow/releases/latest) |
-| Apple Silicon Mac，macOS 13 或更新 | [Mac ZIP](https://github.com/Wutpeach/Ameow/releases/latest) |
-
-Intel Mac 和 Linux 没有对应构建。
-
-1. **安装并打开。** Windows 安装版从开始菜单启动；便携版完整解压后运行 `Ameow.exe`。Mac 将 `Ameow.app` 移入 `/Applications` 或 `~/Applications`，从 Finder 打开。
-2. **选好保存位置。** 在设置中选择可写文件夹，也可把文件夹拖入浮窗。首次使用按提示联网准备下载组件。
-3. **粘贴媒体链接。** 在浮窗粘贴链接，打开队列查看进度；完成后到保存目录取文件。
-
-详细步骤见[安装指南](https://wutpeach.github.io/Ameow/docs/downloads/)和[使用手册](https://wutpeach.github.io/Ameow/docs/)。
-
-以下动图使用示例数据演示界面。
-
-## 桌面小猫
-
-需要下载时，靠近桌面小猫展开浮窗，粘贴链接或查看任务；离开后收回。空闲时保留小猫，需要操作时再展开。
 
 <p align="center">
-  <img src="docs/images/readme/desktop-cat.gif" alt="Ameow 桌面小猫待机，靠近时展开下载浮窗，离开后收回小猫。" width="400">
+  <a href="https://github.com/Wutpeach/Ameow/releases/tag/v0.5.4"><strong>下载 v0.5.4</strong></a> · <a href="https://wutpeach.github.io/Ameow/docs/downloads/">安装指南</a> · <a href="https://wutpeach.github.io/Ameow/docs/">使用手册</a> · <a href="README.en.md">English</a>
 </p>
 
-## 粘贴链接
+<p align="center"><sub>以下为 0.6.0 开发预览，部分功能尚未发布。</sub></p>
 
-复制媒体链接，在浮窗粘贴。默认同时下载 3 个任务，可在设置中调整为 1 至 6 个。其余任务排队等待。可在队列中查看进度、取消任务或重试失败项。完成的文件保存在任务提交时选定的目录。
+<br>
 
-适用的普通 HTTP(S) 文件可使用多连接传输，实际速度取决于来源与网络。组件按任务需要准备。需要转码时，默认优先使用本机可用的 GPU；可在下载设置的「视频编码」中选择自动、GPU 或 CPU。Full 和队列以橙色显示实际转码阶段，兼容轨道继续复制。
+<h3 align="center">浏览器扩展</h3>
 
 <p align="center">
-  <img src="docs/images/readme/paste-link.gif" alt="在 Ameow 浮窗粘贴链接后，同一个示例任务从受理转入下载进度。" width="400">
+  在 Chrome 或 Edge 里，点播放器旁的猫头，就能把视频加入<b>下载队列</b>。<br>
+  在扩展里为本次下载<b>选择画质</b>。部分视频还可以只下载音频或封面。
 </p>
-
-## 切片功能
-
-加载扩展后，在 YouTube 或 Bilibili 的单作品点播页面，用 Peek 和 Marker 调整片段选区，再交给小猫。默认快速粗切，实际边界可能落在关键帧附近；开启「精确」会重新编码，耗时更长。同一作品重新打开保留选择，换作品重置。
 
 <p align="center">
-  <img src="docs/images/readme/clip-selection.gif" alt="Peek 示例在 1 秒处设置 Marker，并将片段范围扩展至 4 秒；精确开关默认关闭。" width="560">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/readme/v7-web-dark.webp">
+    <img src="docs/images/readme/v7-web-light.webp" width="100%" alt="煤球趴在小橘和奶团头上，播放器右上角的页面胶囊和浏览器工具栏中的 Ameow 扩展弹窗。">
+  </picture>
 </p>
 
-## 登录态同步
+<br>
 
-页面工具与登录态同步需要 Chrome/Edge 扩展（Chromium 120 或更新）。在设置中点击“配置扩展”，按同页路径与演示加载扩展，再在网页中确认站点范围并授权。
-
-同步复用浏览器已有会话，不会替你登录，也不验证网站是否仍接受该会话。页面工具开关与站点会话授权彼此独立。
+<h3 align="center">视频切片</h3>
 
 <p align="center">
-  <img src="docs/images/readme/session-sync.gif" alt="扩展显示当前网页 bilibili.com：切片/下载 工具条保持开启，点击授权后显示已同步；诊断旁提供复制按钮。" width="560">
+  在 YouTube 或 B 站的点播页，点「切片」打开预览窗口。<br>
+  拖动蓝色选区的两端，边预览边调整，<b>只保存选中的片段</b>。
 </p>
 
-## 常见问题
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/readme/v7-clip-dark.webp">
+    <img src="docs/images/readme/v7-clip-light.webp" width="100%" alt="网页上的奶团正在打盹，切片弹窗里是它打哈欠的瞬间。预览下方的蓝色选区标明准备下载的片段。">
+  </picture>
+</p>
 
-**普通下载必须装扩展或登录吗？**
+<br>
 
-不需要。普通链接可直接匿名尝试下载；需要视频页面上的片段工具，或希望复用已有登录态时，再加载扩展并按用途授权。
+<h3 align="center">截图、贴图与录屏</h3>
 
-**为什么有些链接下载失败？**
+<p align="center">
+  截图后可以加箭头、写批注、打马赛克，也能把截图<b>钉在桌面上</b>。<br>
+  也能直接录制选区。普通录制后，可在回放里选段，导出 <b>MP4 或无声 GIF</b>。
+</p>
 
-站点、权限、网络或下载组件变化都可能影响结果。先看队列中的错误提示，按提示重试或复制诊断；具体处理见[排查问题](https://wutpeach.github.io/Ameow/docs/troubleshooting/)。
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/readme/v7-capture-dark.webp">
+    <img src="docs/images/readme/v7-capture-light.webp" width="100%" alt="框选带有小橘挥爪的网页内容，用红色箭头标出按钮。下方是截图工具栏，右侧是箭头样式面板。">
+  </picture>
+</p>
 
-**下载的文件在哪里？**
+<br>
 
-先确认任务已完成，后处理未结束时继续等待。文件写入任务提交时的目录；之后更改保存位置只影响新任务。可双击浮窗空白处打开已确认目录，详见[保存位置](https://wutpeach.github.io/Ameow/docs/desktop/output-folder/)。
+<h3 align="center">桌面便笺</h3>
 
-**Mac 为什么没有 Dock 图标？**
+<p align="center">
+  把参考图、剪辑思路和<b>待办清单</b>放在同一张便笺里。<br>
+  便笺<b>浮在窗口上方</b>，切换应用也能对照着看。关掉后，搜索就能找回。
+</p>
 
-Ameow 默认从菜单栏运行。点击菜单栏猫咪图标打开应用或设置；关闭设置窗口不会退出应用。
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/readme/v7-notes-dark.webp">
+    <img src="docs/images/readme/v7-notes-light.webp" width="100%" alt="居中的「煤球和朋友们」便笺，内含片头、片尾参考图和待办清单。">
+  </picture>
+</p>
 
-## 开发与贡献
+<br>
 
-脚本与 Agent 可通过 `ameow-cli` 提交任务、查询进度和等待结果，与桌面共用同一队列；安装和命令见 [CLI 用户指南](https://wutpeach.github.io/Ameow/docs/cli/)。
+<h3 align="center">下载与安装</h3>
 
-开发环境、构建与测试见[贡献指南](CONTRIBUTING.md)。问题和建议可提交到 [Issues](https://github.com/Wutpeach/Ameow/issues)，附上复现步骤和经过检查的诊断信息。
+<p align="center">
+  <a href="https://github.com/Wutpeach/Ameow/releases/tag/v0.5.4"><b>Windows x64</b></a> 可选安装版或便携版。便携版请完整解压后运行 <code>Ameow.exe</code>。<br>
+  <a href="https://github.com/Wutpeach/Ameow/releases/tag/v0.5.4"><b>Apple Silicon Mac</b></a> 需 macOS 13 或更高版本。将 App 移入「应用程序」。
+</p>
 
-## 许可
+<p align="center">
+  首次使用时，选好保存文件夹，按提示联网准备下载组件。<br>
+  粘贴普通链接无需安装扩展。要在网页上下载或选段，再配置浏览器扩展。
+</p>
 
-应用代码采用 [MIT 许可](LICENSE)。第三方依赖、下载组件和素材遵循各自声明，见[第三方说明](THIRD_PARTY_NOTICES.md)。
+<div align="center">
 
----
+<details>
+<summary><strong>升级须知与 PIN 贴图兼容性</strong></summary>
 
-[使用手册](https://wutpeach.github.io/Ameow/docs/) · [更新记录](https://github.com/Wutpeach/Ameow/releases) · [English](README.en.md) · [动图来源](docs/images/readme/README.md)
+<div align="left">
+
+升级至 0.6.0 时，Windows 安装版请先正常退出，再用新版完整安装程序覆盖原目录，无需先卸载。应用内更新不会替换旧卸载器。便携版请解压到新目录，Mac 请替换完整 App。
+
+0.6.0 能编辑旧贴图。**新建或经新版重新保存的记录无法用旧版读取。** 如需回退，请先把重要贴图另存为图片，图片只保留画面，不含编辑历史。
+
+</div>
+
+</details>
+
+</div>
+
+<div align="center">
+
+<details>
+<summary>安装或重载浏览器扩展</summary>
+
+<div align="left">
+
+在「设置 → 更新与维护 → 配置扩展」复制当前路径。打开 Chrome 或 Edge 的扩展管理页，启用开发者模式，选择「加载已解压的扩展程序」并选中该目录。需要 Chromium 120 或更新版本。
+
+已有扩展请重载并刷新原网页。路径变了，先移除旧加载项再载入新目录。需要同步登录态时，请确认站点及其子域。
+
+网站访问权限和登录态同步可以分别管理。网页猫头上的小勾只表示任务已受理，进度和结果请在桌面队列中查看。
+
+</div>
+
+</details>
+
+</div>
+
+<div align="center">
+
+<details>
+<summary>切片的起止时间为什么有偏差？</summary>
+
+<div align="left">
+
+默认切片速度较快，边界可能落在附近的关键帧。需要更准确的起止时间时，勾选「精确」。Ameow 会重新编码，耗时会长一些。
+
+</div>
+
+</details>
+
+</div>
+
+<div align="center">
+
+<details>
+<summary>支持哪些站点？下载失败怎么办？</summary>
+
+<div align="left">
+
+可参考 [yt-dlp 支持列表](https://github.com/yt-dlp/yt-dlp/blob/master/supportedsites.md)，站点变化、访问权限与网络情况都会影响结果。建议复制单个作品的链接，先查看队列里的提示，再按[排查指南](https://wutpeach.github.io/Ameow/docs/troubleshooting/)重试或复制诊断信息。
+
+</div>
+
+</details>
+
+</div>
+
+<br>
+
+<h3 align="center">开发与贡献</h3>
+
+<p align="center">
+  脚本和 Agent 可以通过 <a href="https://wutpeach.github.io/Ameow/docs/cli/">CLI</a> 提交任务，与桌面端共用下载队列。<br>
+  参与开发请阅读<a href="CONTRIBUTING.md">贡献指南</a>，遇到问题或有建议，欢迎提交到 <a href="https://github.com/Wutpeach/Ameow/issues">Issues</a>。
+</p>
+
+<p align="center"><sub>应用代码采用 <a href="LICENSE">MIT 许可</a>。依赖、下载组件和素材遵循各自的<a href="THIRD_PARTY_NOTICES.md">第三方声明</a>。</sub></p>
