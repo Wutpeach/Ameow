@@ -5,6 +5,10 @@ The hero, browser extension, clip, capture and notes scenes feature Soot, Ginger
 and Milk. They illustrate the interface using [Ameow artwork](../../../assets/full-corner/)
 and example content. The scenes are not recordings of downloads or account activity.
 
+The four linked flat-square badges are static [Shields](https://shields.io/) SVGs.
+Both languages use the same images. Platform badges point to the corresponding
+installation instructions. Rust / GPUI and MIT link to the manifest and license.
+
 ## Earlier demonstrations
 
 | GIF / static poster | Source and scope |

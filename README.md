@@ -6,15 +6,18 @@
 </p>
 
 <p align="center">
+  <a href="https://wutpeach.github.io/Ameow/docs/downloads/#windows"><img src="docs/images/readme/badge-windows.svg" alt="Windows x64"></a>&nbsp;<a href="https://wutpeach.github.io/Ameow/docs/downloads/#mac"><img src="docs/images/readme/badge-macos.svg" alt="macOS 13+ · Apple Silicon"></a>
+  <a href="Cargo.toml"><img src="docs/images/readme/badge-rust.svg" alt="Rust / GPUI"></a>&nbsp;<a href="LICENSE"><img src="docs/images/readme/badge-license.svg" alt="License MIT"></a>
+</p>
+
+<p align="center">
   Ameow 是一款桌面下载工具，平时只在屏幕上留下一只小猫。<br>
   鼠标靠近，浮窗展开。粘贴链接、查看进度、打开保存目录，都在这里。
 </p>
 
 <p align="center">
-  <a href="https://github.com/Wutpeach/Ameow/releases/tag/v0.5.4"><strong>下载 v0.5.4</strong></a> · <a href="https://wutpeach.github.io/Ameow/docs/downloads/">安装指南</a> · <a href="https://wutpeach.github.io/Ameow/docs/">使用手册</a> · <a href="README.en.md">English</a>
+  <a href="https://github.com/Wutpeach/Ameow/releases/latest"><strong>下载最新版</strong></a> · <a href="https://wutpeach.github.io/Ameow/docs/downloads/">安装</a> · <a href="https://wutpeach.github.io/Ameow/docs/">使用手册</a> · <a href="README.en.md">English</a>
 </p>
-
-<p align="center"><sub>以下为 0.6.0 开发预览，部分功能尚未发布。</sub></p>
 
 <br>
 
@@ -85,8 +88,8 @@
 <h3 align="center">下载与安装</h3>
 
 <p align="center">
-  <a href="https://github.com/Wutpeach/Ameow/releases/tag/v0.5.4"><b>Windows x64</b></a> 可选安装版或便携版。便携版请完整解压后运行 <code>Ameow.exe</code>。<br>
-  <a href="https://github.com/Wutpeach/Ameow/releases/tag/v0.5.4"><b>Apple Silicon Mac</b></a> 需 macOS 13 或更高版本。将 App 移入「应用程序」。
+  <a href="https://github.com/Wutpeach/Ameow/releases/latest"><b>Windows x64</b></a> 可选安装版或便携版。便携版请完整解压后运行 <code>Ameow.exe</code>。<br>
+  <a href="https://github.com/Wutpeach/Ameow/releases/latest"><b>Apple Silicon Mac</b></a> 需 macOS 13 或更高版本。将 App 移入「应用程序」。
 </p>
 
 <p align="center">
@@ -101,9 +104,9 @@
 
 <div align="left">
 
-升级至 0.6.0 时，Windows 安装版请先正常退出，再用新版完整安装程序覆盖原目录，无需先卸载。应用内更新不会替换旧卸载器。便携版请解压到新目录，Mac 请替换完整 App。
+平时按应用提示更新。Windows 安装版如需更新卸载器，请先退出，用完整安装程序覆盖原目录，无需先卸载。便携版手动更新时请完整解压到新目录，Mac 请替换整个 App。
 
-0.6.0 能编辑旧贴图。**新建或经新版重新保存的记录无法用旧版读取。** 如需回退，请先把重要贴图另存为图片，图片只保留画面，不含编辑历史。
+**旧版无法读取新格式的 PIN 贴图**，包括用新格式重新保存的旧记录。回退前请将重要贴图另存为图片。图片只保留画面，不含编辑历史。
 
 </div>
 
@@ -120,7 +123,7 @@
 
 在「设置 → 更新与维护 → 配置扩展」复制当前路径。打开 Chrome 或 Edge 的扩展管理页，启用开发者模式，选择「加载已解压的扩展程序」并选中该目录。需要 Chromium 120 或更新版本。
 
-已有扩展请重载并刷新原网页。路径变了，先移除旧加载项再载入新目录。需要同步登录态时，请确认站点及其子域。
+按提示重载扩展、确认网站访问权限并刷新网页。路径变了，先移除旧加载项再载入新目录。需要同步登录态时，请确认站点及其子域。
 
 网站访问权限和登录态同步可以分别管理。网页猫头上的小勾只表示任务已受理，进度和结果请在桌面队列中查看。
 
@@ -169,4 +172,4 @@
   参与开发请阅读<a href="CONTRIBUTING.md">贡献指南</a>，遇到问题或有建议，欢迎提交到 <a href="https://github.com/Wutpeach/Ameow/issues">Issues</a>。
 </p>
 
-<p align="center"><sub>应用代码采用 <a href="LICENSE">MIT 许可</a>。依赖、下载组件和素材遵循各自的<a href="THIRD_PARTY_NOTICES.md">第三方声明</a>。<br>离线查看许可，请在 Windows 安装目录打开 <code>versions/&lt;版本&gt;/licenses/</code>（便携版也可直接打开 <code>licenses/</code>）。在 Mac 上，右键点击 Ameow.app，选择“显示包内容”，打开 <code>Contents/Resources/licenses/</code>。打开 <code>THIRD_PARTY_NOTICES.html</code>。</sub></p>
+<p align="center"><sub><a href="LICENSE">MIT 许可</a> · <a href="THIRD_PARTY_NOTICES.md">第三方声明</a></sub></p>

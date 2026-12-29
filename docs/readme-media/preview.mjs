@@ -48,11 +48,11 @@ const server = createServer(async (request, response) => {
     const path = decodeURIComponent(url.pathname);
     let file;
     if (/^\/review\/github-\d+\.css$/.test(path)) file = join(output, path.slice(8));
-    else if (/^\/docs\/images\/readme\/[a-z0-9-]+\.(gif|png|webp)$/.test(path)) file = join(root, path.slice(1));
+    else if (/^\/docs\/images\/readme\/[a-z0-9-]+\.(gif|png|webp|svg)$/.test(path)) file = join(root, path.slice(1));
     else if (path === '/site/public/ameow-logo.png') file = join(root, path.slice(1));
-    else if (['/README.md','/README.en.md','/CONTRIBUTING.md','/THIRD_PARTY_NOTICES.md','/docs/images/readme/README.md'].includes(path)) file = join(root, path.slice(1));
+    else if (['/README.md','/README.en.md','/Cargo.toml','/LICENSE','/CONTRIBUTING.md','/THIRD_PARTY_NOTICES.md','/docs/images/readme/README.md'].includes(path)) file = join(root, path.slice(1));
     if (!file) { response.writeHead(404); response.end('Not found'); return; }
-    const types = { '.css':'text/css', '.gif':'image/gif', '.png':'image/png', '.webp':'image/webp', '.md':'text/plain; charset=utf-8' };
+    const types = { '.css':'text/css', '.gif':'image/gif', '.png':'image/png', '.webp':'image/webp', '.svg':'image/svg+xml', '.md':'text/plain; charset=utf-8' };
     response.setHeader('Content-Type', types[extname(file)]);
     response.end(await readFile(file));
   } catch (error) { response.writeHead(error.code === 'ENOENT' ? 404 : 500); response.end(error.message); }

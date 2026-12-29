@@ -28,6 +28,7 @@ import CliPlatformAnchors from '../../../components/manual/CliPlatformAnchors.as
 
 ~~~powershell
 $Cli = 'D:\Apps\Ameow\ameow-cli.exe'
+& $Cli --version
 & $Cli --help
 ~~~
 
@@ -42,6 +43,7 @@ $Cli = 'D:\Apps\Ameow\ameow-cli.exe'
 
 ~~~sh
 cli='/Applications/Ameow.app/Contents/MacOS/ameow-cli'
+"$cli" --version
 "$cli" --help
 ~~~
 
@@ -133,14 +135,14 @@ task='INSTANCE:JOB'
 
 ## 更新与源码构建
 
-0.5.2 起 Windows 完整便携包也作为应用内更新载荷，CLI 随完整应用更新。Mac CLI 随完整应用包更新并参与包签名校验。请使用同一版本的应用与 CLI；协议不兼容会明确报错。
+Windows 完整便携包也作为应用内更新载荷，CLI 随完整应用更新。Mac CLI 随完整应用包更新并参与包签名校验。请使用同一版本的应用与 CLI；协议不兼容会明确报错。
 
 现在需要源码构建时，按[开发资料中的 CLI 入口](../developer/#cli)使用独立目录。普通控制 CLI 不要求 `dev-tools`；`ameow-cli dev` 是另一种仅 debug + `--features dev-tools` 可用的开发入口，release 构建明确拒绝该特性，正式包没有可开启它的设置开关。
 
 
 ## Agent 工作流
 
-以下示例需要 0.5.3 或更新版本；0.5.2 包不支持媒体查询、精确切片及这些维护命令。使用匹配版本的桌面应用和 CLI，并把示例路径、URL 换成实际值。
+请使用同一安装目录中的应用和 CLI，并将示例路径、URL 换成实际值。可运行 `ameow-cli --version` 查看 CLI 版本。若旧版缺少媒体查询、精确切片或维护命令，请更新整套应用。
 
 ~~~powershell
 $Cli = 'D:/Apps/Ameow/ameow-cli.exe'
@@ -201,7 +203,7 @@ task=$(printf '%s\n' "$job" | jq -r '.result.task_id')
 
 画质等同步偏好保存返回 `saved: true` 即已完成；无需等待 operation。
 
-0.5.4 起，可通过 `ameow-cli settings set encoding auto`、`ameow-cli settings set encoding hardware` 或 `ameow-cli settings set encoding cpu` 保存视频编码偏好；使用前面的完整 CLI 路径调用亦可。它们对应下载设置的自动、GPU、CPU。GPU 不可用时使用 CPU；仅在需要视频重编码时采用编码器，兼容轨道继续复制。修改影响后续新任务，已有任务和重试保留提交时的选择。
+可通过 `ameow-cli settings set encoding auto`、`ameow-cli settings set encoding hardware` 或 `ameow-cli settings set encoding cpu` 保存视频编码偏好；使用前面的完整 CLI 路径调用亦可。它们对应下载设置的自动、GPU、CPU。GPU 不可用时使用 CPU；仅在需要视频重编码时采用编码器，兼容轨道继续复制。修改影响后续新任务，已有任务和重试保留提交时的选择。
 
 组件先检查并等待，读取每项真实检查结果：
 
