@@ -56,7 +56,7 @@ foreach ($resource in $delivery.installerResources) {
 }
 if ($delivery.installerResources.Count -ne 4 -or $delivery.compilerMessages.path -cne 'Default.isl' -or $delivery.installerSource.commit -cnotmatch '^[0-9a-f]{40}$') { throw 'Missing installer source or language/icon materials.' }
 if (@($delivery.omittedRootLicenseMirrors).Count -eq 0 -or @($delivery.installedMembers | Where-Object { $_.path.StartsWith('licenses/') }).Count -ne 0) { throw 'Installer must keep legal texts in the signed version slot without a redundant root licenses tree.' }
-if (@($delivery.installedMembers | Where-Object { $_.path.StartsWith("versions/$version/licenses/") }).Count -eq 0 -or @($delivery.installedMembers | Where-Object path -CEQ 'LICENSE').Count -ne 1) { throw 'Installed legal material is incomplete.' }
+if (@($delivery.installedMembers | Where-Object { $_.path.StartsWith("versions/$version/licenses/") }).Count -eq 0 -or @($delivery.installedMembers | Where-Object path -CEQ 'LICENSE').Count -ne 0 -or @($delivery.installedMembers | Where-Object path -CEQ "versions/$version/LICENSE").Count -ne 1) { throw 'Installed legal material is incomplete.' }
 if (@($delivery.installedMembers).Count + @($delivery.omittedRootLicenseMirrors).Count -ne @($delivery.members).Count) { throw 'Every verified ZIP member must be accounted for.' }
 foreach ($asset in $delivery.assets) {
     $file = Join-Path $valid $asset.path

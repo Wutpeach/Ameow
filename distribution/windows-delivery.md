@@ -20,7 +20,7 @@ Windows 0.5.2 起使用完整版本布局；0.5.3 在此基础上完善原目录
 
 加上 Mac 完整 App ZIP 和 Mac 签名 JSON，目标总计五资产。Mac 保持现有完整 App 载荷和 schema1，不增加 Mac 安装器。
 
-根 Ameow.exe 是稳定启动器并含正式 icon/FileDescription；根 CLI/host 是稳定分发入口，主程序、CLI、host、扩展和许可材料的匹配版本位于 versions/<version>/。每槽 bundle.json 独立签名全部文件；外部更新 JSON 校验整个 portable ZIP 及该清单，因此 ZIP 不嵌入会引用自身 hash 的更新 JSON。完整 portable 保留 0.5.2 消费者要求的根文件镜像；安装器完整校验并暂存所有 ZIP 成员，但只安装版本槽中的 licenses，不再额外安装根 licenses 镜像。根 LICENSE 保留，delivery.json 分列 installedMembers 和 omittedRootLicenseMirrors，不能将暂存 payload 的逻辑大小当成安装大小。根目录不新增 README/TXT 入口说明。开发根 cargo run 仍直接运行 ameow 主程序。
+根 Ameow.exe 是稳定启动器并含正式 icon/FileDescription；根 CLI/host 是稳定分发入口，主程序、CLI、host、扩展和许可材料的匹配版本位于 versions/<version>/。每槽 bundle.json 独立签名全部文件；外部更新 JSON 校验整个 portable ZIP 及该清单，因此 ZIP 不嵌入会引用自身 hash 的更新 JSON。完整 portable 保留 0.5.2 消费者要求的根文件镜像；安装器完整校验并暂存所有 ZIP 成员，但只安装版本槽中的 LICENSE 和 licenses，不再额外安装它们的根镜像，delivery.json 分列 installedMembers 和 omittedRootLicenseMirrors，不能将暂存 payload 的逻辑大小当成安装大小。根目录不新增 README/TXT 入口说明。开发根 cargo run 仍直接运行 ameow 主程序。
 
 安装器和便携包使用相同的已验签整套文件及初始 pending；真实 Ready 后才确认 current。后续应用更新先校验完整版本槽，Ready 提交时成功发布固定 browser-extension 镜像后才确认当前版本；失败安全退出候选并保留旧版。根 CLI/host 按已验签活动槽执行。浏览器已经加载的扩展不会自动重载：活动 current 及镜像成功变化后，依据实际 build.json/manifest 提醒手动重载扩展和刷新网页；仅下载 Ready 不代表已活动。
 

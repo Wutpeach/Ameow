@@ -2,40 +2,63 @@
   "schema": 1,
   "materials": [
     {
-      "kind": "macOS on-demand runtime provenance",
-      "obligation": "Describe pinned components, license material and unresolved source and notice coverage.",
       "source": "src/download/macos-runtime-notice-inputs.md",
-      "destination": "licenses/macos-runtime-notice-inputs.md",
       "sha256": "4A1A859BFD1CC12C60643061B6435C7A50DA8F4B08FEC02231A0052BC4886D2D"
     },
     {
-      "kind": "macOS Python and aria2 license texts",
-      "obligation": "Preserve the verified Python and aria2 license texts and authors; review remaining bundled native dependencies.",
       "source": "src/download/macos-runtime-licenses.txt",
-      "destination": "licenses/macos-runtime-licenses.txt",
       "sha256": "D20A16D26E3B74E71C9D26C90EC1EA28461D269E31587C11066AA4F2D5367F67"
     },
     {
-      "kind": "macOS FFmpeg GPL text",
-      "obligation": "Provide GPLv3 text and review the corresponding sources and linked library notices.",
-      "source": "assets/runtime-GPL-3.0.txt",
-      "destination": "licenses/runtime-GPL-3.0.txt",
-      "sha256": "8CEB4B9EE5ADEDDE47B31E975C1D90C73AD27B6B165A1DCD80C7C545EB65B903"
-    },
-    {
       "source": "distribution/notices/rust-macos.txt",
-      "destination": "licenses/rust-macos.txt",
       "sha256": "056B889EDFACECDC52E6D8131582BEF3A17F7C968BF1240A4D69DFB85E672DAC"
-    },
-    {
-      "source": "distribution/notices/yt-dlp-zipapp.txt",
-      "destination": "licenses/yt-dlp-zipapp.txt",
-      "sha256": "C5275C4E7F61FD59A47E4C6379A0E503E72AEC8F968FD8AA6D5ACE51BB3D1064"
-    },
-    {
-      "source": "distribution/notices/deno-MIT.txt",
-      "destination": "licenses/deno-MIT.txt",
-      "sha256": "F62497FFFECC0852960C8D3E6934B9DB86D16396E9B604072E923892CAE3A588"
     }
+  ],
+  "windowsOnly": [
+    "accesskit_windows@0.34.0",
+    "core_detect@1.0.0",
+    "dunce@1.0.5",
+    "gpui_platform_windows@0.3.0",
+    "gpui_renderer_d3d11@0.3.0",
+    "jiff-tzdb-platform@0.1.3",
+    "jiff-tzdb-platform@1.0.0",
+    "jiff-tzdb@0.1.10",
+    "jiff-tzdb@1.0.0",
+    "raw-cpuid@11.6.0",
+    "schannel@0.1.29",
+    "sha1_smol@1.0.1",
+    "static_assertions@1.1.0",
+    "vswhom-sys@0.1.3",
+    "vswhom@0.1.0",
+    "which@8.0.6",
+    "winapi-util@0.1.11",
+    "windows-collections@0.2.0",
+    "windows-collections@0.3.2",
+    "windows-core@0.61.2",
+    "windows-core@0.62.2",
+    "windows-future@0.2.1",
+    "windows-future@0.3.2",
+    "windows-implement@0.60.2",
+    "windows-interface@0.59.3",
+    "windows-link@0.1.3",
+    "windows-link@0.101.0",
+    "windows-link@0.2.1",
+    "windows-numerics@0.2.0",
+    "windows-numerics@0.3.1",
+    "windows-registry@0.6.1",
+    "windows-result@0.3.4",
+    "windows-result@0.4.1",
+    "windows-strings@0.4.2",
+    "windows-strings@0.5.1",
+    "windows-sys@0.101.0",
+    "windows-sys@0.59.0",
+    "windows-sys@0.61.2",
+    "windows-targets@0.52.6",
+    "windows-threading@0.1.0",
+    "windows-threading@0.2.1",
+    "windows@0.61.3",
+    "windows@0.62.2",
+    "windows_x86_64_msvc@0.52.6",
+    "winreg@0.55.0"
   ]
 }

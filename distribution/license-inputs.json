@@ -2,50 +2,43 @@
   "schema": 1,
   "materials": [
     {
-      "kind": "Offline notice index",
-      "obligation": "Identify the adjacent full texts and applicable platform.",
+      "kind": "Source notice index",
+      "obligation": "Retain the engineering sources and attribution limits in the matching commit.",
       "source": "THIRD_PARTY_NOTICES.md",
-      "destination": "licenses/THIRD_PARTY_NOTICES.md",
-      "sha256": "74699BE18AEFC43FD40C3F9E67C9AD4A0DF26ECEF1B326A73FA1C264D6823641"
+      "sha256": "77E63E737F06BB7B451493410715714C3E6B72B4898BBFE25BD996EAD5E0B7F1"
     },
     {
       "kind": "Ameow-owned code",
       "obligation": "Preserve exact MIT copyright and permission; third-party terms remain separate.",
       "source": "LICENSE",
-      "destination": "LICENSE",
       "sha256": "6B884099768B4997B2A4B071E3C175A812740F22F377F26FAF6372FA5CFE9C35"
     },
     {
       "kind": "embedded font",
       "obligation": "Preserve JetBrains Mono OFL and attribution.",
       "source": "assets/fonts/OFL.txt",
-      "destination": "licenses/JetBrains-Mono-OFL.txt",
       "sha256": "30F0C136E3C88E422D0791ACD97238870F9054A9729BC34CF2FF0D4ED8CAC4AD"
     },
     {
       "kind": "adapted icons",
       "obligation": "Preserve ISC/Feather MIT and actual adapted-source/unknown-tag disclosure.",
       "source": "distribution/notices/icon-licenses.txt",
-      "destination": "licenses/icon-licenses.txt",
       "sha256": "E6B2A33304584AC0CFD9BAD1E88E659D3116E080A0E485DC9600ADDBAF508BF2"
     },
     {
       "kind": "Rust dependency and standard-library licenses",
       "obligation": "Preserve all component/copyright/NOTICE mappings and complete shared license texts offline; original sources and source hashes remain versioned in the repository.",
       "source": "distribution/notices/rust-notices.txt",
-      "destination": "licenses/rust-notices.txt",
       "sha256": "99CF31F94CF4AEBA511D152EA1944FBC8C757F6469CB1C90F2815AB93CB816A5"
     },
     {
       "platform": "windows",
       "source": "distribution/notices/aria2/windows-slim2.txt",
-      "destination": "licenses/aria2-windows.txt",
       "sha256": "9467779F3B775E0F9C1687D68F1C54CCB800F86342D040CBD9FD59ACA1FF04D5"
     },
     {
       "platform": "windows",
       "source": "assets/runtime-GPL-3.0.txt",
-      "destination": "licenses/runtime-GPL-3.0.txt",
       "sha256": "8CEB4B9EE5ADEDDE47B31E975C1D90C73AD27B6B165A1DCD80C7C545EB65B903"
     }
   ],

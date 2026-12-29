@@ -24,13 +24,14 @@ def verify(folder):
     require(c['url'] == 'bundle://aria2c.zip' and member['name'] == member['archive_path'] == 'aria2c.exe',
             'expected bundled Windows archive')
     materials = json.loads((ROOT / 'distribution/license-inputs.json').read_bytes())['materials']
-    texts = {r['destination']: (folder / r['destination']).read_bytes() for r in materials}
-    require({'licenses/aria2-windows.txt', 'licenses/runtime-GPL-3.0.txt',
-             'licenses/rust-notices.txt'} <= texts.keys(), 'missing Windows license materials')
-    for item in materials:
-        body = texts[item['destination']]
-        require(hashlib.sha256(body).hexdigest() == item['sha256'].lower(), item['destination'])
-        require(body.decode('utf8').strip() and b'\0' not in body, 'invalid notice text')
+    texts = {item['source']: (ROOT / item['source']).read_bytes() for item in materials}
+    page = (folder / 'licenses/THIRD_PARTY_NOTICES.html').read_bytes()
+    inventory = json.loads((folder / 'licenses/license-inputs.json').read_bytes())
+    record, = [r for r in inventory['materials'] if r['destination'] == 'licenses/THIRD_PARTY_NOTICES.html']
+    require(hashlib.sha256(page).hexdigest() == record['sha256'].lower(), 'offline notice hash')
+    require(b'aria2 GPL version 2' in page and texts['assets/runtime-GPL-3.0.txt'][:64] in page,
+            'missing offline aria2 or GPL material')
+    texts['offline HTML'] = page
     hits = []
     for path in folder.glob('*.exe'):
         with path.open('rb') as file, mmap.mmap(file.fileno(), 0, access=mmap.ACCESS_READ) as mapped:

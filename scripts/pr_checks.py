@@ -155,7 +155,7 @@ def checks(paths):
     materials = json.loads((ROOT / 'distribution/license-inputs.json').read_bytes())['materials']
     materials += json.loads((ROOT / 'distribution/macos-license-inputs.json').read_bytes())['materials']
     license_inputs = {item['source'] for item in materials} | {
-        'distribution/macos-license-inputs.json', 'scripts/stage_macos_licenses.py',
+        'distribution/macos-license-inputs.json', 'scripts/package_notices.py',
         'Cargo.lock', 'Cargo.toml', 'rust-toolchain.toml', 'distribution/license-inputs.json',
         'scripts/compact_licenses.py', 'scripts/test_compact_licenses.py', '.gitattributes',
     }

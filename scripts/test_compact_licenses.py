@@ -1,6 +1,7 @@
 """Checks preservation of legal words and rejection of corrupt source material."""
 import json
 import hashlib
+from html import unescape
 import copy
 from pathlib import Path
 import re
@@ -9,46 +10,58 @@ import tempfile
 import unittest
 
 import compact_licenses as notices
-from stage_macos_licenses import stage_macos
+import package_notices as offline
 
 
 class CompactLicenses(unittest.TestCase):
     def test_distribution_material_hashes_match_shipped_sources(self):
         materials = json.loads((notices.ROOT / 'distribution/license-inputs.json').read_text('utf-8'))
-        self.assertEqual({m['destination'] for m in materials['materials']}, {
-            'LICENSE', 'licenses/THIRD_PARTY_NOTICES.md', 'licenses/JetBrains-Mono-OFL.txt',
-            'licenses/icon-licenses.txt', 'licenses/rust-notices.txt', 'licenses/aria2-windows.txt',
-            'licenses/runtime-GPL-3.0.txt',
-        })
         for material in materials['materials']:
             with self.subTest(source=material['source']):
                 self.assertEqual(hashlib.sha256((notices.ROOT / material['source']).read_bytes()).hexdigest(),
                                  material['sha256'].lower())
 
-    def test_mac_resources_have_readable_terms_and_resolvable_text_ids(self):
-        with tempfile.TemporaryDirectory() as directory:
-            folder = Path(directory) / 'licenses'
-            stage_macos(folder)
-            files = {p.name: p.read_text('utf8') for p in folder.iterdir()}
-            self.assertEqual(set(files), {
-                'Ameow-MIT.txt', 'JetBrains-Mono-OFL.txt', 'icon-licenses.txt',
-                'THIRD_PARTY_NOTICES.md', 'rust-notices.txt', 'rust-macos.txt',
-                'macos-runtime-licenses.txt', 'macos-runtime-notice-inputs.md',
-                'runtime-GPL-3.0.txt', 'deno-MIT.txt', 'yt-dlp-zipapp.txt',
-            })
-            for name in files.keys() - {'THIRD_PARTY_NOTICES.md'}:
-                self.assertIn(name, files['THIRD_PARTY_NOTICES.md'])
-            self.assertEqual((folder / 'rust-notices.txt').read_bytes(), notices.generate())
-            for label in ['CPython', 'aria2 1.37.0', 'AUTHORS', 'GPL-2.0-or-later']:
-                self.assertIn(label, files['macos-runtime-licenses.txt'])
-            self.assertIn('Version 3, 29 June 2007', files['runtime-GPL-3.0.txt'])
-            extra = files['rust-macos.txt']
-            self.assertIn('cbindgen@', extra)
-            self.assertIn('objc2@', extra)
-            self.assertIn('Rust 1.100.1 standard library:', files['rust-notices.txt'])
-            for ref in re.findall(r'(?m): ([TM]\d+)$', extra):
-                body = extra if ref.startswith('M') else files['rust-notices.txt']
-                self.assertEqual(body.splitlines().count(ref), 1, ref)
+    def test_single_offline_page_restores_legal_words_and_links(self):
+        for platform in ('windows', 'macos'):
+            with self.subTest(platform=platform), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                offline.stage(platform, notices.ROOT, root)
+                folder = root / 'licenses'
+                expected = {'Ameow-MIT.txt'} if platform == 'macos' else {offline.INDEX, 'license-inputs.json'}
+                self.assertEqual({p.name for p in folder.iterdir()}, expected | {offline.HTML})
+                page = (folder / offline.HTML).read_text('utf8')
+                ids = re.findall(r' id=([\w-]+)>', page)
+                self.assertEqual(len(ids), len(set(ids)))
+                self.assertFalse(set(re.findall(r'href="#([\w-]+)"', page)) - set(ids))
+                self.assertNotRegex(page, r'<script|<iframe|<img|Extractor|rust-notices\.txt')
+                self.assertIn('aria2 1.37.0', page)
+                self.assertIn('Version 2, June 1991', page)
+                self.assertEqual('Version 3, 29 June 2007' in page, platform == 'windows')
+                self.assertEqual('cbindgen@' in page, platform == 'macos')
+                self.assertNotIn('CPython 3.13.18 bundled pip', page)
+                blocks = dict(re.findall(r'<h3 id=(\w+)>.*?</h3><pre>(.*?)</pre>', page, re.S))
+
+                def expand(body):
+                    return unescape(re.sub(r'<a href="#(\w+)">[^<]+</a>', lambda m: blocks[m[1]], body))
+
+                texts = offline.split_texts(notices.generate().decode())[1]
+                if platform == 'macos':
+                    texts.update(offline.split_texts((notices.ROOT / offline.MAC).read_text('utf8'))[1])
+                for key in set(blocks) & set(texts):
+                    self.assertEqual(notices.words(expand(blocks[key])), notices.words(texts[key]), key)
+                self.assertEqual(len(set(blocks) & set(texts)), 272 if platform == 'macos' else 267)
+                rendered = notices.words(unescape(page))
+                for _, clause in offline.shared_terms(texts).values():
+                    self.assertEqual(rendered.count(notices.words(clause)), 1)
+                if platform == 'windows':
+                    aria = (notices.ROOT / offline.ARIA).read_text('utf8')
+                    for i, source in enumerate(re.split(r'(?m)^## .+\n', aria)[1:]):
+                        self.assertEqual(notices.words(expand(blocks[f'a{i}'])), notices.words(source))
+
+    def test_notice_text_is_not_active_markup(self):
+        self.assertEqual(offline.compact('<script>&', {}), '&lt;script&gt;&amp;')
+        with self.assertRaises(ValueError):
+            offline.external('javascript:alert(1)', 'source')
 
     def test_mac_rejects_modified_runtime_material(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -60,7 +73,7 @@ class CompactLicenses(unittest.TestCase):
                     shutil.copyfile(notices.ROOT / source, root / source)
             (root / 'src/download/macos-runtime-licenses.txt').write_bytes(b'changed')
             with self.assertRaisesRegex(ValueError, 'hash mismatch'):
-                stage_macos(root / 'licenses', root)
+                offline.stage('macos', root, root)
 
     def test_repinning_lock_cannot_hide_changed_package_or_license_archive_sources(self):
         inputs = json.loads((notices.ROOT / notices.INPUTS).read_text())

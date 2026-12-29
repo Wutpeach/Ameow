@@ -12,9 +12,9 @@ Use Rust 1.100.1 / Windows x64 MSVC and prepare the locked dependencies for the 
 
 No approval status, review file, reviewer identity or version Tag is needed to build. The former Gate A/B paths and BuildOnly/ReleasePreparation/PackageMode combination are removed. Local dirty builds may prepare unsigned development inputs; their dirty identity is recorded and they cannot be signed as production releases. For a release, invoke the same script from an independent clean checkout of a definite Commit; leave unrelated development changes alone. A version Tag is checked only when supplied by a Tag-triggered CI run, or at final publication.
 
-The build records Commit/tree, actual source/resource hashes, Cargo.lock, toolchain and binary identities. Inputs and packaging implementation must remain unchanged during compilation and staging. distribution/license-inputs.json contains material source/destination hashes and informational obligations, with no approval fields. LICENSE and THIRD_PARTY_NOTICES are mandatory; only named text materials are copied, paths and duplicate names are checked, and actual bytes must match the inventory. The staged inventory includes the source commit/tree, dirty state and the original inventory hash without a self-referential hash. Root and version-slot mirrors remain present in the portable ZIP because published 0.5.2 update consumers require them.
+The build records Commit/tree, actual source/resource hashes, Cargo.lock, toolchain and binary identities. Inputs and packaging implementation must remain unchanged during compilation and staging. distribution/license-inputs.json pins source hashes and informational obligations, with no approval fields. LICENSE and THIRD_PARTY_NOTICES are mandatory; the generator accepts only the listed sources and fixed output paths. The staged files must match the generated inventory. The staged inventory includes the source commit/tree, dirty state and the original inventory hash without a self-referential hash. Root and version-slot mirrors remain present in the portable ZIP because published 0.5.2 update consumers require them.
 
-The installer verifies every ZIP member but installs only the signed version-slot licenses tree and root LICENSE. Its delivery receipt lists installedMembers separately from omittedRootLicenseMirrors; the extracted packaging payload is not the installed footprint. Upgrade cleanup removes an existing root license mirror only when its bytes match verified ownership records, preserving the complete old version and its required notices. Measure ZIP bytes, installer bytes, extracted logical bytes and installed allocated bytes separately; source text savings alone do not establish a download or exclusive disk-space percentage.
+The installer verifies every ZIP member but installs only the signed version-slot licenses tree and version-slot LICENSE. Its delivery receipt lists installedMembers separately from omittedRootLicenseMirrors; the extracted packaging payload is not the installed footprint. Upgrade cleanup removes an existing root license mirror only when its bytes match verified ownership records, preserving the complete old version and its required notices. Measure ZIP bytes, installer bytes, extracted logical bytes and installed allocated bytes separately; source text savings alone do not establish a download or exclusive disk-space percentage.
 
 Use the existing offline sign and verify-signed commands, then scripts/package_windows.ps1 for Inno and portable delivery. Empty production roots, test roots, mismatched compiled version/roots, unclean or synthetic production source identity, invalid signatures, altered ZIP/EXE/notices and invalid members remain rejected. The public RFC fixture root is usable only in explicit debug/test builds and yields visibly marked fixture artifacts. It cannot authorize normal Windows delivery.
 
@@ -70,24 +70,25 @@ The 2026-11-10 dependency review recorded zip 2.4.2 stream/extract/password advi
 
 ## License material
 
-Windows keeps Ameow MIT in the version slot's LICENSE and the remaining
-texts in `versions/<version>/licenses/`, including `aria2-windows.txt` and GPLv3.
-Portable ZIPs mirror these files at the root for the 0.5.2–0.5.4 consumers.
-On macOS, package_macos.sh uses the system Python 3 to stage the shared materials and
-distribution/macos-license-inputs.json into Contents/Resources/licenses/ before
-signing. Open THIRD_PARTY_NOTICES.md there for the index. The extension keeps
-its own LICENSES.txt. Application binaries do not contain the assembled notices.
+Open `THIRD_PARTY_NOTICES.html` in `versions/<version>/licenses/` on Windows or
+`Contents/Resources/licenses/` on macOS. The static page has no scripts or remote
+assets. Components link to local text anchors. Identical terms are stored once,
+with each attribution and exception retained. Source links for tools acquired
+separately use the runtime manifests. Ameow MIT and the browser extension's
+LICENSES.txt remain separate. The pinned Mac aria2 archive retains its upstream
+COPYING and AUTHORS members unchanged.
 
-`rust-macos.txt` supplements `rust-notices.txt` with Apple Silicon normal/build
-packages absent from the Windows graph. On dependency changes, compare
-`cargo tree --locked --target aarch64-apple-darwin -e normal,build` on an Apple
-Silicon Mac with both indexes. Cross-target queries from Windows miss native
-build dependencies. Recheck locked crate licenses, COPYRIGHT/NOTICE files, repository
-supplements and all shared T references before updating the Mac hashes.
+`scripts/package_notices.py` checks the inputs and builds one page per platform
+before signing. Windows retains the mandatory Markdown pointer and hashed JSON
+index. The 0.5.2–0.5.4 update readers require matching root and version-slot
+members in the portable ZIP. The installer skips the root license mirrors.
 
-Identical complete Rust/standard-library license texts are stored once
-per material set and mapped from their components; different copyright notices
-remain intact. Every referenced text is contiguous and readable offline.
+`rust-notices.txt` and `rust-macos.txt` are engineering inputs. When dependencies
+change, compare `cargo tree --locked --target aarch64-apple-darwin -e normal,build`
+on Apple Silicon with the Windows inventory. Update `windowsOnly` and the Mac
+supplement from the native graph. Cross-target queries can miss build tools.
+Recheck crate licenses, COPYRIGHT/NOTICE, upstream supplements, all shared text
+IDs and both input manifests. Test the page with `python scripts/test_compact_licenses.py`.
 
 `distribution/notices/license-compaction-inputs.json` pins the original source
 bytes. Reproduce or check the generated material with Python 3.11 or later:
