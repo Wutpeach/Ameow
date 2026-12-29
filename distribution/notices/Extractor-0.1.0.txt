@@ -1,0 +1,309 @@
+Ameow Extractor 0.1.0 · 第三方告知
+
+下列 44 个包包括构建时依赖。按包名查找版本、来源、许可及正文编号。
+unicode-ident 的 Unicode 条件与软件许可同时适用。regex-syntax 的数据表也有单独声明。
+Rust 1.100.1 标准库清单包含多个目标平台的依赖。
+E1 和 E2 全文在本文件末尾。T 编号请打开同目录的 ./rust-notices.txt，
+找到“Complete license texts”后，按整行查找对应编号。
+标准库版权和归属在该文件的“Rust 1.100.1 standard library:”一节。
+
+Windows 版静态链接 Microsoft C 运行库，相关组件适用 Microsoft 的相应条款。
+各材料的版权归各自权利人。
+第三方许可仅适用于相应材料，不改变 Ameow Extractor 自有代码的许可范围。
+
+依赖索引 / Package index
+
+aho-corasick 1.1.5 — Unlicense OR MIT
+  https://crates.io/crates/aho-corasick/1.1.5
+  COPYING: T4
+  LICENSE-MIT: T21
+  UNLICENSE: T250
+
+displaydoc 0.2.7 — MIT OR Apache-2.0
+  https://crates.io/crates/displaydoc/0.2.7
+  LICENSE-APACHE: T22
+  LICENSE-MIT: T41
+
+form_urlencoded 1.2.3 — MIT OR Apache-2.0
+  https://crates.io/crates/form_urlencoded/1.2.3
+  LICENSE-APACHE: T22
+  LICENSE-MIT: T35
+
+icu_collections 2.4.0 — Unicode-3.0
+  https://crates.io/crates/icu_collections/2.4.0
+  LICENSE: T234
+
+icu_locale_core 2.4.0 — Unicode-3.0
+  https://crates.io/crates/icu_locale_core/2.4.0
+  LICENSE: T234
+
+icu_normalizer 2.4.0 — Unicode-3.0
+  https://crates.io/crates/icu_normalizer/2.4.0
+  LICENSE: T234
+
+icu_normalizer_data 2.4.0 — Unicode-3.0
+  https://crates.io/crates/icu_normalizer_data/2.4.0
+  LICENSE: T234
+
+icu_properties 2.4.0 — Unicode-3.0
+  https://crates.io/crates/icu_properties/2.4.0
+  LICENSE: T234
+
+icu_properties_data 2.4.0 — Unicode-3.0
+  https://crates.io/crates/icu_properties_data/2.4.0
+  LICENSE: T234
+
+icu_provider 2.4.0 — Unicode-3.0
+  https://crates.io/crates/icu_provider/2.4.0
+  LICENSE: T234
+
+idna 1.1.0 — MIT OR Apache-2.0
+  https://crates.io/crates/idna/1.1.0
+  LICENSE-APACHE: T22
+  LICENSE-MIT: T176
+
+idna_adapter 1.2.2 — Apache-2.0 OR MIT
+  https://crates.io/crates/idna_adapter/1.2.2
+  LICENSE-APACHE: T22
+  LICENSE-MIT: T146
+
+itoa 1.0.19 — MIT OR Apache-2.0
+  https://crates.io/crates/itoa/1.0.19
+  LICENSE-APACHE: T18
+  LICENSE-MIT: T41
+
+litemap 0.8.3 — Unicode-3.0
+  https://crates.io/crates/litemap/0.8.3
+  LICENSE: T234
+
+memchr 2.8.4 — Unlicense OR MIT
+  https://crates.io/crates/memchr/2.8.4
+  COPYING: T4
+  LICENSE-MIT: T21
+  UNLICENSE: T250
+
+percent-encoding 2.3.2 — MIT OR Apache-2.0
+  https://crates.io/crates/percent-encoding/2.3.2
+  LICENSE-APACHE: T22
+  LICENSE-MIT: T176
+
+potential_utf 0.1.6 — Unicode-3.0
+  https://crates.io/crates/potential_utf/0.1.6
+  LICENSE: T234
+
+proc-macro2 1.0.112 — MIT OR Apache-2.0
+  https://crates.io/crates/proc-macro2/1.0.112
+  LICENSE-APACHE: T18
+  LICENSE-MIT: T41
+
+quote 1.0.47 — MIT OR Apache-2.0
+  https://crates.io/crates/quote/1.0.47
+  LICENSE-APACHE: T18
+  LICENSE-MIT: T41
+
+regex 1.13.2 — MIT OR Apache-2.0
+  https://crates.io/crates/regex/1.13.2
+  LICENSE-APACHE: T22
+  LICENSE-MIT: T99
+
+regex-automata 0.4.19 — MIT OR Apache-2.0
+  https://crates.io/crates/regex-automata/0.4.19
+  LICENSE-APACHE: T22
+  LICENSE-MIT: T99
+
+regex-syntax 0.8.12 — MIT OR Apache-2.0
+  https://crates.io/crates/regex-syntax/0.8.12
+  LICENSE-APACHE: T22
+  LICENSE-MIT: T99
+  src/unicode_tables/LICENSE-UNICODE: E1
+
+serde 1.0.230 — MIT OR Apache-2.0
+  https://crates.io/crates/serde/1.0.230
+  LICENSE-APACHE: T18
+  LICENSE-MIT: T41
+
+serde_core 1.0.230 — MIT OR Apache-2.0
+  https://crates.io/crates/serde_core/1.0.230
+  LICENSE-APACHE: T18
+  LICENSE-MIT: T41
+
+serde_derive 1.0.230 — MIT OR Apache-2.0
+  https://crates.io/crates/serde_derive/1.0.230
+  LICENSE-APACHE: T18
+  LICENSE-MIT: T41
+
+serde_json 1.0.157 — MIT OR Apache-2.0
+  https://crates.io/crates/serde_json/1.0.157
+  LICENSE-APACHE: T18
+  LICENSE-MIT: T41
+
+smallvec 1.16.7 — MIT OR Apache-2.0
+  https://crates.io/crates/smallvec/1.16.7
+  LICENSE-APACHE: T22
+  LICENSE-MIT: T16
+
+stable_deref_trait 1.2.1 — MIT OR Apache-2.0
+  https://crates.io/crates/stable_deref_trait/1.2.1
+  LICENSE-APACHE: T22
+  LICENSE-MIT: T93
+
+syn 3.0.10 — MIT OR Apache-2.0
+  https://crates.io/crates/syn/3.0.10
+  LICENSE-APACHE: T18
+  LICENSE-MIT: T41
+
+synstructure 0.14.0 — MIT
+  https://crates.io/crates/synstructure/0.14.0
+  LICENSE: T37
+
+tinystr 0.8.5 — Unicode-3.0
+  https://crates.io/crates/tinystr/0.8.5
+  LICENSE: T234
+
+unicode-ident 1.0.27 — (MIT OR Apache-2.0) AND Unicode-3.0
+  https://crates.io/crates/unicode-ident/1.0.27
+  LICENSE-APACHE: T18
+  LICENSE-MIT: T41
+  LICENSE-UNICODE: T240
+
+url 2.5.9 — MIT OR Apache-2.0
+  https://crates.io/crates/url/2.5.9
+  LICENSE-APACHE: T22
+  LICENSE-MIT: T176
+
+utf8_iter 1.1.0 — Apache-2.0 OR MIT
+  https://crates.io/crates/utf8_iter/1.1.0
+  COPYRIGHT: T191
+  LICENSE-APACHE: T22
+  LICENSE-MIT: T65
+
+utf_types 1.0.0 — Apache-2.0 OR MIT
+  https://crates.io/crates/utf_types/1.0.0
+  COPYRIGHT: E2
+  LICENSE-APACHE: T22
+  LICENSE-MIT: T65
+
+writeable 0.6.4 — Unicode-3.0
+  https://crates.io/crates/writeable/0.6.4
+  LICENSE: T234
+
+yoke 0.8.4 — Unicode-3.0
+  https://crates.io/crates/yoke/0.8.4
+  LICENSE: T234
+
+yoke-derive 0.8.4 — Unicode-3.0
+  https://crates.io/crates/yoke-derive/0.8.4
+  LICENSE: T234
+
+zerofrom 0.1.8 — Unicode-3.0
+  https://crates.io/crates/zerofrom/0.1.8
+  LICENSE: T234
+
+zerofrom-derive 0.1.8 — Unicode-3.0
+  https://crates.io/crates/zerofrom-derive/0.1.8
+  LICENSE: T234
+
+zerotrie 0.2.5 — Unicode-3.0
+  https://crates.io/crates/zerotrie/0.2.5
+  LICENSE: T234
+
+zerovec 0.11.9 — Unicode-3.0
+  https://crates.io/crates/zerovec/0.11.9
+  LICENSE: T234
+
+zerovec-derive 0.11.7 — Unicode-3.0
+  https://crates.io/crates/zerovec-derive/0.11.7
+  LICENSE: T234
+
+zmij 1.0.23 — MIT
+  https://crates.io/crates/zmij/1.0.23
+  LICENSE-MIT: T41
+
+regex-syntax 0.8.12 / src/unicode_tables/LICENSE-UNICODE
+E1
+==
+
+UNICODE, INC. LICENSE AGREEMENT - DATA FILES AND SOFTWARE
+
+Unicode Data Files include all data files under the directories
+http://www.unicode.org/Public/, http://www.unicode.org/reports/,
+http://www.unicode.org/cldr/data/, http://source.icu-project.org/repos/icu/, and
+http://www.unicode.org/utility/trac/browser/.
+
+Unicode Data Files do not include PDF online code charts under the
+directory http://www.unicode.org/Public/.
+
+Software includes any source code published in the Unicode Standard
+or under the directories
+http://www.unicode.org/Public/, http://www.unicode.org/reports/,
+http://www.unicode.org/cldr/data/, http://source.icu-project.org/repos/icu/, and
+http://www.unicode.org/utility/trac/browser/.
+
+NOTICE TO USER: Carefully read the following legal agreement.
+BY DOWNLOADING, INSTALLING, COPYING OR OTHERWISE USING UNICODE INC.'S
+DATA FILES ("DATA FILES"), AND/OR SOFTWARE ("SOFTWARE"),
+YOU UNEQUIVOCALLY ACCEPT, AND AGREE TO BE BOUND BY, ALL OF THE
+TERMS AND CONDITIONS OF THIS AGREEMENT.
+IF YOU DO NOT AGREE, DO NOT DOWNLOAD, INSTALL, COPY, DISTRIBUTE OR USE
+THE DATA FILES OR SOFTWARE.
+
+COPYRIGHT AND PERMISSION NOTICE
+
+Copyright © 1991-2018 Unicode, Inc. All rights reserved.
+Distributed under the Terms of Use in http://www.unicode.org/copyright.html.
+
+Permission is hereby granted, free of charge, to any person obtaining
+a copy of the Unicode data files and any associated documentation
+(the "Data Files") or Unicode software and any associated documentation
+(the "Software") to deal in the Data Files or Software
+without restriction, including without limitation the rights to use,
+copy, modify, merge, publish, distribute, and/or sell copies of
+the Data Files or Software, and to permit persons to whom the Data Files
+or Software are furnished to do so, provided that either
+(a) this copyright and permission notice appear with all copies
+of the Data Files or Software, or
+(b) this copyright and permission notice appear in associated
+Documentation.
+
+THE DATA FILES AND SOFTWARE ARE PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE
+WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+NONINFRINGEMENT OF THIRD PARTY RIGHTS.
+IN NO EVENT SHALL THE COPYRIGHT HOLDER OR HOLDERS INCLUDED IN THIS
+NOTICE BE LIABLE FOR ANY CLAIM, OR ANY SPECIAL INDIRECT OR CONSEQUENTIAL
+DAMAGES, OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS OF USE,
+DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER
+TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR
+PERFORMANCE OF THE DATA FILES OR SOFTWARE.
+
+Except as contained in this notice, the name of a copyright holder
+shall not be used in advertising or otherwise to promote the sale,
+use or other dealings in these Data Files or Software without prior
+written authorization of the copyright holder.
+
+
+utf_types 1.0.0 / COPYRIGHT
+E2
+==
+
+Copyright Mozilla Foundation
+
+Licensed under the Apache License (Version 2.0), or the MIT license,
+(the "Licenses") at your option. You may not use this file except in
+compliance with one of the Licenses. You may obtain copies of the
+Licenses at:
+
+   https://www.apache.org/licenses/LICENSE-2.0
+   https://opensource.org/licenses/MIT
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the Licenses is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the Licenses for the specific language governing permissions and
+limitations under the Licenses.
+
+--
+
+Test code is dedicated to the Public Domain when so designated (see
+the individual files for PD/CC0-dedicated sections).
+

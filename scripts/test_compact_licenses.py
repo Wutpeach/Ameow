@@ -33,7 +33,7 @@ class CompactLicenses(unittest.TestCase):
                 ids = re.findall(r' id=([\w-]+)>', page)
                 self.assertEqual(len(ids), len(set(ids)))
                 self.assertFalse(set(re.findall(r'href="#([\w-]+)"', page)) - set(ids))
-                self.assertNotRegex(page, r'<script|<iframe|<img|Extractor|rust-notices\.txt')
+                self.assertNotRegex(page, r'<script|<iframe|<img|rust-notices\.txt')
                 self.assertIn('aria2 1.37.0', page)
                 self.assertIn('Version 2, June 1991', page)
                 self.assertEqual('Version 3, 29 June 2007' in page, platform == 'windows')
@@ -47,9 +47,17 @@ class CompactLicenses(unittest.TestCase):
                 texts = offline.split_texts(notices.generate().decode())[1]
                 if platform == 'macos':
                     texts.update(offline.split_texts((notices.ROOT / offline.MAC).read_text('utf8'))[1])
+                companion = (notices.ROOT / offline.EXTRACTOR).read_text('utf8')
+                index, extra = companion.split('\nE1\n==\n')
+                texts['E1'], texts['E2'] = extra.split('\nutf_types 1.0.0 / COPYRIGHT\nE2\n==\n')
+                section = page.split('<h2 id=extractor>')[1].split('</pre>')[0]
+                self.assertIn('Ameow Extractor 0.1.0', section)
+                self.assertEqual(re.findall(r'href="#([TE]\d+)"', section),
+                                 re.findall(r'(?m)^  .+: ([TE]\d+)$', index))
+                self.assertTrue({'E1', 'E2'} <= blocks.keys())
                 for key in set(blocks) & set(texts):
                     self.assertEqual(notices.words(expand(blocks[key])), notices.words(texts[key]), key)
-                self.assertEqual(len(set(blocks) & set(texts)), 272 if platform == 'macos' else 267)
+                self.assertEqual(len(set(blocks) & set(texts)), 274 if platform == 'macos' else 269)
                 rendered = notices.words(unescape(page))
                 for _, clause in offline.shared_terms(texts).values():
                     self.assertEqual(rendered.count(notices.words(clause)), 1)
