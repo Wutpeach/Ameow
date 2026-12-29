@@ -1607,23 +1607,27 @@ impl SettingsWindow {
         let enabled = enabled && !self.passive.get();
         let arrival = self.motion.change(format!("icon:{id}"), icon);
         let shortcut_clear=id=="shortcut-clear"||id.ends_with("-shortcut-clear");
+        let close = matches!(id, "close-settings" | "close-settings-overlay");
         let width=if shortcut_clear||id=="close-settings" {24.} else {tokens::CONTROL_HEIGHT};
         let height=if shortcut_clear {28.} else if id=="close-settings" {24.} else {tokens::CONTROL_HEIGHT};
         let (container, focus) = self.control_container(id, enabled, cx);
         let label = label.into();
         container.flex_none().child(
             gpui_base::Button::new(id).track_focus(&focus).disabled(!enabled).accessibility_label(label.clone())
+                .group(id)
                 .when(id == "close-settings", |s| s.occlude())
-                .w(px(width)).h(px(height)).flex().items_center().justify_center().rounded(px(if id == "close-settings" { 9999. } else { 8. }))
+                .w(px(width)).h(px(height)).flex().items_center().justify_center().rounded(px(if close { 9999. } else { 8. }))
                 .border_1().border_color(if id == "close-settings" { material.control_edge() } else { transparent_black() })
-                .bg(if id == "close-settings" { material.control_fill() } else { transparent_black() })
+                .bg(if id == "close-settings" { material.control_fill() } else if id == "component-details" && self.component_menu_open { p.badge } else { transparent_black() })
                 .text_color(if enabled { p.neutral } else { p.disabled_text() })
                 .when(id != "close-settings" && (id != "update-restart" || self.help_open != Some("update-restart-notice")), |s| s
                     .tooltip_above(&self.tooltips, move |_, cx| cx.new(|_| HelpTooltip { text: label.clone(), night: p.night }).into()))
-                .child(svg().path(icon).size(px(if shortcut_clear {12.} else if id == "close-settings" {13.} else {tokens::ICON_SIZE})).opacity(0.4 + 0.6 * arrival).text_color(if enabled { p.neutral } else { p.disabled_text() }))
+                .child(svg().path(icon).size(px(if shortcut_clear {12.} else {tokens::ICON_SIZE})).opacity(0.4 + 0.6 * arrival)
+                    .text_color(if enabled { p.neutral } else { p.disabled_text() })
+                    .when(enabled, |icon| icon.group_hover(id, move |s| s.text_color(p.primary_text()))))
                 .when(enabled, |s| s.cursor_pointer()
-                    .hover(move |s| s.bg(material.control_hover()).text_color(p.primary_text()))
-                    .active(move |s| s.bg(p.border))
+                    .hover(move |s| s.bg(if close { p.neutral.opacity(0.16) } else { p.badge }).text_color(p.primary_text()))
+                    .active(move |s| s.bg(if close { p.neutral.opacity(0.26) } else { p.border }).text_color(p.primary_text()))
                     .when(self.keyboard_focus, |s| s.focus(move |s| s.border_color(p.blue)))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         #[cfg(any(test, all(feature = "app-update-fixture", debug_assertions)))]
@@ -2067,11 +2071,12 @@ impl Render for SettingsWindow {
                     .flex_col()
                     .child(
                         div()
-                            .h(px(if cfg!(windows) { 32. } else { 16. }))
+                            .h(px(if cfg!(windows) { 36. } else { 16. }))
                             .flex_none()
                             .flex()
                             .items_center()
-                            // Native dragging must stay outside focusable ancestors.
+                            .when(cfg!(windows), |s| s.pr(px(40.)))
+                            // Keep the close hit target out of the native drag region.
                             .child(
                                 div()
                                     .h_full()
@@ -2103,7 +2108,7 @@ impl Render for SettingsWindow {
                             .child(content),
                     ),
             )
-            .child(div().absolute().right(px(6.)).top(px(36.)).bottom(px(12.)).w(px(3.))
+            .child(div().absolute().right(px(if cfg!(windows) { 10. } else { 6. })).top(px(if cfg!(windows) { 44. } else { 36. })).bottom(px(12.)).w(px(3.))
                 .child(canvas(|_, _, _| (), move |bounds, _, window, _| {
                     let maximum = scroll.max_offset().y;
                     if maximum <= px(0.) { return; }
@@ -2114,7 +2119,7 @@ impl Render for SettingsWindow {
                     window.paint_quad(fill(Bounds::new(origin, size(bounds.size.width, thumb)), p.neutral.opacity(0.4)));
                 }).size_full()));
         let root = root.when(!cfg!(target_os = "macos"), |root| root.child(
-            div().absolute().top(px(8.)).right(px(8.)).child(self.icon_button(
+            div().absolute().top(px(10.)).right(px(10.)).child(self.icon_button(
                 "close-settings", "icons/x.svg", l.text("关闭设置", "Close settings"), true, cx,
                 |this, window, cx| this.close_settings(window, cx),
             )),
