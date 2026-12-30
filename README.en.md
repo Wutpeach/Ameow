@@ -93,7 +93,7 @@
 </p>
 
 <p align="center">
-  On first launch, choose a folder for your videos and follow the prompts to set up the download tools.<br>
+  On first launch, choose a folder for your videos and follow the prompts to set up the download tools. If you have trouble downloading the tools, try the <b>Offline edition</b>.<br>
   You can paste links without the extension. Install it to download a video or pick a clip right on the page.
 </p>
 
