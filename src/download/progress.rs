@@ -7,7 +7,7 @@ pub fn now_ms() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_millis().min(u64::MAX as u128) as u64)
 }
-/// The fraction describes the primary stream's bytes, or a clip's output media time.
+/// The fraction describes the primary stream's bytes, or measured output media time.
 /// Later transport and processing phases intentionally carry no numeric progress.
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub enum TransferPhase {
@@ -45,13 +45,13 @@ impl TransferProgress {
             .filter(|speed| matches!(self.phase, TransferPhase::Primary | TransferPhase::Audio | TransferPhase::Processing) && !self.merging && self.recent(now) && speed.is_finite() && *speed >= 0.)
     }
     pub fn media_speed_at(&self, now: u64) -> Option<f64> {
-        self.media_speed.filter(|speed| matches!(self.phase, TransferPhase::Clip | TransferPhase::ClipTranscoding) && !self.merging
+        self.media_speed.filter(|speed| matches!(self.phase, TransferPhase::Clip | TransferPhase::ClipTranscoding | TransferPhase::Transcoding) && !self.merging
             && self.recent(now) && speed.is_finite() && *speed >= 0.)
     }
     pub fn fraction_at(&self, now: u64) -> Option<f32> {
         self.fraction.filter(|fraction| {
             !self.merging
-                && matches!(self.phase, TransferPhase::Primary | TransferPhase::Clip | TransferPhase::ClipTranscoding)
+                && matches!(self.phase, TransferPhase::Primary | TransferPhase::Clip | TransferPhase::ClipTranscoding | TransferPhase::Transcoding)
                 && self.recent(now)
                 && fraction.is_finite()
                 && (0. ..=1.).contains(fraction)

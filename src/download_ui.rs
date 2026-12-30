@@ -919,8 +919,18 @@ impl DownloadUi {
             } else {
                 None
             };
+            // A new encoding pass must not tween from downloaded bytes or a failed run.
+            let previous_fraction = self.selected_fraction;
             self.selected_fraction = fraction;
-            if let Some(fraction) = fraction { model.progress.retarget(fraction, now); }
+            if let Some(fraction) = fraction {
+                if job.transfer_progress.as_ref().is_some_and(|p| p.phase == ameow_next::download::progress::TransferPhase::Transcoding)
+                    && (model.stage != stage || previous_fraction.is_none() || fraction < model.progress.target)
+                {
+                    model.progress = Progress::new(fraction, now);
+                } else {
+                    model.progress.retarget(fraction, now);
+                }
+            }
             if changed || !job.phase.terminal() {
                 model.observed_state(
                     stage,
@@ -1341,9 +1351,9 @@ fn transfer_label(
     if sample.is_some_and(|sample| sample.merging) { return "合并中".into(); }
     if let Some(sample) = sample {
         match sample.phase {
-            ameow_next::download::progress::TransferPhase::Transcoding => return "转码中".into(),
             ameow_next::download::progress::TransferPhase::TranscodeRecovery => return "重试转码".into(),
-            ameow_next::download::progress::TransferPhase::ClipTranscoding => return sample.media_speed_at(now)
+            ameow_next::download::progress::TransferPhase::Transcoding
+            | ameow_next::download::progress::TransferPhase::ClipTranscoding => return sample.media_speed_at(now)
                 .filter(|speed| *speed < 1000.)
                 .map_or_else(|| "转码中".into(), |speed| format!("转码 {speed:.1}×")),
             ameow_next::download::progress::TransferPhase::Audio => return "音频下载中".into(),
@@ -3313,6 +3323,42 @@ mod tests {
         ui.present(&mut model, &mut indicator, 900);
         assert_eq!(model.stage, Stage::Transcoding);
         assert!(!model.indeterminate_animation(true));
+    }
+    #[test]
+    fn ordinary_encoding_projects_fresh_percent_and_rate_in_both_languages() {
+        use super::*;
+        use crate::ui_text::Language;
+        use ameow_next::download::progress::{TransferPhase, TransferProgress};
+        let mut ui = DownloadUi::controlled_preview();
+        let mut model = crate::model::Model::new(0, false);
+        let mut indicator = indicator::Indicator::default();
+        let mut snapshot = crate::queue_fixture::snapshot(vec![crate::queue_fixture::job(1, JobPhase::Downloading, Some(1), Some(0.98))]);
+        ui.snapshot = Some(Arc::new(snapshot.clone()));
+        ui.present(&mut model, &mut indicator, 0);
+        let now = ameow_next::download::progress::now_ms();
+        snapshot.jobs[0].transfer_progress = Some(TransferProgress {
+            phase: TransferPhase::Transcoding, fraction: Some(0.46), media_speed: Some(1.8),
+            observed_at_ms: now, ..Default::default()
+        });
+        ui.snapshot = Some(Arc::new(snapshot.clone()));
+        ui.present(&mut model, &mut indicator, 300);
+        assert_eq!((model.stage, ui.selected_fraction, model.progress.sample(300)),
+            (Stage::Transcoding, Some(0.46), 0.46));
+        let job = &snapshot.jobs[0];
+        for (language, label) in [(Language::Chinese, "转码 1.8×"), (Language::English, "Transcoding 1.8×")] {
+            assert_eq!(local_text(language, &ui.main_label(job, &snapshot, 300)), label);
+            assert_eq!(local_queue_text(language, &queue_progress_label(job, ui.selected_fraction, now)), "46% 1.8×");
+        }
+        assert_eq!(queue_progress_label(job, None, now + 2000), "转码中");
+        snapshot.jobs[0].transfer_progress.as_mut().unwrap().fraction = Some(0.03);
+        ui.snapshot = Some(Arc::new(snapshot));
+        ui.present(&mut model, &mut indicator, 500);
+        assert_eq!(model.progress.sample(500), 0.03);
+        let snapshot = Arc::make_mut(ui.snapshot.as_mut().unwrap());
+        snapshot.jobs[0].transfer_progress.as_mut().unwrap().observed_at_ms = now - 2000;
+        ui.present(&mut model, &mut indicator, 2500);
+        assert_eq!((model.stage, ui.selected_fraction), (Stage::Transcoding, None));
+        assert!(model.indeterminate_animation(true));
     }
     #[test]
     fn quality_unavailable_uses_existing_failure_labels_and_actions() {

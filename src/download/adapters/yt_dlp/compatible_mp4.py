@@ -8,6 +8,7 @@ import sys
 import threading
 
 from yt_dlp.downloader import external
+from yt_dlp.postprocessor import ffmpeg
 from yt_dlp.postprocessor.common import PostProcessor
 from yt_dlp.postprocessor.ffmpeg import FFmpegMergerPP, FFmpegPostProcessor, FFmpegPostProcessorError
 from yt_dlp.utils import PostProcessingError, prepend_extension, replace_extension
@@ -74,7 +75,29 @@ def _encoding_kind(options):
     return 'av' if video and audio else 'video' if video else 'audio' if audio else None
 
 
-def _run_output(pp, streams, preserve_hdr, invoke, whole=True):
+def _duration_us(inputs):
+    # Use the downloaded video, never a remote duration or an audio-only input.
+    videos = [(s, item.get('format') or {}) for item in inputs for s in item['streams']
+              if s.get('codec_type') == 'video' and not s.get('disposition', {}).get('attached_pic')]
+    if len(videos) != 1:
+        return None
+    video, container = videos[0]
+    duration = _positive(video.get('duration')) or _positive(container.get('duration'))
+    if duration and duration < 2**53 / 1_000_000:
+        return int(duration * 1_000_000) or None
+
+
+class _LiveProgressProcess(ffmpeg.Popen):
+    @classmethod
+    def run(cls, cmd, **kwargs):
+        # yt-dlp otherwise buffers stdout in communicate() until FFmpeg exits.
+        # Inherit the supervised stdout pipe, keeping stderr and cancellation native.
+        if '-progress' in cmd and 'pipe:1' in cmd:
+            kwargs['stdout'] = None
+        return super().run(cmd, **kwargs)
+
+
+def _run_output(pp, streams, preserve_hdr, invoke, whole=True, duration_us=None):
     encoder = pp.get_param('_ameow_encoder', 'libx264')
     ext, options, _ = _options(streams, preserve_hdr, encoder, whole)
     kind = _encoding_kind(options)
@@ -92,13 +115,19 @@ def _run_output(pp, streams, preserve_hdr, invoke, whole=True):
             return original_debug(message, *args, **kwargs)
         pp.write_debug = debug
         _event(run, 'begin', kind, selected)
+        original_popen = ffmpeg.Popen
         try:
+            if whole and duration_us and kind in ('video', 'av'):
+                print(f'AMEOW_VIDEO_TIME={run}:{duration_us}', flush=True)
+                options = [*options, '-nostats', '-stats_period', '0.5', '-progress', 'pipe:1']
+                ffmpeg.Popen = _LiveProgressProcess
             invoke(options)
             return ext
         except FFmpegPostProcessorError:
             if attempt or kind == 'audio' or not _encoder_failure('\n'.join(diagnostic), selected):
                 raise
         finally:
+            ffmpeg.Popen = original_popen
             pp.write_debug = original_debug
             _event(run, 'end', kind, selected)
         _event(run, 'recovery', kind, selected)
@@ -291,7 +320,7 @@ class _CompatibleMergerPP(FFmpegPostProcessor):
         self.to_screen('Merging selected tracks into ' + ext.upper())
         _run_output(self, streams, preserve_hdr,
                     lambda options: self.run_ffmpeg_multiple_files(paths, temporary, [*options, *merge_options]),
-                    whole=_whole(info))
+                    whole=_whole(info), duration_us=_duration_us(inputs))
         os.replace(temporary, filename)
         info.update(filepath=filename, ext=ext, _ameow_source_media=source)
         return paths, info
@@ -359,7 +388,7 @@ class AmeowCompatibleMP4PP(FFmpegPostProcessor):
             self.to_screen('Preparing compatible MP4' if ext == 'mp4' else 'Preserving HDR output')
             _run_output(self, streams, _native_hdr(info),
                         lambda encoding: self.run_ffmpeg(path, temporary, ['-map', '0', *encoding]),
-                        whole=_whole(info))
+                        whole=_whole(info), duration_us=_duration_us([probe]))
             os.replace(temporary, filename)
             deleted = [path] if path != filename else []
         else:
