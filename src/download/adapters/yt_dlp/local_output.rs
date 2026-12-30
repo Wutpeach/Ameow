@@ -331,9 +331,11 @@ mod tests {
             observer: Arc::new(|_| {}), admission: Arc::new(|_| Ok(())),
             events: Arc::new(move |event| crate::download::lock(&observed).push((started.elapsed(), event))),
         };
+        let live = std::env::var_os("AMEOW_EXPECT_LIVE_PROGRESS").is_some();
         let mut accepted = Accepted::new(DownloadIntent {
             url: "https://youtu.be/jNQXAC9IVRw".into(), output_dir: workspace.clone(),
-            quality: Quality::Highest, encoding: Default::default(), clip: None,
+            quality: Quality::Highest, clip: None,
+            encoding: if live { crate::download::encoding::EncodingPreference::Cpu } else { Default::default() },
         })?;
         accepted.exact_short_edge = std::env::var("AMEOW_LOCAL_EDGE").ok().map(|s| s.parse().unwrap());
         let request = ExecutionRequest { accepted, resume: None };
@@ -352,11 +354,23 @@ mod tests {
         let mut saw_encoding = false;
         for (_, event) in events.iter() {
             if let AdapterEvent::Progress(sample) = event {
-                assert!(sample.fraction.is_none() && sample.bytes_per_second.is_none());
+                assert!(sample.bytes_per_second.is_none());
+                if let Some(fraction) = sample.fraction {
+                    assert_eq!(sample.phase, TransferPhase::Transcoding);
+                    assert!((0. ..1.).contains(&fraction));
+                }
                 assert!(!matches!(sample.phase, TransferPhase::Primary | TransferPhase::Clip));
                 encoding = sample.phase == TransferPhase::Transcoding;
                 saw_encoding |= encoding;
             }
+        }
+        if live {
+            let samples: Vec<_> = events.iter().filter_map(|(at, event)| match event {
+                AdapterEvent::Progress(p) if p.media_speed.is_some() => Some((*at, p.fraction?)),
+                _ => None,
+            }).collect();
+            assert!(samples.windows(2).any(|pair| pair[1].0 > pair[0].0 + std::time::Duration::from_millis(200)
+                && pair[0].1 > 0. && pair[0].1 < pair[1].1 && pair[1].1 < 0.99));
         }
         assert!(!encoding);
         assert_eq!(saw_encoding, std::env::var_os("AMEOW_EXPECT_ENCODING").is_some());

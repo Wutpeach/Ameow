@@ -107,6 +107,8 @@ struct Encoding {
     active: bool,
     precise: bool,
     recovering: bool,
+    video: bool,
+    progress: Option<ClipFeed>,
 }
 #[derive(serde::Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
@@ -379,7 +381,11 @@ impl ProgressFeed {
                 }
                 match event.state {
                     EncodingState::Begin if event.run > self.encoding.run => {
-                        self.encoding = Encoding { run: event.run, active: true, precise, recovering: false };
+                        self.encoding = Encoding {
+                            run: event.run, active: true, precise,
+                            video: matches!(event.kind, EncodingKind::Video | EncodingKind::Av),
+                            ..Default::default()
+                        };
                         self.postprocessing |= !precise;
                         if let Some(clip) = &mut self.clip {
                             clip.block = None;
@@ -411,6 +417,32 @@ impl ProgressFeed {
                 changed = true;
                 urgent = true;
                 continue;
+            }
+            if !stderr && self.encoding.active && self.encoding.video {
+                if let Some(header) = line.strip_prefix(b"AMEOW_VIDEO_TIME=") {
+                    if self.encoding.progress.is_none()
+                        && let Some((run, duration)) = std::str::from_utf8(header).ok().and_then(|s| s.split_once(':'))
+                        && run.parse::<u64>().ok() == Some(self.encoding.run)
+                        && let Ok(duration_us @ 1..=MAX_BYTES) = duration.parse::<u64>()
+                    {
+                        self.encoding.progress = Some(ClipFeed {
+                            duration_us, block: None, position_us: 0, precise: false, ended: false,
+                        });
+                    }
+                    continue;
+                }
+                if let Some(feed) = &mut self.encoding.progress
+                    && let Some(mut sample) = feed.push(&line, now)
+                {
+                    // FFmpeg's final block is not a completed job. The PP end marker
+                    // remains authoritative, including on hardware recovery.
+                    sample.phase = TransferPhase::Transcoding;
+                    sample.fraction = sample.fraction.map(|f| f.min(0.99));
+                    urgent |= feed.ended || self.latest.as_ref().is_none_or(|p| p.fraction.is_none());
+                    self.latest = Some(sample);
+                    changed = true;
+                    continue;
+                }
             }
             let clip_allowed = (self.primary.is_some() && self.encoding.run == 0 && !self.postprocessing)
                 || (self.encoding.active && self.encoding.precise);
@@ -718,6 +750,37 @@ mod tests {
         assert_eq!(parser.push(false, 4, &encoding(2, "begin", "video"), 2).unwrap().phase, TransferPhase::Transcoding);
         let invalid_after_begin = encoding(3, "begin", "video") + &"x".repeat(MAX_LINE + 1) + "\n";
         assert_eq!(parser.push(false, 5, &invalid_after_begin, 3).unwrap().phase, TransferPhase::Processing);
+    }
+    #[test]
+    fn ordinary_video_time_is_live_bounded_and_scoped_to_one_encoder_run() {
+        let mut feed = feed(false);
+        let header = "AMEOW_VIDEO_TIME=1:10000000\n";
+        let block = clip_record("4600000", "1.8x", "continue");
+        let begin = encoding(1, "begin", "av");
+        assert_eq!(feed.push(false, 1, &begin, 0).unwrap().fraction, None);
+        assert!(feed.push(false, 2, &block, 10).is_none());
+        assert!(feed.push(true, 1, header, 20).is_none());
+        assert!(feed.push(false, 3, "AMEOW_VIDEO_TIME=1:0\n", 25).is_none());
+        assert!(feed.push(false, 4, &block, 30).is_none());
+        assert!(feed.push(false, 5, &(header.to_owned() + &block[..12]), 40).is_none());
+        let p = feed.push(false, 6, &block[12..], 50).unwrap();
+        assert_eq!((p.phase, p.fraction_at(50), p.media_speed_at(50)),
+            (TransferPhase::Transcoding, Some(0.46), Some(1.8)));
+        assert_eq!((p.fraction_at(2050), p.media_speed_at(2050), p.speed_at(50)), (None, None, None));
+        assert!(feed.push(false, 7, &block, 80).is_none());
+        assert!(feed.push(false, 8, &clip_record("1000000", "1x", "continue"), 300).is_none());
+        let p = feed.push(false, 9, &clip_record("10100000", "N/A", "continue"), 500).unwrap();
+        assert_eq!((p.fraction, p.media_speed), (Some(0.99), None));
+        let p = feed.push(false, 10, &clip_record("10100000", "2x", "end"), 520).unwrap();
+        assert_eq!((p.phase, p.fraction), (TransferPhase::Transcoding, None));
+        feed.push(false, 11, &encoding(1, "end", "av"), 530).unwrap();
+        feed.push(false, 12, &encoding(1, "recovery", "av"), 540).unwrap();
+        assert_eq!(feed.push(false, 13, &encoding(2, "begin", "video"), 550).unwrap().fraction, None);
+        assert!(feed.push(false, 14, &(header.to_owned() + &block), 800).is_none());
+        let retry = header.replace("1:", "2:") + &clip_record("1000000", "0.7x", "continue");
+        assert_eq!(feed.push(false, 15, &retry, 900).unwrap().fraction, Some(0.1));
+        feed.push(false, 16, &encoding(2, "end", "video"), 950).unwrap();
+        assert!(feed.push(false, 17, &block, 1200).is_none());
     }
     #[test]
     fn precise_recovery_resets_time_even_before_selection_and_after_native_end() {

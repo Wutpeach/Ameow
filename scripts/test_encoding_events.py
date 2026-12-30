@@ -61,6 +61,33 @@ class EncodingEvents(unittest.TestCase):
             pp.run(dict(filepath='owned.mkv', ext='mkv'))
         return calls, events(self.output)
 
+    def test_duration_uses_the_owned_video_input_only(self):
+        probe = dict(streams=[video('vp9')], format={'duration': '10.25'})
+        sound = dict(streams=[audio()], format={'duration': '60'})
+        self.assertEqual(policy._duration_us([sound, probe]), 10_250_000)
+        self.assertIsNone(policy._duration_us([sound]))
+        self.assertIsNone(policy._duration_us([probe, probe]))
+        for value in ('nan', '-2', '0', 'inf', 'N/A', None):
+            probe['format']['duration'] = value
+            self.assertIsNone(policy._duration_us([probe]))
+        probe['streams'][0]['duration'] = '10.0'
+        self.assertEqual(policy._duration_us([probe]), 10_000_000)
+
+    def test_live_output_is_scoped_to_video_and_restarts_with_the_encoder(self):
+        original = policy.ffmpeg.Popen
+        video_input = dict(video('vp9'), duration='30')
+        calls, observed = self.compatible([video_input, audio()], 'h264_qsv',
+                                           failure='[h264_qsv] Error creating a MFX session: -9.')
+        headers = [line for line in self.output.getvalue().splitlines() if line.startswith('AMEOW_VIDEO_TIME=')]
+        self.assertEqual(headers, [f"AMEOW_VIDEO_TIME={e['run']}:30000000" for e in observed if e['state'] == 'begin'])
+        self.assertEqual([opts.count('-progress') for opts in calls], [1, 1])
+        self.assertIs(policy.ffmpeg.Popen, original)
+        for streams in [[video('vp9')], [dict(video(), duration='30'), audio('opus')]]:
+            self.output = io.StringIO()
+            calls, _ = self.compatible(streams)
+            self.assertNotIn('-progress', calls[0])
+            self.assertNotIn('AMEOW_VIDEO_TIME=', self.output.getvalue())
+
     def test_needed_tracks_and_copy_are_distinct(self):
         for streams, kind in [([video(), audio()], None), ([video(), audio('opus')], 'audio'),
                               ([video('vp9'), audio()], 'video'), ([video('vp9'), audio('opus')], 'av')]:
