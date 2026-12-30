@@ -357,6 +357,17 @@ pub(in crate::download) fn facts(info: &Value, expected: &VideoExpectation) -> R
                 return Err("E_MEDIA_INVALID: output frame rate differs from selected video".into());
             }
         }
+        if let Some(original) = &output.original {
+            let duration = positive(&video["duration"]).or_else(|| positive(&info["format"]["duration"]));
+            if streams.iter().filter(|s| s["codec_type"] == "video").count() != 1
+                || actual_extension(info).as_deref() != Some(original.container.as_str())
+                || codec != original.video_codec || audio.len() != original.audio_codecs.len()
+                || audio.iter().zip(&original.audio_codecs).any(|(s, c)| s["codec_name"].as_str() != Some(c.as_str()))
+                || duration.is_none_or(|d| (d - original.duration).abs() > 0.5)
+            {
+                return Err("E_MEDIA_INVALID: original tracks, container or duration changed".into());
+            }
+        }
         let mp4_brand = info["format"]["tags"]["major_brand"].as_str()
             .is_some_and(|brand| !brand.trim().is_empty() && brand.trim() != "qt");
         if output.compatible_mp4 && (actual_extension(info).as_deref() != Some("mp4") || !mp4_brand
@@ -621,7 +632,7 @@ mod tests {
         info["streams"].as_array_mut().unwrap().push(json!({"codec_type":"audio","codec_name":"aac","profile":"LC","channels":6}));
         let mut plan = expected();
         plan.output = Some(crate::download::contract::VideoOutputExpectation {
-            compatible_mp4: true, width: 64, height: 48, fps: Some(60000. / 1001.), audio_channels: vec![6],
+            original: None, compatible_mp4: true, width: 64, height: 48, fps: Some(60000. / 1001.), audio_channels: vec![6],
         });
         assert!(facts(&info, &plan).is_ok());
         for (key, value) in [("codec_name", json!("vp9")), ("pix_fmt", json!("yuv420p10le")),

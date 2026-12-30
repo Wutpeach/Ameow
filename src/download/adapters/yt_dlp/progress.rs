@@ -100,6 +100,7 @@ pub struct ProgressFeed {
     clip: Option<ClipFeed>,
     encoding: Encoding,
     encoder_failure: bool,
+    skip: crate::download::progress::EncodingSkip,
 }
 #[derive(Default)]
 struct Encoding {
@@ -107,6 +108,7 @@ struct Encoding {
     active: bool,
     precise: bool,
     recovering: bool,
+    skip_id: Option<u64>,
     video: bool,
     progress: Option<ClipFeed>,
 }
@@ -253,6 +255,7 @@ impl ProgressFeed {
             clip: None,
             encoding: Encoding::default(),
             encoder_failure: false,
+            skip: Default::default(),
         }
     }
     #[cfg(test)]
@@ -306,7 +309,12 @@ impl ProgressFeed {
             clip: None,
             encoding: Encoding::default(),
             encoder_failure: false,
+            skip: Default::default(),
         }
+    }
+    pub(super) fn with_skip(mut self, skip: crate::download::progress::EncodingSkip) -> Self {
+        self.skip = skip;
+        self
     }
     pub(super) fn with_timeline(mut self, timeline: Timeline) -> Self {
         self.timeline = timeline;
@@ -333,6 +341,7 @@ impl ProgressFeed {
     fn invalidate_encoding(&mut self, now: u64) -> bool {
         let visible = self.encoding.active || self.encoding.recovering
             || self.latest.as_ref().is_some_and(|p| matches!(p.phase, TransferPhase::Transcoding | TransferPhase::ClipTranscoding | TransferPhase::TranscodeRecovery));
+        self.skip.close();
         self.encoding.active = false;
         self.encoding.recovering = false;
         if let Some(clip) = &mut self.clip { clip.block = None; }
@@ -412,10 +421,28 @@ impl ProgressFeed {
                     }
                     _ => continue,
                 }
+                self.skip.close();
                 self.timeline.record(serde_json::json!({"observed_at_ms":now,"encoding_run":event.run,
                     "encoding_event":event,"phase":self.latest.as_ref().map(|p| p.phase)}));
                 changed = true;
                 urgent = true;
+                continue;
+            }
+            if !stderr && self.encoding.active && !self.encoding.precise && self.clip.is_none()
+                && let Some(raw) = line.strip_prefix(b"AMEOW_SKIP_READY=")
+            {
+                let mut parts = raw.split(|b| *b == b':');
+                let mut number = || std::str::from_utf8(parts.next()?).ok()?.parse::<u64>().ok();
+                if number() == Some(self.encoding.run)
+                    && let Some(port) = number().and_then(|n| u16::try_from(n).ok()).filter(|p| *p != 0)
+                    && let Some(id) = number().filter(|id| *id != 0)
+                    && parts.next().is_none() && self.skip.ready(id, port)
+                {
+                    self.encoding.skip_id = Some(id);
+                    if let Some(sample) = &mut self.latest { sample.skip_id = Some(id); }
+                    urgent = true;
+                    changed = true;
+                }
                 continue;
             }
             if !stderr && self.encoding.active && self.encoding.video {
@@ -437,6 +464,8 @@ impl ProgressFeed {
                     // FFmpeg's final block is not a completed job. The PP end marker
                     // remains authoritative, including on hardware recovery.
                     sample.phase = TransferPhase::Transcoding;
+                    if feed.ended { self.skip.close(); }
+                    else if self.skip.sent().is_none() { sample.skip_id = self.encoding.skip_id; }
                     sample.fraction = sample.fraction.map(|f| f.min(0.99));
                     urgent |= feed.ended || self.latest.as_ref().is_none_or(|p| p.fraction.is_none());
                     self.latest = Some(sample);
@@ -476,6 +505,7 @@ impl ProgressFeed {
                 self.postprocessing = true;
                 let merging = value["postprocessor"] == "Merger" && value["status"] == "started";
                 self.latest = Some(TransferProgress {
+                    skip_id: None,
                     downloaded_bytes: 0,
                     exact_total_bytes: None,
                     bytes_per_second: None,
@@ -590,6 +620,7 @@ impl ProgressFeed {
                 }).flatten();
                 urgent |= self.latest.as_ref().is_some_and(|last| last.phase != phase);
                 self.latest = Some(TransferProgress {
+                    skip_id: None,
                     downloaded_bytes: bytes,
                     exact_total_bytes,
                     estimated_total_bytes,
@@ -629,9 +660,10 @@ impl ProgressFeed {
 pub(super) fn local_output_observer(
     events: crate::download::adapter::EventSink,
     encoding_key: Option<String>,
+    skip: crate::download::progress::EncodingSkip,
 ) -> Arc<dyn Fn(ProcessObservation) + Send + Sync> {
     // The page transfer is over. Never count local file reads as network progress.
-    let mut feed = ProgressFeed::selected(&Value::Null).with_timeline(Timeline::from_args());
+    let mut feed = ProgressFeed::selected(&Value::Null).with_skip(skip).with_timeline(Timeline::from_args());
     feed.postprocessing = true;
     let feed = Mutex::new(feed);
     Arc::new(move |event| {
@@ -661,7 +693,7 @@ mod tests {
             if let AdapterEvent::Progress(sample) = event {
                 tx.send(sample).unwrap();
             }
-        }), None);
+        }), None, Default::default());
         let push = |stderr, sequence, text| output(ProcessObservation::Output { stderr, sequence, text });
         push(true, 1, encoding(1, "begin", "video"));
         push(false, 1, "copy/remux\n".into());
@@ -750,6 +782,25 @@ mod tests {
         assert_eq!(parser.push(false, 4, &encoding(2, "begin", "video"), 2).unwrap().phase, TransferPhase::Transcoding);
         let invalid_after_begin = encoding(3, "begin", "video") + &"x".repeat(MAX_LINE + 1) + "\n";
         assert_eq!(parser.push(false, 5, &invalid_after_begin, 3).unwrap().phase, TransferPhase::Processing);
+    }
+    #[test]
+    fn skip_requires_explicit_current_whole_encoding_and_expires_on_end() {
+        let mut p = feed(false);
+        let marker = "AMEOW_SKIP_READY=1:1234:91\n";
+        assert!(p.push(false, 1, marker, 0).is_none());
+        assert_eq!(p.push(false, 2, &encoding(1, "begin", "audio"), 1).unwrap().skip_id, None);
+        assert!(p.push(true, 1, marker, 2).is_none());
+        assert!(p.push(false, 3, "AMEOW_SKIP_READY=2:1234:91\n", 3).is_none());
+        assert!(p.push(false, 4, &marker[..12], 4).is_none());
+        let sample = p.push(false, 5, &marker[12..], 5).unwrap();
+        assert_eq!(sample.skip_id, Some(91));
+        assert!(serde_json::to_value(&sample).unwrap().get("skip_id").is_none());
+        assert_eq!(p.push(false, 6, &encoding(1, "end", "audio"), 7).unwrap().skip_id, None);
+        assert!(!p.skip.request(91));
+        let range = crate::download::request::ClipRange { start_ms: 0, end_ms: 2000, precise: true };
+        let mut clip = feed(false).with_clip(Some(range));
+        let begin = encoding(1, "begin", "precise") + marker;
+        assert_eq!(clip.push(false, 1, &begin, 0).unwrap().skip_id, None);
     }
     #[test]
     fn ordinary_video_time_is_live_bounded_and_scoped_to_one_encoder_run() {

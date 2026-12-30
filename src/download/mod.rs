@@ -261,6 +261,14 @@ impl Coordinator {
             })
             .map_err(|_| "E_RUNTIME: Cannot create attempt owner".into())
     }
+    fn skip_encoding(&self, job: u64, attempt: u32, id: u64) -> bool {
+        let state = lock(&self.state);
+        let s = &state.snapshot;
+        s.job_id == job && s.attempt == u64::from(attempt) && s.phase == Phase::Downloading
+            && !state.control.is_cancelled() && s.transfer_progress.as_ref().is_some_and(|p| {
+                p.phase == progress::TransferPhase::Transcoding && p.skip_id == Some(id)
+            }) && state.control.encoding_skip.request(id)
+    }
     fn cancel(&self, job: u64) -> bool {
         self.cancel_outcome(job, || true) == queue::CancelOutcome::Accepted
     }
