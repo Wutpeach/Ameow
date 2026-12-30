@@ -35,12 +35,29 @@ UninstallDisplayIcon={app}\Ameow.exe
 ; The maintenance helper owns every retained version; inherited delete records
 ; must not remove unknown files that later occupy an old package pathname.
 UninstallLogMode=overwrite
+#ifdef OfflineBuild
+LicenseFile={#OfflineLicenseFile}
+#else
 SetupLogging=yes
+#endif
 
 [Languages]
 Name: english; MessagesFile: "compiler:Default.isl"
 Name: chinesesimplified; MessagesFile: "languages\ChineseSimplified.isl"
 Name: chinesetraditional; MessagesFile: "languages\ChineseTraditional.isl"
+
+#ifdef OfflineBuild
+[Messages]
+english.WizardLicense=Microsoft Distributable Code
+english.LicenseLabel=These terms cover only the Microsoft code included with yt-dlp.
+english.LicenseLabel3=Ameow and open source licenses are unchanged. Accept to continue or cancel to exit.
+chinesesimplified.WizardLicense=Microsoft 可再发行代码条款
+chinesesimplified.LicenseLabel=以下条款仅适用于 yt-dlp 随附的 Microsoft 可再发行代码。
+chinesesimplified.LicenseLabel3=Ameow 和开源组件的许可不变。请阅读原文，同意后继续。
+chinesetraditional.WizardLicense=Microsoft 可轉散發程式碼條款
+chinesetraditional.LicenseLabel=以下條款僅適用於 yt-dlp 隨附的 Microsoft 可轉散發程式碼。
+chinesetraditional.LicenseLabel3=Ameow 和開源元件的授權不變。請閱讀原文，同意後繼續。
+#endif
 
 [CustomMessages]
 english.CloseAmeow=Close Ameow normally before installing. No processes will be terminated.
@@ -121,6 +138,18 @@ var
   MaintenanceExe, MaintenanceDetails: String;
   MigrationPrepared, InstallCompleted, DeleteUserData, Repairing: Boolean;
   UninstallBackupFiles: TArrayOfString;
+
+#ifdef OfflineBuild
+function InitializeSetup: Boolean;
+var I: Integer;
+begin
+  Result := True;
+  if not WizardSilent then exit;
+  for I := 1 to ParamCount do
+    if CompareText(ParamStr(I), '/AMEOWMSCODEACCEPTED') = 0 then exit;
+  Result := False;
+end;
+#endif
 
 function CanLaunchAmeow: Boolean;
 begin
