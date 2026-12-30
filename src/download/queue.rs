@@ -614,6 +614,65 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
+    fn failed_preparation_survives_rescans_and_lease_loss_without_blocking_ready_jobs() -> Result<(), String> {
+        use super::super::runtime::TrustedRuntimeRequirements;
+        let root = tempfile::tempdir().unwrap();
+        let mut backend = fake_backend(root.path());
+        Arc::get_mut(&mut backend.shared).unwrap().services.adapter = Arc::new(ReadinessFixture {
+            requirements: TrustedRuntimeRequirements::compiled(&[("ffprobe.exe", &["-version"]), ("deno.exe", &["--version"])], &[]),
+            inner: super::super::neutral_tests::DataAdapter {
+                requirements: TrustedRuntimeRequirements::empty(),
+                mode: Arc::new(std::sync::atomic::AtomicU8::new(0)),
+            },
+        });
+        let first = backend.submit("https://example.com/waiting".into())?;
+        let ready = backend.submit("https://youtu.be/jNQXAC9IVRw".into())?;
+        let lease = RuntimeManager::fixture_lease(&root.path().join("partial"), &["ffprobe.exe"]);
+        publish_available(&backend.shared, lease.clone());
+        {
+            let mut model = lock(&backend.shared.model);
+            model.preparation_requested = false;
+            let failure = PreparationFailure::new(RuntimeComponent::Deno, PreparationStage::Acquire, ErrorCategory::Timeout);
+            model.preparation.observe(PreparationPhase::Failed, Some(failure.component), failure.stage, 0, None, Some(failure));
+        }
+        let late = backend.submit("https://example.com/waiting-late".into())?;
+        {
+            let mut model = lock(&backend.shared.model);
+            let expected = model.records[&late].view.message.clone();
+            assert!(expected.contains("Deno") && expected.contains("timeout") && expected.contains("manual preparation Retry"));
+            let revision = model.revision;
+            let first_rev = model.records[&first].view.revision;
+            let late_rev = model.records[&late].view.revision;
+            for _ in 0..3 {
+                let selected = model.select_available(&backend.shared, None).unwrap();
+                assert_eq!(selected.job, ready);
+                assert_eq!(model.records[&late].view.message, expected);
+                assert_eq!(model.records[&first].view.message, expected);
+                assert_eq!(model.records[&first].view.revision, first_rev + 1);
+                assert_eq!(model.records[&late].view.revision, late_rev);
+                assert_eq!(model.revision, revision + 1);
+            }
+            let selected = model.select_available(&backend.shared, None).unwrap();
+            let ready_rev = model.records[&ready].view.revision;
+            lease.revoke_test_identity();
+            assert!(model.claim_available(selected).is_none());
+            assert_eq!(model.records[&ready].view.message, expected);
+            assert_eq!(model.records[&ready].view.revision, ready_rev + 1);
+            assert!(model.select_available(&backend.shared, None).is_none());
+            assert_eq!(model.revision, revision + 2);
+            assert_eq!(model.active(), 0);
+        }
+        publish_available(&backend.shared, RuntimeManager::fixture_lease(&root.path().join("replacement"), &["ffprobe.exe"]));
+        let mut model = lock(&backend.shared.model);
+        let selected = model.select_available(&backend.shared, None).unwrap();
+        assert_eq!(model.claim_available(selected).unwrap().job, ready);
+        assert_eq!(model.records[&ready].view.phase, JobPhase::Resolving);
+        assert!(!model.records[&ready].view.message.contains("Retry"));
+        assert_eq!(model.ready, [first, late]);
+        Ok(())
+    }
+    #[cfg(windows)]
+    #[test]
     fn full_slots_do_not_reorder_waiters_and_next_runnable_keeps_fifo_place() -> Result<(), String> {
         let root = tempfile::tempdir().unwrap();
         let mut backend = fake_backend(root.path());
@@ -1652,7 +1711,15 @@ mod tests {
             && j.message.contains("manual preparation Retry")
             && j.attempt == 0
             && j.terminal_count == 0));
-        thread::sleep(Duration::from_millis(80));
+        {
+            let mut model = lock(&backend.shared.model);
+            let revision = model.revision;
+            for _ in 0..3 {
+                assert!(model.select_available(&backend.shared, None).is_none());
+                assert_eq!(model.revision, revision);
+                assert!(model.records.values().all(|r| r.view.message.contains("manual preparation Retry")));
+            }
+        }
         assert_eq!(backend.snapshot().preparation.attempt, 1);
         let copied = match backend.apply(QueueCommand::CopyPreparationDiagnostic) {
             CommandReply::Diagnostic(text) => text,
@@ -3360,11 +3427,10 @@ struct Record {
     cancelled: bool,
 }
 impl Record {
-    fn wait_for_components(&mut self) -> bool {
-        const WAITING: &str = "Waiting for required download components";
-        if self.view.phase == JobPhase::Preparing && self.view.message == WAITING { return false; }
+    fn wait_for_components(&mut self, message: &str) -> bool {
+        if self.view.phase == JobPhase::Preparing && self.view.message == message { return false; }
         self.view.phase = JobPhase::Preparing;
-        self.view.message = WAITING.into();
+        self.view.message = message.into();
         self.view.revision += 1;
         true
     }
@@ -3620,10 +3686,7 @@ impl Model {
                     identity: None,
                     title: "Waiting for media identity".into(),
                     message: if self.preparation.phase == PreparationPhase::Failed {
-                        self.preparation.failure.as_ref().map_or_else(
-                            || "Components failed; waiting for manual preparation Retry".into(),
-                            |failure| format!("{}; waiting for manual preparation Retry", failure.safe().message),
-                        )
+                        self.component_wait_message().into_owned()
                     } else if self.preparing {
                         "Waiting for shared download components".into()
                     } else {
@@ -3668,9 +3731,21 @@ impl Model {
         self.ready.retain(|waiting| *waiting != job);
         self.event(job, "logical-terminal");
     }
+    // A missing lease does not clear a failed preparation. Other jobs may still
+    // have a usable lease, so keep scanning rather than suspending the queue.
+    fn component_wait_message(&self) -> std::borrow::Cow<'static, str> {
+        if self.preparation.phase != PreparationPhase::Failed {
+            return "Waiting for required download components".into();
+        }
+        match &self.preparation.failure {
+            Some(failure) => format!("{failure}; waiting for manual preparation Retry").into(),
+            None => "Components failed; waiting for manual preparation Retry".into(),
+        }
+    }
     fn select_available(&mut self, shared: &Shared, prepared: Option<&Arc<RuntimeLease>>) -> Option<AvailableLaunch> {
         if self.stopping || self.preparation_held || self.preparation_owner_lost || self.active() >= usize::from(self.settings.download.concurrent_downloads) { return None; }
         let mut selected = None;
+        let waiting = self.component_wait_message();
         for job in &self.ready {
             let Some(record) = self.records.get_mut(job) else { continue; };
             if record.view.phase.terminal() || record.view.slot_owned || record.cancelled { continue; }
@@ -3679,7 +3754,7 @@ impl Model {
                 .or_else(|| prepared.filter(|lease| lease.satisfies(&requirements)).cloned());
             if let Some(lease) = lease {
                 if selected.is_none() { selected = Some(AvailableLaunch { job: *job, requirements, lease }); }
-            } else if record.wait_for_components() {
+            } else if record.wait_for_components(&waiting) {
                 self.revision += 1;
             }
         }
@@ -3693,9 +3768,10 @@ impl Model {
     }
     fn claim_available(&mut self, selected: AvailableLaunch) -> Option<AvailableLaunch> {
         if !selected.lease.satisfies(&selected.requirements) {
+            let waiting = self.component_wait_message();
             if let Some(record) = self.records.get_mut(&selected.job)
                 && !record.view.phase.terminal() && !record.view.slot_owned && !record.cancelled
-                && record.wait_for_components() {
+                && record.wait_for_components(&waiting) {
                 self.revision += 1;
             }
             return None;
@@ -3712,6 +3788,7 @@ impl Model {
         self.next_start += 1;
         record.view.attempt += 1;
         record.view.phase = JobPhase::Resolving;
+        record.view.message = RESOLVING_MESSAGE.into();
         record.view.slot_owned = true;
         record.view.resources_released = false;
         record.view.start_order = Some(self.next_start);
@@ -4650,11 +4727,12 @@ fn admit_identity(shared: &Shared, job: u64, proof: &IdentityAttestation) -> Res
     shared.publish(&model);
     Ok(())
 }
+const RESOLVING_MESSAGE: &str = "Resolving one accepted video";
 fn live_attempt(phase: &Phase, fallback: bool) -> Option<(JobPhase, &'static str)> {
     Some(match phase {
         Phase::Resolving if fallback => (JobPhase::Resolving, "Trying alternate downloader"),
         Phase::Idle | Phase::Accepted | Phase::Preparing | Phase::Resolving => {
-            (JobPhase::Resolving, "Resolving one accepted video")
+            (JobPhase::Resolving, RESOLVING_MESSAGE)
         }
         Phase::Downloading => (JobPhase::Downloading, "Downloading or merging selected video/audio"),
         Phase::Validating => (JobPhase::Validating, "Verifying delivered media"),
@@ -5079,20 +5157,13 @@ fn dispatch(shared: Arc<Shared>) {
                             Some(safe),
                         );
                     }
-                    let message = model
-                        .preparation
-                        .failure
-                        .as_ref()
-                        .map(|f| format!("{}; waiting for manual preparation Retry", f.message))
-                        .unwrap_or(failure.reason);
+                    let message = model.component_wait_message();
                     for record in model
                         .records
                         .values_mut()
                         .filter(|r| !r.view.phase.terminal() && !r.view.slot_owned)
                     {
-                        record.view.phase = JobPhase::Preparing;
-                        record.view.message = message.clone();
-                        record.view.revision += 1;
+                        record.wait_for_components(&message);
                     }
                 }
                 Err(_) => {
