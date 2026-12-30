@@ -74,6 +74,22 @@ class ReleaseReadinessTests(unittest.TestCase):
             'distribution/macos-license-inputs.json': '{"synthetic":true}',
             'distribution/legacy-windows-0.5.1.json': '{"synthetic":true}',
         }
+        pins = {}
+        staged = {}
+        for platform, catalog, binary in [
+            ('windows', 'assets/runtime-manifest.json', 'ameow-extractor-windows-x86_64.exe'),
+            ('macos', 'src/download/macos-runtime-manifest.json', 'ameow-extractor-macos-aarch64'),
+        ]:
+            item = dict(bytes=64, sha256=checker.digest(bytes(64)))
+            tools = ['deno', 'yt-dlp', 'ffmpeg'] + (['ffprobe', 'python'] if platform == 'macos' else [])
+            sources[catalog] = json.dumps(dict(components=[dict(name=n, **item) for n in tools]))
+            parser = {n: item for n in ('extractor-v1.json', 'extractor-v1.json.sig', binary)}
+            pins[platform] = dict(version='1.2.3', supplement=item, extractor=parser,
+                                  artifacts={n: item['sha256'] for n in tools})
+            files = ['OFFLINE-NOTICES.html'] + [n + '.artifact' for n in tools] + ['extractor/' + n for n in parser]
+            staged[platform] = dict(platform=platform, version='1.2.3', inspection=False,
+                                    files=[dict(path=n, **item) for n in files])
+        self.write(self.repo/'distribution/offline-inputs.json', json.dumps(pins).encode())
         package_paths = ['scripts/package_portable.ps1', 'scripts/package_windows.ps1',
                          'scripts/package_macos.sh', '.github/workflows/rust.yml',
                          'distribution/ameow.iss', 'site/public/ameow-logo.png']
@@ -129,14 +145,19 @@ class ReleaseReadinessTests(unittest.TestCase):
             a = assets_by_name[name]
             delivery[key] = {k:a[k] for k in ('path','bytes','sha256')}
         delivery['update'] = delivery['portable']
+        win, mac = [assets_by_name[n] for n in checker.offline_assets('1.2.3')]
+        installer = {k: win[k] for k in ('path', 'bytes', 'sha256')}
+        self.json('offline-win.json', dict(delivery, offline=staged['windows'], assets=[installer],
+                                           licenseMeasurementOnly=False, installer=installer))
+        self.json('offline-mac.json', dict(staged['macos'], archive={k: mac[k] for k in ('bytes', 'sha256')}))
         verified = dict(build=build, fixture=False, members=[self.app], update=delivery['update'], portable=delivery['portable'])
         for name, data in [('build.json', build), ('inputs.json', inputs), ('delivery.json', delivery),
                            ('verified.json', verified), ('mac-verified.json', mac_verified)]:
             self.json(name, data)
         self.write(self.root/'report.txt', b'Synthetic evidence; no real acceptance or signing performed.')
         self.evidence = dict(schema=1, identity=identity,
-                             windows=dict(build='build.json', inputs='inputs.json', delivery='delivery.json', verified='verified.json'),
-                             mac=dict(inputs='inputs.json', verified='mac-verified.json'),
+                             windows=dict(offline='offline-win.json', build='build.json', inputs='inputs.json', delivery='delivery.json', verified='verified.json'),
+                             mac=dict(offline='offline-mac.json', inputs='inputs.json', verified='mac-verified.json'),
                              records=[dict(id=n, status='PASS', note='Synthetic fixture only', commit=self.head,
                                            files=[dict(path='report.txt',sha256=checker.digest((self.root/'report.txt').read_bytes()))])
                                       for n in checker.REQUIRED])
@@ -489,6 +510,42 @@ class ReleaseReadinessTests(unittest.TestCase):
         self.assertIn('Ameow-0.5.2-windows-x64-portable.zip', current)
         self.assertNotIn('Ameow-0.5.2-windows-x64.zip', current)
         self.assertEqual(len(checker.expected_assets('0.5.1')), 6)
+
+    def test_offline_pair_and_feeds_are_separate(self):
+        self.assertEqual(len(checker.expected_assets('0.5.4')), 5)
+        self.assertEqual(len(checker.expected_assets('0.6.0')), 7)
+        for name in checker.offline_assets('1.2.3'):
+            check = checker.Check(self.args)
+            check.assets['assets'] = [a for a in check.assets['assets'] if a['name'] != name]
+            with self.assertRaises(ValueError): check.asset_files()
+        path = self.root/'ameow-update-windows-x64.json'
+        envelope = checker.load_json(path)
+        payload = json.loads(envelope['payload'])
+        payload['url'] = 'https://example.invalid/Ameow_1.2.3_windows_x64_offline_installer.exe'
+        self.json(path, dict(envelope, payload=json.dumps(payload)))
+        with self.assertRaisesRegex(ValueError, 'standard package'): checker.Check(self.args).feeds()
+
+    def test_offline_reports_bound_to_pins_and_delivery(self):
+        for platform in ('windows', 'mac'):
+            check = checker.Check(self.args)
+            original = check.receipt(platform, 'offline')
+            path = check.evidence[platform]['offline']
+            for fault in ('inspect', 'tamper', 'missing', 'wrong_package'):
+                report = copy.deepcopy(original)
+                stage = report['offline'] if platform == 'windows' else report
+                if fault == 'inspect': stage['inspection'] = True
+                if fault == 'tamper': stage['files'][0]['sha256'] = 'f'*64
+                if fault == 'missing': stage['files'].pop()
+                if fault == 'wrong_package': report['installer' if platform == 'windows' else 'archive']['bytes'] += 1
+                self.json(path, report)
+                with self.subTest(platform=platform, fault=fault), self.assertRaises(ValueError): check.offline(platform)
+            self.json(path, original)
+        with patch.object(checker, 'git_blobs', return_value={
+            'distribution/offline-inputs.json': b'{"macos":null}'
+        }):
+            with self.assertRaisesRegex(ValueError, 'not approved'): check.offline('mac')
+        for path in checker.OFFLINE_INPUTS:
+            self.assertTrue(checker.input_change(path))
 
     def test_crlf_is_explained_not_arbitrary_content(self):
         record = self.record('text', b'line\r\n')
