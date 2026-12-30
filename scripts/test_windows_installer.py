@@ -185,6 +185,14 @@ def scenario(delivery, installer, evidence, old=None, archive=None, verify_ready
     settings.write_text(json.dumps({"output_dir": str(output)}), encoding="utf8")
     original_settings = settings.read_bytes()
     install_args = ["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/LANG=english", f"/DIR={root}"]
+    if "offline" in delivery:
+        if not old:
+            rejected = evidence / "unconfirmed"
+            for mode in ("/SILENT", "/VERYSILENT"):
+                code = run(installer, [mode, "/SUPPRESSMSGBOXES", "/NORESTART", f"/DIR={rejected}"],
+                           evidence / (mode[1:] + "-unconfirmed.log"), expect_failure=True)
+                assert code == 1 and not rejected.exists(), "Missing confirmation must stop before installation"
+        install_args.append("/AMEOWMSCODEACCEPTED")
     run(installer, [*install_args, f"/LOG={evidence / (label + '-install.log')}"], evidence / (label + "-install-process.log"))
     verify_finalization(evidence / (label + "-install.log"))
     state = json.loads((root / "state.json").read_text(encoding="utf8"))

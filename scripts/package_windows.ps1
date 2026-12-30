@@ -59,6 +59,26 @@ function Check-Record([string]$Path, $Record) {
     $actual = Record $Path $Record.path
     if ($actual.bytes -ne $Record.bytes -or $actual.sha256 -cne $Record.sha256) { throw "Changed verified member: $($Record.path)" }
 }
+function Write-OfflineLicense([string]$YtArchive, [string]$Path) {
+    # Use the locked archive's own terms. The compiler input is not installed as a second file.
+    $zip = [IO.Compression.ZipFile]::OpenRead($YtArchive)
+    try {
+        $entry = $zip.GetEntry('_internal/THIRD_PARTY_LICENSES.txt')
+        if (-not $entry) { throw 'Missing Windows third-party notices.' }
+        $reader = [IO.StreamReader]::new($entry.Open(), [Text.UTF8Encoding]::new($false, $true))
+        try { $text = $reader.ReadToEnd() } finally { $reader.Dispose() }
+    } finally { $zip.Dispose() }
+    $sections = [regex]::Matches($text, '(?ms)^Microsoft Distributable Code\r?\nNote:[^\n]+\n-{80}\r?\n.*?(?=^-{80}\r?$)')
+    if ($sections.Count -ne 1 -or -not $sections[0].Value.Contains('copyrighted by Microsoft Corporation.') -or
+        -not $sections[0].Value.Contains('distributors and external end users to agree') -or
+        -not $sections[0].Value.TrimEnd().EndsWith('file, or by other licenses as marked.')) {
+        throw 'Review changed Microsoft Distributable Code terms in yt-dlp.'
+    }
+    # Drop the index heading and separators. Let the native viewer wrap each original paragraph.
+    $terms = $sections[0].Value.Substring($sections[0].Value.IndexOf('This program is linked')).TrimEnd()
+    $terms = $terms -replace '(?<![\r\n])\r?\n(?!\r?\n)', ' '
+    [IO.File]::WriteAllText($Path, $terms, [Text.UTF8Encoding]::new($true))
+}
 function Installer-Source {
     $commit = & git -C $repository rev-parse HEAD
     if ($LASTEXITCODE -ne 0 -or $commit -cnotmatch '^[0-9a-f]{40}$') { throw 'E_INSTALLER_SOURCE: cannot resolve commit.' }
@@ -159,7 +179,11 @@ $manifestSourceRecord = Record $manifestSource 'manifest.json'
 $installerName = "Ameow_${version}_windows_x64_installer$fileSuffix"
 if ($OfflineInputDirectory) { $installerName = "Ameow_$($version)_windows_x64_offline_installer$fileSuffix" }
 $defines = @("/DPayloadInclude=$include", "/DVersionCheckInclude=$versionCheckInclude", "/DApplicationId=$appId", "/DApplicationName=$name", "/DApplicationVersion=$version", "/DLauncherHash=$($launcherRecord[0].sha256)", "/DDeliveryOutput=$output", "/DInstallerName=$installerName")
-if ($OfflineInputDirectory) { $defines += '/DOfflineBuild=1' }
+if ($OfflineInputDirectory) {
+    $licensePath = Join-Path $output 'offline-microsoft.txt'
+    Write-OfflineLicense (Join-Path $offlineRoot 'yt-dlp.artifact') $licensePath
+    $defines += @('/DOfflineBuild=1', "/DOfflineLicenseFile=$licensePath")
+}
 if ($Fixture) { $defines += '/DValidationBuild=1' }
 $definition = Record (Join-Path $repository 'distribution/ameow.iss') 'distribution/ameow.iss'
 $packaging = Record $PSCommandPath 'scripts/package_windows.ps1'
