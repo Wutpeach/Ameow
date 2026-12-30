@@ -41,7 +41,11 @@ fn layers_keep_both_approved_resting_compositions_and_hidden_endpoints() {
 #[test]
 fn cached_layers_preserve_the_surface_mask_rest_and_hidden_endpoints() {
     let renderer = SvgRenderer::new(Arc::new(()));
-    for (source, night) in [(mascot_layers::LIGHT, false), (mascot_layers::NIGHT, true)] {
+    // Compare the cached frame with the approved Compact assets, independently of rig selection.
+    for (source, night) in [
+        (include_str!("../assets/mascot/light-02-compact.svg"), false),
+        (include_str!("../assets/mascot/night-02-compact.svg"), true),
+    ] {
         let scale = 1.25;
         let mut mascot = mascot::Mascot::new(0);
         let surface = mascot::SurfaceFrame::new(model::Geometry::at(0.));
