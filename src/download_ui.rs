@@ -1175,6 +1175,7 @@ fn local_text(language: crate::ui_text::Language, text: &str) -> String {
         "下载完成" => "Done",
         "下载失败" => "Failed",
         "画质不可用" => "No format",
+        "请点播放器旁的猫头下载" => "Click the player’s cat icon",
         "画质不符" => "Quality mismatch",
         "画质未确认" => "Quality unverified",
         "暂不支持" => "Unsupported",
@@ -1311,6 +1312,7 @@ pub fn phase_label(job: &JobSnapshot) -> String {
             Some("E_QUALITY_MISMATCH") => "画质不符".into(),
             Some("E_QUALITY_UNVERIFIED") => "画质未确认".into(),
             Some("E_OBJECT_UNSUPPORTED" | "E_UNSUPPORTED_URL") => "暂不支持".into(),
+            Some("E_DOUYIN_DETAIL") => "请点播放器旁的猫头下载".into(),
             Some("E_SITE_COOKIES_REQUIRED") => "请更新本站登录态".into(),
             Some("E_LOGIN_REQUIRED") => "请同步登录态后用详情链接重试".into(),
             Some("E_URL_UNSAFE") => "链接不可用".into(),
@@ -4348,6 +4350,20 @@ mod tests {
         assert_eq!(status(&ui, transfer_now + 2000), "下载中");
         Arc::make_mut(ui.snapshot.as_mut().unwrap()).jobs[0].phase = JobPhase::Validating;
         assert_eq!(status(&ui, transfer_now), "校验媒体");
+    }
+    #[test]
+    fn douyin_detail_failure_points_to_the_player() {
+        use super::*;
+        let (mut ui, _) = row_ui(JobPhase::Failure, false);
+        let snapshot = Arc::make_mut(ui.snapshot.as_mut().unwrap());
+        let mut failure = ameow_next::download::diagnostics::Failure::new(
+            ameow_next::download::diagnostics::FailureCode::Unknown, "resolve",
+        );
+        failure.code = "E_DOUYIN_DETAIL".into();
+        snapshot.jobs[0].failure = Some(failure);
+        let label = queue_row_status(&snapshot.jobs[0], snapshot, None, 0);
+        assert_eq!(label, "请点播放器旁的猫头下载");
+        assert_eq!(local_text(crate::ui_text::Language::English, &label), "Click the player’s cat icon");
     }
     #[test]
     fn failure_status_is_friendly_and_notices_keep_diagnostic_authority() {

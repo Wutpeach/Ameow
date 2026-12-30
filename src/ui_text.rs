@@ -103,6 +103,10 @@ impl Language {
                     "请使用不含账号密码的公开网页链接，本机和内网地址不可用。",
                     "Use a public link without credentials. Local-network addresses are unavailable.",
                 )),
+                "E_DOUYIN_DETAIL" => Some((
+                    "未能读取抖音作品详情。请在浏览器中打开作品，确认能播放后点击播放器旁的猫头下载。",
+                    "Couldn’t read the Douyin video details. Open the video in your browser and click the Ameow cat beside the player once it plays.",
+                )),
                 "E_SITE_COOKIES_REQUIRED" => Some((
                     "网站要求更新 Cookie。请访问原站，在扩展中更新本站登录态，再手动重试。",
                     "The site needs fresh cookies. Visit it and refresh its session in the extension, then retry manually.",

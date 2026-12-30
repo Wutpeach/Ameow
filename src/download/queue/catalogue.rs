@@ -180,7 +180,9 @@ fn resolve(
             {
                 return Err("E_PAGE_TARGET".into());
             }
-            let (canonical,page) = crate::download::current_page::CurrentPageContext::validate(wire)?;
+            let (canonical,page) = crate::download::current_page::CurrentPageContext::validate_with_runtime(
+                wire, Some(shared.manager),
+            )?;
             (canonical,Some(page))
         } else {
             (url,None)
@@ -210,7 +212,9 @@ fn resolve(
             if shared.catalogue.is_some_and(|catalogue| !catalogue.ready()) {
                 return Err("E_CURRENT_PAGE_UNAVAILABLE".into());
             }
-            page.attach_component(shared.manager.extractor()?);
+            if page.component().is_err() {
+                page.attach_component(shared.manager.extractor()?);
+            }
             let component = page.component()?;
             let (_path, _guard) = component.file()?;
             let key = crate::download::quality_cache::key(
