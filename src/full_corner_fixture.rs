@@ -20,6 +20,8 @@ pub(super) fn run(root: PathBuf) {
         cx.text_system().add_fonts(tokens::LATIN_FONT_BYTES.into_iter().map(Cow::Borrowed).collect()).unwrap();
         let view_root=root.clone();
         let view_preferences_root=preferences_root.clone();
+        #[cfg(all(feature="notes-fixture", debug_assertions))]
+        let (control_ui, captured) = download_ui::DownloadUi::notes_test_transport();
         let opening = cx.open_window(WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds::new(point(px(-3200.), px(200.)), size(px(228.), px(228.))))),
             kind: WindowKind::PopUp, show: false, focus: false,
@@ -36,13 +38,17 @@ pub(super) fn run(root: PathBuf) {
             view.model.set_reduced(view.desktop_preferences.reduced_motion, view.now());
             view.anchor = [-3200., 200.];
             view.native = Some(native::Native::attach(window, None));
-            view.downloads = Some(if appearance_fixture {
+            #[cfg(all(feature="notes-fixture", debug_assertions))]
+            if std::env::var_os("AMEOW_SKIP_FIXTURE").is_some() {
+                view.downloads = Some(control_ui);
+            }
+            if view.downloads.is_none() { view.downloads = Some(if appearance_fixture {
                 download_ui::DownloadUi::native_acceptance(view_preferences_root.clone())
             } else {
                 let mut ui = download_ui::DownloadUi::controlled_preview();
                 ui.set_preview_scene(&crate::preview::find("full.idle").unwrap());
                 ui
-            });
+            }); }
             view.model.keyboard(true, view.now());
             view.clamped_target = true;
             view.screens = Some(crate::capture_host::ScreenTools::load(view_root.join("screen-data")));
@@ -91,6 +97,21 @@ pub(super) fn run(root: PathBuf) {
                                 let scale=view.native.as_ref().unwrap().scale();
                                 native::fixture_pointer(Some([view.anchor[0]+x*scale,view.anchor[1]+y*scale]));
                             }
+                            Some("button") if !appearance_fixture => {
+                                let position = point(px(command["x"].as_f64().unwrap() as f32), px(command["y"].as_f64().unwrap() as f32));
+                                let operation = command["op"].as_str().unwrap().to_owned();
+                                window.on_next_frame(move |window, cx| {
+                                    use gpui::{PlatformInput, MouseMoveEvent, MouseDownEvent, MouseUpEvent, MouseButton};
+                                    let event = match operation.as_str() {
+                                        "move" => PlatformInput::MouseMove(MouseMoveEvent {position,pressed_button:None,modifiers:Default::default()}),
+                                        "down" => PlatformInput::MouseDown(MouseDownEvent {position,button:MouseButton::Left,modifiers:Default::default(),click_count:1,first_mouse:false}),
+                                        "up" => PlatformInput::MouseUp(MouseUpEvent {position,button:MouseButton::Left,modifiers:Default::default(),click_count:1}),
+                                        _ => return,
+                                    };
+                                    window.dispatch_event(event,cx);
+                                    window.refresh();
+                                });
+                            }
                             Some("window-drag") => {
                                 view.model.locks.drag=command["active"].as_bool().unwrap();
                                 view.model.locks_changed(now);
@@ -136,6 +157,10 @@ pub(super) fn run(root: PathBuf) {
                                     command["fraction"].as_f64().map(|v| v as f32));
                                 if let Some(sample) = &mut job.transfer_progress {
                                     sample.merging = name == "merge";
+                                    if name == "encode" {
+                                        sample.skip_id = command["skip_id"].as_u64();
+                                        sample.media_speed = command["rate"].as_f64();
+                                    }
                                     sample.phase = match name {
                                         "audio" => TransferPhase::Audio,
                                         "process" => TransferPhase::Processing,
@@ -144,6 +169,8 @@ pub(super) fn run(root: PathBuf) {
                                         _ => TransferPhase::Primary,
                                     };
                                 }
+                                view.language = if command["english"] == true { crate::ui_text::Language::English }
+                                    else { crate::ui_text::Language::Chinese };
                                 let ui = view.downloads.as_mut().unwrap();
                                 ui.language = if command["english"] == true { crate::ui_text::Language::English }
                                     else { crate::ui_text::Language::Chinese };
@@ -209,6 +236,16 @@ pub(super) fn run(root: PathBuf) {
                     if let Some((name, at)) = &performance {
                         view.fixture_mascot_pose = crate::mascot::preview_pose(&format!("mascot-{name}@{}", view.now().saturating_sub(*at)));
                         cx.notify();
+                    }
+                    #[cfg(all(feature="notes-fixture",debug_assertions))]
+                    for cmd in captured.try_iter() {
+                        use ameow_next::download::queue::QueueCommand;
+                        let message = match cmd {
+                            QueueCommand::SkipEncoding { job, attempt, skip_id } => format!("skip {job} {attempt} {skip_id}"),
+                            QueueCommand::Cancel(job) => format!("cancel {job}"),
+                            _ => continue,
+                        };
+                        std::fs::write(root.join(format!("action-{step}.txt")), message).unwrap();
                     }
                     let state=serde_json::json!({"step":step,"pid":std::process::id(),"ms":view.now(),
                         "command_ms":command_ms, "download_label":view.live_label(), "stage":format!("{:?}",view.model.stage),

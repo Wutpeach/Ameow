@@ -255,6 +255,7 @@ pub(in crate::download) fn try_candidates<T>(
                         | "E_DUPLICATE"
                         | "E_NETWORK_PINNING_UNAVAILABLE"
                         | "E_STORAGE"
+                        | "E_SKIP_OUTPUT"
                         | "E_MEDIA_PROXY_UNSUPPORTED"
                 ) =>
             {
@@ -297,6 +298,7 @@ fn failure(code: &str) -> Failure {
         "E_PAGE_DISCOVERY" | "E_PAGE_RESPONSE" => diagnostics::known(code, "resolve"),
         "E_PAGE_SELECTION" => diagnostics::known(code, "admission"),
         "E_MEDIA_PROBE" | "E_PAGE_AUDIO_UNVERIFIED" => diagnostics::known(code, "verify"),
+        "E_SKIP_OUTPUT" => diagnostics::known("E_MEDIA_LOCAL_OUTPUT", "finalize"),
         "E_MEDIA_LOCAL_OUTPUT" => diagnostics::known(code, "finalize"),
         "E_MEDIA_DNS" | "E_MEDIA_HTTP" | "E_MEDIA_REDIRECT" | "E_MEDIA_CONTAINER"
         | "E_MEDIA_TOO_LARGE" => diagnostics::known(code, "transfer"),
@@ -402,7 +404,12 @@ fn transfer_discovery(request:&crate::download::contract::ExecutionRequest,work:
                 && discovery.source_audio == SourceAudio::Unknown;
             let mut artifact = super::yt_dlp::local_output::finalize(
                 &source, &identity, request, &attempt, audio, require_audio, stream,
-            )?;
+            ).map_err(|code| {
+                // Never download a second candidate after the user chose the original.
+                if context.control.encoding_skip.sent().is_some() && code != "E_CANCELLED" {
+                    "E_SKIP_OUTPUT".to_string()
+                } else { code }
+            })?;
             artifact.relative_path = std::path::Path::new(&name).join(&artifact.relative_path);
             let receipt = serde_json::json!({"schema":1,"input_source":input_source,"extractor_protocol":1,"extractor_sha256":extractor_sha,"work_alias":work.alias(),"item_sha256":format!("{:x}",sha2::Sha256::digest(discovery.item_id.as_bytes())),"stream_sha256":format!("{:x}",sha2::Sha256::digest(stream["id"].as_str().unwrap_or("").as_bytes())),"source_audio":discovery.source_audio,"selected_audio":audio.selected,"associated_audio_items":discovery.associated_audio.len(),"candidate_index":index,"quality":request.accepted.intent.quality,"exact_short_edge":request.accepted.exact_short_edge,"selected_width":stream["width"].as_u64(),"selected_height":stream["height"].as_u64(),"transfer":routing,"downloader":"yt-dlp","output":"local_only"});
             context

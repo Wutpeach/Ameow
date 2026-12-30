@@ -3,9 +3,12 @@ import itertools
 import json
 import math
 import os
+import secrets
+import socket
 import subprocess
 import sys
 import threading
+from contextlib import suppress
 
 from yt_dlp.downloader import external
 from yt_dlp.postprocessor import ffmpeg
@@ -97,7 +100,83 @@ class _LiveProgressProcess(ffmpeg.Popen):
         return super().run(cmd, **kwargs)
 
 
-def _run_output(pp, streams, preserve_hdr, invoke, whole=True, duration_us=None):
+class _Skipped(Exception):
+    """Only raised after the targeted FFmpeg process has settled."""
+
+
+class _SkipControl:
+    def __init__(self, run):
+        self.run = run
+        self.stopped = False
+        self.thread = None
+        self.sock = None
+
+    def start(self, process):
+        if process.poll() is not None:
+            return
+        try:
+            self.token = str(1 + secrets.randbelow(2**64 - 1))
+            self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            self.sock.bind(('127.0.0.1', 0))
+            self.address = self.sock.getsockname()
+            thread = threading.Thread(target=self._receive, args=(process,), daemon=True)
+            thread.start()
+            self.thread = thread
+            sys.stdout.write(f'AMEOW_SKIP_READY={self.run}:{self.address[1]}:{self.token}\n')
+            sys.stdout.flush()
+        except (OSError, RuntimeError):
+            self.close()
+
+    def _receive(self, process):
+        expected = f'skip:{self.token}'.encode('ascii')
+        with suppress(OSError):
+            while True:
+                packet, peer = self.sock.recvfrom(65535)
+                if peer == self.address and not packet:
+                    return
+                if peer[0] == '127.0.0.1' and packet == expected:
+                    if process.poll() is None:
+                        process.kill()
+                        self.stopped = True
+                    return
+
+    def close(self):
+        if self.thread is not None:
+            # Wake the blocking receiver even when no skip was requested.
+            try:
+                self.sock.sendto(b'', self.address)
+            except OSError:
+                with suppress(OSError):
+                    self.sock.shutdown(socket.SHUT_RDWR)
+            self.thread.join()
+            self.thread = None
+        if self.sock is not None:
+            self.sock.close()
+
+
+def _encoding_process(run):
+    class EncodingProcess(_LiveProgressProcess):
+        def __init__(self, cmd, **kwargs):
+            super().__init__(cmd, **kwargs)
+            if '-i' in cmd and any(arg.startswith(('-c:v:', '-c:a:')) for arg in cmd):
+                self.control.start(self)
+
+        @classmethod
+        def run(cls, cmd, **kwargs):
+            cls.control = _SkipControl(run)
+            try:
+                result = super().run(cmd, **kwargs)
+            finally:
+                cls.control.close()
+            # Natural success racing a click still owns the completed encode.
+            if cls.control.stopped and result[2] in (-9, 1):
+                raise _Skipped(cls.control.token)
+            return result
+
+    return EncodingProcess
+
+
+def _run_output(pp, streams, preserve_hdr, invoke, whole=True, duration_us=None, skippable=False):
     encoder = pp.get_param('_ameow_encoder', 'libx264')
     ext, options, _ = _options(streams, preserve_hdr, encoder, whole)
     kind = _encoding_kind(options)
@@ -121,6 +200,8 @@ def _run_output(pp, streams, preserve_hdr, invoke, whole=True, duration_us=None)
                 print(f'AMEOW_VIDEO_TIME={run}:{duration_us}', flush=True)
                 options = [*options, '-nostats', '-stats_period', '0.5', '-progress', 'pipe:1']
                 ffmpeg.Popen = _LiveProgressProcess
+            if whole and skippable:
+                ffmpeg.Popen = _encoding_process(run)
             invoke(options)
             return ext
         except FFmpegPostProcessorError:
@@ -296,6 +377,28 @@ def _options(streams, preserve_hdr=False, encoder='libx264', whole=True):
     return 'mp4', options, changed
 
 
+def _skip_source(info, inputs):
+    if not _whole(info) or info.get('is_live') or info.get('_ameow_precise'):
+        return None
+    duration = _duration_us(inputs)
+    streams = [s for item in inputs for s in item['streams']]
+    videos = [s for s in streams if s.get('codec_type') == 'video']
+    if not duration or len(videos) != 1 or any(not item['streams'] for item in inputs):
+        return None
+    if any(s.get('codec_name') in (None, '', 'unknown', 'none') for s in streams):
+        return None
+    source = _source(streams)
+    if not all(_positive(n) for n in [source['width'], source['height'], *source['audio_channels']]):
+        return None
+    if not source['audio_channels'] and any(
+            row.get('acodec') not in (None, '', 'unknown', 'none', 'N/A', 'n/a', '?')
+            for row in (info.get('requested_formats') or [info])):
+        return None
+    return dict(source, compatible_mp4=False, duration=duration / 1_000_000,
+                video_codec=videos[0]['codec_name'],
+                audio_codecs=[s['codec_name'] for s in streams if s.get('codec_type') == 'audio'])
+
+
 class _CompatibleMergerPP(FFmpegPostProcessor):
     def run(self, info):
         paths = info['__files_to_merge']
@@ -318,9 +421,20 @@ class _CompatibleMergerPP(FFmpegPostProcessor):
         for index in range(len(paths)):
             merge_options += ['-map', str(index)]
         self.to_screen('Merging selected tracks into ' + ext.upper())
-        _run_output(self, streams, preserve_hdr,
-                    lambda options: self.run_ffmpeg_multiple_files(paths, temporary, [*options, *merge_options]),
-                    whole=_whole(info), duration_us=_duration_us(inputs))
+        skip_source = _skip_source(info, inputs)
+        try:
+            _run_output(self, streams, preserve_hdr,
+                        lambda options: self.run_ffmpeg_multiple_files(paths, temporary, [*options, *merge_options]),
+                        whole=_whole(info), duration_us=_duration_us(inputs), skippable=bool(skip_source))
+        except _Skipped as skipped:
+            with suppress(FileNotFoundError):
+                os.remove(temporary)
+            ext = 'mkv'
+            filename = replace_extension(info['filepath'], ext, info['ext'])
+            temporary = prepend_extension(filename, 'temp')
+            self.run_ffmpeg_multiple_files(paths, temporary, ['-c', 'copy', *merge_options])
+            # Never accept a skip receipt from extractor-controlled metadata.
+            self._downloader._ameow_skip = (filename, dict(skip_source, container=ext, skipped_encoding=str(skipped)))
         os.replace(temporary, filename)
         info.update(filepath=filename, ext=ext, _ameow_source_media=source)
         return paths, info
@@ -338,6 +452,8 @@ class AmeowOutputPolicyPP(PostProcessor):
     def run(self, info):
         if self._downloader is not None:
             self._downloader.params['_ameow_encoder'] = self._encoder
+        info.pop('_ameow_output', None)
+        info.pop('_ameow_source_media', None)
         # The native merger has no plugin override hook. Scope this replacement to
         # the application-owned child, retaining native PP hooks and process ownership.
         FFmpegMergerPP.run = _CompatibleMergerPP.run
@@ -374,9 +490,17 @@ class AmeowOutputPolicyPP(PostProcessor):
 class AmeowCompatibleMP4PP(FFmpegPostProcessor):
     def run(self, info):
         path = info['filepath']
+        pending = getattr(self._downloader, '_ameow_skip', None)
+        if pending is not None:
+            del self._downloader._ameow_skip
+            if pending[0] != path or not _whole(info):
+                raise PostProcessingError('E_MEDIA_UNVERIFIED: unexpected merged path')
+            info['_ameow_output'] = pending[1]
+            return [], info
         probe = self.get_metadata_object(path)
         streams = probe['streams']
         source = info.get('_ameow_source_media') or _source(streams)
+        source = {key: source.get(key) for key in ('width', 'height', 'fps', 'audio_channels')}
         ext, options, changed = _options(streams, _native_hdr(info), whole=_whole(info))
         container = probe.get('format', {}).get('format_name', '').split(',')
         brand = str(probe.get('format', {}).get('tags', {}).get('major_brand') or '').strip()
@@ -386,9 +510,30 @@ class AmeowCompatibleMP4PP(FFmpegPostProcessor):
         if changed or not right_container:
             temporary = prepend_extension(filename, 'compatible.temp')
             self.to_screen('Preparing compatible MP4' if ext == 'mp4' else 'Preserving HDR output')
-            _run_output(self, streams, _native_hdr(info),
-                        lambda encoding: self.run_ffmpeg(path, temporary, ['-map', '0', *encoding]),
-                        whole=_whole(info), duration_us=_duration_us([probe]))
+            skip_source = _skip_source(info, [probe])
+            try:
+                _run_output(self, streams, _native_hdr(info),
+                            lambda encoding: self.run_ffmpeg(path, temporary, ['-map', '0', *encoding]),
+                            whole=_whole(info), duration_us=_duration_us([probe]), skippable=bool(skip_source))
+            except _Skipped as skipped:
+                with suppress(FileNotFoundError):
+                    os.remove(temporary)
+                # Match the verifier's Matroska family extension, including WebM.
+                ext = 'mp4' if right_container else 'mkv'
+                filename = replace_extension(path, ext, info['ext'])
+                deleted = []
+                if right_container or 'matroska' in container:
+                    if path != filename:
+                        os.replace(path, filename)
+                else:
+                    temporary = prepend_extension(filename, 'copy.temp')
+                    self.run_ffmpeg(path, temporary, ['-map', '0', '-c', 'copy'])
+                    os.replace(temporary, filename)
+                    if path != filename:
+                        deleted = [path]
+                info.update(filepath=filename, ext=ext,
+                            _ameow_output=dict(skip_source, container=ext, skipped_encoding=str(skipped)))
+                return deleted, info
             os.replace(temporary, filename)
             deleted = [path] if path != filename else []
         else:

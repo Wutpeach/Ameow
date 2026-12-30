@@ -746,6 +746,8 @@ mod tests {
     }
     #[cfg(windows)]
     mod hop_tests;
+    #[cfg(windows)]
+    mod skip_tests;
 
     #[cfg(windows)]
     mod session_page_tests;
@@ -3309,6 +3311,7 @@ pub enum QueueCommand {
     SubmitWithOptions { url: String, quality: Option<Quality>, output_dir: Option<PathBuf>, clip: Option<super::request::ClipRange> },
     SaveSettings(Settings),
     Cancel(u64),
+    SkipEncoding { job: u64, attempt: u32, skip_id: u64 },
     Retry(u64),
     RetryCleanup(u64),
     Stop,
@@ -4415,6 +4418,16 @@ impl DownloadCoordinator {
                 .save_settings(settings)
                 .map(CommandReply::SettingsSaved)
                 .unwrap_or_else(CommandReply::Error),
+            QueueCommand::SkipEncoding { job, attempt, skip_id } => {
+                let model = lock(&self.shared.model);
+                let applied = !model.stopping && !model.stopped && model.records.get(&job).is_some_and(|r| {
+                    !r.cancelled && r.view.attempt == attempt && r.view.phase == JobPhase::Downloading
+                        && r.view.accepted.intent.clip.is_none() && !r.view.owner_lost
+                        && r.running.as_ref().is_some_and(|running| !running.owner.is_finished()
+                            && running.runner.skip_encoding(job, attempt, skip_id))
+                });
+                CommandReply::Applied(applied)
+            }
             QueueCommand::Cancel(job) => CommandReply::Applied(self.cancel(job)),
             QueueCommand::Retry(job) => self
                 .retry(job)

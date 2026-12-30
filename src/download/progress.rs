@@ -22,6 +22,9 @@ pub enum TransferPhase {
 }
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 pub struct TransferProgress {
+    // Never expose a live encoding capability via CLI, history or restored snapshots.
+    #[serde(skip)]
+    pub skip_id: Option<u64>,
     pub downloaded_bytes: u64,
     pub exact_total_bytes: Option<u64>,
     #[serde(default)]
@@ -57,4 +60,40 @@ impl TransferProgress {
                 && (0. ..=1.).contains(fraction)
         })
     }
+}
+
+// One attempt owns one control. The endpoint is valid only while that exact
+// FFmpeg child is running. Sending a request does not attest to an output.
+#[derive(Clone, Default)]
+pub(crate) struct EncodingSkip(std::sync::Arc<std::sync::Mutex<SkipState>>);
+#[derive(Default)]
+struct SkipState {
+    ready: Option<(u64, u16)>,
+    sent: Option<u64>,
+}
+impl EncodingSkip {
+    pub(crate) fn ready(&self, id: u64, port: u16) -> bool {
+        let mut state = super::lock(&self.0);
+        if state.sent.is_some() || state.ready.is_some() { return false; }
+        state.ready = Some((id, port));
+        true
+    }
+    pub(crate) fn close(&self) {
+        super::lock(&self.0).ready = None;
+    }
+    pub(crate) fn request(&self, id: u64) -> bool {
+        use std::net::{Ipv4Addr, UdpSocket};
+        let mut state = super::lock(&self.0);
+        let Some((token, port)) = state.ready else { return false; };
+        if token != id { return false; }
+        let message = format!("skip:{id}");
+        let Ok(socket) = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)) else { return false; };
+        if socket.send_to(message.as_bytes(), (Ipv4Addr::LOCALHOST, port)).ok() != Some(message.len()) {
+            return false;
+        }
+        state.ready = None;
+        state.sent = Some(id);
+        true
+    }
+    pub(crate) fn sent(&self) -> Option<u64> { super::lock(&self.0).sent }
 }

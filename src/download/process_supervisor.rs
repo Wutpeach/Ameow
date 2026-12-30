@@ -41,6 +41,7 @@ pub struct ProcessSpec {
 pub struct Control {
     cancelled: Arc<AtomicBool>,
     retry_epoch: Arc<AtomicU64>,
+    pub(crate) encoding_skip: super::progress::EncodingSkip,
 }
 impl Control {
     pub fn cancel(&self) {

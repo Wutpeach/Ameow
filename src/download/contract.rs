@@ -86,7 +86,15 @@ pub struct VideoExpectation {
     pub output: Option<VideoOutputExpectation>,
 }
 #[derive(Clone, Debug, PartialEq)]
+pub struct OriginalTracks {
+    pub container: String,
+    pub video_codec: String,
+    pub audio_codecs: Vec<String>,
+    pub duration: f64,
+}
+#[derive(Clone, Debug, PartialEq)]
 pub struct VideoOutputExpectation {
+    pub original: Option<OriginalTracks>,
     pub compatible_mp4: bool,
     pub width: u64,
     pub height: u64,

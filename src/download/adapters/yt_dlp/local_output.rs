@@ -176,6 +176,7 @@ pub(crate) fn finalize(
     let output = progress::local_output_observer(
         context.events.clone(),
         crate::download::encoding::capability_key(context).ok(),
+        context.control.encoding_skip.clone(),
     );
     let mut engine = None;
     let final_record = invoke(
@@ -187,6 +188,7 @@ pub(crate) fn finalize(
         #[cfg(target_os = "macos")]
         Some(&metadata),
     );
+    context.control.encoding_skip.close();
     context.emit(AdapterEvent::Finalizing);
     if context.cancelled() {
         return Err("E_CANCELLED".into());
@@ -207,7 +209,7 @@ pub(crate) fn finalize(
     let mut expected = selection::expectation(&metadata, request.accepted.intent.quality);
     expected.requires_audio = requires_audio;
     expected.height_cap=request.accepted.quality_cap();
-    apply_output(&mut expected, &actual).map_err(|_| "E_MEDIA_LOCAL_OUTPUT")?;
+    apply_output(&mut expected, &actual, context.control.encoding_skip.sent()).map_err(|_| "E_MEDIA_LOCAL_OUTPUT")?;
     Ok(ProducedArtifact {
         relative_path: relative,
         identity: identity.clone(),
@@ -237,7 +239,7 @@ fn unchanged_mp4(
         height: Some(height), codec: Some(crate::download::verification::video::copy_codec(video)?),
         requires_audio, height_cap,
         output: Some(VideoOutputExpectation {
-            compatible_mp4: true, width, height, fps: None, audio_channels,
+            original: None, compatible_mp4: true, width, height, fps: None, audio_channels,
         }),
     };
     crate::download::verification::video::facts(info, &expected).ok()?.duration_seconds?;
@@ -323,19 +325,29 @@ mod tests {
             .prepare(&requirements, &control, Arc::new(|_| {}), |_| {})?;
         let events = Arc::new(Mutex::new(Vec::new()));
         let observed = events.clone();
+        let skip = std::env::var_os("AMEOW_EXPECT_SKIP").is_some();
+        let signal = control.encoding_skip.clone();
         let started = std::time::Instant::now();
         let context = ExecutionContext {
             extractor: None, current_page: None, bandwidth: None, connections_per_task: 4,
             media_observations: &Default::default(), authentication: None, workspace: &workspace,
             lease: &lease, requirements: &requirements, control: &control,
             observer: Arc::new(|_| {}), admission: Arc::new(|_| Ok(())),
-            events: Arc::new(move |event| crate::download::lock(&observed).push((started.elapsed(), event))),
+            events: Arc::new(move |event| {
+                if skip && let AdapterEvent::Progress(p) = &event
+                    && let Some(id) = p.skip_id && p.fraction.is_some() && signal.sent().is_none()
+                {
+                    assert!(signal.request(id));
+                    assert!(!signal.request(id));
+                }
+                crate::download::lock(&observed).push((started.elapsed(), event));
+            }),
         };
         let live = std::env::var_os("AMEOW_EXPECT_LIVE_PROGRESS").is_some();
         let mut accepted = Accepted::new(DownloadIntent {
             url: "https://youtu.be/jNQXAC9IVRw".into(), output_dir: workspace.clone(),
             quality: Quality::Highest, clip: None,
-            encoding: if live { crate::download::encoding::EncodingPreference::Cpu } else { Default::default() },
+            encoding: if live || skip { crate::download::encoding::EncodingPreference::Cpu } else { Default::default() },
         })?;
         accepted.exact_short_edge = std::env::var("AMEOW_LOCAL_EDGE").ok().map(|s| s.parse().unwrap());
         let request = ExecutionRequest { accepted, resume: None };
@@ -347,6 +359,10 @@ mod tests {
         println!("finalize {:?} events {events:?}", started.elapsed());
         let artifact = result?;
         assert_eq!(artifact.identity.id, identity.id);
+        if skip {
+            let VerificationRequirements::Video(plan) = &artifact.verification else { panic!("missing skip verification"); };
+            assert!(plan.output.as_ref().unwrap().original.is_some());
+        }
         let verified = VerifierRegistry::video("ffprobe.exe").verify(&artifact, &workspace, &lease,
             &control, Arc::new(|_| {}))?;
         println!("verified {:?} {:?} {:?}", started.elapsed(), verified.path, verified.facts);
