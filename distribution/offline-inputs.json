@@ -1,4 +1,56 @@
 {
-  "windows": null,
-  "macos": null
+  "windows": {
+    "version": "0.6.0",
+    "artifacts": {
+      "yt-dlp": "838224680e56894d2873fad6441c29a6f52641d96f7ecfd03dd3c799be53a9d7",
+      "deno": "a450f28de01bcad49005eb4a1963883e871c19a0a1f642292882e5d079f3482d",
+      "ffmpeg": "60f467265b1e312373dbcd92200c2618a74850f98d3d078e94296bb3fa2047ba"
+    },
+    "supplement": {
+      "bytes": 1096533,
+      "sha256": "e4ca7c911c24d13731fbbae4bdea9f304a9b6675798f00b423358500dfd6bf5c"
+    },
+    "extractor": {
+      "ameow-extractor-windows-x86_64.exe": {
+        "bytes": 2103808,
+        "sha256": "2170a364e168bca445232c684fe869e88856b1f20274f5c8486f0fac4db42785"
+      },
+      "extractor-v1.json": {
+        "bytes": 310,
+        "sha256": "6d40c88b5b9f494f01e4027c8c5045005b6f23650174cec30a64fb1c4668e8f4"
+      },
+      "extractor-v1.json.sig": {
+        "bytes": 64,
+        "sha256": "e3be4a47a7f314250af4650d784c33f175a489325336b01e3bc2d2ddf73eab7b"
+      }
+    }
+  },
+  "macos": {
+    "version": "0.6.0",
+    "artifacts": {
+      "python": "2b0c3a141c5af9ea19383ecfc42fd52158e9ef74cfdaf5a18050534436bf27b1",
+      "yt-dlp": "64dc23fcd1838b1c085d20b4e60c63add7d8847f93348f58f28dc91ddf9a07cf",
+      "deno": "ca251cc3a3e5372d6e3e45fe897f618b85b810996d23397d5c07c2581e7d0b85",
+      "ffmpeg": "c8ed4c4e6978a03c485edbfe4e0a5dc2380f8a30bba5150531b31b094492d924",
+      "ffprobe": "fcbe839537485eaee7a7a8bc5cbc0f90d53617e80943e8a5b2e31cb851197ea6"
+    },
+    "supplement": {
+      "bytes": 1120447,
+      "sha256": "85629f77948dfaf98498e7c097c90b67627b730f11b9cfe58fe686c8c7734b37"
+    },
+    "extractor": {
+      "ameow-extractor-macos-aarch64": {
+        "bytes": 2032592,
+        "sha256": "b8ba4865a6cc7e5cc76c0af5869a4076a625a0b10a48c0c47d962878c09b1ad0"
+      },
+      "extractor-v1.json": {
+        "bytes": 310,
+        "sha256": "6d40c88b5b9f494f01e4027c8c5045005b6f23650174cec30a64fb1c4668e8f4"
+      },
+      "extractor-v1.json.sig": {
+        "bytes": 64,
+        "sha256": "e3be4a47a7f314250af4650d784c33f175a489325336b01e3bc2d2ddf73eab7b"
+      }
+    }
+  }
 }
