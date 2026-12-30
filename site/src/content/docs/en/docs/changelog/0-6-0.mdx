@@ -17,6 +17,7 @@ Open notes, take screenshots and record part of your screen from the desktop cat
 ## Download from the browser
 
 - On a recognized video page, click the cat by the player to use your default quality. You can also open the extension and choose **Download current video**, even with the page capsule turned off for that site. Open **Download options** to change quality or, when available, choose **Download audio only** or **Download cover**. These choices apply just once.
+- On Douyin video detail pages, Ameow now uses the current player when the page extractor is ready and the video ID matches.
 - For regular video downloads, the check mark on the cat means Ameow accepted the task. Check progress and results in the desktop app. Full shows the transcoding stage only while Ameow is actually re-encoding media.
 - The extension requests access to all HTTP and HTTPS sites. If your browser restricts access, allow the current site and refresh. Session sync requires separate approval for the displayed site and its subdomains. Turning off the page capsule leaves sync unchanged. Availability and quality still depend on the site and your access.
 
@@ -24,6 +25,7 @@ Open notes, take screenshots and record part of your screen from the desktop cat
 
 - Under **Network & concurrency**, adjust concurrent downloads and connections per task. The default is three concurrent downloads, adjustable from one to six. Lowering the limit lets active tasks finish. You can also set a shared speed limit for HTTP and HTTPS downloads.
 - When saving MP4 files, Ameow can keep compatible SDR HEVC video tracks without re-encoding them.
+- Full and the queue now show progress and speed when available during full-video transcoding. Hover over Full on the desktop and click **→** to skip transcoding and save the downloaded tracks. **×** still cancels the download.
 - You can change the theme or default quality while your save folder is offline. Opening a saved folder now goes directly to Windows or macOS.
 - When quitting, restarting or installing an update, you can see which tasks, components or note saves are still pending. From the command line, run `ameow-cli app status` to check the reason.
 - The Windows installer finishes the upgrade before offering to launch Ameow. If it cannot finish, it explains what went wrong and how to retry.

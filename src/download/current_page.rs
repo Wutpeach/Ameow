@@ -118,6 +118,12 @@ fn bounded_json(value: &serde_json::Value, depth: usize, nodes: &mut usize) -> b
 }
 impl CurrentPageContext {
     pub fn validate(wire: CaptureWire) -> Result<(String, Arc<Self>), String> {
+        Self::validate_with_runtime(wire, None)
+    }
+    pub(crate) fn validate_with_runtime(
+        wire: CaptureWire,
+        runtime: Option<&super::runtime::RuntimeManager>,
+    ) -> Result<(String, Arc<Self>), String> {
         if wire.body.len() > MAX_BODY
             || wire.url.len() > 16384
             || wire.document_url.len() > 16384
@@ -192,7 +198,16 @@ impl CurrentPageContext {
                 }
             }
         }
-        let source = wire.source(&work, &document);
+        // Reopening Douyin's detail API loses the verified player context. Choose
+        // the feed's snapshot path before any network attempt if the parser is ready.
+        let mut source = wire.source(&work, &document);
+        let mut component = None;
+        if source == PageSource::Document && work.site == WorkSite::Douyin
+            && let Some(parser) = runtime.and_then(|manager| manager.extractor().ok())
+        {
+            source = PageSource::Snapshot;
+            component = Some(parser);
+        }
         let canonical = if source == PageSource::Snapshot { work.canonical(&wire.url) } else {
             let mut public = if source == PageSource::Permalink { url::Url::parse(&wire.url).map_err(|_| invalid())? } else { document };
             public.set_query(None);
@@ -211,7 +226,7 @@ impl CurrentPageContext {
                 source_audio: SourceAudio::from_capture(&value),
                 received: Instant::now(),
                 capture: Mutex::new(Some(wire)),
-                component: Mutex::new(None),
+                component: Mutex::new(component),
             }),
         ))
     }
@@ -356,6 +371,16 @@ mod tests {
         assert!(page.official_input().is_err());
         w.body=w.body.replace(&w.work_id,"7000000000000000002");
         assert!(CurrentPageContext::validate(w).is_err());
+    }
+    #[test]
+    fn douyin_rejects_rounded_and_conflicting_player_ids() {
+        for alias in [serde_json::json!(7000000000000000000_u64), serde_json::json!("7000000000000000002")] {
+            let mut w = wire();
+            w.body = serde_json::json!({"aweme_detail": {
+                "aweme_id": w.work_id, "awemeId": alias, "video": {}
+            }}).to_string();
+            assert!(CurrentPageContext::validate(w).is_err());
+        }
     }
     #[test]
     fn layer_binding_requires_one_matching_body_and_actual_document() {

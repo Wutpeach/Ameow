@@ -3,6 +3,8 @@ import contextlib
 import importlib.util
 import io
 import json
+import socket
+import threading
 from pathlib import Path
 import unittest
 from unittest.mock import patch
@@ -60,6 +62,171 @@ class EncodingEvents(unittest.TestCase):
                 patch.object(policy.os, 'replace'), contextlib.redirect_stdout(self.output):
             pp.run(dict(filepath='owned.mkv', ext='mkv'))
         return calls, events(self.output)
+
+    @contextlib.contextmanager
+    def simulate_encoder(self, *, click=True, completed=False):
+        # Exercise the scoped Popen subclass and actual loopback protocol without
+        # starting a process. Returning from native run stands for process settlement.
+        killed = threading.Event()
+        calls = []
+        def launched(proc, cmd, **kwargs):
+            proc.poll = lambda: None
+            proc.kill = killed.set
+            calls.append(cmd)
+            if '-progress' in cmd:
+                self.assertIsNone(kwargs['stdout'])
+
+        def communicate(proc, **kwargs):
+            if click:
+                ready = next(line for line in self.output.getvalue().splitlines()
+                             if line.startswith('AMEOW_SKIP_READY='))
+                run, port, token = map(int, ready.split('=')[1].split(':'))
+                self.assertEqual(run, events(self.output)[-1]['run'] if events(self.output) else 1)
+                self.assertTrue(0 < token < 2**64)
+                with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sender:
+                    for _ in range(2):
+                        sender.sendto(f'skip:{token}'.encode(), ('127.0.0.1', port))
+                self.assertTrue(killed.wait(2))
+            proc.poll = lambda: 0
+            proc.returncode = 0 if completed or not killed.is_set() else -9
+            return '', ''
+
+        with patch.object(policy.subprocess.Popen, '__init__', launched), \
+                patch.object(policy.subprocess.Popen, '__exit__', return_value=False), \
+                patch.object(policy._LiveProgressProcess, 'communicate_or_kill', communicate), \
+                patch.object(policy.os, 'remove'), patch.object(policy.os, 'replace'), \
+                contextlib.redirect_stdout(self.output):
+            yield calls
+
+    def test_single_skip_preserves_audio_and_live_progress_without_recovery(self):
+        self.ydl.params['_ameow_encoder'] = 'h264_qsv'
+        pp = policy.AmeowCompatibleMP4PP(self.ydl)
+        probe = dict(streams=[dict(video('vp9'), duration='10', nb_frames='300'), audio('opus')],
+                     format=dict(format_name='mov,mp4', tags=dict(major_brand='isom')))
+        def invoke(source, target, options):
+            policy.ffmpeg.Popen.run(['ffmpeg', '-i', source, *options, target])
+        with self.simulate_encoder() as calls, patch.object(pp, 'get_metadata_object', return_value=probe), \
+                patch.object(pp, 'run_ffmpeg', side_effect=invoke):
+            deleted, result = pp.run(dict(filepath='owned.mp4', ext='mp4'))
+        self.assertEqual(deleted, [])
+        self.assertEqual(len(calls), 1)
+        self.assertIn('-progress', calls[0])
+        self.assertEqual([e['state'] for e in events(self.output)], ['begin', 'end'])
+        token = self.output.getvalue().split('AMEOW_SKIP_READY=')[1].splitlines()[0].split(':')[-1]
+        self.assertEqual(result['_ameow_output'], dict(skipped_encoding=token, container='mp4',
+                         compatible_mp4=False, video_codec='vp9', width=320, height=180,
+                         duration=10, fps=30, audio_channels=[6], audio_codecs=['opus']))
+
+    def test_single_skip_preserves_webm_and_remuxes_transport_without_encoding(self):
+        for container, ext, copies in [('matroska,webm', 'webm', []), ('mpegts', 'ts', [['-map', '0', '-c', 'copy']])]:
+            self.output = io.StringIO()
+            pp = policy.AmeowCompatibleMP4PP(self.ydl)
+            probe = dict(streams=[dict(video('vp9'), duration='5')], format=dict(format_name=container))
+            operations = []
+            def invoke(source, target, options):
+                operations.append(options)
+                if len(operations) == 1:
+                    policy.ffmpeg.Popen.run(['ffmpeg', '-i', source, *options, target])
+            with self.simulate_encoder(), patch.object(pp, 'get_metadata_object', return_value=probe), \
+                    patch.object(pp, 'run_ffmpeg', side_effect=invoke):
+                _, info = pp.run(dict(filepath=f'owned.{ext}', ext=ext))
+            self.assertEqual(operations[1:], copies)
+            self.assertEqual(info['filepath'], 'owned.mkv')
+            self.assertEqual(info['_ameow_output']['container'], 'mkv')
+            self.assertEqual(info['_ameow_output']['audio_codecs'], [])
+
+    def test_skip_merge_copies_every_input_and_never_reencodes(self):
+        pp = policy._CompatibleMergerPP(self.ydl)
+        probes = [dict(streams=[dict(video(), duration='5')]), dict(streams=[audio('opus'), audio()])]
+        operations = []
+        def merge(paths, target, options):
+            operations.append(options)
+            if len(operations) == 1:
+                policy.ffmpeg.Popen.run(['ffmpeg', '-i', paths[0], *options, target])
+        paths = ['v.mp4', 'a.mka']
+        with self.simulate_encoder(), patch.object(pp, 'get_metadata_object', side_effect=probes), \
+                patch.object(pp, 'run_ffmpeg_multiple_files', side_effect=merge):
+            removed, info = pp.run({'filepath': 'owned.mkv', 'ext': 'mkv', '__files_to_merge': paths})
+            final = policy.AmeowCompatibleMP4PP(self.ydl)
+            with patch.object(final, 'get_metadata_object', side_effect=AssertionError):
+                _, result = final.run(info)
+        self.assertEqual(removed, paths)
+        self.assertEqual(operations[1:], [['-c', 'copy', '-map', '0', '-map', '1']])
+        self.assertEqual(result['_ameow_output']['audio_codecs'], ['opus', 'aac'])
+        self.assertEqual(result['_ameow_output']['container'], 'mkv')
+        self.assertEqual([e['kind'] for e in events(self.output)], ['audio', 'audio'])
+        self.assertFalse(hasattr(self.ydl, '_ameow_skip'))
+
+    def test_invalid_packets_cannot_stop_process_and_shutdown_wakes_receiver(self):
+        control = policy._SkipControl(7)
+        calls = []
+        process = type('Process', (), {'poll': lambda _: None, 'kill': lambda _: calls.append(True)})()
+        with contextlib.redirect_stdout(self.output):
+            control.start(process)
+            thread = control.thread
+            try:
+                with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sender:
+                    packet = f'skip:{control.token}'.encode()
+                    for bad in (b'', b'skip:0', packet + b'\n', packet + b'\0', b' ' + packet, packet + b'1' * 128):
+                        sender.sendto(bad, control.address)
+            finally:
+                control.close()
+        self.assertEqual(calls, [])
+        self.assertFalse(thread.is_alive())
+
+    def test_racing_completion_wins_and_unavailable_listener_does_not_fail_encode(self):
+        for unavailable in (False, True):
+            self.output = io.StringIO()
+            with self.simulate_encoder(click=not unavailable, completed=True), contextlib.ExitStack() as stack:
+                if unavailable:
+                    stack.enter_context(patch.object(policy.socket, 'socket', side_effect=OSError))
+                result = policy._encoding_process(1).run(['ffmpeg', '-i', 'video', '-c:v:0', 'libx264'])
+            self.assertEqual(result[2], 0)
+            self.assertEqual('AMEOW_SKIP_READY=' in self.output.getvalue(), not unavailable)
+
+    def test_clip_invalid_probe_and_metadata_cannot_authorize_skip(self):
+        probe = dict(streams=[dict(video('vp9'), duration='10')])
+        for info in ({'section_start': 0}, {'section_end': 2}, {'_ameow_precise': True}, {'is_live': True}):
+            self.assertIsNone(policy._skip_source(info, [probe]))
+        for streams in ([video()], [audio()], [dict(video(), duration='10'), audio() | {'channels': 0}]):
+            self.assertIsNone(policy._skip_source({}, [dict(streams=streams)]))
+        self.assertIsNone(policy._skip_source({'acodec': 'aac'}, [probe]))
+        self.assertEqual(policy._skip_source({}, [probe])['audio_codecs'], [])
+        forged = {'skipped_encoding': '42', 'compatible_mp4': False}
+        pp = policy.AmeowCompatibleMP4PP(self.ydl)
+        with patch.object(pp, 'get_metadata_object', return_value=probe), patch.object(pp, 'run_ffmpeg'), \
+                patch.object(policy.os, 'replace'), contextlib.redirect_stdout(self.output):
+            _, result = pp.run(dict(filepath='owned.mp4', ext='mp4', _ameow_output=forged,
+                                    _ameow_source_media=forged, _ameow_skip=forged))
+        self.assertNotIn('skipped_encoding', result['_ameow_output'])
+        self.assertNotIn('AMEOW_SKIP_READY=', self.output.getvalue())
+
+    def test_duration_uses_the_owned_video_input_only(self):
+        probe = dict(streams=[video('vp9')], format={'duration': '10.25'})
+        sound = dict(streams=[audio()], format={'duration': '60'})
+        self.assertEqual(policy._duration_us([sound, probe]), 10_250_000)
+        self.assertIsNone(policy._duration_us([sound]))
+        self.assertIsNone(policy._duration_us([probe, probe]))
+        for value in ('nan', '-2', '0', 'inf', 'N/A', None):
+            probe['format']['duration'] = value
+            self.assertIsNone(policy._duration_us([probe]))
+        probe['streams'][0]['duration'] = '10.0'
+        self.assertEqual(policy._duration_us([probe]), 10_000_000)
+
+    def test_live_output_is_scoped_to_video_and_restarts_with_the_encoder(self):
+        original = policy.ffmpeg.Popen
+        video_input = dict(video('vp9'), duration='30')
+        calls, observed = self.compatible([video_input, audio()], 'h264_qsv',
+                                           failure='[h264_qsv] Error creating a MFX session: -9.')
+        headers = [line for line in self.output.getvalue().splitlines() if line.startswith('AMEOW_VIDEO_TIME=')]
+        self.assertEqual(headers, [f"AMEOW_VIDEO_TIME={e['run']}:30000000" for e in observed if e['state'] == 'begin'])
+        self.assertEqual([opts.count('-progress') for opts in calls], [1, 1])
+        self.assertIs(policy.ffmpeg.Popen, original)
+        for streams in [[video('vp9')], [dict(video(), duration='30'), audio('opus')]]:
+            self.output = io.StringIO()
+            calls, _ = self.compatible(streams)
+            self.assertNotIn('-progress', calls[0])
+            self.assertNotIn('AMEOW_VIDEO_TIME=', self.output.getvalue())
 
     def test_needed_tracks_and_copy_are_distinct(self):
         for streams, kind in [([video(), audio()], None), ([video(), audio('opus')], 'audio'),

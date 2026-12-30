@@ -61,6 +61,7 @@ use std::{
     time::{Duration, Instant},
 };
 use tokens::Palette;
+use download_ui::{StateActions, StateButton};
 use ui_tooltip::TooltipExt as _;
 
 const DIAGNOSTIC: &str = "Ameow · Phase 1 mock diagnostic\nE_MOCK_DOWNLOAD: simulated download failure\nNo backend request was made.";
@@ -91,6 +92,7 @@ impl AssetSource for Assets {
             "icons/sheet-square.svg" => Some(Cow::Borrowed(include_bytes!("../assets/sheet-square.svg"))),
             "icons/sheet-tip-open.svg" => Some(Cow::Borrowed(include_bytes!("../assets/sheet-tip-open.svg"))),
             "icons/sheet-tip-solid.svg" => Some(Cow::Borrowed(include_bytes!("../assets/sheet-tip-solid.svg"))),
+            "icons/skip-encoding.svg" => Some(Cow::Borrowed(include_bytes!("../assets/skip-encoding.svg"))),
             "icons/x.svg" => Some(Cow::Borrowed(include_bytes!("../assets/x.svg"))),
             "icons/copy.svg" => Some(Cow::Borrowed(include_bytes!("../assets/copy.svg"))),
             "icons/check.svg" => Some(Cow::Borrowed(include_bytes!("../assets/check.svg"))),
@@ -122,7 +124,7 @@ impl AssetSource for Assets {
     fn list(&self, prefix: &str) -> anyhow::Result<Vec<SharedString>> {
         let mut paths: Vec<SharedString> = ["brands/bilibili.svg", "brands/youtube.svg", "brands/bluesky.svg",
             "brands/imgur.svg", "brands/x.svg", "brands/vimeo.svg", "brands/xiaohongshu.svg", "brands/tiktok.svg",
-            "icons/x.svg", "icons/copy.svg", "icons/check.svg", "icons/eye-off.svg",
+            "icons/x.svg", "icons/skip-encoding.svg", "icons/copy.svg", "icons/check.svg", "icons/eye-off.svg",
             "icons/settings.svg", "icons/sliders-horizontal.svg", "icons/download.svg",
             "icons/blocks.svg", "icons/info.svg", "icons/circle-alert.svg",
             "icons/chevron-right.svg", "icons/chevron-down.svg",
@@ -345,6 +347,7 @@ struct Prototype {
     probe_period_ms: Option<u64>,
     hover_enabled: bool,
     spring_hover: magnetic_spring::Hover,
+    state_press: Option<(StateActions, StateButton)>,
     ui_motion: ui_motion::Motion,
     full_material: full_surface::Material,
     corner_art: full_corner::CatArt,
@@ -554,6 +557,7 @@ impl Prototype {
             probe_period_ms: options.probe_period_ms,
             hover_enabled: options.hover_enabled,
             spring_hover: magnetic_spring::Hover::default(),
+            state_press: None,
             ui_motion: ui_motion::Motion::default(),
             tooltips: ui_tooltip::Host::new(cx),
             queue_motion_rows: Vec::new(),
@@ -637,6 +641,32 @@ impl Prototype {
         self.model
             .state(stage, if stage == Stage::Success { 1. } else { 0.46 }, now);
         cx.notify();
+    }
+    fn state_actions(&self) -> StateActions {
+        let copy = matches!(self.model.stage, Stage::Failure | Stage::Partial);
+        let mut actions = self.downloads.as_ref().map_or(
+            StateActions { job: None, copy, enabled: true, skip_id: None },
+            |ui| ui.state_actions(copy),
+        );
+        actions.enabled &= (copy || self.model.stage.active()) && !self.model.locks.menu
+            && !self.model.locks.drop && !self.window_dragging() && self.model.directory.is_none();
+        if !actions.enabled || self.model.stage != Stage::Transcoding { actions.skip_id = None; }
+        actions
+    }
+
+    fn release_state_button(&mut self, button: StateButton, cx: &mut Context<Self>) {
+        let current = self.state_actions();
+        if !current.released(button, self.state_press.take()) { return; }
+        let now = self.now();
+        match button {
+            StateButton::Skip => {
+                if let Some(ui) = &mut self.downloads { ui.skip_encoding(current, now); }
+                cx.notify();
+            }
+            StateButton::Primary if current.copy => self.copy(cx),
+            StateButton::Primary if self.downloads.is_some() => self.cancel_main(cx),
+            StateButton::Primary => self.state(Stage::Cancelled, cx),
+        }
     }
     fn copy(&mut self, cx: &mut Context<Self>) {
         if self.downloads.is_some() {
@@ -1168,6 +1198,15 @@ impl Render for Prototype {
         let material = canvas(|_, _, _| (), move |bounds, _, window, _| {
             let _ = window.paint_image(bounds, bounds, Corners::all(px(material_radius)), material_image, 0, false);
         }).absolute().left(px(surface_origin)).top(px(surface_origin)).size(px(g.surface)).opacity(alpha);
+        let actions = self.state_actions();
+        // Read the same surface-local pointer as the corner tools, including when
+        // the first skippable snapshot arrives under a stationary pointer.
+        let local = [rest_pointer[0] - visual_offset[0], rest_pointer[1] - visual_offset[1]];
+        let inside = cursor.is_some() && local.iter().all(|v| (0.0..g.surface).contains(v));
+        let spread = actions.spread(&self.ui_motion, inside);
+        if self.state_press.is_some_and(|(old, button)| old != actions || !actions.interactive(button, spread)) {
+            self.state_press = None;
+        }
         let slot = div()
             .id("persistent-state-slot")
             .absolute()
@@ -1182,58 +1221,59 @@ impl Render for Prototype {
                 .child(indicator::center(frame))
                 .child(if self.downloads.is_some() { indicator::label_with_text(frame, self.live_label()).into_any_element() } else { indicator::label(frame).into_any_element() }))
             .when(directory_feedback.is_none() && (stage.active() || matches!(stage, Stage::Failure | Stage::Partial)), |s| {
-                let copy = matches!(stage, Stage::Failure | Stage::Partial);
-                let enabled = copy || self.main_cancel_allowed();
-                s.child(
-                    div()
-                        .id("state-action")
-                        .group("state-action")
-                        .absolute()
-                        .left(px(41.))
-                        .top(px(83.))
-                        .size(px(tokens::FULL_ACTION_SIZE))
-                        .rounded_full()
-                        .when(enabled, |s| s.cursor_pointer())
-                        .opacity(if enabled { 1. } else { 0.35 })
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .text_color(p.neutral)
-                        .when(enabled, |s| s.hover(move |s| {
-                            if copy { tokens::icon_hover(s, p).shadow(tokens::state_action_shadow(p.neutral)) } else {
-                                s.bg(p.red).text_color(gpui::white()).shadow(tokens::state_action_shadow(p.red))
+                // The gap and the moving buttons must never start a background drag or double-click.
+                let mut slot = s.when(actions.skip_id.is_some(), |s| s.child(
+                    div().absolute().left(px(29.)).top(px(83.)).w(px(40.)).h(px(tokens::FULL_ACTION_SIZE))
+                        .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
+                            this.background_clicks.reset();
+                            cx.stop_propagation();
+                        }))
+                ));
+                for button in [StateButton::Primary, StateButton::Skip] {
+                    let skip = button == StateButton::Skip;
+                    if skip && spread <= 0.001 { continue; }
+                    let offset = button.offset(spread);
+                    let enabled = actions.interactive(button, spread) && alpha > 0.9;
+                    let neutral = skip || actions.copy;
+                    let id = if skip { "skip-encoding" } else { "state-action" };
+                    let path = if skip { "icons/skip-encoding.svg" } else if !actions.copy { "icons/x.svg" }
+                        else if copied { "icons/check.svg" } else { "icons/copy.svg" };
+                    slot = slot.child(div().id(id).group(id).absolute()
+                        .left(px(41. + offset)).top(px(83.)).size(px(tokens::FULL_ACTION_SIZE))
+                        .rounded_full().flex().items_center().justify_center()
+                        .opacity(if skip { spread } else if actions.enabled { 1. } else { 0.35 })
+                        .when(enabled, |s| s.cursor_pointer().hover(move |s| {
+                            if neutral { tokens::icon_hover(s, p).shadow(tokens::state_action_shadow(p.neutral)) }
+                            else { s.bg(p.red).text_color(gpui::white()).shadow(tokens::state_action_shadow(p.red)) }
+                        }))
+                        .child(svg().path(path).size(px(if actions.copy { 10. } else { 16. }))
+                            .text_color(p.neutral)
+                            .when(enabled, |icon| icon.group_hover(id, move |s| s.text_color(
+                                if skip { p.primary_text() } else if neutral { p.neutral } else { gpui::white() }))))
+                        .on_mouse_down(MouseButton::Left, cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                            this.background_clicks.reset();
+                            this.state_press = (enabled && event.click_count <= 1 && this.state_actions() == actions)
+                                .then_some((actions, button));
+                            cx.stop_propagation();
+                        }))
+                        .on_mouse_up(MouseButton::Left, cx.listener(move |this, _, _, cx| {
+                            if this.state_press.is_some() {
+                                if enabled { this.release_state_button(button, cx); } else { this.state_press = None; }
+                                cx.stop_propagation();
                             }
                         }))
-                        .child(
-                            svg()
-                                .path(if matches!(stage, Stage::Failure | Stage::Partial) {
-                                    if copied {
-                                        "icons/check.svg"
-                                    } else {
-                                        "icons/copy.svg"
-                                    }
-                                } else {
-                                    "icons/x.svg"
-                                })
-                                .size(px(if matches!(stage, Stage::Failure | Stage::Partial) { 10. } else { 16. }))
-                                .text_color(p.neutral)
-                                .when(enabled, |icon| icon.group_hover("state-action", move |s| s.text_color(if copy { p.neutral } else { gpui::white() }))),
-                        )
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(|this, _, _, cx| {this.background_clicks.reset();cx.stop_propagation();}),
-                        )
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            if !enabled { return; }
-                            if matches!(stage, Stage::Failure | Stage::Partial) {
-                                this.copy(cx);
-                            } else if this.downloads.is_some() {
-                                this.cancel_main(cx);
-                            } else {
-                                this.state(Stage::Cancelled, cx);
-                            }
-                        })),
-                )
+                        .on_mouse_up_out(MouseButton::Left, cx.listener(move |this, _, _, _| {
+                            if this.state_press == Some((actions, button)) { this.state_press = None; }
+                        })));
+                    if skip && enabled && inside && button.contains(local, spread) {
+                        let text = self.language.text("跳过转码，直接保存", "Skip transcoding and save");
+                        slot = slot.child(div().absolute().left(px(-52.)).top(px(104.)).w(px(200.))
+                            .flex().justify_center().child(div().rounded(px(5.)).px(px(8.)).h(px(20.))
+                                .line_height(px(20.)).text_size(px(11.)).font(tokens::desktop_ui_font())
+                                .bg(p.primary_text()).text_color(p.surface).child(text)));
+                    }
+                }
+                slot
             });
         let live_badge = self.downloads.as_ref().and_then(|ui| ui.badge());
         let badge_visible = if self.downloads.is_some() { live_badge.is_some() } else { stage.active() };
@@ -1355,6 +1395,7 @@ impl Render for Prototype {
                 cx.notify();
             }))
             .capture_any_mouse_down(cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                this.state_press = None;
                 this.corner_keyboard = false;
                 this.surface_menu.set_keyboard(false);
                 if this.corner.is_open() && !this.full_bounds.contains("corner-cat", event.position)

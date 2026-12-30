@@ -228,6 +228,7 @@ impl Failure {
 }
 pub(crate) fn known(code: &str, stage: &str) -> Failure {
     let (reason, suggestion) = match code {
+        "E_DOUYIN_DETAIL" => ("The downloader could not read the Douyin video details", "Open the video in your browser and click the Ameow cat beside the player once it plays"),
         "E_SITE_COOKIES_REQUIRED" => ("The site requests fresh cookies", "Visit the site and refresh the site session in the extension before retrying manually"),
         "E_LOGIN_REQUIRED" => ("The work needs a valid site session", "Sign in and sync the site in the extension, then retry with the work detail link"),
         "E_DOCUMENT_NETWORK" => ("The work document could not be fetched on the configured route","Check the network; no direct fallback or automatic retry was made"),
@@ -377,7 +378,7 @@ pub(crate) fn known(code: &str, stage: &str) -> Failure {
             | "E_FALLBACK_FAILED"
             | "E_RATE_LIMIT"
             | "E_NETWORK_TEMPORARY"
-            | "E_LOGIN_REQUIRED" | "E_SITE_COOKIES_REQUIRED"
+            | "E_LOGIN_REQUIRED" | "E_SITE_COOKIES_REQUIRED" | "E_DOUYIN_DETAIL"
             | "E_ACCESS_DENIED"
             | "E_UNAVAILABLE"
             | "E_IDENTITY"

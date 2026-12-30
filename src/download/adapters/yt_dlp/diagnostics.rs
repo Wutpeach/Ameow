@@ -224,7 +224,13 @@ pub fn classify(phase: &Phase, evidence: &str) -> Failure {
     } else if failed_engine && !cause.contains('\n') && cause.contains("fresh cookies") && cause.contains("needed")
         && !cause.contains("http error ") && !cause.contains("captcha") && !cause.contains("verif")
     {
-        "E_SITE_COOKIES_REQUIRED"
+        // DouyinIE emits this whenever aweme_detail is absent, even if cookies
+        // were supplied. It establishes neither a login failure nor a format gap.
+        if *phase == Phase::Resolving && cause.starts_with("error: [douyin] ") {
+            "E_DOUYIN_DETAIL"
+        } else {
+            "E_SITE_COOKIES_REQUIRED"
+        }
     } else if cause.contains("http error 401")
         || cause.contains("this video is private")
         || cause.contains(": private video")

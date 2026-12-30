@@ -83,6 +83,47 @@ impl ExitIntent {
         Some(action)
     }
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct StateActions {
+    pub job: Option<(u64, u32)>,
+    pub skip_id: Option<u64>,
+    pub copy: bool,
+    pub enabled: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum StateButton { Primary, Skip }
+
+impl StateButton {
+    pub fn offset(self, spread: f32) -> f32 {
+        spread * match self { Self::Primary => -12., Self::Skip => 12. }
+    }
+    pub fn contains(self, point: [f32; 2], spread: f32) -> bool {
+        let half = crate::tokens::FULL_ACTION_SIZE * 0.5;
+        (point[0] - 101. - self.offset(spread)).abs() < half && (point[1] - 152.).abs() < half
+    }
+}
+
+impl StateActions {
+    pub fn spread(self, motion: &crate::ui_motion::Motion, inside: bool) -> f32 {
+        // A real phase change retires the action immediately. Only pointer exit animates.
+        let available = self.skip_id.is_some();
+        motion.presence_for("state-actions", available && inside, 175, if available { 150 } else { 0 }, 0).alpha
+    }
+
+    // Neither button is armed while the two moving hit areas overlap.
+    pub fn interactive(self, button: StateButton, spread: f32) -> bool {
+        self.enabled && match self.skip_id {
+            Some(_) => StateButton::Skip.offset(spread) * 2. >= crate::tokens::FULL_ACTION_SIZE,
+            None => button == StateButton::Primary,
+        }
+    }
+
+    pub fn released(self, button: StateButton, pressed: Option<(Self, StateButton)>) -> bool {
+        self.enabled && pressed == Some((self, button))
+    }
+}
+
 pub struct DownloadUi {
     pub exit_permit:Arc<ameow_next::notes::lifecycle::ExitPermit>,
     #[cfg(all(feature="app-update-fixture",debug_assertions))]
@@ -577,7 +618,7 @@ impl DownloadUi {
                     QueueCommand::RetryCleanup(job) => {
                         self.complete_row_command(job, true, &CommandReply::Applied(false), now);
                     }
-                    QueueCommand::Retry(job) | QueueCommand::CopyDiagnostic(job) => {
+                    QueueCommand::Retry(job) | QueueCommand::CopyDiagnostic(job) | QueueCommand::SkipEncoding { job, .. } => {
                         self.set_row_notice(job, "操作未受理，请重试", now);
                     }
                     _ => {}
@@ -919,8 +960,18 @@ impl DownloadUi {
             } else {
                 None
             };
+            // A new encoding pass must not tween from downloaded bytes or a failed run.
+            let previous_fraction = self.selected_fraction;
             self.selected_fraction = fraction;
-            if let Some(fraction) = fraction { model.progress.retarget(fraction, now); }
+            if let Some(fraction) = fraction {
+                if job.transfer_progress.as_ref().is_some_and(|p| p.phase == ameow_next::download::progress::TransferPhase::Transcoding)
+                    && (model.stage != stage || previous_fraction.is_none() || fraction < model.progress.target)
+                {
+                    model.progress = Progress::new(fraction, now);
+                } else {
+                    model.progress.retarget(fraction, now);
+                }
+            }
             if changed || !job.phase.terminal() {
                 model.observed_state(
                     stage,
@@ -1051,6 +1102,30 @@ impl DownloadUi {
         if job.phase == JobPhase::Held { return job.cancellation_requested.then_some("清理待确认"); }
         (job.cancellation_requested || self.cancel_pending.contains_key(&job.job_id)).then_some("正在取消…")
     }
+    pub(super) fn state_actions(&self, copy: bool) -> StateActions {
+        let snapshot = self.snapshot.as_deref();
+        let job = snapshot.and_then(|s| s.jobs.iter().find(|j| Some(j.job_id) == self.selected_job));
+        let enabled = !self.queue_open && !self.exit_open && !self.hidden && job.is_some_and(|j| {
+            if copy { matches!(j.phase, JobPhase::Failure | JobPhase::Partial) }
+            else { self.cancel_allowed(j.job_id) }
+        });
+        let skip_id = job.filter(|j| enabled && !copy && j.slot_owned && is_transcoding(j)
+            && j.accepted.intent.clip.is_none() && j.gallery_progress.is_none()
+            && snapshot.is_some_and(|s| !s.stopping && !s.stopped)
+            && self.app_update.as_ref().is_none_or(|s| s.commands_allowed()))
+            .and_then(|j| j.transfer_progress.as_ref())
+            .filter(|sample| sample.phase == ameow_next::download::progress::TransferPhase::Transcoding)
+            .and_then(|sample| sample.skip_id);
+        StateActions { job: job.map(|j| (j.job_id, j.attempt)), skip_id, copy, enabled }
+    }
+
+    pub(super) fn skip_encoding(&mut self, actions: StateActions, now: u64) {
+        if let StateActions { job: Some((job, attempt)), skip_id: Some(skip_id), .. } = actions
+            && self.state_actions(false) == actions
+        {
+            self.send(QueueCommand::SkipEncoding { job, attempt, skip_id }, now);
+        }
+    }
     fn cancel_allowed(&self, id: u64) -> bool {
         self.snapshot.as_ref().is_some_and(|s| s.jobs.iter().any(|job| job.job_id == id
             && !job.phase.terminal() && !job.owner_lost && !job.cancellation_requested && !self.cancel_pending.contains_key(&id)
@@ -1115,6 +1190,9 @@ pub(crate) fn command_summary(command: &QueueCommand) -> serde_json::Value {
         QueueCommand::SaveSettings(settings) => {
             serde_json::json!({"type":"command","command":"save-settings","quality":settings.quality,"theme":settings.theme,"language":settings.language,"tray_icon":settings.tray_icon,"cat_appearance":settings.appearance()})
         }
+        QueueCommand::SkipEncoding { job, attempt, .. } => {
+            serde_json::json!({"type":"command","command":"skip-encoding","job":job,"attempt":attempt})
+        }
         QueueCommand::Cancel(job) => {
             serde_json::json!({"type":"command","command":"cancel","job":job})
         }
@@ -1175,6 +1253,7 @@ fn local_text(language: crate::ui_text::Language, text: &str) -> String {
         "下载完成" => "Done",
         "下载失败" => "Failed",
         "画质不可用" => "No format",
+        "请点播放器旁的猫头下载" => "Click the player’s cat icon",
         "画质不符" => "Quality mismatch",
         "画质未确认" => "Quality unverified",
         "暂不支持" => "Unsupported",
@@ -1311,6 +1390,7 @@ pub fn phase_label(job: &JobSnapshot) -> String {
             Some("E_QUALITY_MISMATCH") => "画质不符".into(),
             Some("E_QUALITY_UNVERIFIED") => "画质未确认".into(),
             Some("E_OBJECT_UNSUPPORTED" | "E_UNSUPPORTED_URL") => "暂不支持".into(),
+            Some("E_DOUYIN_DETAIL") => "请点播放器旁的猫头下载".into(),
             Some("E_SITE_COOKIES_REQUIRED") => "请更新本站登录态".into(),
             Some("E_LOGIN_REQUIRED") => "请同步登录态后用详情链接重试".into(),
             Some("E_URL_UNSAFE") => "链接不可用".into(),
@@ -1341,9 +1421,9 @@ fn transfer_label(
     if sample.is_some_and(|sample| sample.merging) { return "合并中".into(); }
     if let Some(sample) = sample {
         match sample.phase {
-            ameow_next::download::progress::TransferPhase::Transcoding => return "转码中".into(),
             ameow_next::download::progress::TransferPhase::TranscodeRecovery => return "重试转码".into(),
-            ameow_next::download::progress::TransferPhase::ClipTranscoding => return sample.media_speed_at(now)
+            ameow_next::download::progress::TransferPhase::Transcoding
+            | ameow_next::download::progress::TransferPhase::ClipTranscoding => return sample.media_speed_at(now)
                 .filter(|speed| *speed < 1000.)
                 .map_or_else(|| "转码中".into(), |speed| format!("转码 {speed:.1}×")),
             ameow_next::download::progress::TransferPhase::Audio => return "音频下载中".into(),
@@ -2305,9 +2385,6 @@ impl Prototype {
             ui.request_cancel(job, now);
         }
         cx.notify();
-    }
-    pub(super) fn main_cancel_allowed(&self) -> bool {
-        self.downloads.as_ref().is_none_or(|ui| ui.selected_job.is_some_and(|id| ui.cancel_allowed(id)))
     }
     pub(super) fn copy_download(&mut self, cx: &mut Context<Self>) {
         let now = self.now();
@@ -3313,6 +3390,123 @@ mod tests {
         ui.present(&mut model, &mut indicator, 900);
         assert_eq!(model.stage, Stage::Transcoding);
         assert!(!model.indeterminate_animation(true));
+    }
+    #[test]
+    fn skip_encoding_requires_a_live_whole_video_and_matching_press() {
+        use super::*;
+        use ameow_next::download::{progress::TransferPhase, request::ClipRange};
+        use StateButton::{Primary, Skip};
+        let mut ui = DownloadUi::controlled_preview();
+        let (commands, rx) = mpsc::sync_channel(4);
+        ui.commands = commands;
+        ui.selected_job = Some(5);
+        let mut job = crate::queue_fixture::job(5, JobPhase::Downloading, Some(1), Some(0.46));
+        let sample = job.transfer_progress.as_mut().unwrap();
+        sample.phase = TransferPhase::Transcoding;
+        sample.media_speed = Some(1.8);
+        sample.skip_id = Some(7);
+        let snapshot = crate::queue_fixture::snapshot(vec![job]);
+        ui.snapshot = Some(Arc::new(snapshot.clone()));
+        let actions = ui.state_actions(false);
+        assert_eq!(actions.skip_id, Some(7));
+        let motion = crate::ui_motion::Motion::default();
+        motion.begin(false);
+        assert_eq!(actions.spread(&motion, true), 0.);
+        assert!(motion.moving());
+        motion.begin(true);
+        assert_eq!(actions.spread(&motion, true), 1.);
+        assert_eq!(actions.spread(&motion, false), 0.);
+        assert!(!motion.moving());
+        assert_eq!(actions.spread(&motion, true), 1.);
+        motion.begin(false);
+        assert_eq!(actions.spread(&motion, false), 1.);
+        assert!(motion.moving());
+        assert_eq!(StateActions { skip_id: None, ..actions }.spread(&motion, true), 0.);
+        for button in [Primary, Skip] {
+            assert!(!actions.interactive(button, 0.5));
+            assert!(actions.interactive(button, 1.));
+            assert!(!button.contains([101., 152.], 1.));
+        }
+        assert!(Primary.contains([89., 152.], 1.));
+        assert!(Skip.contains([113., 152.], 1.));
+        assert!(!actions.released(Skip, Some((actions, Primary))));
+        assert!(!actions.released(Primary, Some((actions, Skip))));
+        assert!(!actions.released(Skip, None));
+        assert!(actions.released(Skip, Some((actions, Skip))));
+        ui.skip_encoding(actions, 10);
+        let command = rx.try_recv().unwrap();
+        assert_eq!(command_summary(&command)["command"], "skip-encoding");
+        assert!(matches!(command, QueueCommand::SkipEncoding { job: 5, attempt: 1, skip_id: 7 }));
+        for case in 0..13 {
+            let mut next = snapshot.clone();
+            let j = &mut next.jobs[0];
+            let p = j.transfer_progress.as_mut().unwrap();
+            match case {
+                0 => p.skip_id = None,
+                1 => p.phase = TransferPhase::ClipTranscoding,
+                2 => p.phase = TransferPhase::Processing,
+                3 => j.accepted.intent.clip = Some(ClipRange { start_ms: 0, end_ms: 1000, precise: false }),
+                4 => j.cancellation_requested = true,
+                5 => j.owner_lost = true,
+                6 => next.stopping = true,
+                7 => next.stopped = true,
+                8 => j.phase = JobPhase::Validating,
+                9 => j.slot_owned = false,
+                10 => j.attempt += 1,
+                11 => p.skip_id = Some(8),
+                _ => j.job_id = 6,
+            }
+            ui.selected_job = Some(next.jobs[0].job_id);
+            ui.snapshot = Some(Arc::new(next));
+            let current = ui.state_actions(false);
+            if case < 10 { assert_eq!(current.skip_id, None); }
+            assert!(!current.released(Skip, Some((actions, Skip))));
+            assert!(!current.released(Primary, Some((actions, Primary))));
+            ui.skip_encoding(actions, 11);
+            assert!(rx.try_recv().is_err());
+        }
+        ui.selected_job = Some(5);
+        ui.snapshot = Some(Arc::new(snapshot));
+        ui.request_cancel(5, 12);
+        assert!(matches!(rx.try_recv(), Ok(QueueCommand::Cancel(5))));
+        assert_eq!(ui.state_actions(false).skip_id, None);
+    }
+    #[test]
+    fn ordinary_encoding_projects_fresh_percent_and_rate_in_both_languages() {
+        use super::*;
+        use crate::ui_text::Language;
+        use ameow_next::download::progress::{TransferPhase, TransferProgress};
+        let mut ui = DownloadUi::controlled_preview();
+        let mut model = crate::model::Model::new(0, false);
+        let mut indicator = indicator::Indicator::default();
+        let mut snapshot = crate::queue_fixture::snapshot(vec![crate::queue_fixture::job(1, JobPhase::Downloading, Some(1), Some(0.98))]);
+        ui.snapshot = Some(Arc::new(snapshot.clone()));
+        ui.present(&mut model, &mut indicator, 0);
+        let now = ameow_next::download::progress::now_ms();
+        snapshot.jobs[0].transfer_progress = Some(TransferProgress {
+            phase: TransferPhase::Transcoding, fraction: Some(0.46), media_speed: Some(1.8), skip_id: Some(12),
+            observed_at_ms: now, ..Default::default()
+        });
+        ui.snapshot = Some(Arc::new(snapshot.clone()));
+        ui.present(&mut model, &mut indicator, 300);
+        assert_eq!(ui.state_actions(false).skip_id, Some(12));
+        assert_eq!((model.stage, ui.selected_fraction, model.progress.sample(300)),
+            (Stage::Transcoding, Some(0.46), 0.46));
+        let job = &snapshot.jobs[0];
+        for (language, label) in [(Language::Chinese, "转码 1.8×"), (Language::English, "Transcoding 1.8×")] {
+            assert_eq!(local_text(language, &ui.main_label(job, &snapshot, 300)), label);
+            assert_eq!(local_queue_text(language, &queue_progress_label(job, ui.selected_fraction, now)), "46% 1.8×");
+        }
+        assert_eq!(queue_progress_label(job, None, now + 2000), "转码中");
+        snapshot.jobs[0].transfer_progress.as_mut().unwrap().fraction = Some(0.03);
+        ui.snapshot = Some(Arc::new(snapshot));
+        ui.present(&mut model, &mut indicator, 500);
+        assert_eq!(model.progress.sample(500), 0.03);
+        let snapshot = Arc::make_mut(ui.snapshot.as_mut().unwrap());
+        snapshot.jobs[0].transfer_progress.as_mut().unwrap().observed_at_ms = now - 2000;
+        ui.present(&mut model, &mut indicator, 2500);
+        assert_eq!((model.stage, ui.selected_fraction), (Stage::Transcoding, None));
+        assert!(model.indeterminate_animation(true));
     }
     #[test]
     fn quality_unavailable_uses_existing_failure_labels_and_actions() {
@@ -4348,6 +4542,20 @@ mod tests {
         assert_eq!(status(&ui, transfer_now + 2000), "下载中");
         Arc::make_mut(ui.snapshot.as_mut().unwrap()).jobs[0].phase = JobPhase::Validating;
         assert_eq!(status(&ui, transfer_now), "校验媒体");
+    }
+    #[test]
+    fn douyin_detail_failure_points_to_the_player() {
+        use super::*;
+        let (mut ui, _) = row_ui(JobPhase::Failure, false);
+        let snapshot = Arc::make_mut(ui.snapshot.as_mut().unwrap());
+        let mut failure = ameow_next::download::diagnostics::Failure::new(
+            ameow_next::download::diagnostics::FailureCode::Unknown, "resolve",
+        );
+        failure.code = "E_DOUYIN_DETAIL".into();
+        snapshot.jobs[0].failure = Some(failure);
+        let label = queue_row_status(&snapshot.jobs[0], snapshot, None, 0);
+        assert_eq!(label, "请点播放器旁的猫头下载");
+        assert_eq!(local_text(crate::ui_text::Language::English, &label), "Click the player’s cat icon");
     }
     #[test]
     fn failure_status_is_friendly_and_notices_keep_diagnostic_authority() {

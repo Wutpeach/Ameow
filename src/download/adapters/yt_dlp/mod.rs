@@ -204,7 +204,7 @@ impl DownloaderAdapter for YtDlpAdapter {
                 None
             };
             let timeline = progress::Timeline::from_args();
-            let feed = Mutex::new((0, progress::ProgressFeed::selected(&Value::Null).with_clip(accepted.intent.clip).with_timeline(timeline.clone())));
+            let feed = Mutex::new((0, progress::ProgressFeed::selected(&Value::Null).with_clip(accepted.intent.clip).with_skip(context.control.encoding_skip.clone()).with_timeline(timeline.clone())));
             let selected_path = working.join(SELECTION_FILE);
             let expected = proof.identity.canonical_key();
             let accepted_for_progress = accepted.clone();
@@ -243,6 +243,7 @@ impl DownloaderAdapter for YtDlpAdapter {
             if let Some(input) = &attempt_input { input.validate()?; }
             let transfer = invoke_input(context, args, transfer_input, Some(output), &mut engine_observation, InvocationPhase::Transfer, #[cfg(target_os = "macos")] Some(&metadata));
             if let Some(input) = &attempt_input { input.validate()?; }
+            context.control.encoding_skip.close();
             let record = transfer?;
             phase = Phase::Validating;
             let final_path = parse_final_record(&record)?;
@@ -281,7 +282,7 @@ impl DownloaderAdapter for YtDlpAdapter {
             video.height_cap=accepted.quality_cap();
             check_output_quality(accepted,&actual)?;
             video.requires_audio |= selection::source_requires_audio(&metadata) || private_input && context.current_page.is_some_and(|page| page.source_audio == crate::download::current_page::SourceAudio::Required);
-            apply_output(&mut video, &actual)?;
+            apply_output(&mut video, &actual, context.control.encoding_skip.sent())?;
             let verification = if let Some(range) = accepted.intent.clip {
                 if range.precise { video.codec = Some(crate::download::contract::VideoCodec::H264); }
                 check_clip_source(&actual, range)?;
@@ -492,9 +493,27 @@ fn transfer_expectation(actual: &Value, before: Option<&Value>, quality: crate::
     }
     Ok(video)
 }
-fn apply_output(video: &mut VideoExpectation, actual: &Value) -> Result<(), String> {
-    let output = output_expectation(actual)?;
-    if output.compatible_mp4 {
+fn apply_output(video: &mut VideoExpectation, actual: &Value, requested: Option<u64>) -> Result<(), String> {
+    let mut output = output_expectation(actual)?;
+    let facts = &actual["_ameow_output"];
+    if let Some(receipt) = facts.get("skipped_encoding") {
+        let invalid = || "E_MEDIA_UNVERIFIED: invalid original-track receipt".to_string();
+        if output.compatible_mp4 || requested.is_none()
+            || receipt.as_str().and_then(|s| s.parse::<u64>().ok()) != requested {
+            return Err(invalid());
+        }
+        let codec = |v: &Value| v.as_str().filter(|s| !matches!(*s, "" | "unknown" | "none"))
+            .map(str::to_owned).ok_or_else(invalid);
+        let audio = facts["audio_codecs"].as_array()
+            .filter(|a| a.len() == output.audio_channels.len()).ok_or_else(invalid)?;
+        output.original = Some(crate::download::contract::OriginalTracks {
+            container: facts["container"].as_str().filter(|s| matches!(*s, "mp4" | "mkv"))
+                .ok_or_else(invalid)?.into(),
+            video_codec: codec(&facts["video_codec"])?,
+            audio_codecs: audio.iter().map(codec).collect::<Result<_, _>>()?,
+            duration: facts["duration"].as_f64().filter(|d| d.is_finite() && *d > 0.).ok_or_else(invalid)?,
+        });
+    } else if output.compatible_mp4 {
         // This decision follows the owned-file probe, not the extractor's codec hint.
         video.codec = Some(match actual["_ameow_output"]["video_codec"].as_str() {
             Some("h264") => crate::download::contract::VideoCodec::H264,
@@ -521,7 +540,7 @@ fn output_expectation(actual: &Value) -> Result<crate::download::contract::Video
         return Err("E_MEDIA_INVALID: output policy differs from selected dimensions".into());
     }
     let fps = value["fps"].as_f64().filter(|n| n.is_finite() && *n > 0.);
-    Ok(VideoOutputExpectation { compatible_mp4: value["compatible_mp4"].as_bool().ok_or_else(missing)?, width, height, fps, audio_channels })
+    Ok(VideoOutputExpectation { original: None, compatible_mp4: value["compatible_mp4"].as_bool().ok_or_else(missing)?, width, height, fps, audio_channels })
 }
 fn check_output_quality(accepted:&Accepted,actual:&Value)->Result<(),String>{
     let measured=&actual["_ameow_output"];

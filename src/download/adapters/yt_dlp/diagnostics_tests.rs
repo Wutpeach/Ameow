@@ -6,6 +6,8 @@ fn work_login_messages_are_specific_and_never_imply_unsupported() {
     for (message, code) in [
         ("ERROR: [site] Login required", "E_LOGIN_REQUIRED"),
         ("ERROR: Fresh cookies (not necessarily logged in) are needed", "E_SITE_COOKIES_REQUIRED"),
+        ("ERROR: [Douyin] 7000000000000000001: Fresh cookies (not necessarily logged in) are needed", "E_DOUYIN_DETAIL"),
+        ("ERROR: [Douyin] 7000000000000000001: HTTP Error 403: Forbidden, fresh cookies needed", "E_HTTP_FORBIDDEN"),
         ("ERROR: HTTP Error 403: Forbidden", "E_HTTP_FORBIDDEN"),
         ("ERROR: HTTP Error 429: Too Many Requests", "E_RATE_LIMIT"),
         ("ERROR: Verify via CAPTCHA: login required", "E_ENGINE_FAILED"),

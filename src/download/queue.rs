@@ -746,6 +746,8 @@ mod tests {
     }
     #[cfg(windows)]
     mod hop_tests;
+    #[cfg(windows)]
+    mod skip_tests;
 
     #[cfg(windows)]
     mod session_page_tests;
@@ -3309,6 +3311,7 @@ pub enum QueueCommand {
     SubmitWithOptions { url: String, quality: Option<Quality>, output_dir: Option<PathBuf>, clip: Option<super::request::ClipRange> },
     SaveSettings(Settings),
     Cancel(u64),
+    SkipEncoding { job: u64, attempt: u32, skip_id: u64 },
     Retry(u64),
     RetryCleanup(u64),
     Stop,
@@ -4025,13 +4028,15 @@ impl DownloadCoordinator {
         super::quality::validate(submission.quality,submission.exact_short_edge,false)?;
         super::quality_cache::validate_context(submission.cache_context.as_deref())?;
         let _ordered=lock(&self.shared.command_gate);
-        let (canonical,page)=super::current_page::CurrentPageContext::validate(submission.capture)?;
+        let (canonical,page)=super::current_page::CurrentPageContext::validate_with_runtime(
+            submission.capture, Some(&self.shared.manager),
+        )?;
         // A cached fallback is usable only with its original component. Do not
         // probe that executable or require its availability on the official path.
         let component = if page.uses_official() {
             submission.cache_context.as_ref().and_then(|_| self.shared.manager.extractor().ok())
         } else {
-            match self.shared.manager.extractor() {
+            match page.component().or_else(|_| self.shared.manager.extractor()) {
                 // The execution owner has cancellation and a bounded page lifetime.
                 Err(code) if code == "E_EXTRACTOR_MISSING" => None,
                 other => Some(other?),
@@ -4413,6 +4418,16 @@ impl DownloadCoordinator {
                 .save_settings(settings)
                 .map(CommandReply::SettingsSaved)
                 .unwrap_or_else(CommandReply::Error),
+            QueueCommand::SkipEncoding { job, attempt, skip_id } => {
+                let model = lock(&self.shared.model);
+                let applied = !model.stopping && !model.stopped && model.records.get(&job).is_some_and(|r| {
+                    !r.cancelled && r.view.attempt == attempt && r.view.phase == JobPhase::Downloading
+                        && r.view.accepted.intent.clip.is_none() && !r.view.owner_lost
+                        && r.running.as_ref().is_some_and(|running| !running.owner.is_finished()
+                            && running.runner.skip_encoding(job, attempt, skip_id))
+                });
+                CommandReply::Applied(applied)
+            }
             QueueCommand::Cancel(job) => CommandReply::Applied(self.cancel(job)),
             QueueCommand::Retry(job) => self
                 .retry(job)
@@ -5501,6 +5516,16 @@ fn quality_current_page_first_query_without_downloader_cache() {
     let expected = std::env::var("AMEOW_TEST_EXTRACTOR_SHA256").unwrap();
     queue.provision_local_extractor(std::path::Path::new(&component), &expected).unwrap();
     assert_first_snapshot_query(&queue);
+    let mut wire = capture();
+    wire.url = wire.document_url.clone();
+    let job = queue.submit_current_page(PageSubmission {
+        capture: wire, quality: None, exact_short_edge: Some(720), cache_context: None,
+    }).unwrap();
+    let model = lock(&queue.shared.model);
+    let page = model.records[&job].input.page().unwrap();
+    assert!(!page.uses_official());
+    assert!(page.component().is_ok());
+    assert!(page.official_input().is_err());
 }
 #[cfg(debug_assertions)]
 #[test]
@@ -5534,9 +5559,12 @@ fn assert_first_snapshot_query(queue: &DownloadCoordinator) {
         "video":{"bitRateList":rows}}}).to_string();
     assert!(lock(&queue.shared.available).is_empty());
     assert!(queue.current_page_ready());
-    let options = queue.quality_options(wire.url.clone(), Some(wire), &Control::default()).unwrap();
-    assert_eq!(options.default_quality, Some(Quality::Saver));
-    assert_eq!(options.levels.iter().map(|l| l.short_edge).collect::<Vec<_>>(), [1080, 720, 480]);
+    for document in [wire.document_url.clone(), wire.url.clone()] {
+        wire.document_url = document;
+        let options = queue.quality_options(wire.url.clone(), Some(wire.clone()), &Control::default()).unwrap();
+        assert_eq!(options.default_quality, Some(Quality::Saver));
+        assert_eq!(options.levels.iter().map(|l| l.short_edge).collect::<Vec<_>>(), [1080, 720, 480]);
+    }
     let ordinary = queue.quality_options("https://youtu.be/jNQXAC9IVRw".into(), None, &Control::default()).unwrap();
     assert_eq!(ordinary.reason.as_deref(), Some("failed"));
     assert!(lock(&queue.shared.available).is_empty());
@@ -5608,11 +5636,12 @@ fn current_page_missing_optional_component_does_not_disable_url_queue() {
     }).unwrap_err();
     assert_eq!(error, "E_EXTRACTOR_UNCONFIGURED");
     assert!(queue.snapshot().jobs.is_empty());
-    queue.submit_current_page(PageSubmission {
+    let job = queue.submit_current_page(PageSubmission {
         cache_context: None, exact_short_edge: Some(720), capture: capture(), quality: None,
     }).unwrap();
     queue.submit("https://youtu.be/00000000001".into()).unwrap();
     assert_eq!(queue.snapshot().jobs.len(), 2);
+    assert!(lock(&queue.shared.model).records[&job].input.page().unwrap().uses_official());
     assert!(!serde_json::to_string(&queue.snapshot()).unwrap().contains("SYNTHETIC_CAPTURE"));
 }
 #[test]fn current_page_capture_expiry_does_not_stop_an_owned_download(){
