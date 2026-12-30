@@ -5,6 +5,7 @@ import stat
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 from zipfile import ZipFile, ZipInfo
 
 import stage_offline as offline
@@ -45,6 +46,52 @@ class OfflineInputs(unittest.TestCase):
             (source / 'public.key').write_bytes(b'unexpected')
             with self.assertRaisesRegex(ValueError, 'Wrong extractor inputs'):
                 offline.extractor(source, self.root / (platform + '-extra'), platform, pins)
+
+    def test_single_pinned_html_beside_archives(self):
+        (self.root / 'Cargo.toml').write_text('version = "0.6.0"')
+        (self.root / 'distribution').mkdir()
+        config = self.root / 'distribution/offline-inputs.json'
+        for platform, binary in offline.EXTRACTOR.items():
+            source = self.root / platform
+            parser = source / 'extractor'
+            parser.mkdir(parents=True)
+            (parser / binary).write_bytes(b'inert')
+            asset = offline.record(parser / binary)
+            (parser / 'extractor-v1.json').write_text(json.dumps({
+                platform: dict(size=asset['bytes'], sha256=asset['sha256'])}))
+            (parser / 'extractor-v1.json.sig').write_bytes(bytes(64))
+            names = ['yt-dlp', 'deno', 'ffmpeg']
+            if platform == 'macos': names += ['python', 'ffprobe']
+            tools = []
+            for name in names:
+                path = source / (name + '.artifact')
+                path.write_bytes(name.encode())
+                tools.append(dict(name=name, version='1', license='test', source='', url='', **offline.record(path)))
+            catalog = self.root / offline.CATALOGS[platform]
+            catalog.parent.mkdir(parents=True)
+            aria = dict(name='aria2', url='bundle://aria2c.' + ('zip' if platform == 'windows' else 'tgz'))
+            catalog.write_text(json.dumps(dict(components=tools + [aria])))
+            page = source / offline.SUPPLEMENT
+            page.write_text('<a href="deno.artifact">Deno</a>')
+            pins = dict(version='0.6.0', supplement=offline.record(page),
+                        artifacts={x['name']: x['sha256'] for x in tools},
+                        extractor={f.name: offline.record(f) for f in parser.iterdir()})
+            dest = self.root / (platform + '-copy') / '0.6.0'
+            with patch.object(offline, 'ROOT', self.root):
+                config.write_text(json.dumps({platform: None}))
+                with self.assertRaisesRegex(ValueError, 'Missing corresponding'):
+                    offline.stage(platform, source, dest, '0.6.0', False)
+                self.assertFalse(dest.exists())
+                config.write_text(json.dumps({platform: pins}))
+                report = offline.stage(platform, source, dest, '0.6.0', False)
+                expected = {offline.SUPPLEMENT} | {n + '.artifact' for n in names}
+                expected.update('extractor/' + n for n in pins['extractor'])
+                self.assertEqual({f['path'] for f in report['files']}, expected)
+                page.write_text('<a href="../old/deno.artifact">Deno</a>')
+                with self.assertRaisesRegex(ValueError, 'Unpinned'):
+                    offline.stage(platform, source, source / 'bad/0.6.0', '0.6.0', False)
+                with self.assertRaisesRegex(ValueError, 'outside'):
+                    offline.check_links(page, {'deno.artifact'})
 
     def test_input_links_are_rejected(self):
         target = self.root / 'source'

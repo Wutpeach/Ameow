@@ -11,8 +11,8 @@
 </p>
 
 <p align="center">
-  Ameow is a desktop downloader that stays out of the way as a little cat.<br>
-  Move closer to open the floating window, paste a link, check progress or open your download folder.
+  Ameow is a little desktop cat that downloads videos for you.<br>
+  It sits quietly in a corner of your screen. Hover over the cat, paste a video link and let it finish the download.
 </p>
 
 <p align="center">
@@ -24,8 +24,8 @@
 <h3 align="center">Browser extension</h3>
 
 <p align="center">
-  In Chrome or Edge, click the cat by the player to add a video to your <b>download queue</b>.<br>
-  <b>Choose the quality</b> for this download. Some videos also let you save just the audio or cover image.
+  In Chrome or Edge, click the <b>cat by the player</b> to download the video you’re watching.<br>
+  Choose a quality in the extension for this download only. Your usual settings stay the same. Some videos also let you save just the audio or cover.
 </p>
 
 <p align="center">
@@ -40,8 +40,8 @@
 <h3 align="center">Video clips</h3>
 
 <p align="center">
-  On a YouTube or Bilibili video, click Clip to open the preview.<br>
-  Drag either end of the blue range as you watch, then <b>save just the part you want</b>.
+  Sometimes all I want from a ten-minute video is the few seconds when the cat yawns.<br>
+  Click Clip on a YouTube or Bilibili video. Drag the ends of the blue selection, preview it and <b>save just that part</b>.
 </p>
 
 <p align="center">
@@ -56,8 +56,8 @@
 <h3 align="center">Screenshots, pins and screen recording</h3>
 
 <p align="center">
-  Add arrows, notes or pixelation to a screenshot, or <b>pin it to your desktop</b>.<br>
-  You can also record a region. In Normal mode, trim the recording in playback and export an <b>MP4 or silent GIF</b>.
+  A screenshot and an arrow can save a lot of explaining.<br>
+  Following a tutorial? <b>Pin the screenshot</b> to your desktop. If it’s easier to show the steps, record the same area. In Normal mode, you can trim the recording and save an MP4 or a silent GIF.
 </p>
 
 <p align="center">
@@ -72,8 +72,8 @@
 <h3 align="center">Desktop notes</h3>
 
 <p align="center">
-  Keep reference images, editing ideas and a <b>checklist</b> in one note.<br>
-  Notes <b>stay on top</b> as you switch apps. Close a note and find it again with search.
+  When you’re editing a video, paste a reference image into a note and add a few things to do.<br>
+  The note stays in view when you switch back to your editor. Close it and you can find it again with search.
 </p>
 
 <p align="center">
@@ -88,13 +88,13 @@
 <h3 align="center">Download and install</h3>
 
 <p align="center">
-  <a href="https://github.com/Wutpeach/Ameow/releases/latest"><b>Windows x64</b></a> — Choose the installer or the portable ZIP. Extract the entire ZIP before running <code>Ameow.exe</code>.<br>
-  <a href="https://github.com/Wutpeach/Ameow/releases/latest"><b>Apple Silicon Mac</b></a> — Requires macOS 13 or later. Move the app to Applications.
+  <a href="https://github.com/Wutpeach/Ameow/releases/latest"><b>Windows x64</b></a> comes as an installer or a portable ZIP. Extract the entire ZIP before running <code>Ameow.exe</code>.<br>
+  <a href="https://github.com/Wutpeach/Ameow/releases/latest"><b>Apple Silicon Mac</b></a> requires macOS 13 or later. Unzip Ameow and move it to Applications.
 </p>
 
 <p align="center">
-  On first launch, choose a download folder and follow the prompts to get the download tools online.<br>
-  You can paste links without the extension. Set it up to download or select clips directly on a page.
+  On first launch, choose a folder for your videos and follow the prompts to set up the download tools.<br>
+  You can paste links without the extension. Install it to download a video or pick a clip right on the page.
 </p>
 
 <div align="center">
@@ -168,8 +168,9 @@ See the [list of sites supported by yt-dlp](https://github.com/yt-dlp/yt-dlp/blo
 <h3 align="center">Development and contributions</h3>
 
 <p align="center">
-  Scripts and agents can submit tasks through the <a href="https://wutpeach.github.io/Ameow/en/docs/cli/">CLI</a> and share the desktop queue.<br>
-  See the <a href="CONTRIBUTING.md">contributing guide</a> to get started. Report problems or suggest changes in <a href="https://github.com/Wutpeach/Ameow/issues">Issues</a>.
+  Scripts and agents can use the <a href="https://wutpeach.github.io/Ameow/en/docs/cli/">CLI</a> to add downloads to the same queue you see on your desktop.<br>
+  To get involved, start with the <a href="CONTRIBUTING.md">contributing guide</a>.<br>
+  If something feels awkward or you have an idea, come talk to us in <a href="https://github.com/Wutpeach/Ameow/issues">Issues</a>.
 </p>
 
 <p align="center"><sub><a href="LICENSE">MIT License</a> · <a href="THIRD_PARTY_NOTICES.md">Third-party notices</a></sub></p>

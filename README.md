@@ -11,8 +11,8 @@
 </p>
 
 <p align="center">
-  Ameow 是一款桌面下载工具，平时只在屏幕上留下一只小猫。<br>
-  鼠标靠近，浮窗展开。粘贴链接、查看进度、打开保存目录，都在这里。
+  Ameow 是一只帮你下载视频的桌面小猫。<br>
+  平时安静地待在屏幕一角，鼠标靠近就会展开。粘贴视频链接，等它下好就行。
 </p>
 
 <p align="center">
@@ -24,8 +24,8 @@
 <h3 align="center">浏览器扩展</h3>
 
 <p align="center">
-  在 Chrome 或 Edge 里，点播放器旁的猫头，就能把视频加入<b>下载队列</b>。<br>
-  在扩展里为本次下载<b>选择画质</b>。部分视频还可以只下载音频或封面。
+  用 Chrome 或 Edge 看视频时，点一下<b>播放器旁的猫头</b>，就能把视频下载下来。<br>
+  在扩展里选的画质只对这次下载生效，下次还是用原来的设置。部分视频也可以单独下载音频或封面。
 </p>
 
 <p align="center">
@@ -40,8 +40,8 @@
 <h3 align="center">视频切片</h3>
 
 <p align="center">
-  在 YouTube 或 B 站的点播页，点「切片」打开预览窗口。<br>
-  拖动蓝色选区的两端，边预览边调整，<b>只保存选中的片段</b>。
+  十几分钟的视频，我只想留小猫打哈欠的那几秒。<br>
+  在 YouTube 或 B 站的点播页点「切片」，拖动蓝色选区，边看边调整，最后<b>只下载这一段</b>。
 </p>
 
 <p align="center">
@@ -56,8 +56,8 @@
 <h3 align="center">截图、贴图与录屏</h3>
 
 <p align="center">
-  截图后可以加箭头、写批注、打马赛克，也能把截图<b>钉在桌面上</b>。<br>
-  也能直接录制选区。普通录制后，可在回放里选段，导出 <b>MP4 或无声 GIF</b>。
+  截张图，画个箭头，有时比打半天字管用。<br>
+  跟着教程操作时，可以把截图<b>钉在桌面上</b>。要是录一遍更清楚，直接用刚才框选的区域录屏就好。录完还能剪出一段，存成 MP4 或无声 GIF。
 </p>
 
 <p align="center">
@@ -72,8 +72,8 @@
 <h3 align="center">桌面便笺</h3>
 
 <p align="center">
-  把参考图、剪辑思路和<b>待办清单</b>放在同一张便笺里。<br>
-  便笺<b>浮在窗口上方</b>，切换应用也能对照着看。关掉后，搜索就能找回。
+  剪视频时，随手把参考图贴进便笺，再列几条待办。<br>
+  切回剪辑软件，便笺还浮在旁边。关掉以后，也能通过搜索找回来。
 </p>
 
 <p align="center">
@@ -88,13 +88,13 @@
 <h3 align="center">下载与安装</h3>
 
 <p align="center">
-  <a href="https://github.com/Wutpeach/Ameow/releases/latest"><b>Windows x64</b></a> 可选安装版或便携版。便携版请完整解压后运行 <code>Ameow.exe</code>。<br>
-  <a href="https://github.com/Wutpeach/Ameow/releases/latest"><b>Apple Silicon Mac</b></a> 需 macOS 13 或更高版本。将 App 移入「应用程序」。
+  <a href="https://github.com/Wutpeach/Ameow/releases/latest"><b>Windows x64</b></a> 提供安装版和便携版。便携版完整解压后，运行 <code>Ameow.exe</code>。<br>
+  <a href="https://github.com/Wutpeach/Ameow/releases/latest"><b>Apple Silicon Mac</b></a> 需要 macOS 13 或更高版本，解压后将 Ameow 移入「应用程序」。
 </p>
 
 <p align="center">
-  首次使用时，选好保存文件夹，按提示联网准备下载组件。<br>
-  粘贴普通链接无需安装扩展。要在网页上下载或选段，再配置浏览器扩展。
+  第一次打开，选好存放视频的文件夹，跟着提示准备下载组件。<br>
+  平时粘贴链接就能用。想在网页上直接下载或选取片段，再安装浏览器扩展。
 </p>
 
 <div align="center">
@@ -168,8 +168,9 @@
 <h3 align="center">开发与贡献</h3>
 
 <p align="center">
-  脚本和 Agent 可以通过 <a href="https://wutpeach.github.io/Ameow/docs/cli/">CLI</a> 提交任务，与桌面端共用下载队列。<br>
-  参与开发请阅读<a href="CONTRIBUTING.md">贡献指南</a>，遇到问题或有建议，欢迎提交到 <a href="https://github.com/Wutpeach/Ameow/issues">Issues</a>。
+  脚本和 Agent 也可以通过 <a href="https://wutpeach.github.io/Ameow/docs/cli/">CLI</a> 提交下载任务，和桌面端共用一个队列。<br>
+  想参与开发，可以先看看<a href="CONTRIBUTING.md">贡献指南</a>。<br>
+  哪里用着别扭，或者有什么好点子，欢迎来 <a href="https://github.com/Wutpeach/Ameow/issues">Issues</a> 跟我们聊聊。
 </p>
 
 <p align="center"><sub><a href="LICENSE">MIT 许可</a> · <a href="THIRD_PARTY_NOTICES.md">第三方声明</a></sub></p>

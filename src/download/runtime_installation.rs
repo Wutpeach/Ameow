@@ -161,7 +161,15 @@ pub(super) fn load(directory: &Path, manifest: &Manifest, digest: &str) -> Resul
                 verified.file(&file, &entry.sha256, C::YtDlp, S::Cache)?;
                 continue;
             }
-            verified.guards.push(open_identity_file(&file).map_err(|error| F::io(C::Runtime, S::Cache, error))?);
+            let guard = open_identity_file(&file).map_err(|error| F::io(C::Runtime, S::Cache, error))?;
+            // As on first install, retain the marker and tool handles. macOS tracks the
+            // entire Python tree by path identity, not one live descriptor per entry.
+            #[cfg(target_os = "macos")]
+            if stamp.path.starts_with("python") && !manifest.components.iter().flat_map(|c| &c.files)
+                .any(|entry| Path::new(&entry.name) == stamp.path) {
+                continue;
+            }
+            verified.guards.push(guard);
         }
     }
     Ok(Some(verified))

@@ -6,9 +6,11 @@ import re
 import shutil
 import stat
 import sys
+from html.parser import HTMLParser
 from pathlib import Path
 from zipfile import ZipFile
 
+SUPPLEMENT = 'OFFLINE-NOTICES.html'
 ROOT = Path(__file__).resolve().parents[1]
 CATALOGS = {'windows': 'assets/runtime-manifest.json', 'macos': 'src/download/macos-runtime-manifest.json'}
 EXTRACTOR = {'windows': 'ameow-extractor-windows-x86_64.exe', 'macos': 'ameow-extractor-macos-aarch64'}
@@ -17,6 +19,22 @@ EXTRACTOR = {'windows': 'ameow-extractor-windows-x86_64.exe', 'macos': 'ameow-ex
 def require(condition, message):
     if not condition:
         raise ValueError(message)
+
+
+def check_links(page, archives):
+    # Review pins cover the final HTML bytes, including the installed relative links.
+    class Links(HTMLParser):
+        def handle_starttag(self, tag, attrs):
+            values = dict(attrs)
+            require(tag != 'base', 'Offline notices must use local archive paths')
+            if tag == 'a' and 'href' in values:
+                url = values['href'] or ''
+                require(url in archives or url.startswith(('#', 'https://')),
+                        'Offline notices refer outside the installed layout')
+
+    parser = Links()
+    parser.feed(page.read_text(encoding='utf8'))
+    parser.close()
 
 
 def plain_directory(path):
@@ -73,10 +91,6 @@ def stage(platform, source, dest, version, inspect):
     require(sorted(c['name'] for c in components) == sorted(expected), 'Review changed runtime closure')
     provenance = [{k: c[k] for k in ('name', 'version', 'url', 'sha256', 'bytes', 'license', 'source')}
                   for c in components]
-    notice = ['Ameow Offline ' + version, json.dumps(provenance, indent=2),
-              (ROOT / 'distribution/notices/yt-dlp-zipapp.txt').read_text(encoding='utf8'),
-              (ROOT / 'distribution/notices/deno-MIT.txt').read_text(encoding='utf8'),
-              (ROOT / 'assets/runtime-GPL-3.0.txt').read_text(encoding='utf8')]
     if not inspect:
         release = json.loads((ROOT / 'distribution/offline-inputs.json').read_bytes())[platform]
         require(release and release['version'] == version, 'Missing corresponding source, notices or signed extractor inputs')
@@ -90,19 +104,13 @@ def stage(platform, source, dest, version, inspect):
     for c in components:
         name = c['name'] + '.artifact'
         snapshot(source / name, dest / name, {'bytes': c['bytes'], 'sha256': c['sha256'].lower()})
-    if platform == 'windows':
-        with ZipFile(dest / 'yt-dlp.artifact') as archive:
-            notice.append(archive.read('_internal/THIRD_PARTY_LICENSES.txt').decode())
-        with ZipFile(dest / 'ffmpeg.artifact') as archive:
-            notice.append(archive.read(next(n for n in archive.namelist() if n.endswith('/LICENSE'))).decode())
-    else:
-        notice.append((ROOT / 'src/download/macos-runtime-licenses.txt').read_text(encoding='utf8'))
     if inspect:
-        notice.insert(0, 'INSPECTION ONLY. Incomplete redistribution materials. No extractor.')
+        (dest / 'NOTICES.txt').write_text('INSPECTION ONLY. Incomplete redistribution materials. No extractor.\n'
+                                          + json.dumps(provenance, indent=2), encoding='utf8')
     else:
-        snapshot(source / 'SOURCES-AND-NOTICES.txt', dest / 'SOURCES-AND-NOTICES.txt', release['supplement'])
+        snapshot(source / SUPPLEMENT, dest / SUPPLEMENT, release['supplement'])
+        check_links(dest / SUPPLEMENT, {c['name'] + '.artifact' for c in components})
         extractor(source / 'extractor', dest / 'extractor', platform, release['extractor'])
-    (dest / 'NOTICES.txt').write_bytes('\n\n'.join(notice).encode())
     files = [dict(path=p.relative_to(dest).as_posix(), **record(p)) for p in sorted(dest.rglob('*'), key=lambda f: f.as_posix()) if p.is_file()]
     return dict(platform=platform, version=version, inspection=inspect, files=files, components=provenance)
 

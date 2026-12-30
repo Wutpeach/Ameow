@@ -1,6 +1,6 @@
-# Optional Offline delivery
+# Offline delivery
 
-The normal Windows installer, portable/update ZIP and Mac update ZIP remain the update inputs. Offline delivery adds **one extra download per platform**. Keep both extra assets outside update signing and selection. A user can run the matching Windows Offline installer in the existing location, or replace the Mac App with the same version from the Offline ZIP. Downloading online media still needs a connection.
+From 0.6.0 publish five downloads together under one tag and release. Windows has the standard installer, portable ZIP and Offline installer. Apple Silicon has the standard and Offline App ZIPs. Only the Windows portable ZIP and standard Mac ZIP are update payloads. Hold the release if either Offline delivery is incomplete. A user can run the matching Windows Offline installer in the existing location, or replace the Mac App with the same version from the Offline ZIP. Downloading online media still needs a connection.
 
 ## Inputs and trust
 
@@ -8,7 +8,7 @@ Use the same clean commit, version and binaries as the standard delivery. Use a 
 
 * Supply an input directory with the original pinned archives named `yt-dlp.artifact`, `deno.artifact` and `ffmpeg.artifact`. Mac also needs `ffprobe.artifact` and `python.artifact`. Mac yt-dlp is the unmodified zipapp. Keep the Windows essentials ZIP intact, including ffplay, documentation and licenses, even though the application extracts only FFmpeg and ffprobe. The app supplies aria2 separately on both platforms. Do not add another copy.
 * Place the platform release of the supplemental parser in `extractor/` with only `extractor-v1.json`, its raw 64-byte `extractor-v1.json.sig` and `ameow-extractor-windows-x86_64.exe` or `ameow-extractor-macos-aarch64`. Never include a public key or development binary. Finalize the Mac executable's bytes before signing its release manifest. Apply only the Apple signing or notarization steps authorized for the chosen distribution channel. Staging sets the Mac binary alone to mode 0755 and checks it in the ZIP. Do not recursively re-sign nested files.
-* Supply `SOURCES-AND-NOTICES.txt` with the completed notices and durable directions for obtaining the exact corresponding sources, including bundled dependencies and build inputs. See the [material review](notices/offline-redistribution.md).
+* Supply one reviewed `OFFLINE-NOTICES.html` beside the archives. Pin its final bytes after changing local links to sibling names such as `python.artifact`. Keep member paths and line references usable. Include required notices and durable directions to corresponding sources, dependencies and build scripts. Keep the shared app, aria2 and Extractor notices in the normal delivery. Do not include audit logs or repeat the Offline texts in a second file. See the [material review](notices/offline-redistribution.md).
 * A null entry in [offline-inputs.json](offline-inputs.json) blocks delivery. Only after checking the signed extractor against the **application's** production anchor, minimum version, sequence and platform policy, and assembling and checking the source distribution, record the actual inputs in a reviewed source change. Each platform record contains `version`, `artifacts` (component name to lowercase archive SHA-256), `supplement` and `extractor` (the three exact filenames to file records). Each file record has `bytes` and lowercase `sha256`. These transport pins cannot authorize execution. Verify the installed parser independently through the application's production verifier, including disabled, rolled-back and already-updated selections.
 
 ## Build and inspect
@@ -18,6 +18,12 @@ For Windows, run [package_windows.ps1](../scripts/package_windows.ps1) again wit
 On Apple Silicon pass the pinned aria2 archive and the Offline directory as arguments three and four to [package_macos.sh](../scripts/package_macos.sh). Use a separate destination ending in `Ameow.app`. The script adds resources at `Contents/Resources/AmeowOffline/<version>` before the normal local bundle signature and compares the archived resource set and bytes after `ditto`. This development signature does not establish production identity or notarization. Repeat verification against the final archive with `python3 scripts/stage_offline.py --verify-zip <zip> <copy-of-receipt>`, then check the exact App signature, current bundle validation and normal signed upgrade. Preserve the whole App. Removing individual resources invalidates the seal.
 
 For component-only inspection run `python scripts/stage_offline.py windows <input> <new-directory>/<version> <version> --inspect` (or `macos`). This omits the parser and marks the notices incomplete. Never distribute an inspection tree. Copy the ignored Rust test runner into a disposable version slot or Contents/MacOS and set `AMEOW_RUNTIME_TEST_ROOT` to an isolated empty cache. Run `offline_release_inputs --ignored --nocapture`. Repeat in a fresh process with resources removed. For a missing or corrupt member use a separate empty cache and set `AMEOW_TEST_BAD_INPUT=1`. The test rejects any managed network acquisition and any downloading phase.
+
+## Release evidence
+
+The inventory contains five downloads and two standard update feeds. Set `windows.offline` in the evidence index to the additional installer's `delivery.json` and `mac.offline` to the final Offline ZIP receipt. Keep the standard receipts. The readiness checker compares resources with the selected commit's catalogs and pins, binds the receipts to `Ameow_<version>_windows_x64_offline_installer.exe` and `Ameow_<version>_macos_arm64_offline.zip`, and checks that the feeds reference the standard packages. It does not perform signing or replace native testing.
+
+Run the ignored `signed_release_offline_and_managed_install` test with `AMEOW_SIGNED_EXTRACTOR_ROOT` set to the staged version directory. The test uses the compiled trust anchor, local files and an isolated temporary store. Keep inspection outputs and local experiments outside the release inventory.
 
 ## Runtime and recovery
 
