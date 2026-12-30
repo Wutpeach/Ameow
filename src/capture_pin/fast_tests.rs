@@ -298,6 +298,33 @@ fn replacement_at_a_retired_path_is_not_owned_by_the_pin() {
 }
 
 #[test]
+fn matching_file_stamp_cannot_hide_damage_in_the_last_pixel() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = PinStore::open(dir.path().into()).unwrap();
+    let doc = Document::new(ImageData {
+        width: 513,
+        height: 257,
+        rgba: vec![42; 513 * 257 * 4],
+    })
+    .unwrap();
+    let id = store.create(&doc, placement()).unwrap();
+    let path = pixels(&store).pop().unwrap();
+    let source = store.previous_source(&id).unwrap().unwrap().source;
+    let mut damaged = doc.source.rgba.clone();
+    *damaged.last_mut().unwrap() ^= 1;
+    std::fs::write(&path, damaged).unwrap();
+    // Force a cache hit on all metadata, independent of filesystem clock resolution.
+    store.remember(&id, Some(source), &doc.source);
+    store.save(&id, &doc, placement()).unwrap();
+    let reopened = PinStore::open(dir.path().into()).unwrap();
+    let pin = reopened
+        .load::<Document>(&store.path(&id).unwrap())
+        .unwrap();
+    assert_eq!(pin.document.source, doc.source);
+    assert_eq!(pixels(&store).len(), 1);
+}
+
+#[test]
 fn external_change_with_original_mtime_is_repaired_before_saving() {
     let dir = tempfile::tempdir().unwrap();
     let store = PinStore::open(dir.path().into()).unwrap();

@@ -138,17 +138,17 @@ impl Source {
         })
     }
 
-    fn stamp(&self, root: &Path, id: &str) -> Option<Stamp> {
+    fn open_pixels(&self, root: &Path, id: &str) -> Option<File> {
         let path = self.path(root, id).ok()?;
         if !fs::symlink_metadata(&path).ok()?.is_file() {
             return None;
         }
-        stamp(&File::open(path).ok()?)
+        File::open(path).ok()
     }
 }
 
 // A path can be replaced, and an editor can preserve mtime when changing bytes.
-// Compare the file identity for retirement, and the change time for cache hits.
+// Identity protects retirement. Timestamps can reject reuse but cannot prove integrity.
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Stamp {
     identity: (u64, u64),
@@ -238,19 +238,37 @@ impl CachedSource {
     }
 
     pub(super) fn matches(&self, root: &Path, id: &str, image: &Arc<ImageData>) -> bool {
-        self.stamp.is_some_and(|v| v.len == image.rgba.len() as u64)
-            && self.stamp == self.source.stamp(root, id)
-            && (self.image.ptr_eq(&Arc::downgrade(image))
-                || (self.source.width == image.width
-                    && self.source.height == image.height
-                    && checksum(&image.rgba) == self.source.sha256))
+        let Some(saved) = self.stamp else {
+            return false;
+        };
+        let Some(mut file) = self.source.open_pixels(root, id) else {
+            return false;
+        };
+        if saved.len != image.rgba.len() as u64 || stamp(&file) != Some(saved) {
+            return false;
+        }
+        if !self.image.ptr_eq(&Arc::downgrade(image))
+            && (self.source.width != image.width
+                || self.source.height != image.height
+                || checksum(&image.rgba) != self.source.sha256)
+        {
+            return false;
+        }
+        // Even change time can collide. Compare on the same handle without
+        // copying or hashing a second full image on every annotation edit.
+        const CHUNK: usize = 256 * 1024;
+        let mut buffer = vec![0; CHUNK.min(image.rgba.len())];
+        image.rgba.chunks(CHUNK).all(|expected| {
+            let bytes = &mut buffer[..expected.len()];
+            file.read_exact(bytes).is_ok() && bytes == expected
+        })
     }
 }
 
 impl PinStore {
     pub(super) fn remember(&self, id: &str, source: Option<Source>, image: &Arc<ImageData>) {
         let cached = source.map(|source| {
-            let stamp = source.stamp(&self.root, id);
+            let stamp = source.open_pixels(&self.root, id).and_then(|f| stamp(&f));
             CachedSource {
                 source,
                 image: Arc::downgrade(image),
