@@ -121,7 +121,7 @@ mod tests {
             "ffmpeg.exe",
             "ffprobe.exe",
         ]);
-        let manager = RuntimeManager::new(root);
+        let manager = RuntimeManager::new(root.clone());
         *manager.test_acquirer.lock().unwrap() = Some(Arc::new(|_, _| {
             panic!("unexpected runtime network request")
         }));
@@ -143,6 +143,26 @@ mod tests {
         for name in requirements.names() {
             println!("{} {}", name, lease.file(name).unwrap().display());
         }
+        #[cfg(target_os = "macos")]
+        {
+            let directory = lease.directory.clone();
+            let versions = lease.versions.clone();
+            drop(lease);
+            drop(manager);
+            let reopened = RuntimeManager::new(root);
+            *reopened.test_acquirer.lock().unwrap() = Some(Arc::new(|_, _| {
+                panic!("unexpected acquisition on reopen")
+            }));
+            let lease = reopened.prepare_observed(
+                &requirements, &Control::default(), Arc::new(|_| {}), |_| {},
+            ).unwrap();
+            assert_eq!(lease.directory, directory);
+            assert_eq!(lease.versions, versions);
+            assert!(lease._guards.len() <= requirements.names().len() + 1);
+            println!("Reused installation with {} guards", lease._guards.len());
+            println!("No network acquisition. {:?}", lease.versions);
+        }
+        #[cfg(windows)]
         println!("No network acquisition. {:?}", lease.versions);
     }
 }

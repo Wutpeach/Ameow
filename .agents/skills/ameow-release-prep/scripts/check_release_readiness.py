@@ -8,6 +8,7 @@ import re
 import subprocess
 import sys
 import tomllib
+from urllib.parse import urlsplit
 
 
 WINDOWS = 'x86_64-pc-windows-msvc'
@@ -19,7 +20,8 @@ SOURCE_ROOTS = ('Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', 'vendor/acces
 WINDOWS_SOURCE_ROOTS = SOURCE_ROOTS + ('distribution/legacy-windows-0.5.1.json', 'scripts/package_notices.py', 'scripts/aria2-slim.conf',
                                       'scripts/aria2_windows', 'scripts/build_aria2_macos.sh')
 MAC_SOURCE_ROOTS = SOURCE_ROOTS + ('distribution/macos-license-inputs.json', 'scripts/package_notices.py')
-EXTRA_INPUTS = ('scripts/package_portable.ps1', 'scripts/package_windows.ps1',
+OFFLINE_INPUTS = ('scripts/stage_offline.py', 'distribution/offline-inputs.json')
+EXTRA_INPUTS = OFFLINE_INPUTS + ('scripts/package_portable.ps1', 'scripts/package_windows.ps1',
                 'scripts/package_macos.sh', 'scripts/package_notices.py', '.github/workflows/rust.yml', '.cargo',
                 '.gitattributes', 'distribution/ameow.iss', 'distribution/languages',
                 'distribution/ameow-wizard-large.png', 'distribution/macos-license-inputs.json',
@@ -89,13 +91,20 @@ def full_windows_layout(version):
     return tuple(map(int, version.split('.'))) >= (0, 5, 2)
 
 
+def offline_assets(version):
+    if tuple(map(int, version.split('.'))) < (0, 6, 0):
+        return {}
+    return {f'Ameow_{version}_windows_x64_offline_installer.exe': WINDOWS,
+            f'Ameow_{version}_macos_arm64_offline.zip': MAC}
+
+
 def expected_assets(version):
     common = {'ameow-update-windows-x64.json': WINDOWS,
               f'Ameow-{version}-macos-arm64.zip': MAC,
               'ameow-update-macos-arm64.json': MAC}
     if full_windows_layout(version):
         return {f'Ameow_{version}_windows_x64_installer.exe': WINDOWS,
-                f'Ameow-{version}-windows-x64-portable.zip': WINDOWS, **common}
+                f'Ameow-{version}-windows-x64-portable.zip': WINDOWS, **common, **offline_assets(version)}
     return {f'Ameow_{version}_windows_x64_installer.exe': WINDOWS,
             f'Ameow_{version}_windows_x64_portable.zip': WINDOWS,
             f'Ameow-{version}-windows-x64.zip': WINDOWS, **common}
@@ -357,6 +366,46 @@ class Check:
                 and verified['exe_bytes'] == self.assets['mac']['app']['bytes'], 'Mac executable identity differs')
         return 'Existing signature/package receipt matches candidate; codesign/member/native coverage stays in reports'
 
+    def offline(self, platform):
+        version = self.args.version
+        windows = platform == 'windows'
+        target = WINDOWS if windows else MAC
+        name = next(n for n, t in offline_assets(version).items() if t == target)
+        asset = {a['name']: a for a in self.assets['assets']}[name]
+        report = self.receipt(platform, 'offline')
+        if windows:
+            standard = self.receipt('windows', 'delivery')
+            require(report['fixture'] is False and not report['licenseMeasurementOnly']
+                    and all(report[k] == standard[k] for k in ('build', 'installerSource', 'members',
+                                                               'portable', 'update', 'manifest')),
+                    'Offline installer must use the verified standard build')
+            package = report['installer']
+            require(package['path'] == name and report['assets'] == [package], 'Wrong offline installer')
+            report = report['offline']
+        else:
+            package = report['archive']
+        require(all(package[k] == asset[k] for k in ('bytes', 'sha256')), 'Offline asset differs from receipt')
+        key = 'windows' if windows else 'macos'
+        require(report['inspection'] is False and report['version'] == version and report['platform'] == key,
+                'Wrong offline staging mode, version or platform')
+        path = 'distribution/offline-inputs.json'
+        catalog = 'assets/runtime-manifest.json' if windows else 'src/download/macos-runtime-manifest.json'
+        blobs = git_blobs(self.repo, self.args.commit, [path, catalog])
+        pins = json.loads(blobs[path])[key]
+        require(pins and pins['version'] == version, 'Offline inputs not approved for this version')
+        tools = [c for c in json.loads(blobs[catalog])['components'] if c['name'] != 'aria2']
+        require(pins['artifacts'] == {c['name']: c['sha256'].lower() for c in tools}, 'Offline catalog changed')
+        expected = {c['name'] + '.artifact': dict(bytes=c['bytes'], sha256=c['sha256'].lower()) for c in tools}
+        expected['OFFLINE-NOTICES.html'] = pins['supplement']
+        binary = 'ameow-extractor-windows-x86_64.exe' if windows else 'ameow-extractor-macos-aarch64'
+        require(set(pins['extractor']) == {'extractor-v1.json', 'extractor-v1.json.sig', binary}
+                and pins['extractor']['extractor-v1.json.sig']['bytes'] == 64, 'Wrong offline extractor set')
+        expected.update({'extractor/' + n: v for n, v in pins['extractor'].items()})
+        files = report['files']
+        require(len(files) == len(expected) and {f['path']: dict(bytes=f['bytes'], sha256=f['sha256'])
+                                                 for f in files} == expected, 'Offline contents differ from pins')
+        return dict(name=name, files=len(files))
+
     def feeds(self):
         assets = {a['name']: a for a in self.assets['assets']}
         for platform, target, suffix in [('windows', WINDOWS, 'windows-x64'), ('mac', MAC, 'macos-arm64')]:
@@ -368,6 +417,9 @@ class Check:
             app = self.receipt('windows', 'build')['app'] if platform == 'windows' else self.assets['mac']['app']
             require(payload['version'] == self.args.version and payload['target'] == target,
                     f'{platform} feed version/target mismatch')
+            if offline_assets(self.args.version):
+                require(urlsplit(payload['url']).path.endswith('/' + package['name']),
+                        'Feed must use the standard package')
             require(payload['package_bytes'] == package['bytes'] and payload['package_sha256'] == package['sha256']
                     and payload['exe_bytes'] == app['bytes'] and payload['exe_sha256'] == app['sha256'],
                     f'{platform} feed package/executable differs from candidate')
@@ -505,6 +557,8 @@ class Check:
             for platform in ('windows', 'mac'):
                 self.add(f'{platform}.inputs', lambda p=platform: self.inputs(p))
                 self.add(f'{platform}.packaging', lambda p=platform: self.packaging(p))
+                if offline_assets(self.args.version):
+                    self.add(f'{platform}.offline', lambda p=platform: self.offline(p))
             self.add('feeds', self.feeds)
         extra = [r['id'] for r in self.evidence.get('records', []) if r['id'] not in REQUIRED]
         for name in REQUIRED + sorted(set(extra)):
