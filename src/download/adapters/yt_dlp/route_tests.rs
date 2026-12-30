@@ -121,7 +121,7 @@ impl Harness {
                     std::process::exit(1);
                 }
 
-                if let Some(url) = args.last().filter(|url| url.starts_with("https://weibo.com/1234567890/")) {
+                if let Some(url) = target.filter(|url| url.starts_with("https://weibo.com/1234567890/")) {
                     let log = std::env::current_exe().unwrap().with_file_name("dispatch.txt");
                     writeln!(std::fs::OpenOptions::new().create(true).append(true).open(log).unwrap(),"yt-dlp").unwrap();
                     eprintln!("ERROR: Unsupported URL: {url}");
