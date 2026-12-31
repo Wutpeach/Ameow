@@ -63,6 +63,8 @@ pub(super) fn run(root: PathBuf) {
             let mut step = 0_u64;
             let mut command_ms = 0_u64;
             let mut interval = Duration::from_millis(25);
+            #[cfg(any(feature="notes-fixture",feature="screen-tools-fixture"))]
+            let mut recording = None;
             let mut performance: Option<(String, u64)> = None;
             let mut states = std::fs::File::create(root.join("states.jsonl")).unwrap();
             loop {
@@ -79,6 +81,16 @@ pub(super) fn run(root: PathBuf) {
                         match command["action"].as_str() {
                             Some("full") => { view.model.keyboard(true, now); view.clamped_target = true; }
                             Some("compact") => { view.model.request_compact(now); view.clamped_target = false; }
+                            #[cfg(any(feature="notes-fixture",feature="screen-tools-fixture"))]
+                            Some("record-collapse") => {
+                                recording = Some((now, 0));
+                                interval = Duration::from_millis(8);
+                                native::fixture_pointer(Some([view.anchor[0] - 800., view.anchor[1] - 800.]));
+                                if command["automatic"] != true {
+                                    view.model.request_compact(now);
+                                    view.clamped_target = false;
+                                }
+                            }
                             Some("appearance") if appearance_fixture => {
                                 let appearance = serde_json::from_value(command["value"].clone()).unwrap();
                                 let accepted = view.downloads.as_mut().unwrap().request_cat_appearance(appearance, now);
@@ -247,7 +259,20 @@ pub(super) fn run(root: PathBuf) {
                         };
                         std::fs::write(root.join(format!("action-{step}.txt")), message).unwrap();
                     }
+                    #[cfg(any(feature="notes-fixture",feature="screen-tools-fixture"))]
+                    if let Some((start, last)) = recording {
+                        if view.now() >= start + 1200 {
+                            recording = None;
+                            interval = Duration::from_millis(25);
+                        } else if last != view.last_frame_us {
+                            let image = window.render_to_image().unwrap();
+                            std::fs::write(root.join(format!("collapse-{}-{}x{}.rgba", view.last_frame_us, image.width(), image.height())), image.as_raw()).unwrap();
+                            recording = Some((start, view.last_frame_us));
+                        }
+                    }
                     let state=serde_json::json!({"step":step,"pid":std::process::id(),"ms":view.now(),
+                        "render_us":view.last_frame_us,"target_full":view.model.target_full,
+                        "reveal":view.mascot_reveal.progress,"art_scale":view.mascot_reveal.presentation().art_scale,"art_alpha":view.mascot_reveal.alpha(),
                         "command_ms":command_ms, "download_label":view.live_label(), "stage":format!("{:?}",view.model.stage),
                         "settings":view.downloads.as_ref().and_then(|ui|ui.settings()),
                         "settings_pending":view.downloads.as_ref().is_some_and(|ui|ui.settings_pending),

@@ -742,7 +742,7 @@
       "limits": "Native cached film approximates the material; no claim of OS refraction or measured FPS"
     },
     "componentDetails": {
-      "compact-crayon-mascot": {"huajuanStyle": "watercolor", "source": "src/mascot.rs", "appearances": ["milk", "ginger", "soot", "huajuan", "waipi", "jojo", "huoguo"], "artSizePx": 44, "surfacePx": 60, "alignment": "center", "jojoOffsetYPx": 3, "motion": "static"},
+      "compact-crayon-mascot": {"huajuanStyle": "watercolor", "source": "src/mascot.rs", "appearances": ["milk", "ginger", "soot", "huajuan", "waipi", "jojo", "huoguo"], "artSizePx": 44, "surfacePx": 60, "alignment": "center", "jojoOffsetYPx": 3, "motion": {"trigger": "Full to Compact including automatic collapse", "maxFullness": 0.04, "durationMs": 304, "fadeInMs": 88, "uniformScale": [0.78, 1.04, 1], "peakAt": 0.49, "anchor": "resting portrait center", "onReverse": "cancel", "idle": "static", "startup": "static", "reducedMotion": "static"}},
       "download-quality": {
         "menuWidth": "216px", "menuWidthWithSize": "274px", "primaryLevels": ["highest", 1080, 720, 480], "estimatedPrefix": "≈", "menuPadding": "6px", "menuRadius": "14px", "itemMinHeight": "36px",
         "defaultAction": "immediate on cat click", "pageMenuDefaultRow": false, "artifactIconSize": "16px", "lookup": "on menu open only", "oneShotExact": "short edge",

@@ -1011,8 +1011,12 @@ impl Render for Prototype {
             (cursor[0] - self.anchor[0]) / scale - self.visual_offset[0],
             (cursor[1] - self.anchor[1]) / scale - self.visual_offset[1],
         ]), now);
-        let reveal_delay = self.mascot_reveal.sample(now, self.model.target_full, self.model.fullness, native.visible(), self.model.reduced || !appearance.is_classic());
-        let mascot_scene = mascot_reveal::scene(self.mascot_reveal.progress);
+        let reveal_delay = if appearance.is_classic() {
+            self.mascot_reveal.sample(now, self.model.target_full, self.model.fullness, native.visible(), self.model.reduced)
+        } else {
+            self.mascot_reveal.sample_art(now, self.model.target_full, self.model.fullness, native.visible(), self.model.reduced)
+        };
+        let mascot_scene = self.mascot_reveal.presentation();
         let mascot_visible = native.visible() && self.mascot_reveal.idle_ready() && self.model.fullness <= 0.001;
         let mut mascot_delay = self.mascot.sample(now, mascot_visible, self.model.reduced);
         if let Some(pose) = self.preview.as_ref().filter(|_| appearance.is_classic()).and_then(|p| mascot::preview_pose(&p.scene().state)) {
