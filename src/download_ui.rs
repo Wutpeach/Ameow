@@ -124,6 +124,11 @@ impl StateActions {
     }
 }
 
+struct ThemeSave {
+    sent: ThemePreference,
+    latest: ThemePreference,
+}
+
 pub struct DownloadUi {
     pub exit_permit:Arc<ameow_next::notes::lifecycle::ExitPermit>,
     #[cfg(all(feature="app-update-fixture",debug_assertions))]
@@ -139,6 +144,7 @@ pub struct DownloadUi {
     pub snapshot: Option<Arc<QueueSnapshot>>,
     pub startup_error: Option<String>,
     pub settings_pending: bool,
+    theme_save: Option<ThemeSave>,
     pub settings_status: SettingsStatus,
     settings_from_shortcut: bool,
     directory_drop_pending: bool,
@@ -212,7 +218,7 @@ impl DownloadUi {
         let mut ui=Self::with_transport(commands,evidence,replies,Arc::new(Mutex::new(None)));
         ui.snapshot=Some(Arc::new(crate::queue_fixture::snapshot(Vec::new())));(ui,receiver,sender)
     }
-    pub fn start() -> Self {
+    pub fn start(mut settings_ready: futures::channel::mpsc::Sender<()>) -> Self {
         let launch = ameow_next::control::launch_session(&std::env::args().collect::<Vec<_>>()).expect("validated launcher session").map(Arc::new);
         let exit_permit=Arc::new(ameow_next::notes::lifecycle::ExitPermit::default());
         if let Some(session)=&launch{session.attach_host_exit(exit_permit.clone());}
@@ -324,7 +330,9 @@ impl DownloadUi {
                 }
                 match receiver.recv_timeout(Duration::from_millis(80)) {
                     Ok(command) => {
-                        if worker_launch.as_ref().is_some_and(|s| !s.commands_allowed())
+                        let saving = matches!(&command, QueueCommand::SaveSettings(_));
+                        let blocked = worker_launch.as_ref().is_some_and(|s| !s.commands_allowed());
+                        if blocked && !saving
                             && !matches!(&command, QueueCommand::Stop | QueueCommand::Cancel(_) | QueueCommand::RetryCleanup(_) | QueueCommand::CopyDiagnostic(_) | QueueCommand::CopyPreparationDiagnostic) {
                             let event = if matches!(&command, QueueCommand::InstallBrowserBridge) {
                                 UiReply::BrowserBridge(Err("E_APP_UPDATE_STARTING_OR_DRAINING".into()))
@@ -334,7 +342,6 @@ impl DownloadUi {
                         }
                         append_evidence(&mut evidence, &started, command_summary(&command));
                         let diagnostic_job = match &command { QueueCommand::CopyDiagnostic(job) => Some(*job), _ => None };
-                        let saving = matches!(&command, QueueCommand::SaveSettings(_));
                         let retrying_preparation = matches!(&command, QueueCommand::RetryPreparation);
                         let updating_runtime = matches!(&command, QueueCommand::UpgradeEngine { .. } | QueueCommand::RestoreRecommended | QueueCommand::UpgradeDownloader { .. } | QueueCommand::RestoreRecommendedDownloader { .. });
                         let configuring_bridge = matches!(&command, QueueCommand::InstallBrowserBridge);
@@ -345,6 +352,10 @@ impl DownloadUi {
                             _ => None,
                         };
                         let (reply, cancellation) = match command {
+                            // An admitted save must still settle if the updater began draining.
+                            QueueCommand::SaveSettings(_) if blocked => (
+                                CommandReply::Error("E_APP_UPDATE_STARTING_OR_DRAINING".into()), None,
+                            ),
                             QueueCommand::Cancel(id) => {
                                 let receipt = coordinator.cancel_receipt(id);
                                 (CommandReply::Applied(receipt.outcome == CancelOutcome::Accepted), Some(receipt))
@@ -368,7 +379,9 @@ impl DownloadUi {
                             }
                             reply => UiReply::Reply(reply),
                         };
-                        let _ = sender.send(event);
+                        if sender.send(event).is_ok() && saving {
+                            let _ = settings_ready.try_send(());
+                        }
                     }
                     Err(mpsc::RecvTimeoutError::Timeout) => {}
                     Err(mpsc::RecvTimeoutError::Disconnected) => { disconnected = true; coordinator.stop(); std::thread::sleep(Duration::from_millis(80)); }
@@ -535,6 +548,7 @@ impl DownloadUi {
             snapshot: None,
             startup_error: None,
             settings_pending: false,
+            theme_save: None,
             settings_status: SettingsStatus::Idle,
             settings_from_shortcut: false,
             directory_drop_pending: false,
@@ -769,6 +783,26 @@ impl DownloadUi {
         if self.settings_pending{return false;}
         let Some(mut settings)=self.settings() else{return false;};
         settings.quality=quality;self.request_settings(settings,now)
+    }
+    pub(super) fn pending_theme(&self) -> Option<ThemePreference> {
+        self.theme_save.as_ref().map(|save| save.latest)
+    }
+    pub(super) fn request_theme(&mut self, theme: ThemePreference, now: u64) -> bool {
+        if let Some(save) = &mut self.theme_save {
+            save.latest = theme;
+            return true;
+        }
+        let Some(settings) = self.settings_ref() else { return false };
+        if !self.request_preferences(theme, settings.language, now) { return false; }
+        self.theme_save = Some(ThemeSave { sent: theme, latest: theme });
+        true
+    }
+    fn finish_theme_save(&mut self, now: u64) {
+        let Some(save) = self.theme_save.take() else { return };
+        // Rebase the last click on the latest ACK. Don't publish an intermediate theme.
+        if save.latest != save.sent && self.settings_ref().is_some_and(|s| s.theme != save.latest) {
+            self.request_theme(save.latest, now);
+        }
     }
     pub fn request_preferences(&mut self, theme: ThemePreference, language: LanguagePreference, now: u64) -> bool {
         if self.settings_pending { return false; }
@@ -2097,6 +2131,7 @@ impl Prototype {
                         self.surface_menu.saved(generation, matches!(reply, CommandReply::SettingsSaved(_)));
                     }
                     if ui.complete_settings_revision(reply, revision, now) && !ui.hidden { self.model.directory_saved(now); }
+                    ui.finish_theme_save(now);
                 }
                 UiReply::AppUpdate(handle) => ui.updates = handle,
                 UiReply::ComponentOwners { upstream, root, directory } => {
@@ -2140,6 +2175,7 @@ impl Prototype {
                         self.surface_menu.saved(generation, matches!(reply, CommandReply::SettingsSaved(_)));
                     }
                     if ui.complete_settings(reply, now) && !ui.hidden { self.model.directory_saved(now); }
+                    ui.finish_theme_save(now);
                 }
                 UiReply::Diagnostic { job, text } => {
                     let text = if job == 0 {
@@ -2349,9 +2385,8 @@ impl Prototype {
             }
             "t" | "T" => {
                 let now = self.now();
-                if let Some(ui) = &mut self.downloads && let Some(settings) = ui.settings_ref() {
-                    ui.request_preferences(if self.night { ThemePreference::Light } else { ThemePreference::Dark }, settings.language, now);
-                }
+                let theme = if self.displayed_night() { ThemePreference::Light } else { ThemePreference::Dark };
+                if let Some(ui) = &mut self.downloads { ui.request_theme(theme, now); }
                 cx.notify();
             }
             "r" | "R" => {
@@ -2457,7 +2492,7 @@ impl Prototype {
     }
     pub(super) fn surface_menu_page(&self, cx: &mut Context<Self>) -> AnyElement {
         use crate::context_menu::Action;
-        let p = Palette::new(self.night);
+        let p = Palette::new(self.displayed_night());
         let g = self.model.geometry();
         let now = self.now();
         let language = self.downloads.as_ref().map_or_else(Default::default, |ui| ui.language);
@@ -2527,8 +2562,8 @@ impl Prototype {
     }
     fn surface_menu_rows(&self, cx: &mut Context<Self>) -> AnyElement {
         use crate::context_menu::Menu;
-        let p = Palette::new(self.night);
-        let material = crate::tokens::NeutralMaterial::new(self.night);
+        let p = Palette::new(self.displayed_night());
+        let material = crate::tokens::NeutralMaterial::new(self.displayed_night());
         let now = self.now();
         let (quality, busy) = self.downloads.as_ref().map(DownloadUi::full_menu_quality_state).unwrap_or((None, true));
         let language = self.downloads.as_ref().map_or_else(Default::default, |ui| ui.language);
@@ -2632,7 +2667,7 @@ impl Prototype {
         self.close_menu(cx);
     }
     fn queue_icon(&self, id: u64, icon: QueueIcon, enabled: bool, cx: &mut Context<Self>) -> AnyElement {
-        let p = Palette::new(self.night);
+        let p = Palette::new(self.displayed_night());
         let copied = icon == QueueIcon::Copy && self.downloads.as_ref().is_some_and(|ui| ui.row_copied(id, self.now()));
         let enabled = enabled && self.downloads.as_ref().is_some_and(|ui| ui.row_action_allowed(id, icon, self.now()));
         let focus = self.downloads.as_ref().and_then(|ui| ui.action_focus.iter()
@@ -2712,7 +2747,7 @@ impl Prototype {
             .into_any_element()
     }
     pub(super) fn queue_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let p = Palette::new(self.night);
+        let p = Palette::new(self.displayed_night());
         let g = self.model.geometry();
         let now = self.now();
         let transfer_now = ameow_next::download::progress::now_ms();
@@ -2812,7 +2847,7 @@ impl Prototype {
             .top(px(g.gutter + 10.))
             .w(px(QUEUE_CONTENT_WIDTH))
             .h(px(180.))
-            .bg(p.surface)
+            // Full already paints the rounded material beneath these rows.
             .text_color(p.neutral)
             .on_mouse_down(
                 MouseButton::Left,
@@ -2878,7 +2913,7 @@ impl Prototype {
             .into_any_element()
     }
     pub(super) fn exit_panel(&self, cx: &mut Context<Self>) -> AnyElement {
-        let p = Palette::new(self.night);
+        let p = Palette::new(self.displayed_night());
         let g = self.model.geometry();
         let Some(ui) = &self.downloads else { return div().into_any_element(); };
         let Some(issue) = ui.exit_issue() else { return div().into_any_element(); };
@@ -2952,7 +2987,7 @@ impl Prototype {
         language: crate::ui_text::Language,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let p = Palette::new(self.night);
+        let p = Palette::new(self.displayed_night());
         let enabled = crate::app_update_ui::popup_action(update).is_some();
         let label = crate::app_update_ui::full_label(update, language);
         let headline = crate::app_update_ui::headline(update, language);
@@ -3026,8 +3061,8 @@ impl Prototype {
         let update = ui.updates.snapshot();
         let update_attention = update.full_attention();
         let extension_attention = ui.extension_pending();
-        let p = Palette::new(self.night);
-        let material = crate::tokens::NeutralMaterial::new(self.night);
+        let p = Palette::new(self.displayed_night());
+        let material = crate::tokens::NeutralMaterial::new(self.displayed_night());
         let g = self.model.geometry();
         let failed = preparation.phase == PreparationPhase::Failed
             || snapshot.preparation_held
@@ -3672,6 +3707,44 @@ mod tests {
         ui.complete_settings(CommandReply::SettingsSaved(requested.clone()), 0);
         assert_eq!(ui.settings(), Some(requested));
         assert!(!ui.settings_pending);
+    }
+    #[test]
+    fn theme_sync_previews_the_latest_click_and_rolls_back_on_failure() {
+        use super::*;
+        let (commands, receiver) = mpsc::sync_channel(2);
+        let (evidence, _) = mpsc::sync_channel(1);
+        let (_, replies) = mpsc::channel();
+        let mut ui = DownloadUi::with_transport(commands, evidence, replies, Arc::new(Mutex::new(None)));
+        let mut original = exit_snapshot().settings;
+        original.theme = ThemePreference::Light;
+        ui.acknowledged_settings = Some(original.clone());
+        assert!(ui.request_theme(ThemePreference::Dark, 1));
+        assert_eq!(ui.pending_theme().unwrap_or(original.theme), ThemePreference::Dark);
+        assert_eq!(ui.settings_ref().unwrap().theme, ThemePreference::Light);
+        assert!(ui.request_theme(ThemePreference::System, 2));
+        assert!(ui.request_theme(ThemePreference::Light, 3));
+        let QueueCommand::SaveSettings(mut dark) = receiver.try_recv().unwrap() else { panic!() };
+        assert_eq!(dark.theme, ThemePreference::Dark);
+        assert!(receiver.try_recv().is_err());
+        dark.quality = Quality::Saver;
+        ui.complete_settings_revision(CommandReply::SettingsSaved(dark), 2, 4);
+        ui.finish_theme_save(4);
+        assert_eq!(ui.pending_theme().unwrap_or(ui.settings_ref().unwrap().theme), ThemePreference::Light);
+        let QueueCommand::SaveSettings(light) = receiver.try_recv().unwrap() else { panic!() };
+        assert_eq!((light.theme, light.quality), (ThemePreference::Light, Quality::Saver));
+        ui.complete_settings_revision(CommandReply::SettingsSaved(light), 3, 5);
+        ui.finish_theme_save(5);
+        assert!(ui.pending_theme().is_none() && !ui.settings_pending);
+        assert!(ui.request_theme(ThemePreference::System, 6));
+        assert!(ui.request_theme(ThemePreference::System, 7));
+        assert_eq!(ui.pending_theme().unwrap_or(original.theme), ThemePreference::System);
+        ui.complete_settings_revision(CommandReply::Error("storage".into()), 3, 8);
+        ui.finish_theme_save(8);
+        assert!(matches!(ui.settings_status, SettingsStatus::Failed(_)));
+        assert_eq!(ui.pending_theme().unwrap_or(original.theme), ThemePreference::Light);
+        assert_eq!(ui.settings_ref().unwrap().theme, ThemePreference::Light);
+        assert!(ui.pending_theme().is_none() && !ui.settings_pending);
+        assert_eq!(receiver.try_iter().count(), 1);
     }
     #[test]
     fn unchanged_publication_still_consumes_replies_and_settles_settings() {
