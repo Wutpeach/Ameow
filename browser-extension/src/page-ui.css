@@ -15,9 +15,13 @@ svg { fill:none; stroke:currentColor; stroke-width:1.8; stroke-linecap:round; st
 .toolbar[data-unseekable] .select { display:none; }
 .toolbar[data-dim] { opacity:.72; }
 .capsule { position:absolute; inset:0; border-radius:999px; background:transparent; pointer-events:none; transition:background-color 120ms,box-shadow 120ms; }
-.toolbar:not([data-expanded]) .download-icon { filter:drop-shadow(0 1px 2px #13213080) drop-shadow(0 0 1px #ffffffc0); }
+.toolbar:not([data-expanded]) .download-icon {
+  --cat-edge:#ffffff8c;
+  filter:drop-shadow(.7px 0 0 var(--cat-edge)) drop-shadow(-.7px 0 0 var(--cat-edge))
+    drop-shadow(0 .7px 0 var(--cat-edge)) drop-shadow(0 -.7px 0 var(--cat-edge)) drop-shadow(0 1px 1.5px #13213052);
+}
 .toolbar:not([data-expanded]) .download-icon:is([data-cat-key="soot"],[data-cat-key="huajuan"]) {
-  filter:drop-shadow(.7px 0 0 #ffffffca) drop-shadow(-.7px 0 0 #ffffffca) drop-shadow(0 .7px 0 #ffffffca) drop-shadow(0 -.7px 0 #ffffffca) drop-shadow(0 1px 1.5px #13213085);
+  --cat-edge:#ffffffca;
 }
 .toolbar[data-small] .download-icon { transform:scale(.75); }
 .toolbar[data-small][data-expanded]:not([data-unseekable]) { width:146px; }
