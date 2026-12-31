@@ -959,8 +959,8 @@ impl SettingsWindow {
         let id = select.kind.id();
         let open = select.open && enabled;
         let presence = self.motion.presence(format!("select:{id}"), open);
-        // Keep all seven avatars between the window close button and the trigger.
-        let row_height = if cat { 27. } else { 31. };
+        // Keep all eight avatars between the window close button and the trigger.
+        let row_height = if cat { 24. } else { 31. };
         let cursor_y = self.motion.value(format!("select-cursor:{id}"), select.cursor as f32 * row_height);
         self.control_focus.borrow_mut().insert(id.to_owned(), select.trigger.clone());
         let (container, _) = self.control_container(id, enabled, cx);

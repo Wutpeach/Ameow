@@ -16,7 +16,7 @@ import psutil
 from test_full_corner_native import Fixture, corner, fan_settled
 
 
-CHOICES = ("classic", "ameow_blue", "apricot", "milk", "ginger", "soot", "huajuan")
+CHOICES = ("classic", "ameow_blue", "apricot", "milk", "ginger", "soot", "huajuan", "waipi")
 
 
 def main():
@@ -94,10 +94,10 @@ def main():
                 check(choice + ("-dark" if night else "-light"),
                       lambda s: s["night"] == night and not s["settings_pending"])
                 expected_resource = {"classic": 102 if night else 101, "ameow_blue": 103,
-                                     "apricot": 104, "milk": 105, "ginger": 106, "soot": 107, "huajuan": 108}[choice]
+                                     "apricot": 104, "milk": 105, "ginger": 106, "soot": 107, "huajuan": 108, "waipi": 109}[choice]
                 check(choice + "-registered-shell-tray", lambda s: bool(s["tray"]) and
                       s["tray"]["resource"] == expected_resource and not s["tray"]["retry"] and s["tray"]["icon_loaded"])
-                if choice in ("classic", "huajuan"):
+                if choice in ("classic", "waipi"):
                     fixture.command("appearance-settings")
                     for stem in ("settings-appearance", "cat-menu"):
                         settings_path = fixture.root / (stem + ("-dark.png" if night else "-light.png"))
@@ -121,7 +121,7 @@ def main():
                             assert trace[6]["menu"]["focused"], trace
                             assert [(step["menu"]["open"], step["menu"]["value"]) for step in trace] == [
                                 (True, initial), (False, initial), (True, initial), (False, initial),
-                                (True, initial), (True, initial), (False, following), (True, following), (False, 6),
+                                (True, initial), (True, initial), (False, following), (True, following), (False, len(CHOICES) - 1),
                             ], trace
                         report["captures"].append({"path": str(settings_path),
                                                    "sha256": hashlib.sha256(settings_path.read_bytes()).hexdigest()})
@@ -141,7 +141,7 @@ def main():
                         fixture.command("pose", state=state)
                         capture(choice + ("-dark-" if night else "-light-") + state.replace("mascot-", "").replace("@", "-"))
                     fixture.command("pose", state=None)
-                if choice in ("milk", "ginger", "soot", "huajuan"):
+                if choice in ("milk", "ginger", "soot", "huajuan", "waipi"):
                     before = fixture.state()["mascot_pose"]
                     time.sleep(1.25)
                     second = capture(choice + ("-still-dark" if night else "-still-light"))

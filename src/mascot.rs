@@ -220,10 +220,13 @@ pub(crate) fn crayon_pixels(choice: CatAppearance, night: bool) -> image::RgbaIm
     let i = match choice {
         CatAppearance::Milk => 0,
         CatAppearance::Ginger => 1,
-        CatAppearance::Huajuan => {
-            let art = image::load_from_memory(include_bytes!("../assets/cat-appearance/huajuan-art.png"))
-                .expect("embedded Huajuan")
-                .into_rgba8();
+        CatAppearance::Huajuan | CatAppearance::Waipi => {
+            let bytes: &[u8] = if choice == CatAppearance::Waipi {
+                include_bytes!("../assets/cat-appearance/waipi-art.png")
+            } else {
+                include_bytes!("../assets/cat-appearance/huajuan-art.png")
+            };
+            let art = image::load_from_memory(bytes).expect("embedded portrait").into_rgba8();
             return if night { dark_coat_outline(&art) } else { art };
         }
         _ => 2,

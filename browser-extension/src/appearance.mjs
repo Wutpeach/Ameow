@@ -1,5 +1,5 @@
 import { HOST } from './core.mjs';
-export const CAT_APPEARANCES = ['classic', 'ameow_blue', 'apricot', 'milk', 'ginger', 'soot', 'huajuan'];
+export const CAT_APPEARANCES = ['classic', 'ameow_blue', 'apricot', 'milk', 'ginger', 'soot', 'huajuan','waipi'];
 export const QUALITY_PRESETS = ['Highest', 'Balanced', 'Saver'];
 export function normalizeAppearance(value, fallback = { cat_appearance:'classic', theme:'light' }) {
   const settings = value?.appearance || value?.settings || value?.snapshot?.settings || value || {};

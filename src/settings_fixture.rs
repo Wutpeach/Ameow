@@ -70,7 +70,7 @@ fn settings_raster(main:Entity<Prototype>,night:bool,output:PathBuf,page:Page,ca
                     match action {
                         "trigger" => click_at(center("tray-icon-menu"), window, cx),
                         "outside" => click_at(point(px(170.), px(185.)), window, cx),
-                        "last" => click_at(center("tray-icon-menu-option-6"), window, cx),
+                        "last" => click_at(center(&format!("tray-icon-menu-option-{}", ameow_next::cat_appearance::CatAppearance::ALL.len() - 1)), window, cx),
                         key => {
                             let keystroke = Keystroke::parse_with_os(key, cx.platform_info().os).unwrap();
                             window.dispatch_event(PlatformInput::KeyDown(KeyDownEvent {

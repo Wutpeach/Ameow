@@ -7,7 +7,7 @@ pub fn element(choice: CatAppearance, night: bool, logical_size: f32) -> AnyElem
     if crate::mascot_layers::is_crayon(choice) {
         static PREVIEWS: [OnceLock<Arc<RenderImage>>; CatAppearance::ALL.len() * 2] =
             [const { OnceLock::new() }; CatAppearance::ALL.len() * 2];
-        let outline = night && matches!(choice, CatAppearance::Soot | CatAppearance::Huajuan);
+        let outline = night && matches!(choice, CatAppearance::Soot | CatAppearance::Huajuan | CatAppearance::Waipi);
         let image = PREVIEWS[choice.index() * 2 + usize::from(outline)].get_or_init(|| {
             let mut pixels = image::load_from_memory(choice.preview_png(false))
                 .expect("embedded cat preview").into_rgba8();

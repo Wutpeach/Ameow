@@ -109,7 +109,7 @@ impl PreferenceKind {
             Self::Language => vec![l.text("跟随系统", "System"), "简体中文", "English"],
             Self::TrayIcon => vec![l.text("阿喵", "Classic"), "Ameow Blue", "Apricot",
                 l.text("奶团", "Milk"), l.text("小橘", "Ginger"), l.text("煤球", "Soot"),
-                l.text("花卷", "Huajuan")],
+                l.text("花卷", "Huajuan"), l.text("歪皮", "Waipi")],
             Self::Encoding => vec![l.text("自动", "Automatic"), "GPU", "CPU"],
             Self::Quality => vec![
                 l.text("最高", "Highest"),
@@ -617,10 +617,11 @@ mod tests {
     use ameow_next::cat_appearance::CatAppearance;
     #[test]
     fn cat_menu_labels_follow_preview_order() {
-        for (language, expected) in [(Language::Chinese, "花卷"), (Language::English, "Huajuan")] {
+        for (language, huajuan, waipi) in [(Language::Chinese, "花卷", "歪皮"), (Language::English, "Huajuan", "Waipi")] {
             let labels = PreferenceKind::TrayIcon.labels(language);
             assert_eq!(labels.len(), CatAppearance::ALL.len());
-            assert_eq!(labels[CatAppearance::Huajuan.index()], expected);
+            assert_eq!(labels[CatAppearance::Huajuan.index()], huajuan);
+            assert_eq!(labels[CatAppearance::Waipi.index()], waipi);
         }
     }
     #[test]
