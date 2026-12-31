@@ -35,6 +35,12 @@ const worker = context.serviceWorkers()[0] || await context.waitForEvent('servic
 const cdp = await context.browser().newBrowserCDPSession();
 const pause = ms => new Promise(r => setTimeout(r, ms));
 function installFixtureResponses(allowedHost) {
+  chrome.runtime.connectNative=host=>{
+    if (host!==allowedHost) throw Error('TEST_NATIVE_HOST_FORBIDDEN');
+    let receive,lost;
+    return {onMessage:{addListener(fn){receive=fn}},onDisconnect:{addListener(fn){lost=fn}},disconnect(){},
+      postMessage(frame){chrome.runtime.sendNativeMessage(host,frame).then(receive,lost)}};
+  };
   const setIcon = chrome.action.setIcon.bind(chrome.action);
   chrome.action.setIcon = async value => { await setIcon(value); await chrome.storage.local.set({fixture_action_icon:value.path}); };
   chrome.runtime.sendNativeMessage = async (host, message) => {
@@ -49,7 +55,7 @@ function installFixtureResponses(allowedHost) {
     if (['submit','submit_cover'].includes(operation)) {
       await chrome.storage.local.set({fixture_submits:[...(fixture.fixture_submits || []),message.operation]});
       if (fixture.fixture_submit_delay_ms) await new Promise(resolve => setTimeout(resolve, fixture.fixture_submit_delay_ms));
-      if (fixture.fixture_submit_error) throw Error(fixture.fixture_submit_error);
+      if (fixture.fixture_submit_error) return {...reply,ok:false,error:fixture.fixture_submit_error};
       return {...reply,accepted:{task_id:'fixture:' + crypto.randomUUID()}};
     }
     if (operation === 'report_extension_identity') return reply;

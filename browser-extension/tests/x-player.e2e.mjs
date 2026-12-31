@@ -11,6 +11,11 @@ const host='org.ameow.browser_sessions.fixture.xtest_'+randomUUID().replaceAll('
 const fixture=await prepareIsolatedExtension(resolve('dist'),ext,host);
 function testNative(host){
   globalThis.wire=[];
+  chrome.runtime.connectNative=name=>{
+    let receive;
+    return {onMessage:{addListener(f){receive=f}},onDisconnect:{addListener(){}},disconnect(){},
+      postMessage(frame){chrome.runtime.sendNativeMessage(name,frame).then(receive)}};
+  };
   chrome.runtime.sendNativeMessage=async(name,m)=>{
     if(name!==host)throw Error('fixture only');
     const o=m.operation,op=o.operation,reply={version:1,request_id:m.request_id,ok:true};

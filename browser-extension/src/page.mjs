@@ -83,7 +83,17 @@ class PageVideoTools {
     this.onAppearance = (changes, area) => { if (area === 'local' && changes.appearance) this.applyAppearance(changes.appearance.newValue); };
     chrome.storage?.onChanged?.addListener(this.onAppearance);
     void chrome.storage?.local?.get('appearance').then(value => { if (value.appearance) this.applyAppearance(value.appearance); }).catch(() => {});
-    this.onVisibility = () => { if (document.hidden) this.cancelHover(); this.syncNativeFeedback(); this.syncCatMotion(); if (!document.hidden) void this.refresh(); };
+    this.onVisibility = () => {
+      if (document.hidden) {
+        this.cancelHover();
+        if (this.artifactTask && (this.artifactTask.poll || this.artifactTimer)) this.artifactTask.resume=true;
+        this.stopArtifactPoll();
+      }
+      this.syncNativeFeedback(); this.syncCatMotion();
+      if (!document.hidden) void this.refresh().then(()=>{
+        if (this.artifactTask?.resume) void this.pollArtifact(this.artifactTask);
+      });
+    };
     document.addEventListener("visibilitychange", this.onVisibility);
     this.onEntryChange = event => {
       // Players also replace history state to track controls without changing the work.
@@ -111,8 +121,14 @@ class PageVideoTools {
         this.readyQuality=null;
         this.cancelHover(); this.qualityRead=null;
         if (this.qualityMenu?.hidden!==false) return;
+        // Discard stale choices without hiding the current artifact's terminal feedback.
+        if (message.reason==='task' && message.task_id && this.artifactTask?.task_id===message.task_id) {
+          this.qualityMenu.querySelectorAll('[data-preset],.quality-more,.quality-heading').forEach(row=>row.remove());
+          return;
+        }
         if (message.reason!=='cookies') return this.closeQuality();
         if (this.pending) return;
+        this.stopArtifactPoll(); this.artifactTask=null;
         this.optionsGeneration++;
         const retry=document.createElement('button');
         retry.type='button'; retry.setAttribute('role','menuitem');
@@ -551,7 +567,7 @@ class PageVideoTools {
       media?.player===this.player && media?.source===this.boundSource && media?.stream===this.boundStream;
   }
   async openSubtitles(menu,active,target) {
-    clearTimeout(this.artifactTimer); this.artifactTask=null;
+    this.stopArtifactPoll(); this.artifactTask=null;
     menu.dataset.subtitles=''; menu.replaceChildren();
     const back=document.createElement('button');
     back.type='button';back.setAttribute('role','menuitem');
@@ -601,7 +617,7 @@ class PageVideoTools {
   async submitArtifact(kind) {
     const audio=kind==='audio';
     if (this.pending || !this.binding) return;
-    clearTimeout(this.artifactTimer);
+    this.stopArtifactPoll();
     this.artifactTask=null;
     const epoch=this.bindingEpoch;
     const bound = this.binding, menu = this.qualityMenu; this.pending = true;
@@ -626,12 +642,19 @@ class PageVideoTools {
     }
   }
   async pollArtifact(task) {
-    if (!task || task !== this.artifactTask || task.key !== this.binding?.key || this.qualityMenu?.hidden !== false) return;
+    const menu=this.qualityMenu;
+    if (!task || task!==this.artifactTask || task.key!==this.binding?.key || menu?.hidden!==false) return;
+    task.resume=document.hidden;
+    if (document.hidden) return;
     clearTimeout(this.artifactTimer);
-    const output = this.qualityMenu.querySelector('p');
+    this.artifactTimer=null;
+    const output=menu.querySelector('p');
+    const poll=task.poll={};
+    const current=()=>task.poll===poll && task===this.artifactTask && task.key===this.binding?.key &&
+      menu===this.qualityMenu && !menu.hidden && output.isConnected && this.currentPlayer();
     try {
       const result = await request('page-task-status', {task_id:task.task_id,key:task.key});
-      if (task !== this.artifactTask || task.key !== this.binding?.key || this.qualityMenu?.hidden !== false) return;
+      if (!current()) return;
       const state = artifactDelivery(result,task.kind);
       const messages = {
         running:t('正在下载封面…', 'Downloading cover…'), saved:t('封面已保存', 'Cover saved'),
@@ -643,13 +666,25 @@ class PageVideoTools {
       output.textContent = task.kind==='audio' ? audioStatus(state,t) : messages[state];
       output.title = state === 'saved' ? result.files.map(file => file.path).join(', ') : result.failure?.reason || result.message || '';
       if (state === 'running' && ++task.checks < 120) this.artifactTimer = setTimeout(() => void this.pollArtifact(task), 1500);
-      else if (state === 'running') output.textContent = t('任务仍在处理中，请在桌面查看进度。', 'The task is still running. Check the desktop queue.');
+      else if (state === 'running') {
+        this.stopArtifactPoll();
+        output.textContent = t('任务仍在处理中，请在桌面查看进度。', 'The task is still running. Check the desktop queue.');
+      } else task.poll=null;
     } catch {
-      if (task === this.artifactTask && output.isConnected) output.textContent = t('已加入队列，暂时无法读取进度，请查看桌面队列。', 'Added to queue. Progress is unavailable; check the desktop queue.');
+      if (current()) output.textContent = t('已加入队列，暂时无法读取进度，请查看桌面队列。', 'Added to queue. Progress is unavailable; check the desktop queue.');
+    }
+  }
+  stopArtifactPoll() {
+    clearTimeout(this.artifactTimer);
+    this.artifactTimer=null;
+    if (this.artifactTask?.poll) {
+      this.artifactTask.poll=null;
+      const {task_id,key}=this.artifactTask;
+      void request('page-stop-status',{task_id,key}).catch(()=>{});
     }
   }
   closeQuality() {
-    clearTimeout(this.artifactTimer);
+    this.stopArtifactPoll();
     if (this.qualityMenu) this.qualityMenu.hidden = true;
     this.quality?.setAttribute("aria-expanded", "false"); this.syncCatMotion(); this.rest();
   }
@@ -1168,7 +1203,7 @@ class PageVideoTools {
     this.cancelHover(); this.qualityRead=null; this.readyQuality=null;
     this.bindingEpoch++; this.pending=false; this.explicitCapture=false; clearTimeout(this.feedbackTimer);
     this.closePeek(true);
-    clearTimeout(this.artifactTimer); this.artifactTask = null;
+    this.stopArtifactPoll(); this.artifactTask = null;
     document.removeEventListener("pointerdown", this.onQualityOutside, true);
     document.removeEventListener('keydown',this.onEscape,true);
     this.qualityMenu = null; this.quality = null;

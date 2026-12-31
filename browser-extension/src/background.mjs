@@ -124,6 +124,9 @@ chrome.cookies.onChanged.addListener(({cookie}) => {
   }).catch(()=>{});
 });
 chrome.runtime.onMessage.addListener((message, sender, respond) => {
+  if (sender.id===chrome.runtime.id && sender.tab && message.action==='page-stop-status') {
+    pages.stopStatus(message,sender);respond({ok:true});return false;
+  }
   if (sender.id === chrome.runtime.id && sender.tab && ["page-binding", "page-submit", "page-options", "page-subtitles", "page-save-subtitle", "page-cover", "page-audio", "page-task-status"].includes(message.action)) {
     // Binding and task checks consume the cached appearance without waking the native host.
     if (!message.prefetch && ['page-submit', 'page-options', 'page-cover', 'page-audio'].includes(message.action)) void appearance.refresh().catch(()=>{});
