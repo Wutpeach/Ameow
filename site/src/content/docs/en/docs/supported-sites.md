@@ -37,6 +37,8 @@ Use the [extension menu](../extension/#page-tools) to choose quality for one dow
 
 For full SDR downloads, Ameow keeps compatible H.264 or HEVC Main (8-bit 4:2:0) video in MP4. It copies AAC-LC tracks and converts audio such as HE-AAC or Opus to AAC-LC without re-encoding compatible video. Silent sources stay silent. Other video formats such as VP9 and AV1 may need conversion to H.264. This takes longer and can affect quality and file size. HEVC import depends on your editor and system decoder.
 
+Compatible full-range H.264 (8-bit 4:2:0) can also be copied without re-encoding. For full SDR videos, MP4 output can retain existing JPEG or PNG cover art and `mov_text` subtitle tracks. [Subtitles downloaded from the player](../extension/#subtitles) are saved separately.
+
 Fast clips retain their keyframe boundaries. Precise clips are re-encoded for accurate time boundaries, aiming to produce compatible MP4 in that same pass. A task continues to show processing while conversion or verification is still running after the transfer ends.
 
 HDR keeps its existing processing and output behavior. Ameow does not automatically convert HDR to SDR or guarantee that every HDR source works directly in editing software. If [an editor has no sound](../troubleshooting/#editor-audio), keep the original and check the file and the editor's support.

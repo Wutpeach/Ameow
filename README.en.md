@@ -25,7 +25,8 @@
 
 <p align="center">
   In Chrome or Edge, click the <b>cat by the player</b> to download the video you’re watching.<br>
-  Choose a quality in the extension for this download only. Your usual settings stay the same. Some videos also let you save just the audio or cover.
+  Choose a quality in the extension for this download only. Your usual settings stay the same. Some videos also let you save just the audio or cover.<br>
+  For videos with separate subtitles, choose Quality → Download subtitles by the player and pick a language.
 </p>
 
 <p align="center">
@@ -106,7 +107,7 @@
 
 Follow the in-app prompts for routine updates. To refresh the Windows uninstaller, quit Ameow and run the full installer in the existing folder without uninstalling first. For manual updates, extract the entire portable ZIP to a new folder or replace the whole app on Mac.
 
-**Older builds cannot read the new PIN format**, including older pins saved again in that format. Before downgrading, save important pins as images. Images preserve the picture without the editing history.
+**PIN compatibility** — You can still edit older pins. Versions that don’t support the current format can’t open pins created or saved again in it. Before downgrading, export important pins as images. Exported images don’t include your edit history.
 
 </div>
 
