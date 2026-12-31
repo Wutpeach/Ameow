@@ -2,16 +2,24 @@
 use super::*;
 use crate::download::{
     bandwidth::{Bandwidth, Proxy},
-    public_transfer::public_url,
+    public_transfer::{MediaSite, public_url},
     work_identity::WorkSite,
 };
 
 pub(in crate::download) fn download(
     value: &str,
-    site: WorkSite,
+    site: MediaSite,
     #[cfg(windows)] native_http: bool,
     context: &ExecutionContext<'_>,
 ) -> Result<(PathBuf, &'static str), String> {
+    #[cfg(all(feature = "dev-tools", debug_assertions))]
+    let fixture = if matches!(site, MediaSite::Pinterest) {
+        super::super::pinterest::fixture_media(value).transpose()?
+    } else {
+        None
+    };
+    #[cfg(all(feature = "dev-tools", debug_assertions))]
+    let value = fixture.as_deref().unwrap_or(value);
     let url = public_url(value)?;
     let working = context.workspace().join("transfer");
     fs::create_dir(&working).map_err(|_| "E_STORAGE")?;
@@ -31,9 +39,12 @@ pub(in crate::download) fn download(
     // The existing limiter already owns this invocation. Never wrap it in a second proxy.
     media.bandwidth = None;
     let referer = match site {
-        WorkSite::Douyin => "https://www.douyin.com/",
-        WorkSite::Xiaohongshu => "https://www.xiaohongshu.com/",
-        WorkSite::Weibo => "https://weibo.com/",
+        MediaSite::Pinterest => "https://www.pinterest.com/",
+        MediaSite::Work(site) => match site {
+            WorkSite::Douyin => "https://www.douyin.com/",
+            WorkSite::Xiaohongshu => "https://www.xiaohongshu.com/",
+            WorkSite::Weibo => "https://weibo.com/",
+        },
     };
     let record = serde_json::json!({
         "id":"page", "title":"page", "extractor":"generic", "extractor_key":"Generic",

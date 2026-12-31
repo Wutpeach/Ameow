@@ -26,6 +26,8 @@ enum PageOperation {
     SaveSubtitle { url: String, language: String, automatic: bool },
     QualityOptions {url:String,capture:Option<crate::download::current_page::CaptureWire>,cache_context:Option<String>},
     CurrentPageReady {},
+    PinterestCandidates { url: String },
+    SubmitPinterest { url: String, item: String, quality: Option<crate::download::request::Quality>, exact_short_edge: Option<u64> },
     SubmitCurrentPage { submission: crate::download::current_page::PageSubmission },
     Submit { url: String, clip: Option<crate::download::request::ClipRange>, quality: Option<crate::download::request::Quality>, exact_short_edge: Option<u64>, work_binding: Option<String> },
     Appearance {},
@@ -37,6 +39,27 @@ enum PageOperation {
 mod page_protocol_tests {
     use super::*;
     use crate::download::request::Quality;
+    #[test]
+    fn pinterest_wire_requires_canonical_parent_and_opaque_decimal_pair() {
+        let url = "https://www.pinterest.com/pin/9007199254740993/";
+        let item = "9007199254740993001:9007199254740993991";
+        let mut op = serde_json::json!({"operation":"submit_pinterest","url":url,"item":item,"exact_short_edge":720});
+        assert!(matches!(serde_json::from_value::<PageOperation>(op.clone()), Ok(PageOperation::SubmitPinterest { item: id, .. }) if id == item));
+        for forbidden in ["clip", "src", "capture", "headers", "cookies"] {
+            let mut bad = op.clone(); bad[forbidden] = serde_json::Value::Null;
+            assert!(serde_json::from_value::<PageOperation>(bad).is_err());
+        }
+        op["item"] = serde_json::json!(9007199254740993u64);
+        assert!(serde_json::from_value::<PageOperation>(op).is_err());
+        let valid = crate::download::request::validate_pinterest;
+        assert!(valid(url,item).is_ok());
+        for bad in ["", "2", "0:1", "01:1", "1:1:1", "1:+2", "1:2 ", "1:１２", "1:111111111111111111111111111111111"] {
+            assert!(valid(url,bad).is_err());
+        }
+        for bad in ["https://pinterest.com/pin/1/", "https://www.pinterest.com/pin/1/?x", "https://www.pinterest.com/pin/1/#x", "https://www.pinterest.com/pin/1/video/2/", "https://www.pinterest.com@evil.invalid/pin/1/"] {
+            assert!(valid(bad,item).is_err());
+        }
+    }
     fn exchange(root: &Path, id: &str, operation: serde_json::Value) -> serde_json::Value {
         let payload = serde_json::to_vec(&serde_json::json!({"version":1,"request_id":id,"operation":operation})).unwrap();
         let mut frame = (payload.len() as u32).to_le_bytes().to_vec();
@@ -287,6 +310,10 @@ fn serve_with_identity_directory(input: &mut impl Read, output: &mut impl Write,
                         Ok(format) => serde_json::json!({"version":1,"request_id":message.request_id,"ok":true,"saved_format":format}),
                         Err(code) => serde_json::json!({"version":1,"request_id":message.request_id,"ok":false,"error":code}),
                     },
+                    PageOperation::PinterestCandidates {url} => match crate::control::cli::browser_pinterest_candidates(&catalogue,instance.clone(),url) {
+                        Ok(value)=>serde_json::json!({"version":1,"request_id":message.request_id,"ok":true,"pinterest_candidates":value}),
+                        Err(_)=>serde_json::json!({"version":1,"request_id":message.request_id,"ok":false,"error":"E_PAGE_UNAVAILABLE"}),
+                    },
                     PageOperation::QualityOptions {url,capture,cache_context} => match crate::control::cli::browser_quality_options(&catalogue,instance.clone(),url,capture,cache_context) {
                         Ok(options)=>serde_json::json!({"version":1,"request_id":message.request_id,"ok":true,"quality_options":options}),
                         Err(code)=>serde_json::json!({"version":1,"request_id":message.request_id,"ok":false,"error":code}),
@@ -305,6 +332,10 @@ fn serve_with_identity_directory(input: &mut impl Read, output: &mut impl Write,
                     },
                     operation => {
                         let result = match operation {
+                            PageOperation::SubmitPinterest { url, item, quality, exact_short_edge } =>
+                                crate::download::request::validate_pinterest(&url, &item)
+                                    .and_then(|_| crate::download::quality::validate(quality, exact_short_edge, false))
+                                    .and_then(|_| crate::control::cli::browser_artifact(instance.clone(), crate::control::Command::SubmitPinterest {url,item,quality,exact_short_edge},message.request_id.clone())),
                             PageOperation::Submit { url, clip, quality,exact_short_edge,work_binding } => crate::control::cli::browser_submit_exact(instance.clone(), url, clip, quality,exact_short_edge, work_binding, message.request_id.clone()),
                             PageOperation::SubmitCurrentPage { submission } => if bytes.len()>crate::download::current_page::MAX_WIRE {Err("E_PAGE_TOO_LARGE".into())}else{crate::control::cli::browser_submit_current_page(instance.clone(),submission,message.request_id.clone())},
                             PageOperation::SubmitCover { url } => crate::control::cli::browser_artifact(instance.clone(), crate::control::Command::SubmitCover { url }, message.request_id.clone()),
@@ -312,7 +343,7 @@ fn serve_with_identity_directory(input: &mut impl Read, output: &mut impl Write,
                             PageOperation::Appearance {} => unreachable!(),
                             PageOperation::TaskStatus { .. } => unreachable!(),
                             PageOperation::CurrentPageReady {} => unreachable!(),
-                            PageOperation::QualityOptions {..} => unreachable!(),
+                            PageOperation::QualityOptions {..} | PageOperation::PinterestCandidates {..} => unreachable!(),
                             PageOperation::SubtitleOptions {..} | PageOperation::SaveSubtitle {..} => unreachable!(),
                         };
                         match result {
@@ -341,7 +372,7 @@ fn serve_with_identity_directory(input: &mut impl Read, output: &mut impl Write,
                                 .ok()
                                 .and_then(|p| fs::File::open(p).ok())
                                 .and_then(|f| crate::download::runtime::hash(f).ok());
-                            response["bridge"] = serde_json::json!({"version":env!("CARGO_PKG_VERSION"),"sha256":sha256,"capabilities":["ping","report_failure","page_submit_v1","clip_v1","precise_clip_v1","cat_appearance_v1","quality_submit_v1","audio_submit_v1","cover_submit_v1","task_status_v1","current_page_video_v1","current_page_ready_v1","xhs_official_v1","official_page_v1","indexed_x_video_v1","quality_options_v1","quality_context_v1","exact_quality_v1","quality_port_v1","subtitles_v1"]});
+                            response["bridge"] = serde_json::json!({"version":env!("CARGO_PKG_VERSION"),"sha256":sha256,"capabilities":["ping","report_failure","page_submit_v1","clip_v1","precise_clip_v1","cat_appearance_v1","quality_submit_v1","audio_submit_v1","cover_submit_v1","task_status_v1","current_page_video_v1","current_page_ready_v1","xhs_official_v1","official_page_v1","indexed_x_video_v1","pinterest_carousel_v1","quality_options_v1","quality_context_v1","exact_quality_v1","quality_port_v1","subtitles_v1"]});
                         }
                         response
                     }

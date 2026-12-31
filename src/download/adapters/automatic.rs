@@ -93,6 +93,9 @@ impl DownloaderAdapter for AutomaticAdapter {
             .subset(accepted.required_tools(inspect_only))
     }
     fn execute(&self, request: &ExecutionRequest, context: &ExecutionContext<'_>) -> AdapterResult {
+        if request.accepted.pinterest_item.is_some() {
+            return super::pinterest::execute(request, context);
+        }
         if let Some(page) = context.current_page.filter(|p| !p.uses_official()) {
             return super::current_page::execute(request, page, context);
         }

@@ -495,6 +495,41 @@ fn offline_bundle_is_read_only_and_invalid_input_never_bootstraps() {
 }
 
 #[test]
+#[ignore = "requires isolated 0.1.0 and 0.1.1 executables, fixture trust only"]
+fn pinterest_component_upgrade_offline_and_rollback() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctl = Control::default();
+    let get = |key| fs::read(std::env::var_os(key).unwrap()).unwrap();
+    let f = Fixture::new(vec![get("AMEOW_TEST_OLD_EXTRACTOR"), get("AMEOW_TEST_EXTRACTOR")]);
+    let root = dir.path().join("AmeowOffline/0.6.1");
+    bundle(&root, &f, 1);
+    let mut store = Store { dir: dir.path().join("store"), offline: Some(root), trust: Trust::Fixture(&f) };
+    let bundled = store.cached().unwrap();
+    assert!(bundled.pinterest);
+    bundled.verify_bundle_version(&ctl).unwrap();
+    assert!(probe(&bundled,Some("0.1.1"),&ctl).unwrap());
+    assert!(probe(&bundled,Some("0.1.0"),&ctl).is_err());
+    assert_eq!(f.hits.get(),0);
+    let offline = store.offline.take();
+    assert_eq!(store.manage(Update,&ctl,false).unwrap().version.as_deref(),Some("0.1.0"));
+    assert!(!store.cached().unwrap().pinterest);
+    f.select(1);
+    store.offline=offline;
+    // Read-only discovery never overrides an active user selection with a bundled binary.
+    assert!(!store.cached().unwrap().pinterest);
+    assert_eq!(store.manage(Update,&ctl,true).unwrap().version.as_deref(),Some("0.1.0"));
+    assert_eq!(store.manage(Update,&ctl,false).unwrap().version.as_deref(),Some("0.1.1"));
+    assert!(store.cached().unwrap().pinterest);
+    store.manage(Rollback,&ctl,false).unwrap();
+    let old=store.cached().unwrap();
+    assert!(!old.pinterest);
+    assert!(!probe(&old,Some("0.1.0"),&ctl).unwrap());
+    drop(old);
+    store.manage(Uninstall,&ctl,false).unwrap();
+    assert!(matches!(store.cached(),Err(e) if e==ABSENT));
+}
+
+#[test]
 fn offline_selection_and_rollback_outrank_bundle_and_update_cannot_downgrade() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().join("AmeowOffline/0.6.0");

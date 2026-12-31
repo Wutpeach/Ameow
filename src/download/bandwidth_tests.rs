@@ -1,4 +1,5 @@
 use super::*;
+use crate::download::work_identity::WorkSite;
 use std::sync::atomic::AtomicUsize;
 
 struct Server {
@@ -460,6 +461,31 @@ fn media_proxy_routes_each_target_and_rejects_credentials_foreign_hosts_and_down
     assert!(receive("CONNECT b.douyinvod.com:443", "b.douyinvod.com:443", "").ends_with("second"));
     assert!(receive("CONNECT a.xhscdn.com:443", "a.xhscdn.com", "").is_empty());
     assert!(receive(denied, "a.douyinvod.com", "").is_empty());
+    assert!(lock(&blocked.first_request).is_none());
+}
+
+#[test]
+fn pinterest_rejects_foreign_or_cleartext_hops_before_contacting_upstream() {
+    let blocked = Server::start(1);
+    let origins = ["https://v.pinimg.com.example.org/", "http://v.pinimg.com/file"];
+    let _fixture = network::test_support::managed_fixture(
+        origins.iter().map(|s| s.to_string()).collect(),
+        format!("http://{}", blocked.address),
+    );
+    let proxy = Proxy::start_media(
+        Bandwidth::new(None), 1, MediaSite::Pinterest, false, Control::default(),
+    ).unwrap();
+    for (line, host) in [
+        ("GET http://v.pinimg.com/file", "v.pinimg.com"),
+        ("CONNECT v.pinimg.com.example.org:443", "v.pinimg.com.example.org:443"),
+    ] {
+        let mut client = media_client(&proxy, line, host, "");
+        assert_eq!(client.read(&mut [0; 1]).unwrap_or_else(|err| {
+            assert_eq!(err.kind(), io::ErrorKind::ConnectionReset);
+            0
+        }), 0);
+    }
+    assert_eq!(proxy.media_receipt().unwrap_err(), "E_MEDIA_PROXY_HOST");
     assert!(lock(&blocked.first_request).is_none());
 }
 

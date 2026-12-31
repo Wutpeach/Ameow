@@ -92,6 +92,9 @@ impl DownloaderAdapter for YtDlpAdapter {
         EVIDENCE
     }
     fn execute(&self, request: &ExecutionRequest, context: &ExecutionContext<'_>) -> AdapterResult {
+        if request.accepted.pinterest_item.is_some() {
+            return super::pinterest::execute(request, context);
+        }
         if request.accepted.artifact == crate::download::request::RequestedArtifact::Cover {
             return cover::execute(request, context);
         }
@@ -313,6 +316,9 @@ impl DownloaderAdapter for YtDlpAdapter {
     }
     fn inspect(&self, request: &ExecutionRequest, context: &ExecutionContext<'_>) -> Result<crate::download::inspection::Inspection, Failure> {
         let accepted = &request.accepted;
+        if accepted.pinterest_item.is_some() {
+            return Err(crate::download::diagnostics::known("E_PAGE_SELECTION", "resolve"));
+        }
         let mut engine_observation = None;
         let result = (|| {
             if context.cancelled() { return Err("Cancelled before extraction".into()); }

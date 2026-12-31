@@ -35,6 +35,26 @@ pub(crate) fn validate_addresses(values: &[IpAddr]) -> Result<(), String> {
     }
     Ok(())
 }
+// A CDN policy grants no permission to capture a page or use a browser session.
+#[derive(Clone, Copy)]
+pub(crate) enum MediaSite {
+    Work(WorkSite),
+    Pinterest,
+}
+impl From<WorkSite> for MediaSite {
+    fn from(site: WorkSite) -> Self {
+        Self::Work(site)
+    }
+}
+impl MediaSite {
+    pub(crate) fn permits(self, url: &Url) -> bool {
+        match self {
+            Self::Work(site) => proxy_media_host(url, site),
+            Self::Pinterest => url.scheme() == "https" && url.host_str()
+                .is_some_and(|host| crate::browser_sessions::within(host, "pinimg.com")),
+        }
+    }
+}
 pub(crate) fn proxy_media_host(url: &Url, site: WorkSite) -> bool {
     let roots: &[&str] = match site {
         WorkSite::Douyin => &["douyinvod.com"],

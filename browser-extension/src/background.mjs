@@ -127,10 +127,10 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
   if (sender.id===chrome.runtime.id && sender.tab && message.action==='page-stop-status') {
     pages.stopStatus(message,sender);respond({ok:true});return false;
   }
-  if (sender.id === chrome.runtime.id && sender.tab && ["page-binding", "page-submit", "page-options", "page-subtitles", "page-save-subtitle", "page-cover", "page-audio", "page-task-status"].includes(message.action)) {
+  if (sender.id === chrome.runtime.id && sender.tab && ["page-pinterest", "page-binding", "page-submit", "page-options", "page-subtitles", "page-save-subtitle", "page-cover", "page-audio", "page-task-status"].includes(message.action)) {
     // Binding and task checks consume the cached appearance without waking the native host.
     if (!message.prefetch && ['page-submit', 'page-options', 'page-cover', 'page-audio'].includes(message.action)) void appearance.refresh().catch(()=>{});
-    const action = {"page-binding":() => pages.binding(sender), "page-submit":() => pages.submit(message, sender),
+    const action = {"page-pinterest":() => pages.pinCandidates(sender,message.id), "page-binding":() => pages.binding(sender), "page-submit":() => pages.submit(message, sender),
       "page-subtitles":() => pages.subtitles(message,sender),
       "page-save-subtitle":() => pages.once(message,sender,['subtitle',message.language,message.automatic],()=>pages.subtitles(message,sender,true)),
       "page-options":() => pages.options(sender,message), "page-audio":() => pages.submitAudio(message, sender), "page-cover":() => pages.submitCover(message, sender), "page-task-status":() => pages.taskStatus(message, sender)}[message.action];

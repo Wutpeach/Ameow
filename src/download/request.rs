@@ -62,6 +62,9 @@ pub enum Object {
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Accepted {
+    /// Only a dedicated, negotiated carousel command may bind this item.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pinterest_item: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quality_source: Option<super::quality::QualitySource>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -329,7 +332,24 @@ pub(super) fn recognize(url: &Url) -> Result<Object, String> {
 }
 
 pub(crate) const VIDEO_TOOLS:&[&str]=&["yt-dlp.exe","ffmpeg.exe","ffprobe.exe"];
+pub(crate) fn pinterest_pin(url: &str) -> Option<&str> {
+    url.strip_prefix("https://www.pinterest.com/pin/")?.strip_suffix('/').filter(|id| pinterest_id(id))
+}
+fn pinterest_id(id: &str) -> bool {
+    (1..=32).contains(&id.len()) && !id.starts_with('0') && id.bytes().all(|b| b.is_ascii_digit())
+}
+pub(crate) fn validate_pinterest(url: &str, item: &str) -> Result<(), String> {
+    if pinterest_pin(url).is_some() && item.split_once(':').is_some_and(|(a,b)| pinterest_id(a) && pinterest_id(b)) {
+        Ok(())
+    } else { Err("E_INVALID_REQUEST".into()) }
+}
 impl Accepted {
+    pub(crate) fn provisional_key(&self) -> String {
+        match &self.pinterest_item {
+            Some(item) => format!("pinterest:{:x}", Sha256::digest(format!("{}:{item}", self.intent.url))),
+            None => self.object.provisional_key(),
+        }
+    }
     pub(crate) fn session_url(&self) -> &str {
         // youtu.be redirects to the same YouTube work; only the destination's jar applies.
         if matches!(self.object, Object::Youtube(_)) { "https://www.youtube.com/" } else { &self.intent.url }
@@ -362,7 +382,7 @@ impl Accepted {
         if !intent.output_dir.is_dir() {
             return Err("Output destination must be an existing directory".into());
         }
-        Ok(Self { quality_source: None, exact_short_edge: None, intent, object, preferred_engine: Default::default(), artifact: RequestedArtifact::Media })
+        Ok(Self { pinterest_item: None, quality_source: None, exact_short_edge: None, intent, object, preferred_engine: Default::default(), artifact: RequestedArtifact::Media })
     }
 }
 

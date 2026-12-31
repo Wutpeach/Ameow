@@ -16,7 +16,7 @@ use std::{
 use url::Url;
 
 const DOCUMENT_LIMIT: usize = 2 * 1024 * 1024; // v1 document parser bound.
-const DOCUMENT_BUDGET: Duration = Duration::from_secs(30);
+pub(super) const DOCUMENT_BUDGET: Duration = Duration::from_secs(30);
 #[derive(Clone)]
 pub(crate) struct Target {
     pub(crate) site: WorkSite,
@@ -81,7 +81,7 @@ impl Document {
         Ok(SensitiveBytes(serde_json::to_vec(&serde_json::json!({"version":1,"input":input,"current_page":{"document_url":self.target.url.as_str(),"content_type":self.content_type,"body":self.body},"select_item":null})).map_err(|_|"E_DOCUMENT_INVALID")?))
     }
 }
-fn remaining(deadline: Instant) -> Result<Duration, String> {
+pub(super) fn remaining(deadline: Instant) -> Result<Duration, String> {
     deadline
         .checked_duration_since(Instant::now())
         .filter(|left| !left.is_zero())
@@ -116,7 +116,7 @@ pub(crate) fn eligible(
     !admitted && settled && !cancelled && super::yt_dlp::official::gap(failure)
 }
 // A fresh child profile, not a filesystem sandbox. Keep the directory until settlement.
-fn offline_spec(context: &ExecutionContext<'_>, executable: std::path::PathBuf)
+pub(super) fn offline_spec(context: &ExecutionContext<'_>, executable: std::path::PathBuf)
     -> Result<(tempfile::TempDir, crate::download::process_supervisor::ProcessSpec), String> {
     let offline = tempfile::tempdir().map_err(|_| "E_STORAGE")?;
     let spec = crate::download::process_supervisor::ProcessSpec {
@@ -322,7 +322,7 @@ async fn follow_with(
             used_session = true;
         }
         if context.cancelled() { return Err("E_CANCELLED".into()); }
-        let mut response = http::waiting(
+        let response = http::waiting(
             request.send(),
             context.control,
             remaining(deadline)?,
@@ -358,63 +358,12 @@ async fn follow_with(
             };
             continue;
         }
-        match response.status().as_u16() {
-            200 => {}
-            401 if target.as_ref().is_some_and(|t| t.work.is_some()) => return Err("E_LOGIN_REQUIRED".into()),
-            401 | 403 => return Err("E_ACCESS_DENIED".into()),
-            407 => return Err("E_MEDIA_PROXY_UNSUPPORTED".into()),
-            429 => return Err("E_RATE_LIMIT".into()),
-            _ => return Err("E_DOCUMENT_HTTP".into()),
-        }
-        let target = target.ok_or("E_IDENTITY")?;
-        if target.work.is_none() {
+        if response.status().as_u16() == 200 && !target.as_ref().is_some_and(|t| t.work.is_some()) {
             return Err("E_IDENTITY".into());
         }
-        let content_type = response
-            .headers()
-            .get(reqwest::header::CONTENT_TYPE)
-            .and_then(|value| value.to_str().ok())
-            .unwrap_or("text/plain")
-            .split(';')
-            .next()
-            .unwrap_or("")
-            .trim()
-            .to_ascii_lowercase();
-        if !matches!(
-            content_type.as_str(),
-            "text/html" | "application/xhtml+xml" | "application/json" | "text/plain"
-        ) || response
-            .headers()
-            .get(reqwest::header::CONTENT_ENCODING)
-            .is_some_and(|value| value.as_bytes() != b"identity")
-        {
-            return Err("E_DOCUMENT_INVALID".into());
-        }
-        if response
-            .content_length()
-            .is_some_and(|bytes| bytes > DOCUMENT_LIMIT as u64)
-        {
-            return Err("E_DOCUMENT_LIMIT".into());
-        }
-        let mut body = Vec::new();
-        while let Some(bytes) =
-            http::waiting(response.chunk(), context.control, remaining(deadline)?)
-                .await
-                .map_err(|code| {
-                    if code == "E_CANCELLED" {
-                        code
-                    } else {
-                        "E_DOCUMENT_NETWORK".into()
-                    }
-                })?
-        {
-            if body.len().saturating_add(bytes.len()) > DOCUMENT_LIMIT {
-                return Err("E_DOCUMENT_LIMIT".into());
-            }
-            body.extend_from_slice(&bytes);
-        }
-        if context.cancelled() { return Err("E_CANCELLED".into()); }
-        let body = String::from_utf8(body).map_err(|_| "E_DOCUMENT_INVALID")?;
+        let (content_type, body) = read_document(response, context, deadline,
+            target.as_ref().is_some_and(|t| t.work.is_some())).await?;
+        let target = target.ok_or("E_IDENTITY")?;
         if used_session && page_session.is_some_and(|auth| auth.contains_page_cookie(&body)) {
             return Err("E_DOCUMENT_INVALID".into());
         }
@@ -428,6 +377,68 @@ async fn follow_with(
         })));
     }
     Err("E_DOCUMENT_INVALID".into())
+}
+
+pub(super) async fn read_document(
+    mut response: reqwest::Response,
+    context: &ExecutionContext<'_>,
+    deadline: Instant,
+    work_page: bool,
+) -> Result<(String, String), String> {
+    match response.status().as_u16() {
+        200 => {}
+        401 if work_page => return Err("E_LOGIN_REQUIRED".into()),
+        401 | 403 => return Err("E_ACCESS_DENIED".into()),
+        407 => return Err("E_MEDIA_PROXY_UNSUPPORTED".into()),
+        429 => return Err("E_RATE_LIMIT".into()),
+        _ => return Err("E_DOCUMENT_HTTP".into()),
+    }
+    let content_type = response
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("text/plain")
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    if !matches!(
+        content_type.as_str(),
+        "text/html" | "application/xhtml+xml" | "application/json" | "text/plain"
+    ) || response
+        .headers()
+        .get(reqwest::header::CONTENT_ENCODING)
+        .is_some_and(|value| value.as_bytes() != b"identity")
+    {
+        return Err("E_DOCUMENT_INVALID".into());
+    }
+    if response
+        .content_length()
+        .is_some_and(|bytes| bytes > DOCUMENT_LIMIT as u64)
+    {
+        return Err("E_DOCUMENT_LIMIT".into());
+    }
+    let mut body = Vec::new();
+    while let Some(bytes) =
+        http::waiting(response.chunk(), context.control, remaining(deadline)?)
+            .await
+            .map_err(|code| {
+                if code == "E_CANCELLED" {
+                    code
+                } else {
+                    "E_DOCUMENT_NETWORK".into()
+                }
+            })?
+    {
+        if body.len().saturating_add(bytes.len()) > DOCUMENT_LIMIT {
+            return Err("E_DOCUMENT_LIMIT".into());
+        }
+        body.extend_from_slice(&bytes);
+    }
+    if context.cancelled() { return Err("E_CANCELLED".into()); }
+    let body = String::from_utf8(body).map_err(|_| "E_DOCUMENT_INVALID")?;
+    Ok((content_type, body))
 }
 
 #[cfg(test)]

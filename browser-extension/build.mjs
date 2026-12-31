@@ -24,6 +24,8 @@ for (const file of ['src/appearance.mjs','src/cat-art.mjs','src/classic-cat.mjs'
 source.update('src/reload.mjs'); source.update(await readFile(new URL('src/reload.mjs', import.meta.url)));
 const identity = { version: manifest.version, extensionId, sourceSha256: source.digest('hex'),
   capabilities: ['self_reload_v1', 'session_sync_v1', 'page_tools_v1', 'page_submit_v1', 'clip_v1', 'precise_clip_v1', 'cat_appearance_v1', 'quality_submit_v1', 'cover_submit_v1', 'task_status_v1', 'current_page_video_v1', 'current_page_ready_v1', 'quality_options_v1', 'exact_quality_v1', 'quality_context_v1', 'indexed_x_video_v1'] };
+// Identity reports must also fit older Hosts. Negotiate new operations via ping.
+if (identity.capabilities.length > 16) throw Error('Too many extension identity capabilities');
 await mkdir(out, { recursive: true });
 await build({ entryPoints: ['src/popup.mjs'], outdir: fileURLToPath(out), bundle: true, format: 'esm', target: 'chrome120', minify: false, loader:{'.svg':'text','.png':'dataurl'},
   define: { __AMEOW_EXTENSION_IDENTITY__: JSON.stringify(identity) } });

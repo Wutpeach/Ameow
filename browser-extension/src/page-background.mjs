@@ -209,23 +209,46 @@ export class PageTools {
     sender.epoch = media.epoch;
     return media;
   }
-  async binding(sender) {
+  async pinCandidates(sender,id) {
+    if (!pinterestHost(pageHost(sender.url)) || sender.popup || !sender.documentId) throw Error('E_PAGE_TARGET');
+    const read = async operation => {
+      const request_id = crypto.randomUUID();
+      const reply = await this.api.runtime.sendNativeMessage(HOST,{version:1,request_id,operation});
+      if (!reply?.ok || reply.version!==1 || reply.request_id!==request_id) throw Error('E_BRIDGE');
+      return reply;
+    };
+    const ping = await read({operation:'ping'});
+    if (!ping.bridge?.capabilities?.includes('pinterest_carousel_v1')) throw Error('E_PAGE_UNSUPPORTED');
+    const target = await this.binding(sender,'probe');
+    if (!target || target.key!=='pinterest:'+id) throw Error('E_PAGE_TARGET');
+    const reply = await read({operation:'pinterest_candidates',url:target.url});
+    if (reply.pinterest_candidates?.pin!==id) throw Error('E_PAGE_TARGET');
+    return reply.pinterest_candidates;
+  }
+  async binding(sender,mode) {
     const host = pageHost(sender.url);
     if (!host || sender.frameId !== 0 || !sender.tab?.id || !(sender.popup ? await this.access(host) : await this.enabled(host))) throw Error("E_PAGE_DISABLED");
     const media = sender.popup && await this.popupMedia(sender);
-    if (media && pinterestHost(host)) return canonicalTarget(sender.url,media.evidence);
+    if (media && pinterestHost(host)) return media.evidence?.item===undefined ? canonicalTarget(sender.url,media.evidence) : null;
     if (media && xHost(host)) return canonicalTarget(new URL(sender.url).origin+'/',media.evidence);
     if (xHost(host) || pinterestHost(host)) {
       if (!sender.documentId) return null;
-      const [result]=await this.api.scripting.executeScript({target:{tabId:sender.tab.id,documentIds:[sender.documentId]},world:'ISOLATED',func:()=>{
+      const [result]=await this.api.scripting.executeScript({target:{tabId:sender.tab.id,documentIds:[sender.documentId]},world:'ISOLATED',args:[mode || null],func:async mode=>{
         const tools=globalThis.ameowPageTools;
         if (!tools?.sitePlayers || tools.stopped || document.hidden) return null;
-        const media=tools.sitePlayers.select(tools);
+        const media=tools.sitePlayers.select(tools,{probe:mode==='probe'});
         if (!media) return null;
+        if (media.target?.item && mode==='verify') {
+          const match = await tools.sitePlayers.identify(tools,tools.sitePlayers.slide);
+          if (match?.item!==media.target.item || tools.sitePlayers.select(tools)?.target.key!==media.target.key) return null;
+          return {...media.evidence,quality_options:match.quality_options};
+        }
         return {...media.evidence,page_url:media.evidence.page_url ?? location.origin+'/'};
       }});
       if (result?.documentId!==sender.documentId || pageHost(result.result?.page_url)!==host) return null;
-      return canonicalTarget(result.result.page_url,result.result);
+      const target = canonicalTarget(result.result.page_url,result.result);
+      if (target?.item && mode==='verify') target.options = result.result.quality_options;
+      return target;
     }
     const currentHost = ['www.douyin.com','www.xiaohongshu.com','weibo.com','www.weibo.com'].includes(host);
     const checkFeed=async expected=>{
@@ -266,6 +289,7 @@ export class PageTools {
   async deliver(message, sender) {
     const target = await this.binding(sender);
     if (!target || target.key !== message.key || target.url !== message.url) throw Error("E_PAGE_TARGET");
+    if (target.item && (sender.popup || message.clip!==null || message.catalogue)) throw Error('E_PAGE_TARGET');
     const clip = message.clip === null ? null : clipRange(message.clip, target.duration);
     if (!/^[a-f0-9-]{36}$/.test(message.request_id || "")) throw Error("E_INVALID_REQUEST");
     const runtime=this.api.runtime;
@@ -277,7 +301,10 @@ export class PageTools {
     } finally { port?.close(); }
   }
   async deliverVideo(message,sender,target,clip,send,connected) {
-    const ping=await send({version:1,request_id:crypto.randomUUID(),operation:{operation:'ping'}});
+    const pingId=crypto.randomUUID();
+    const ping=await send({version:1,request_id:pingId,operation:{operation:'ping'}});
+    if (target.item && (ping?.version!==1 || ping.request_id!==pingId)) throw Error('E_BRIDGE');
+    if (target.item && !ping?.bridge?.capabilities?.includes('pinterest_carousel_v1')) throw Error('E_PAGE_UNSUPPORTED');
     if (connected && ping?.version!==1) throw Error('E_BRIDGE');
     if (!ping?.ok || !ping.bridge?.capabilities?.includes("page_submit_v1") || clip && !ping.bridge.capabilities.includes("clip_v1")) throw Error("E_CLIP_UNSUPPORTED");
     if (target.key.startsWith('x:') && !ping.bridge.capabilities.includes('indexed_x_video_v1')) throw Error('E_PAGE_UNSUPPORTED');
@@ -298,9 +325,10 @@ export class PageTools {
       if (new TextEncoder().encode(JSON.stringify(operation)).length>380*1024) throw Error('E_PAGE_TOO_LARGE');
     } else {
       // Even a default download can outlive the work or episode that opened the menu.
-      await this.confirmBinding(sender,target);
+      const current = await this.confirmBinding(sender,target);
+      if (target.item && exact!==undefined && !current.options?.levels?.some(level=>level.short_edge===exact)) throw Error('E_QUALITY_UNAVAILABLE');
       if (message.catalogue && !context?.current()) throw Error('E_QUALITY_UNAVAILABLE');
-      operation={operation:'submit',url:target.url,clip,...(message.quality===undefined?{}:{quality:message.quality}),...choice};
+      operation={...(target.item ? {operation:'submit_pinterest',item:target.item} : {operation:'submit',clip}),url:target.url,...(message.quality===undefined?{}:{quality:message.quality}),...choice};
     }
     const reply = await send({version:1,request_id:message.request_id,operation});
     if (reply?.version !== 1 || reply.request_id !== message.request_id || !reply.ok || typeof reply.accepted?.task_id !== "string") throw Error(reply?.error || "E_BRIDGE");
@@ -308,8 +336,9 @@ export class PageTools {
     return reply.accepted;
   }
   async confirmBinding(sender,target) {
-    const after=await this.binding(sender);
+    const after=await this.binding(sender,target.item ? 'verify' : undefined);
     if (!after || after.key!==target.key || after.url!==target.url) throw Error('E_PAGE_TARGET');
+    return after;
   }
   async currentCapture(sender,target,work,capabilities,intent,port) {
     const official=capabilities.includes('official_page_v1');
@@ -334,8 +363,13 @@ export class PageTools {
   }
   async options(sender, message) {
     if (message?.prefetch && (!sender.tab?.active || sender.tab.discarded || !sender.documentId)) throw Error('E_PAGE_TARGET');
-    const target=await this.binding(sender);
+    const target=await this.binding(sender,'verify');
     if (!target || message && (message.key!==target.key || message.url!==target.url)) throw Error('E_PAGE_TARGET');
+    if (target.item) {
+      if (sender.popup || !target.options) throw Error('E_PAGE_TARGET');
+      const {levels,default_quality,reason}=target.options;
+      return {quality:QUALITY_PRESETS,levels,default_quality,reason};
+    }
     return this.optionsForTarget(sender,target,message);
   }
   async optionsForTarget(sender,target,message) {
@@ -390,6 +424,7 @@ export class PageTools {
   }
   async subtitles(message,sender,save=false) {
     const target=await this.binding(sender);
+    if (target?.item) throw Error('E_PAGE_TARGET');
     if (!target || target.key!==message.key || target.url!==message.url || sender.popup || !sender.documentId) throw Error('E_PAGE_TARGET');
     const {language,automatic}=message;
     if (save && (typeof automatic!=='boolean' || typeof language!=='string' || !/^[A-Za-z][A-Za-z0-9_-]{0,39}$/.test(language))) throw Error('E_INVALID_REQUEST');
@@ -427,6 +462,7 @@ export class PageTools {
   }
   async deliverArtifact(message,sender,kind) {
     const target = await this.binding(sender);
+    if (target?.item) throw Error('E_PAGE_TARGET');
     if (!target || target.key !== message.key || target.url !== message.url) throw Error('E_PAGE_TARGET');
     if (!/^[a-f0-9-]{36}$/.test(message.request_id || '')) throw Error('E_INVALID_REQUEST');
     const options = await this.optionsForTarget(sender,target);

@@ -616,7 +616,7 @@ fn execute(
             events,
         };
         let mut accepted = accepted.clone();
-        if prepared.input.page().is_none() {
+        if prepared.input.page().is_none() && accepted.pinterest_item.is_none() {
             adapters::anonymous::resolve_share(&mut accepted, &context, Some(&prepared.share_target)).map_err(|code| {
                 adapter_failure = Some(diagnostics::known(&code, "resolve"));
                 code

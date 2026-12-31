@@ -178,6 +178,15 @@ fn delivery_rank(stream: &Value) -> (u8, u8) {
     (video_rank, audio_rank)
 }
 impl Discovery {
+    pub(super) fn progressive(item_id: String, streams: Vec<Value>, duration: Option<f64>) -> Self {
+        let source_audio = if streams.iter().any(|stream| SourceAudio::codec(&stream["audio_codec"]) == SourceAudio::Required) {
+            SourceAudio::Required
+        } else { SourceAudio::Unknown };
+        Self { item_id, streams, duration, source_audio, associated_audio: Vec::new() }
+    }
+    pub(super) fn item_id(&self) -> &str { &self.item_id }
+    pub(super) fn streams(&self) -> &[Value] { &self.streams }
+
     #[cfg(test)]
     pub(crate) fn comparison_metadata(&self,input:&str)->Value {
         use sha2::Digest;
@@ -282,7 +291,7 @@ pub(in crate::download) fn try_candidates<T>(
         .into())
 }
 
-fn failure(code: &str) -> Failure {
+pub(super) fn failure(code: &str) -> Failure {
     match code {
         "E_QUALITY_UNAVAILABLE"|"E_QUALITY_MISMATCH"|"E_QUALITY_UNVERIFIED"=>diagnostics::known(code,"verify"),
         "E_CANCELLED" => Failure::new(FailureCode::Cancelled, "transfer"),
@@ -335,7 +344,7 @@ pub(crate) fn execute(
             Some(discovery)=>discovery,
             None=>discover(page,context.workspace(),context.requirements.environment(context.workspace())?,context.control,context.observer.clone())?,
         };
-        transfer_discovery(request,&page.work,discovery,component.sha256(),"browser_current_page",context,&mut candidate_failure)
+        transfer_discovery(request,Binding::Work(&page.work),discovery,component.sha256(),"browser_current_page",context,&mut candidate_failure)
     };
     let result = run().map_err(|code| {
         let mut failure = failure(&code);
@@ -348,7 +357,7 @@ pub(crate) fn execute(
     result
 }
 pub(crate) fn execute_discovery(request:&crate::download::contract::ExecutionRequest,work:&crate::download::work_identity::WorkKey,discovery:Discovery,extractor_sha:&str,input_source:&str,context:&ExecutionContext<'_>)->Result<crate::download::contract::ProducedArtifact,String>{
-    transfer_discovery(request,work,discovery,extractor_sha,input_source,context,&mut None)
+    transfer_discovery(request,Binding::Work(work),discovery,extractor_sha,input_source,context,&mut None)
 }
 // The capsule entry has already excluded clips and covers. Document fallback shares this path.
 // With aria2's -k1M a range shorter than two minimum pieces cannot split.
@@ -361,61 +370,78 @@ pub(super) fn small_browser_mp4(input_source: &str, stream: &Value) -> bool {
             .is_some_and(|bytes| (1..TWO_PIECES).contains(&bytes))
 }
 
-fn transfer_discovery(request:&crate::download::contract::ExecutionRequest,work:&crate::download::work_identity::WorkKey,discovery:Discovery,extractor_sha:&str,input_source:&str,context:&ExecutionContext<'_>,candidate_failure:&mut Option<CurrentPageCandidateFailure>)->Result<crate::download::contract::ProducedArtifact,String>{
+pub(super) enum Binding<'a> {
+    Work(&'a crate::download::work_identity::WorkKey),
+    Pinterest,
+}
+
+pub(super) fn transfer_discovery(
+    request: &crate::download::contract::ExecutionRequest,
+    binding: Binding<'_>,
+    discovery: Discovery,
+    extractor_sha: &str,
+    input_source: &str,
+    context: &ExecutionContext<'_>,
+    candidate_failure: &mut Option<CurrentPageCandidateFailure>,
+) -> Result<crate::download::contract::ProducedArtifact, String> {
+    use crate::download::public_transfer::MediaSite;
     use sha2::Digest;
-        let identity = Identity {
-            id: work.alias(),
-            title: work.id.clone(),
-            site: Site::Generic,
-            part: None,
+    let key = request.accepted.provisional_key();
+    let (site, id, title, aliases) = match binding {
+        Binding::Work(work) => (MediaSite::Work(work.site), work.alias(), work.id.clone(), vec![work.alias(), key]),
+        Binding::Pinterest => {
+            if request.accepted.pinterest_item.as_deref() != Some(discovery.item_id.as_str()) {
+                return Err("E_IDENTITY".into());
+            }
+            let pin = crate::download::request::pinterest_pin(&request.accepted.intent.url).ok_or("E_IDENTITY")?;
+            (MediaSite::Pinterest, key.clone(), format!("Pinterest {pin}"), vec![key])
+        }
+    };
+    let identity = Identity { id, title, site: Site::Generic, part: None };
+    let proof = IdentityAttestation { identity: identity.clone(), aliases };
+    context.admit(&proof).map_err(|failure| failure.code)?;
+    let choices = discovery.choices_exact(request.accepted.intent.quality,request.accepted.exact_short_edge);
+    if choices.is_empty() && request.accepted.exact_short_edge.is_some() {return Err("E_QUALITY_UNAVAILABLE".into());}
+    let result=try_candidates(&choices, candidate_failure, |index, stream| {
+        let audio = AudioContract {
+            source: discovery.source_audio,
+            selected: SourceAudio::codec(&stream["audio_codec"]),
         };
-        let proof = IdentityAttestation {
-            identity: identity.clone(),
-            aliases: vec![work.alias(), request.accepted.object.provisional_key()],
-        };
-        context.admit(&proof).map_err(|failure| failure.code)?;
-        let choices = discovery.choices_exact(request.accepted.intent.quality,request.accepted.exact_short_edge);
-        if choices.is_empty() && request.accepted.exact_short_edge.is_some() {return Err("E_QUALITY_UNAVAILABLE".into());}
-        let result=try_candidates(&choices, candidate_failure, |index, stream| {
-            let audio = AudioContract {
-                source: discovery.source_audio,
-                selected: SourceAudio::codec(&stream["audio_codec"]),
-            };
-            audio.transferable()?;
-            let name = format!("candidate-{index}");
-            let directory = context.workspace().join(&name);
-            std::fs::create_dir(&directory).map_err(|_| "E_STORAGE")?;
-            let attempt = context.with_workspace(&directory);
-            context.emit(AdapterEvent::Transferring);
-            let (source, routing) = super::yt_dlp::page_media::download(
-                stream["url"].as_str().ok_or("E_PAGE_RESPONSE")?,
-                work.site,
-                #[cfg(windows)]
-                small_browser_mp4(input_source, stream),
-                &attempt,
-            )?;
-            crate::download::public_transfer::validate_local_mp4(&source)?;
-            let require_audio = matches!(input_source, "anonymous_document" | "authorized_document")
-                && discovery.source_audio == SourceAudio::Unknown;
-            let mut artifact = super::yt_dlp::local_output::finalize(
-                &source, &identity, request, &attempt, audio, require_audio, stream,
-            ).map_err(|code| {
-                // Never download a second candidate after the user chose the original.
-                if context.control.encoding_skip.sent().is_some() && code != "E_CANCELLED" {
-                    "E_SKIP_OUTPUT".to_string()
-                } else { code }
-            })?;
-            artifact.relative_path = std::path::Path::new(&name).join(&artifact.relative_path);
-            let receipt = serde_json::json!({"schema":1,"input_source":input_source,"extractor_protocol":1,"extractor_sha256":extractor_sha,"work_alias":work.alias(),"item_sha256":format!("{:x}",sha2::Sha256::digest(discovery.item_id.as_bytes())),"stream_sha256":format!("{:x}",sha2::Sha256::digest(stream["id"].as_str().unwrap_or("").as_bytes())),"source_audio":discovery.source_audio,"selected_audio":audio.selected,"associated_audio_items":discovery.associated_audio.len(),"candidate_index":index,"quality":request.accepted.intent.quality,"exact_short_edge":request.accepted.exact_short_edge,"selected_width":stream["width"].as_u64(),"selected_height":stream["height"].as_u64(),"transfer":routing,"downloader":"yt-dlp","output":"local_only"});
-            context
-                .write_evidence(
-                    "current-page-selection.json",
-                    &serde_json::to_vec(&receipt).map_err(|_| "E_STORAGE")?,
-                )
-                .map_err(|_| "E_STORAGE")?;
-            Ok(artifact)
-        });
-        result.map_err(|code|if request.accepted.exact_short_edge.is_some() && code=="E_PAGE_CANDIDATES_EXHAUSTED"{"E_QUALITY_UNAVAILABLE".into()}else{code})
+        audio.transferable()?;
+        let name = format!("candidate-{index}");
+        let directory = context.workspace().join(&name);
+        std::fs::create_dir(&directory).map_err(|_| "E_STORAGE")?;
+        let attempt = context.with_workspace(&directory);
+        context.emit(AdapterEvent::Transferring);
+        let (source, routing) = super::yt_dlp::page_media::download(
+            stream["url"].as_str().ok_or("E_PAGE_RESPONSE")?,
+            site,
+            #[cfg(windows)]
+            small_browser_mp4(input_source, stream),
+            &attempt,
+        )?;
+        crate::download::public_transfer::validate_local_mp4(&source)?;
+        let require_audio = matches!(input_source, "anonymous_document" | "authorized_document")
+            && discovery.source_audio == SourceAudio::Unknown;
+        let mut artifact = super::yt_dlp::local_output::finalize(
+            &source, &identity, request, &attempt, audio, require_audio, stream,
+        ).map_err(|code| {
+            // Never download a second candidate after the user chose the original.
+            if context.control.encoding_skip.sent().is_some() && code != "E_CANCELLED" {
+                "E_SKIP_OUTPUT".to_string()
+            } else { code }
+        })?;
+        artifact.relative_path = std::path::Path::new(&name).join(&artifact.relative_path);
+        let receipt = serde_json::json!({"schema":1,"input_source":input_source,"extractor_protocol":1,"extractor_sha256":extractor_sha,"work_alias":identity.id,"item_sha256":format!("{:x}",sha2::Sha256::digest(discovery.item_id.as_bytes())),"stream_sha256":format!("{:x}",sha2::Sha256::digest(stream["id"].as_str().unwrap_or("").as_bytes())),"source_audio":discovery.source_audio,"selected_audio":audio.selected,"associated_audio_items":discovery.associated_audio.len(),"candidate_index":index,"quality":request.accepted.intent.quality,"exact_short_edge":request.accepted.exact_short_edge,"selected_width":stream["width"].as_u64(),"selected_height":stream["height"].as_u64(),"transfer":routing,"downloader":"yt-dlp","output":"local_only"});
+        context
+            .write_evidence(
+                "current-page-selection.json",
+                &serde_json::to_vec(&receipt).map_err(|_| "E_STORAGE")?,
+            )
+            .map_err(|_| "E_STORAGE")?;
+        Ok(artifact)
+    });
+    result.map_err(|code|if request.accepted.exact_short_edge.is_some() && code=="E_PAGE_CANDIDATES_EXHAUSTED"{"E_QUALITY_UNAVAILABLE".into()}else{code})
 }
 
 #[cfg(test)]

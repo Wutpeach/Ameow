@@ -6,7 +6,15 @@ Use an existing verified snapshot directly for Douyin jingxuan, Xiaohongshu bare
 
 A generated identity URL cannot substitute for an observed work URL. Desktop links retain their existing normalization. A settled, unadmitted native resolution can fall back once on explicit unsupported URL or a confirmed same-work format gap. Exact selections retain their exact edge. Never retry access, identity, cancellation, network, storage or delivery failures through a different parser.
 
-Local component provisioning requires a debug build with `dev-tools`. It does not configure the ordinary application, install an extension, or publish a component. Release builds have no local component provisioning API. Production optional component metadata is currently unconfigured.
+Local component provisioning requires a debug build with `dev-tools`. It does not configure the ordinary application, install an extension, or publish a component. Release builds have no local component provisioning API. Production loads trusted releases under the existing signature, digest, version and rollback rules.
+
+## Pinterest carousel (whole video only)
+
+The extension and Host negotiate `pinterest_carousel_v1` on protocol 1. The Host checks the same capability on a running owner. This indicates command support only. An active Extractor before 0.1.1, a disabled component, or a missing verified local runtime can leave the capsule unavailable. Keep the original three sites' minimum at 0.1.0. Discovery does not install an update or override a chosen version. Use the managed update action to advance a cached older release.
+
+* `pinterest_candidates` takes only the canonical HTTPS www.pinterest.com Pin URL. The owner (or standalone Host with the desktop closed) obtains an anonymous PinResource snapshot. It supplies just the response data object as JSON to the offline component, with the same parent URL as input and document. Return only the decimal parent string, item strings, SHA-256 digests of complete MP4 URLs and per-item quality options. Never forward browser credentials or player URLs.
+* The isolated world requires an unambiguous active closeup player, matching literal src and currentSrc and one exact digest. Recheck document, generation and selection after asynchronous calls. `submit_pinterest` carries the canonical parent, a decimal `slot_id:video_id` string and optionally a preset or exact short edge. Use the standard request ID and acceptance receipt. Never resend as a parent submission.
+* Queue admission and duplicate checks include the pair. Execution and explicit retry resolve a fresh snapshot with that exact selection and only transfer a verified matching item using the managed media path. Missing or conflicting items fail closed. Popup, clips and side artifacts do not select carousel items. Pasted URLs never infer an active slide.
 
 ## Transfer and delivery
 
