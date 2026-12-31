@@ -5,7 +5,7 @@ import { mediaForPage, sitePlayers } from './player.mjs';
 const players = sitePlayers(location.hostname);
 const select = () => {
   const tools = globalThis.ameowPageTools || {};
-  return players ? (tools.sitePlayers || players).select(tools) : mediaForPage(tools.video);
+  return players ? (tools.sitePlayers || players).select(tools,{popup:true}) : mediaForPage(tools.video);
 };
 const initial = !document.hidden && select();
 globalThis.ameowPopupMedia = initial ? bind(initial) : null;
