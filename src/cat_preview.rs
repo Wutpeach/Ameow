@@ -28,12 +28,14 @@ pub fn element(choice: CatAppearance, night: bool, logical_size: f32) -> AnyElem
         move |bounds, _, window, cx| {
             let scale = window.scale_factor();
             let side = (logical_size * scale).round().max(1.) as u32;
+            // GPUI retires keys missing from the next frame. Keep the two coats together.
             let state = window.use_keyed_state(
-                ("cat-preview", choice.index() * 2 + usize::from(night)),
+                ("cat-preview", choice.index()),
                 cx,
-                |_, _| None::<(u32, Arc<RenderImage>)>,
+                |_, _| [None::<(u32, Arc<RenderImage>)>, None],
             );
-            let image = state.update(cx, |cache, cx| {
+            let image = state.update(cx, |coats, cx| {
+                let cache = &mut coats[usize::from(night && choice == CatAppearance::Classic)];
                 if !cache.as_ref().is_some_and(|(s, _)| *s == side) {
                     let image = classic_preview(&cx.svg_renderer(), choice, night, side);
                     if let Some((_, old)) = cache.replace((side, image)) {

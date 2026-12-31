@@ -179,6 +179,7 @@ struct Projection {
     preview: bool,
     path: Option<PathBuf>,
     pending: bool,
+    theme_pending: bool,
     status: SettingsStatus,
     error: Option<String>,
     night: bool,
@@ -229,9 +230,10 @@ impl Projection {
             preview: main.preview.is_some(),
             path: settings.map(|s| s.output_dir.clone()),
             pending: ui.is_some_and(|ui| ui.settings_pending),
+            theme_pending: ui.is_some_and(|ui| ui.pending_theme().is_some()),
             status: ui.map_or(SettingsStatus::Idle, |ui| ui.settings_status.clone()),
             error: ui.and_then(|ui| ui.startup_error.clone()),
-            night: main.night,
+            night: main.displayed_night(),
             reduced: main.model.reduced,
             language: main.language,
             shortcut: settings.map(|settings| settings.shortcut.clone()),
@@ -245,8 +247,8 @@ impl Projection {
             shortcut_error: main.shortcut.error.clone(),
             shortcut_pending: main.shortcut.is_pending(),
             shortcut_failed_save: ui.is_some_and(|ui| ui.shortcut_save_failed()),
-            preferences: settings
-                .map(|s| (s.theme, s.language, s.tray_icon)),
+            preferences: ui.zip(settings)
+                .map(|(ui, s)| (ui.pending_theme().unwrap_or(s.theme), s.language, s.tray_icon)),
             cat_appearance: settings.map(|s| s.appearance()),
             queue: ui.and_then(|ui| ui.snapshot.clone()),
             preparation_retry_available: ui.is_some_and(|ui| ui.preparation_retry_available()),
@@ -662,14 +664,13 @@ impl SettingsWindow {
     }
     fn save_preferences(
         &mut self,
+        kind: PreferenceKind,
         theme: ThemePreference,
         language: LanguagePreference,
         cx: &mut Context<Self>,
     ) {
         if self.projection.preview { return; }
-        if self.projection.pending || self.picker_pending || self.projection.preferences.is_none() {
-            return;
-        }
+        if !self.preference_available(kind) { return; }
         self.notice = None;
         let admitted = self
             .main
@@ -678,7 +679,14 @@ impl SettingsWindow {
                 let admitted = main
                     .downloads
                     .as_mut()
-                    .is_some_and(|ui| ui.request_preferences(theme, language, now));
+                    .is_some_and(|ui| if matches!(kind, PreferenceKind::Theme) {
+                        ui.request_theme(theme, now)
+                    } else {
+                        ui.request_preferences(theme, language, now)
+                    });
+                if admitted && matches!(kind, PreferenceKind::Theme) && theme == ThemePreference::System {
+                    main.system_preferences = crate::ui_text::SystemPreferences::read();
+                }
                 cx.notify();
                 admitted
             })
@@ -863,7 +871,7 @@ impl SettingsWindow {
             .child(self.reduced_motion_row(cx))
             .child(self.group_separator())
             .child(self.group_heading(l.text("外观", "Appearance")))
-            .child(row(l.text("主题", "Theme"), self.appearance_choices(PreferenceKind::Theme, enabled, cx)))
+            .child(row(l.text("主题", "Theme"), self.appearance_choices(PreferenceKind::Theme, self.preference_available(PreferenceKind::Theme), cx)))
             .child(self.appearance_choices(PreferenceKind::TrayIcon, enabled, cx))
             .child(self.group_separator())
             .child(row(l.text("语言", "Language"), self.preference_select(1, l.text("语言", "Language"), enabled, cx)));
@@ -893,7 +901,8 @@ impl SettingsWindow {
             .into_any_element()
     }
     fn preference_available(&self, kind: PreferenceKind) -> bool {
-        !self.passive.get() && !self.picker_pending && !kind.blocked_by_save(self.projection.pending)
+        let pending = self.projection.pending && !(matches!(kind, PreferenceKind::Theme) && self.projection.theme_pending);
+        !self.passive.get() && !self.picker_pending && !kind.blocked_by_save(pending)
             && kind.selected(&self.projection).is_some()
     }
     fn set_preference_open(&mut self, index: usize, open: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -1087,8 +1096,8 @@ impl SettingsWindow {
                     ThemePreference::Light,
                     ThemePreference::Dark,
                 ][index];
-                if next != theme {
-                    self.save_preferences(next, language, cx);
+                if next != theme || self.projection.theme_pending {
+                    self.save_preferences(kind, next, language, cx);
                     return;
                 }
             } else if matches!(kind, PreferenceKind::Language) {
@@ -1098,7 +1107,7 @@ impl SettingsWindow {
                     LanguagePreference::English,
                 ][index];
                 if next != language {
-                    self.save_preferences(theme, next, cx);
+                    self.save_preferences(kind, theme, next, cx);
                     return;
                 }
 

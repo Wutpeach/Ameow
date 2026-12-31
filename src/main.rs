@@ -349,7 +349,7 @@ struct Prototype {
     spring_hover: magnetic_spring::Hover,
     state_press: Option<(StateActions, StateButton)>,
     ui_motion: ui_motion::Motion,
-    full_material: full_surface::Material,
+    full_material: [full_surface::Material; 2],
     corner_art: full_corner::CatArt,
     #[cfg(any(test, all(feature = "app-update-fixture", debug_assertions)))]
     fixture_appearance: Option<ameow_next::cat_appearance::CatAppearance>,
@@ -431,9 +431,24 @@ impl Prototype {
                 cx.notify();
             });
         });
+        let (settings_ready, mut settings_replies) = futures::channel::mpsc::channel(1);
         let downloads = if options.preview { Some(download_ui::DownloadUi::controlled_preview()) } else if let Some(path) = options.queue_fixture {
             Some(download_ui::DownloadUi::fixture(path))
-        } else { (!options.fixture).then(download_ui::DownloadUi::start) };
+        } else { (!options.fixture).then(|| download_ui::DownloadUi::start(settings_ready)) };
+        // Keep the regular snapshot cadence, but consume a saved preference immediately.
+        cx.spawn_in(window, async move |this, cx| {
+            use futures::StreamExt;
+            while settings_replies.next().await.is_some() {
+                if this.update_in(cx, |this, window, cx| this.poll_downloads(window, cx)).is_err() { break; }
+            }
+        }).detach();
+        cx.observe_window_appearance(window, |this, _, cx| {
+            if this.production_preferences {
+                this.system_preferences = ui_text::SystemPreferences::read();
+                this.refresh_preferences(cx);
+                cx.notify();
+            }
+        }).detach();
         let tray = if !options.fixture || (options.tray_fixture && !options.preview) {
             match tray::Tray::new() {
                 Ok(tray) => {
@@ -471,7 +486,7 @@ impl Prototype {
         });
         let mut this = Self {
             surface_menu: context_menu::Menu::default(),
-            full_material: full_surface::Material::default(),
+            full_material: Default::default(),
             corner_art: full_corner::CatArt::default(),
             #[cfg(any(test, all(feature = "app-update-fixture", debug_assertions)))]
             fixture_appearance: None,
@@ -600,6 +615,12 @@ impl Prototype {
                 cx.notify();
             });
         }));
+    }
+    /// Pending choices are visual only. Other windows still read the confirmed night value.
+    fn displayed_night(&self) -> bool {
+        self.downloads.as_ref().and_then(|ui| ui.pending_theme()).map_or(self.night, |theme| {
+            self.system_preferences.effective(theme, Default::default()).0
+        })
     }
     fn refresh_preferences(&mut self,cx:&mut Context<Self>) {
         if self.shortcut_allowed && let Some(settings) = self.downloads.as_ref().and_then(|ui| ui.settings_ref()) {
@@ -964,7 +985,8 @@ impl Render for Prototype {
         let dt_actual_ms = timestamp_us.saturating_sub(self.last_frame_us) as f64 / 1000.;
         self.last_frame_us = timestamp_us;
         self.advance(window, cx);
-        tokens::sync_kit_theme(self.night, cx);
+        let night = self.displayed_night();
+        tokens::sync_kit_theme(night, cx);
         if cx.reduce_motion() != self.model.reduced { cx.set_reduce_motion(self.model.reduced); }
         let cpu_advance_us = render_start.elapsed().as_micros();
         let now = self.now();
@@ -978,7 +1000,7 @@ impl Render for Prototype {
         ];
         let g = native::presented_geometry(g, drawable);
         self.presented_geometry = g;
-        let p = Palette::new(self.night);
+        let p = Palette::new(night);
         let appearance = self.cat_appearance();
         let native = self.native.as_ref().unwrap();
         let cursor = Native::try_cursor();
@@ -1006,7 +1028,7 @@ impl Render for Prototype {
         { self.fixture_mascot_wake = mascot_delay; }
         let mascot_alpha = self.mascot_reveal.alpha();
         let surface_frame = mascot::SurfaceFrame::new(g);
-        let surface_image = self.mascot.image(self.night, surface_frame, mascot_alpha, mascot_scene, window, cx);
+        let surface_image = self.mascot.image(night, surface_frame, mascot_alpha, mascot_scene, window, cx);
         if let Some(log) = &mut self.telemetry {
             let pose = self.mascot.pose;
             let _ = writeln!(log, "{}", serde_json::json!({
@@ -1017,7 +1039,7 @@ impl Render for Prototype {
                 "success_alpha":self.model.success_alpha(now),
                 "directory_alpha":self.model.directory.map(|d| d.alpha(now, self.model.reduced)),
                 "raster_us":self.mascot.raster_us, "prepare_us":self.mascot.prepare_us,
-                "scale":scale, "night":self.night, "reduced":self.model.reduced
+                "scale":scale, "night":night, "reduced":self.model.reduced
             }));
             let _ = log.flush();
         }
@@ -1072,7 +1094,8 @@ impl Render for Prototype {
         #[cfg(not(target_os = "macos"))]
         let alpha = ((self.model.fullness - 0.72) / 0.28).clamp(0., 1.);
         #[cfg(target_os = "macos")]
-        let alpha = ((((g.gutter - 10.) / 4.) - 0.72) / 0.28).clamp(0., 1.);
+        let alpha = ((g.expansion() - 0.72) / 0.28).clamp(0., 1.);
+        let material_alpha = g.material_opacity();
         self.visual_offset = visual_offset;
         let show_corner = self.corner_visible(g) && native.visible();
         let corner_available = show_corner && !self.window_dragging();
@@ -1193,11 +1216,14 @@ impl Render for Prototype {
                     }
                 }),
             ).child(self.full_bounds.probe("body"));
-        let material_image = self.full_material.image(p, stage, window.scale_factor(), window, cx);
+        let material_image = self.full_material[usize::from(night)].image(p, stage, window.scale_factor(), window, cx);
         let material_radius = g.radius.min(g.surface * 0.5);
-        let material = canvas(|_, _, _| (), move |bounds, _, window, _| {
+        let material_canvas = canvas(|_, _, _| (), move |bounds, _, window, _| {
             let _ = window.paint_image(bounds, bounds, Corners::all(px(material_radius)), material_image, 0, false);
-        }).absolute().left(px(surface_origin)).top(px(surface_origin)).size(px(g.surface)).opacity(alpha);
+        }).size_full();
+        // Canvas paint_image inherits opacity from its parent, not its own layout style.
+        let material = div().absolute().left(px(surface_origin)).top(px(surface_origin))
+            .size(px(g.surface)).opacity(material_alpha).child(material_canvas);
         let actions = self.state_actions();
         // Read the same surface-local pointer as the corner tools, including when
         // the first skippable snapshot arrives under a stationary pointer.
@@ -1307,7 +1333,7 @@ impl Render for Prototype {
         let surface_extra = self.model.window_motion.extra;
         // Endpoint elasticity belongs to the Surface alone; shadow uses native travel.
         let shadow_surface = g.native - 2. * g.gutter;
-        let shadow_fullness = ((g.gutter - 10.) / 4.).clamp(0., 1.);
+        let shadow_fullness = g.expansion();
         let shadow_blur = g.gutter * 0.5 - 2.;
         let shadow_offset = 1. + shadow_fullness;
         let shadow_alpha = (if p.night { 0.24 } else { 0.085 }) * (0.72 + 0.28 * shadow_fullness);
@@ -1352,7 +1378,7 @@ impl Render for Prototype {
             .size(px(g.native))
             .child(shadow)
             .child(surface_paint)
-            .when(alpha > 0.001, |group| group.child(material))
+            .when(material_alpha > 0., |group| group.child(material))
             .child(surface)
             .when(content_alpha > 0.001, |group| group.child(main_content))
             .when(menu_open, |group| group.child(self.surface_menu_page(cx)));
