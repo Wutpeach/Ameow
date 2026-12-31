@@ -15,8 +15,8 @@ use windows::Win32::{
     Foundation::{HWND, RECT},
     Graphics::Dwm::{DWMNCRP_DISABLED, DWMWA_NCRENDERING_POLICY, DwmSetWindowAttribute},
     UI::WindowsAndMessaging::{
-        GetSystemMetrics, SM_CXSCREEN, SM_CYSCREEN, HWND_TOPMOST, SWP_NOOWNERZORDER, SWP_SHOWWINDOW, SetForegroundWindow,
-        SetWindowPos, SWP_NOACTIVATE,
+        GetSystemMetrics, HWND_TOPMOST, SM_CXSCREEN, SM_CYSCREEN, SW_SHOW, SW_SHOWNA,
+        SWP_NOACTIVATE, SWP_NOOWNERZORDER, SetForegroundWindow, SetWindowPos, ShowWindow,
     },
 };
 
@@ -332,7 +332,11 @@ impl TrayPopup {
 impl Render for TrayPopup {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.motion.begin(self.projection.reduced);
-        let presence = self.motion.presence("tray-presence", !self.closing);
+        let presence = if cfg!(target_os = "windows") && !self.projection.preview {
+            self.motion.presence_for("tray-presence", !self.closing, 0, crate::ui_motion::EXIT_MS, 0)
+        } else {
+            self.motion.presence("tray-presence", !self.closing)
+        };
         if self.closing && !presence.visible() { window.remove_window(); }
         let highlight = self.motion.presence("tray-row-highlight", self.selected.is_some_and(|i| (1..=3).contains(&i)));
         let row_y = self.motion.value("tray-row-position", match self.selected { Some(2) => 85., Some(3) => 122., _ => 53. });
@@ -692,6 +696,7 @@ impl Prototype {
                         }) else {
                             return;
                         };
+                        let mut app = cx.to_async();
                         cx.foreground_executor()
                             .spawn(async move {
                                 unsafe {
@@ -703,15 +708,20 @@ impl Prototype {
                                         &policy as *const _ as _,
                                         std::mem::size_of_val(&policy) as u32,
                                     );
-                                    let _ = SetWindowPos(
+                                    // Size the swap chain before ShowWindow triggers GPUI's WM_SHOWWINDOW draw.
+                                    if SetWindowPos(
                                         hwnd,
                                         Some(HWND_TOPMOST),
                                         pos.x,
                                         pos.y,
                                         (width * scale).round() as i32,
                                         (height * scale).round() as i32,
-                                        SWP_SHOWWINDOW | SWP_NOOWNERZORDER | if preview { SWP_NOACTIVATE } else { Default::default() },
-                                    );
+                                        SWP_NOOWNERZORDER | SWP_NOACTIVATE,
+                                    ).is_err() {
+                                        let _ = handle.update(&mut app, |_, window, _| window.remove_window());
+                                        return;
+                                    }
+                                    let _ = ShowWindow(hwnd, if preview { SW_SHOWNA } else { SW_SHOW });
                                     if !preview { let _ = SetForegroundWindow(hwnd); }
                                 }
                             })
