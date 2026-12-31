@@ -1,6 +1,6 @@
 {
   "windows": {
-    "version": "0.6.0",
+    "version": "0.6.1",
     "artifacts": {
       "yt-dlp": "838224680e56894d2873fad6441c29a6f52641d96f7ecfd03dd3c799be53a9d7",
       "deno": "a450f28de01bcad49005eb4a1963883e871c19a0a1f642292882e5d079f3482d",
@@ -26,7 +26,7 @@
     }
   },
   "macos": {
-    "version": "0.6.0",
+    "version": "0.6.1",
     "artifacts": {
       "python": "2b0c3a141c5af9ea19383ecfc42fd52158e9ef74cfdaf5a18050534436bf27b1",
       "yt-dlp": "64dc23fcd1838b1c085d20b4e60c63add7d8847f93348f58f28dc91ddf9a07cf",
