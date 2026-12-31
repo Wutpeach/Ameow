@@ -32,9 +32,9 @@
       "sha256": "99CF31F94CF4AEBA511D152EA1944FBC8C757F6469CB1C90F2815AB93CB816A5"
     },
     {
-      "kind": "Extractor 0.1.0 dependencies",
-      "source": "distribution/notices/Extractor-0.1.0.txt",
-      "sha256": "6421303F180952AA9635C5F84526A96A90D0B45406759568EF918323142E18B0"
+      "kind": "Extractor 0.1.1 dependencies",
+      "source": "distribution/notices/Extractor-0.1.1.txt",
+      "sha256": "875B78EF13C165422608E640BF76A0A1C4C03B7D2E8A24AA0C6E8F237966AEA7"
     },
     {
       "platform": "windows",

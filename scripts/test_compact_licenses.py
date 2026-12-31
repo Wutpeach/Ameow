@@ -51,7 +51,7 @@ class CompactLicenses(unittest.TestCase):
                 index, extra = companion.split('\nE1\n==\n')
                 texts['E1'], texts['E2'] = extra.split('\nutf_types 1.0.0 / COPYRIGHT\nE2\n==\n')
                 section = page.split('<h2 id=extractor>')[1].split('</pre>')[0]
-                self.assertIn('Ameow Extractor 0.1.0', section)
+                self.assertIn('Ameow Extractor 0.1.1', section)
                 self.assertEqual(re.findall(r'href="#([TE]\d+)"', section),
                                  re.findall(r'(?m)^  .+: ([TE]\d+)$', index))
                 self.assertTrue({'E1', 'E2'} <= blocks.keys())
