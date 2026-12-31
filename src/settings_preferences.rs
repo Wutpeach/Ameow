@@ -108,7 +108,8 @@ impl PreferenceKind {
             ],
             Self::Language => vec![l.text("跟随系统", "System"), "简体中文", "English"],
             Self::TrayIcon => vec![l.text("阿喵", "Classic"), "Ameow Blue", "Apricot",
-                l.text("奶团", "Milk"), l.text("小橘", "Ginger"), l.text("煤球", "Soot")],
+                l.text("奶团", "Milk"), l.text("小橘", "Ginger"), l.text("煤球", "Soot"),
+                l.text("花卷", "Huajuan")],
             Self::Encoding => vec![l.text("自动", "Automatic"), "GPU", "CPU"],
             Self::Quality => vec![
                 l.text("最高", "Highest"),
@@ -613,6 +614,15 @@ impl SettingsWindow {
 mod tests {
     use super::*;
     use core::prelude::v1::test;
+    use ameow_next::cat_appearance::CatAppearance;
+    #[test]
+    fn cat_menu_labels_follow_preview_order() {
+        for (language, expected) in [(Language::Chinese, "花卷"), (Language::English, "Huajuan")] {
+            let labels = PreferenceKind::TrayIcon.labels(language);
+            assert_eq!(labels.len(), CatAppearance::ALL.len());
+            assert_eq!(labels[CatAppearance::Huajuan.index()], expected);
+        }
+    }
     #[test]
     fn nonpreset_countdown_is_readable_in_both_languages() {
         assert_eq!(recording_countdown_label(1, Language::English), "1 second");

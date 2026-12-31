@@ -27,10 +27,7 @@ pub fn classic_source(choice: CatAppearance, night: bool, corner: bool) -> &'sta
     pair[usize::from(corner)]
 }
 pub fn is_crayon(choice: CatAppearance) -> bool {
-    matches!(
-        choice,
-        CatAppearance::Milk | CatAppearance::Ginger | CatAppearance::Soot
-    )
+    !choice.is_classic()
 }
 
 /// Deform control points above the ear's sloping root. The root and cheek stay fixed.

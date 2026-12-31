@@ -1,4 +1,4 @@
-"""Save, restart and capture six cats through the owned native settings transport.
+"""Save, restart and capture all cats through the owned native settings transport.
 
 Requires the app-update-fixture,screen-tools-fixture,notes-fixture debug build.
 All rendering is GPUI on an owned, unfocused window. No system input or network.
@@ -16,7 +16,7 @@ import psutil
 from test_full_corner_native import Fixture, corner, fan_settled
 
 
-CHOICES = ("classic", "ameow_blue", "apricot", "milk", "ginger", "soot")
+CHOICES = ("classic", "ameow_blue", "apricot", "milk", "ginger", "soot", "huajuan")
 
 
 def main():
@@ -94,15 +94,37 @@ def main():
                 check(choice + ("-dark" if night else "-light"),
                       lambda s: s["night"] == night and not s["settings_pending"])
                 expected_resource = {"classic": 102 if night else 101, "ameow_blue": 103,
-                                     "apricot": 104, "milk": 105, "ginger": 106, "soot": 107}[choice]
+                                     "apricot": 104, "milk": 105, "ginger": 106, "soot": 107, "huajuan": 108}[choice]
                 check(choice + "-registered-shell-tray", lambda s: bool(s["tray"]) and
                       s["tray"]["resource"] == expected_resource and not s["tray"]["retry"] and s["tray"]["icon_loaded"])
-                if choice == "classic":
+                if choice in ("classic", "huajuan"):
                     fixture.command("appearance-settings")
-                    settings_path = fixture.root / ("settings-appearance-dark.png" if night else "settings-appearance-light.png")
-                    fixture.wait(lambda _: settings_path.exists())
-                    report["captures"].append({"path": str(settings_path),
-                                                "sha256": hashlib.sha256(settings_path.read_bytes()).hexdigest()})
+                    for stem in ("settings-appearance", "cat-menu"):
+                        settings_path = fixture.root / (stem + ("-dark.png" if night else "-light.png"))
+                        fixture.wait(lambda _: settings_path.exists())
+                        if stem == "cat-menu":
+                            state = json.loads(settings_path.with_suffix(".json").read_text(encoding="utf-8"))
+                            menu = next(s for s in state["selects"] if s["id"] == "tray-icon-menu")
+                            assert menu["open"] and state["cat_appearance"] == choice
+                            assert menu["value"] == CHOICES.index(choice)
+                            controls = {c["id"]: c["bounds"] for c in state["controls"]}
+                            with Image.open(settings_path) as shot:
+                                width, height = (v / state["scale_factor"] for v in shot.size)
+                            for i in range(len(CHOICES)):
+                                x, y, w, h = controls[f"tray-icon-menu-option-{i}"]
+                                assert 0 <= x < x + w <= width and 0 <= y < y + h <= height
+                                assert y + h <= controls["tray-icon-menu"][1]
+                            trace = json.loads(settings_path.with_suffix(".trace.json").read_text(encoding="utf-8"))
+                            initial = CHOICES.index(choice)
+                            following = (initial + 1) % len(CHOICES)
+                            assert trace[0]["menu"]["cursor"] == following, trace
+                            assert trace[6]["menu"]["focused"], trace
+                            assert [(step["menu"]["open"], step["menu"]["value"]) for step in trace] == [
+                                (True, initial), (False, initial), (True, initial), (False, initial),
+                                (True, initial), (True, initial), (False, following), (True, following), (False, 6),
+                            ], trace
+                        report["captures"].append({"path": str(settings_path),
+                                                   "sha256": hashlib.sha256(settings_path.read_bytes()).hexdigest()})
                     save()
                 fixture.command("pointer", x=10, y=10)
                 fixture.command("full")
@@ -119,7 +141,7 @@ def main():
                         fixture.command("pose", state=state)
                         capture(choice + ("-dark-" if night else "-light-") + state.replace("mascot-", "").replace("@", "-"))
                     fixture.command("pose", state=None)
-                if choice in ("milk", "ginger", "soot"):
+                if choice in ("milk", "ginger", "soot", "huajuan"):
                     before = fixture.state()["mascot_pose"]
                     time.sleep(1.25)
                     second = capture(choice + ("-still-dark" if night else "-still-light"))
@@ -136,6 +158,9 @@ def main():
             fixture = None
 
         fixture = Fixture(exe, output / "fan-and-idle", preferences)
+        check("fan-settings-ready", lambda s: bool(s["settings"]) and not s["settings_pending"])
+        fixture.command("appearance", value="soot")
+        check("fan-soot-confirmed", lambda s: not s["settings_pending"] and corner(s)["cat_appearance"] == "soot")
         fixture.command("pointer", x=178, y=178)
         check("inward-fan-opens", fan_settled)
         capture("soot-inward-fan")

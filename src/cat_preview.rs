@@ -5,23 +5,17 @@ use std::sync::{Arc, OnceLock};
 
 pub fn element(choice: CatAppearance, night: bool, logical_size: f32) -> AnyElement {
     if crate::mascot_layers::is_crayon(choice) {
-        static CRAYONS: OnceLock<[Arc<Image>; 3]> = OnceLock::new();
-        let images = CRAYONS.get_or_init(|| {
-            [
-                CatAppearance::Milk,
-                CatAppearance::Ginger,
-                CatAppearance::Soot,
-            ]
-            .map(|cat| {
-                Arc::new(Image::from_bytes(
-                    ImageFormat::Png,
-                    cat.preview_png(false).to_vec(),
-                ))
-            })
+        static PREVIEWS: [OnceLock<Arc<RenderImage>>; CatAppearance::ALL.len() * 2] =
+            [const { OnceLock::new() }; CatAppearance::ALL.len() * 2];
+        let outline = night && matches!(choice, CatAppearance::Soot | CatAppearance::Huajuan);
+        let image = PREVIEWS[choice.index() * 2 + usize::from(outline)].get_or_init(|| {
+            let mut pixels = image::load_from_memory(choice.preview_png(false))
+                .expect("embedded cat preview").into_rgba8();
+            if outline { pixels = crate::mascot::dark_coat_outline(&pixels); }
+            for pixel in pixels.pixels_mut() { pixel.0.swap(0, 2); }
+            Arc::new(RenderImage::new(vec![image::Frame::new(pixels)]))
         });
-        return img(images[choice.index() - 3].clone())
-            .size(px(logical_size))
-            .into_any_element();
+        return img(image.clone()).size(px(logical_size)).into_any_element();
     }
     canvas(
         |_, _, _| (),
@@ -86,7 +80,7 @@ mod tests {
             (CatAppearance::AmeowBlue, false),
             (CatAppearance::Apricot, false),
         ] {
-            for side in [38, 48, 57, 76] {
+            for side in [24, 30, 36, 48] {
                 let image = classic_preview(&renderer, cat, night, side);
                 let pixels = image.as_bytes(0).unwrap();
                 let n = side as usize;
