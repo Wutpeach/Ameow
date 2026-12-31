@@ -212,11 +212,20 @@ export class PageTools {
       return canonicalTarget(result.result.page_url,result.result);
     }
     const currentHost = ['www.douyin.com','www.xiaohongshu.com','weibo.com','www.weibo.com'].includes(host);
+    const checkFeed=async expected=>{
+      const [check]=await this.api.scripting.executeScript({target:{tabId:sender.tab.id,documentIds:[sender.documentId]},
+        world:'ISOLATED',func:captureCurrentWork,args:[expected,false,true]});
+      return check?.documentId===sender.documentId && check.result;
+    };
+    const token=host==='www.douyin.com' && sender.documentId && await checkFeed({probe:true});
     const [result] = await this.api.scripting.executeScript({ target: { tabId: sender.tab.id, ...(sender.documentId ? {documentIds:[sender.documentId]} : {frameIds:[0]}) }, world: "MAIN", func: currentHost ? captureCurrentWork : readPlayer, ...(currentHost ? {args:[null,false]} : {}) });
     if (sender.documentId && result?.documentId && sender.documentId !== result.documentId) return null;
     if (host === "www.bilibili.com" && !result?.result?.bound) return null;
     // A content script's sender URL can retain its document URL after SPA navigation.
     if (pageHost(result?.result?.page_url) !== host) return null;
+    if (host==='www.douyin.com' && result.result.foreground) {
+      if (!token || await checkFeed({id:result.result.id,href:result.result.page_url,token})!==true) return null;
+    }
     if (media) await this.popupMedia(sender);
     if (media && !media.stream && Math.abs(result.result.duration-media.duration)>.5) return null;
     return canonicalTarget(result.result.page_url, result.result);

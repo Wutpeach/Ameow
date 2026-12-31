@@ -46,6 +46,49 @@ mod page_protocol_tests {
         serde_json::from_slice(&output[4..]).unwrap()
     }
     #[test]
+    #[ignore = "Requires AMEOW_FEED_EVIDENCE with synthetic default and exact frames and an isolated companion Host"]
+    fn offline_feed_frames_reach_one_queue_job_each() {
+        use crate::{control::Server, download::queue::DownloadCoordinator};
+        use std::{process::{Command, Stdio}, time::{Duration, Instant}};
+        let inputs = PathBuf::from(std::env::var_os("AMEOW_FEED_EVIDENCE").unwrap());
+        let host = std::env::current_exe().unwrap().with_file_name("ameow-browser-host.exe");
+        assert!(!host.with_file_name("ameow.exe").exists());
+        for (name, edge) in [("default", None), ("exact", Some(720))] {
+            let root = tempfile::tempdir().unwrap();
+            let path = root.path().canonicalize().unwrap();
+            let queue = DownloadCoordinator::update_test_queue(&path);
+            let default = queue.snapshot().settings.quality;
+            let mut server = Server::start(&path).unwrap();
+            let payload = fs::read(inputs.join(format!("{name}.json"))).unwrap();
+            let frame: serde_json::Value = serde_json::from_slice(&payload).unwrap();
+            let capture = &frame["operation"]["submission"]["capture"];
+            assert_eq!(capture["document_url"], "https://www.douyin.com/follow");
+            let mut child = Command::new(&host).arg(ORIGIN).arg("--instance-root").arg(&path)
+                .env_remove("AMEOW_BROWSER_TEST_INSTANCE").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+            let mut stdin = child.stdin.take().unwrap();
+            stdin.write_all(&(payload.len() as u32).to_le_bytes()).unwrap();
+            stdin.write_all(&payload).unwrap();
+            drop(stdin);
+            let deadline = Instant::now() + Duration::from_secs(12);
+            while child.try_wait().unwrap().is_none() {
+                if Instant::now() > deadline { let _ = child.kill(); let _ = child.wait(); panic!("Host timed out"); }
+                server.poll(&queue, true, false);
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            let out = child.wait_with_output().unwrap();
+            assert!(out.status.success() && out.stdout.len()>4);
+            let reply: serde_json::Value = serde_json::from_slice(&out.stdout[4..]).unwrap();
+            assert_eq!(reply["ok"],true,"{reply}");
+            let snapshot = queue.snapshot();
+            assert_eq!(snapshot.jobs.len(),1);
+            let job = &snapshot.jobs[0].accepted;
+            assert_eq!(job.intent.url,capture["url"]);
+            assert_eq!(job.exact_short_edge,edge);
+            assert_eq!(snapshot.settings.quality,default);
+            println!("{name} {} {edge:?} one job",job.intent.url);
+        }
+    }
+    #[test]
     fn framed_browser_operations_share_the_real_control_owner_and_saved_defaults() {
         use crate::{cat_appearance::CatAppearance, control::Server, download::{queue::DownloadCoordinator, settings::ThemePreference}};
         use std::time::{Duration, Instant};

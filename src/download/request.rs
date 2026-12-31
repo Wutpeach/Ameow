@@ -159,7 +159,7 @@ fn normalize_work_url(url: &Url) -> Result<Option<Url>, String> {
         "douyin.com" | "www.douyin.com"
             if matches!(
                 route,
-                "" | "jingxuan" | "video" | "user" | "search" | "collection"
+                "" | "jingxuan" | "follow" | "video" | "user" | "search" | "collection"
             ) || has("modal_id") =>
         {
             let work = WorkKey::link_identity(url).ok_or(invalid)?;
@@ -492,6 +492,7 @@ mod generic_tests {
             "https://www.douyin.com/user/example?modal_id=7702352846469090602&tab=private",
             "https://www.douyin.com/search/example?keyword=private&modal_id=7702352846469090602",
             "https://www.douyin.com/jingxuan?modal_id=7702352846469090602",
+            "https://www.douyin.com/follow?modal_id=7702352846469090602",
             "https://douyin.com/jingxuan/?from=feed&modal_id=7702352846469090602#player",
             "http://douyin.com/video/7702352846469090602/?modal_id=7702352846469090602",
             "https://www.douyin.com/video/7702352846469090602#player",
@@ -509,6 +510,8 @@ mod generic_tests {
             "https://www.douyin.com/video/7702352846469090602?modal_id=7702352846469090603",
             "https://www.douyin.com/video/not-an-id",
             "https://www.douyin.com/jingxuan",
+            "https://www.douyin.com/follow",
+            "https://www.douyin.com/follow/?tab=1",
             "https://www.douyin.com/",
             "https://www.douyin.com/user/example",
             "https://www.douyin.com/search/example?keyword=private",

@@ -5744,7 +5744,13 @@ fn assert_first_snapshot_query(queue: &DownloadCoordinator) {
 fn capture()->CaptureWire{CaptureWire{site:WorkSite::Douyin,work_id:"7000000000000000001".into(),tab_id:1,document_id:"doc-1".into(),page_epoch:1,url:"https://www.douyin.com/video/7000000000000000001?secret=SYNTHETIC_CAPTURE".into(),document_url:"https://www.douyin.com/video/7000000000000000001".into(),body:r#"{"aweme_detail":{"aweme_id":"7000000000000000001","video":{}}}"#.into()}}
 #[test]
 fn modal_capture_and_paste_bind_the_same_foreground_work() {
-    for path in ["/", "/jingxuan", "/user/self", "/search/example"] {
+    let root = tempfile::tempdir().unwrap();
+    let queue = DownloadCoordinator::update_test_queue(root.path());
+    for path in ["/follow", "/follow/?tab=1", "/", "/jingxuan"] {
+        assert!(queue.submit(format!("https://www.douyin.com{path}")).is_err());
+    }
+    assert!(queue.snapshot().jobs.is_empty());
+    for path in ["/", "/jingxuan", "/follow", "/user/self", "/search/example"] {
         let mut wire = capture();
         wire.url = format!("https://www.douyin.com/video/{}", wire.work_id);
         wire.document_url = format!("https://www.douyin.com{path}?modal_id={}", wire.work_id);

@@ -23,7 +23,7 @@ function fakeNative(allowed,cold) {
     if(capture && /secret-fixture|cookie|password/i.test(JSON.stringify(capture))) throw Error('Unexpected data');
     const reply={version:1,ok:true,request_id,sites};
     if(op==='appearance') return {...reply,appearance:{theme:'light',cat_appearance:'classic'}};
-    if(op==='ping')return {...reply,bridge:{capabilities:['page_submit_v1','current_page_video_v1','official_page_v1','quality_options_v1','quality_submit_v1','cover_submit_v1','exact_quality_v1','quality_context_v1']}};
+    if(op==='ping')return {...reply,bridge:{capabilities:['page_submit_v1','clip_v1','current_page_video_v1','official_page_v1','quality_options_v1','quality_submit_v1','cover_submit_v1','exact_quality_v1','quality_context_v1']}};
     if(op==='quality_options') {
       if(cold && !globalThis.forwarded) {
         globalThis.forwarded=frame;
@@ -50,7 +50,7 @@ await writeFile(bg,'('+fakeNative.toString()+')('+JSON.stringify(host)+','+Boole
 const report={source:fixture.originalBuild.sourceSha256,scope:'Headless Edge action Popup. Intercepted fixtures, empty Cookie API, simulated sessions/submission. Only cold quality can be forwarded to an isolated native host.',checks:[]};
 const ctx=await chromium.launchPersistentContext(join(dir,'profile'),{channel:'msedge',env,headless:true,locale:'zh-CN',viewport:{width:980,height:640},ignoreDefaultArgs:['--disable-extensions'],args:['--headless=new','--no-proxy-server','--mute-audio','--disable-sync','--disable-background-networking','--disable-component-update','--load-extension='+ext,'--disable-extensions-except='+ext]});
 const dy='7000000000000000001',note='abcdef123456789012345678',wb='5123456789012345';
-const urls=['https://www.douyin.com/jingxuan?modal_id='+dy,'https://www.xiaohongshu.com/explore/'+note,'https://weibo.com/detail/'+wb];
+const urls=['https://www.douyin.com/follow','https://www.xiaohongshu.com/explore/'+note,'https://weibo.com/detail/'+wb];
 let popup;
 try {
   const worker=ctx.serviceWorkers()[0]||await ctx.waitForEvent('serviceworker');
@@ -63,7 +63,7 @@ try {
     await route.fulfill({contentType:'text/html',body:'<!doctype html><style>body{margin:30px;background:#eee}video,main{width:860px;height:484px;position:relative;display:block}</style><div class="note-detail-mask" note-id="'+note+'"><div id="noteContainer"><main class="player-el xhs-pip-player-el"><video id="player" muted autoplay loop src="/media.mp4"></video></main></div></div><script>('+function(dy,note,wb){
       const player=document.querySelector('video');
       const rows=[[1920,1080],[1280,720],[854,480]].map(([width,height])=>({width,height,format:'mp4',playAddr:[{src:'https://example.com/'+height+'.mp4'}]}));
-      player.__reactFiber$test={stateNode:player,memoizedProps:{awemeInfo:{awemeId:dy,private:'secret-fixture',video:{bitRateList:rows}}}};
+      player.__reactFiber$test={stateNode:player,memoizedProps:{awemeInfo:{awemeId:dy,private:'secret-fixture',video:{duration:12000,bitRateList:rows}}}};
       window.__INITIAL_STATE__={note:{currentNoteId:note,noteDetailMap:{[note]:{note:{noteId:note,type:'video',video:{media:{stream:{h264:[{width:640,height:360,duration:12000,masterUrl:'https://example.com/video.mp4'}]}}}}}}}};
       player.__vueParentComponent={props:{mblog:{idstr:wb,page_info:{media_info:{stream_url:'https://example.com/video.mp4'}}}}};
     }.toString()+')('+[dy,note,wb].map(v=>JSON.stringify(v)).join(',')+')</script>'});
@@ -84,9 +84,13 @@ try {
       return {width:t?.toolbar?.offsetWidth,mode:t?.catMotion?.mode,ack:t?.toolbar?.dataset.status,text:t?.root?.querySelector('.feedback')?.textContent};
     }}))[0].result;
   });
-  await p.goto(urls[0]);await cat.waitFor();await cat.hover();await p.waitForTimeout(410);
+  await p.goto(urls[0]);await p.evaluate(()=>player.pause());await cat.waitFor();await cat.hover();await p.waitForTimeout(410);
   assert.equal((await state()).mode,'play');await shot('cat');
   await cat.click();await wait(async()=> (await state()).ack==='accepted');await shot('accepted');
+  const first=await worker.evaluate(()=>lastSubmit);
+  assert.equal(first.operation.submission.capture.document_url,urls[0]);
+  assert.equal(first.operation.submission.capture.url,'https://www.douyin.com/video/'+dy);
+  await writeFile(join(dir,'default.json'),JSON.stringify(first));
   await p.mouse.move(70,180);await p.waitForTimeout(1050);assert.equal((await state()).text,'');
   await cat.hover();await p.waitForTimeout(420);assert.equal((await state()).mode,'play');await shot('reentry');
   assert.equal((await submits()).length,1);assert(!(await calls()).some(c=>c.op==='quality_options'));
@@ -130,7 +134,7 @@ try {
   }
   await check(`!!document.querySelector('[data-choice="720"]')`);await popup.screenshot('quality.png');
   await popup.click('[data-choice="720"]');await wait(async()=> (await submits()).length===2);
-  if(cold) await writeFile(join(dir,'selection.json'),JSON.stringify(await worker.evaluate(()=>lastSubmit)));
+  await writeFile(join(dir,'exact.json'),JSON.stringify(await worker.evaluate(()=>lastSubmit)));
   assert.equal((await submits())[1].exact,720);await p.waitForTimeout(220);
   assert(await popup.evaluate('document.querySelector("#download").disabled'));
   await check('document.querySelector("#download").textContent.includes("已加入队列")');
@@ -147,9 +151,27 @@ try {
   await popup.click('#download-menu button:last-child');await check('document.querySelectorAll("[data-choice]").length===7');
   await popup.screenshot('more.png');
   await popup.evaluate(`document.querySelector('[data-choice="720"]').scrollIntoView({block:'nearest'})`);
-  await p.evaluate(()=>history.replaceState(null,'','/jingxuan?modal_id=7000000000000000002'));
+  await p.evaluate(()=>{player.__reactFiber$test.memoizedProps.awemeInfo.awemeId='7000000000000000002'});
   await popup.click('[data-choice="720"]');await check('document.querySelector("#download").disabled');assert.equal((await submits()).length,2);
   await popup.close();report.checks.push('more, dedup, changed work rejected');
+  // Reuse the same paused node and URL. The ID changed first, so it must
+  // stay unbound until the matching player source arrives.
+  await open();await check('document.querySelector("#toggle-tools:enabled:not([data-initial-value])")?.getAttribute("aria-pressed")==="false"');
+  await popup.click('#toggle-tools');await check('document.querySelector("#toggle-tools").getAttribute("aria-pressed")==="true"');await popup.close();
+  await p.evaluate(()=>{player.src='/media.mp4?work=2';player.pause()});
+  await p.waitForFunction(()=>player.readyState>=2);
+  await cat.waitFor();await cat.hover();await p.locator('ameow-page-tools .quality').click();
+  await p.locator('[data-preset="720"]').waitFor();
+  assert.equal((await calls()).filter(c=>c.op==='quality_options').at(-1).id,'7000000000000000002');
+  await p.evaluate(()=>{player.src='/media.mp4?work=3';player.pause()});
+  await p.waitForFunction(()=>player.readyState>=2);await cat.waitFor({state:'detached'});
+  await p.evaluate(()=>player.__reactFiber$test.memoizedProps.awemeInfo.awemeId='7000000000000000003');
+  await cat.waitFor();await cat.hover();await p.locator('ameow-page-tools .select').click();
+  await p.locator('.ameow-peek[open]').waitFor();await p.waitForTimeout(1200);
+  assert(await p.locator('.ameow-peek[open]').isVisible());
+  await p.keyboard.press('Escape');await p.locator('.ameow-peek').waitFor({state:'detached'});
+  await cat.waitFor();assert.equal((await submits()).length,2);
+  report.checks.push('paused follow, same URL ID-first and source-first switches, menu revocation, Peek restore');
   await p.goto(urls[0]);await p.waitForFunction(()=>player.readyState>=2);await open();await ready();
   const prior=await lookups();await popup.click('#download-options');await wait(async()=>await lookups()>prior);await p.evaluate(()=>history.replaceState(null,'','/jingxuan?modal_id=7000000000000000003'));
   await check('document.querySelector("#download-menu").hidden');await popup.close();

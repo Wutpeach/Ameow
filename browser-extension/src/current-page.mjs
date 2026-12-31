@@ -17,14 +17,19 @@ export function captureCurrentWork(expected, capture = false, selectOnly = false
     return !el.closest?.('[aria-hidden="true"],[data-preload="true"],[data-preloaded="true"],[data-recommendation="true"],[data-recommended="true"]');
   };
   const douyin=location.hostname==='www.douyin.com';
+  const validId=id=>typeof id==='string' && /^[1-9][0-9]{0,19}$/.test(id) && BigInt(id)<=18446744073709551615n;
   function douyinPlayer() {
     const u=new URL(location.href);
-    if (document.hidden || u.protocol!=='https:' || u.port || u.username || u.password) return null;
+    if (document.hidden || u.origin!=='https://www.douyin.com' || u.username || u.password) return null;
     const modal=u.searchParams.getAll('modal_id');
     const detail=u.pathname.match(/^\/video\/([1-9][0-9]{0,23})\/?$/)?.[1];
-    const list=/^\/(?:(?:jingxuan|(?:user|search)(?:\/[^/]+)+)\/?)?$/.test(u.pathname);
-    const id=detail || (list && modal[0]);
-    if (!/^[1-9][0-9]{0,23}$/.test(id || '') || BigInt(id)>18446744073709551615n || modal.length>1 || modal.length===1 && modal[0]!==id) return null;
+    const channel=/^[/](?:[a-z][a-z0-9_-]*[/]?)?$/.test(u.pathname) && !/^[/](video|live|note|user|search|login)[/]?$/.test(u.pathname);
+    const list=channel || /^[/](user|search)([/][^/]+)+[/]?$/.test(u.pathname);
+    if (!detail && !list || modal.length>1 || modal.length && !validId(modal[0]) ||
+        detail && (!validId(detail) || modal.length && modal[0]!==detail)) return null;
+    let id=detail || modal[0];
+    const feed=!id;
+    if (feed && !channel) return null;
     const dialogs=[...document.querySelectorAll('dialog[open],[role="dialog"],[aria-modal="true"],[data-e2e="video-detail-modal"]')]
       .filter(el=>{
         if (!visible(el) || !el.querySelectorAll('video').length) return false;
@@ -37,17 +42,57 @@ export function captureCurrentWork(expected, capture = false, selectOnly = false
     const front=peek ? [peek] : dialogs.filter(el=>!dialogs.some(other=>other!==el && el.contains(other)));
     if (front.length>1) return null;
     const videos=[...(front[0] || document).querySelectorAll('video')];
-    const slides=videos.filter(el=>el.closest?.('[data-e2e="feed-active-video"]'));
-    const active=(slides.length ? slides : videos).filter(activeVideo);
+    const candidates=videos.filter(activeVideo).filter(el=>{
+      if (!feed) return true;
+      if (el.closest?.('aside,[data-e2e="video-card"],[data-e2e="feed-video-card"]')) return false;
+      const r=el.getBoundingClientRect();
+      return r.height>=180 && r.width>=200;
+    });
+    const marker='[data-e2e="feed-active-video"]';
+    const slides=candidates.filter(el=>el.closest?.(marker));
+    const active=slides.length ? slides : candidates;
     if (active.length!==1) return null;
     const video=active[0];
-    for (const key of ['data-aweme-id','data-item-id']) {
-      const owner=video.closest?.('['+key+']') || slot?.closest('['+key+']');
-      if (owner && owner.getAttribute(key)!==id) return null;
+    if (feed) {
+      if (!video.currentSrc || video.error || video.srcObject || !(video.readyState>=2) ||
+          !Number.isFinite(video.duration) || video.duration<=0) return null;
+      const r=video.getBoundingClientRect();
+      const central=r.left<globalThis.innerWidth/2 && r.right>globalThis.innerWidth/2 && r.top<globalThis.innerHeight/2 &&
+        r.bottom>globalThis.innerHeight/2 && r.height>=globalThis.innerHeight/2;
+      if (!slides.length && !slot?.closest(marker) && !central) return null;
     }
-    return {video,id,list,slot};
+    for (const start of [video,slot]) for (let node=start;node;node=node.parentElement) {
+      for (const key of ['data-aweme-id','data-item-id']) {
+        const value=node.getAttribute?.(key);
+        if (value==null) continue;
+        if (!validId(value) || id && value!==id) return null;
+        id=value;
+      }
+    }
+    return {video,id,list,slot,feed};
   }
-  if (selectOnly) return douyin ? douyinPlayer() : null;
+  if (selectOnly) {
+    const foreground=douyin && douyinPlayer();
+    if (!expected) return foreground || null;
+    // Keep source history in the extension's isolated world, including Popup reinjections.
+    if (!foreground?.feed) return false;
+    const {video}=foreground, source=video.currentSrc;
+    const tokens=globalThis.ameowDouyinSources ??= new WeakMap();
+    const before=tokens.get(video);
+    if (expected.probe) {
+      if (before?.source===source) return before.token;
+      const token=crypto.randomUUID();
+      tokens.set(video,{source,token});
+      return token;
+    }
+    if (!before || before.token!==expected.token || before.source!==source || location.href.split('#')[0]!==expected.href ||
+        foreground.id && foreground.id!==expected.id) return false;
+    const seen=globalThis.ameowDouyinBindings ??= new WeakMap();
+    const previous=seen.get(video);
+    if (previous && (previous.id===expected.id)!==(previous.source===source)) return false;
+    seen.set(video,{id:expected.id,source});
+    return true;
+  }
   return inspect();
   async function inspect() {
   if (notePage || layer) {
@@ -179,6 +224,11 @@ export function captureCurrentWork(expected, capture = false, selectOnly = false
   if (u.hostname === 'www.douyin.com') {
     site = 'douyin';
     id=current.id;
+    const agree=value=>{
+      if (Number.isSafeInteger(value)) value=String(value);
+      if (!validId(value) || id && value!==id) fail();
+      id=value;
+    };
     // Follow one verified player fiber chain. Never search past its nearest work object.
     let fiber;
     // Peek moves the player, while its React owner stays in the original slide.
@@ -200,20 +250,25 @@ export function captureCurrentWork(expected, capture = false, selectOnly = false
       currentPlayerProps(props);
       if (!props) continue;
       for (const key of ['awemeId','aweme_id','itemId','item_id']) {
-        if (props[key]!==undefined && String(props[key])!==id) fail();
+        if (props[key]!==undefined) agree(props[key]);
       }
       if (!Object.hasOwn(props,'awemeInfo') && !Object.hasOwn(props,'aweme_info')) continue;
       if (Object.hasOwn(props,'awemeInfo') && Object.hasOwn(props,'aweme_info') && props.awemeInfo!==props.aweme_info) fail();
       selected = props.awemeInfo ?? props.aweme_info;
       if (!selected || typeof selected !== 'object' || Array.isArray(selected) || !selected.video) fail();
-      const ids = ['awemeId','aweme_id','itemId','item_id','id'].filter(key => selected[key] !== undefined).map(key => String(selected[key]));
-      if (!ids.length || ids.some(value => value !== id)) fail();
+      const ids = ['awemeId','aweme_id','itemId','item_id','id'].filter(key => selected[key] !== undefined);
+      if (!ids.length) fail();
+      for (const key of ids) agree(selected[key]);
       playerProps = props;
       break;
     }
     if (!selected) return null;
     playerEligible(selected,selected.video,playerProps);
-    if (capture) {
+    if (current.feed) {
+      const ms=selected.video.duration ?? selected.duration;
+      if (!Number.isFinite(ms) || ms<=0 || Math.abs(ms/1000-duration)>.5) return null;
+    }
+    if (capture || current.feed) {
       if (selected.images?.length || selected.videos?.length || selected.video_list?.length || selected.videoList?.length) fail();
       for (const key of ['image_post_info','imagePostInfo','image_album','imageAlbum']) {
         const images=selected[key]?.images;
@@ -238,8 +293,15 @@ export function captureCurrentWork(expected, capture = false, selectOnly = false
         for (const key of ['audio','audio_tracks','audioTracks','audio_list','audioList']) if (source?.[key] !== undefined) out[key]=takeAudio(source[key]);
         return out;
       };
-      const work = {...fields(selected,['awemeId','desc','aweme_type',...audioFields]),aweme_id:id,video:takeVideo(selected.video),author:fields(selected.author,['nickname'])};
+      const work = {...fields(selected,['desc','aweme_type',...audioFields]),aweme_id:id,video:takeVideo(selected.video),author:fields(selected.author,['nickname'])};
+      if (selected.awemeId!==undefined) work.awemeId=id;
       for (const key of ['music','audio']) if (selected[key] !== undefined) work[key]=takeAudio(selected[key]);
+      if (current.feed) {
+        work.video.duration ??= selected.duration;
+        const playable=value=>typeof value==='string' ? /^https?:[/][/]/.test(value) :
+          value && typeof value==='object' && Object.values(value).some(playable);
+        if (!Object.entries(work.video).some(([key,value])=>/^(play|download|bit)/.test(key) && playable(value))) return null;
+      }
       data = {aweme_detail:work};
     }
   } else if (u.hostname === 'www.xiaohongshu.com') {
@@ -465,11 +527,12 @@ export function captureCurrentWork(expected, capture = false, selectOnly = false
   if (navigated || location.href!==locationAtStart || document.hidden || video.currentSrc!==sourceAtStart || !activeVideo(video) || !ownsVideo(playerRoot) || (stream ? video.srcObject!==stream || !stream.active : !Number.isFinite(video.duration) || video.duration<=0)) fail();
   if (current) {
     const after=douyinPlayer();
-    if (after?.video!==video || after.id!==id || (playerProps.awemeInfo ?? playerProps.aweme_info)!==selected) fail();
+    if (after?.video!==video || after.id!==current.id || video.duration!==duration || (playerProps.awemeInfo ?? playerProps.aweme_info)!==selected) fail();
   }
   // Finite current-work eligibility is observed, not a site attestation of absent ads/live state.
   const documentUrl=douyin ? locationAtStart.split('#')[0] : locationAtStart;
   const evidence={page_url:documentUrl,id,currentId:id,noteType:'video',ordinary_vod:true,duration,count:1,bound:true};
+  if (current?.feed) evidence.foreground=true;
   if (home) evidence.articleId=id;
   if (!capture) return evidence;
   const body=JSON.stringify(data);
@@ -497,6 +560,7 @@ export async function captureForSubmit(api,sender,target,generation,official=fal
     }
     const tools=globalThis.ameowPageTools;
     if (!tools?.binding || tools.binding.key!==key) return null;
+    if (key.startsWith('douyin:') && tools.boundSource && tools.video?.currentSrc!==tools.boundSource) return null;
     if (generation!=null) {
       if (tools.qualityMenu?.hidden!==false || tools.optionsGeneration!==generation) return null;
     } else if (!tools.explicitCapture) return null;

@@ -725,6 +725,72 @@ test('Douyin list modals and details select only the foreground player and prese
   }
 });
 
+test('paused Douyin feeds bind the nearest work without inventing a modal or using a tiny helper',async()=>{
+  const p=dyFixture(),id=p.work.awemeId;
+  Object.assign(p.video,{paused:true,readyState:4});
+  p.root.attrs['data-e2e']='feed-active-video';
+  const tiny=element('video');tiny.getBoundingClientRect=()=>({width:10,height:10});
+  element('div',[tiny]).getBoundingClientRect=()=>({width:1120,height:56});
+  const extra=element('video',[],{'data-preload':'true'});
+  document.querySelectorAll=q=>q==='video'?[extra,tiny,p.video]:[];
+  for(const path of ['/follow','/','/jingxuan','/another-channel?tab=1','/follow?modal_id='+id]) {
+    location.href='https://www.douyin.com'+path;
+    assert.equal(mediaForPage()?.video,p.video);
+    const evidence=await captureCurrentWork();
+    const target=canonicalTarget(location.href,evidence);
+    assert.equal(target.url,'https://www.douyin.com/video/'+id);
+    const wire=await captureCurrentWork({site:'douyin',id},true);
+    assert.equal(wire.document_url,location.href);
+    assert.equal(wire.url,target.url);
+    assert.equal(JSON.parse(wire.body).aweme_detail.aweme_id,id);
+  }
+  location.href='https://www.douyin.com/follow';
+  const probe=()=>captureCurrentWork({probe:true},false,true);
+  const confirm=(id,token=probe())=>captureCurrentWork({href:location.href,id,token},false,true);
+  assert.equal(confirm(id),true);
+  const stale=probe();p.video.currentSrc='blob:other';assert.equal(confirm('22',stale),false);
+  assert.equal(confirm(id),false);
+  p.nearest.memoizedProps.awemeInfo=dyWork('22');assert.equal(confirm('22'),true);
+  assert.equal(confirm('33'),false);
+  p.video.currentSrc='blob:third';assert.equal(confirm('33'),true);
+  p.root.attrs['data-aweme-id']='111';await assert.rejects(captureCurrentWork(),/E_PAGE_TARGET/);
+  delete p.root.attrs['data-aweme-id'];
+  extra.attrs={'data-e2e':'feed-active-video'};assert.equal(mediaForPage(),null);
+});
+
+test('a marked corner preview cannot claim a channel or outrank its primary video',async()=>{
+  const p=dyFixture(dyWork(123));location.href='https://www.douyin.com/follow';
+  const card=element('video',[],{'data-e2e':'feed-active-video'});
+  Object.assign(card,{currentSrc:'blob:card',readyState:4,duration:9,getBoundingClientRect:()=>({width:160,height:90,top:0,left:0,right:160,bottom:90})});
+  document.querySelectorAll=q=>q==='video'?[card]:[];
+  assert.equal(mediaForPage(),null);
+  p.video.readyState=4;
+  p.video.getBoundingClientRect=()=>({width:802,height:463,top:30,left:140,right:942,bottom:493});
+  document.querySelectorAll=q=>q==='video'?[card,p.video]:[];
+  globalThis.innerWidth=1000;globalThis.innerHeight=640;
+  try {
+    assert.equal(mediaForPage().video,p.video);
+    const wire=await captureCurrentWork(null,true);
+    assert.equal(JSON.parse(wire.body).aweme_detail.awemeId,'123');
+  } finally {delete globalThis.innerWidth;delete globalThis.innerHeight;}
+});
+
+test('Douyin feeds reject missing VOD evidence, unsafe IDs, conflicts and unrelated cards',async()=>{
+  const p=dyFixture();location.href='https://www.douyin.com/follow';
+  p.video.readyState=4;
+  assert.equal(mediaForPage(),null);
+  p.root.attrs['data-e2e']='feed-active-video';
+  for(const patch of [{isAd:true},{isLive:true},{images:[{}]},{awemeId:7000000000000000001},{awemeId:'0001'},{awemeId:'18446744073709551616'},{itemId:'2'}]) {
+    p.nearest.memoizedProps.awemeInfo={...p.work,...patch};await assert.rejects(captureCurrentWork(),/E_PAGE_TARGET/);
+  }
+  for(const video of [{},{duration:9000},{...p.work.video,duration:4000}]) {
+    p.nearest.memoizedProps.awemeInfo={...p.work,video};assert.equal(await captureCurrentWork(),null);
+  }
+  for(const suffix of ['?modal_id=0','?modal_id=','?modal_id=1&modal_id=1','?modal_id=18446744073709551616']) {
+    location.href='https://www.douyin.com/follow'+suffix;assert.equal(mediaForPage(),null);
+  }
+});
+
 test('Douyin transitions reject stale ownership even with matching ancestor and equal durations',async()=>{
   const p=dyFixture(),first=p.work.awemeId;
   p.video.readyState=4;p.root.attrs['data-e2e']='feed-active-video';

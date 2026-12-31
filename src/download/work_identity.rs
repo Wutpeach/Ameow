@@ -76,6 +76,19 @@ impl WorkSite {
     }
 }
 impl WorkKey {
+    // Only a validated single-work capture may associate a channel with a work.
+    // Bare channel URLs remain unidentified in parse(), paste and retry.
+    pub(crate) fn matches_douyin_channel(&self, document: &Url) -> bool {
+        if self.site != WorkSite::Douyin || document.origin().ascii_serialization() != "https://www.douyin.com"
+            || !document.username().is_empty() || document.password().is_some() || document.fragment().is_some()
+        { return false; }
+        let path = document.path();
+        let name = path[1..].strip_suffix('/').unwrap_or(&path[1..]);
+        let channel = path == "/" || (name.starts_with(|c: char| c.is_ascii_lowercase())
+            && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'-'))
+            && !matches!(name, "video" | "note" | "live" | "login" | "search" | "user"));
+        channel && douyin_id(document, None).is_ok_and(|id| id.is_none_or(|id| id == self.id))
+    }
     // Only known projections opt out. Ordinary URLs, including new upstream
     // sites, do not need to be registered with the page adapter.
     pub(crate) fn supports_document(&self, url: &Url) -> bool {
@@ -124,7 +137,7 @@ impl WorkKey {
                 if video.is_none() {
                     let featured = path == "/jingxuan" && (public_link || host == "www.douyin.com");
                     let modal_page = host == "www.douyin.com" && u.scheme() == "https"
-                        && (u.path() == "/" || path.starts_with("/user/") || path.starts_with("/search/"));
+                          && (u.path() == "/" || path == "/follow" || path.starts_with("/user/") || path.starts_with("/search/"));
                     if !featured && !modal_page { return None; }
                 }
                 (WorkSite::Douyin, douyin_id(u, video).ok()??)
