@@ -109,7 +109,8 @@ impl PreferenceKind {
             Self::Language => vec![l.text("跟随系统", "System"), "简体中文", "English"],
             Self::TrayIcon => vec![l.text("阿喵", "Classic"), "Ameow Blue", "Apricot",
                 l.text("奶团", "Milk"), l.text("小橘", "Ginger"), l.text("煤球", "Soot"),
-                l.text("花卷", "Huajuan"), l.text("歪皮", "Waipi")],
+                l.text("花卷", "Huajuan"), l.text("歪皮", "Waipi"),
+                "JOJO", l.text("火锅", "Huoguo")],
             Self::Encoding => vec![l.text("自动", "Automatic"), "GPU", "CPU"],
             Self::Quality => vec![
                 l.text("最高", "Highest"),
@@ -622,6 +623,8 @@ mod tests {
             assert_eq!(labels.len(), CatAppearance::ALL.len());
             assert_eq!(labels[CatAppearance::Huajuan.index()], huajuan);
             assert_eq!(labels[CatAppearance::Waipi.index()], waipi);
+            assert_eq!(labels[CatAppearance::Jojo.index()], "JOJO");
+            assert_eq!(labels[CatAppearance::Huoguo.index()], language.text("火锅", "Huoguo"));
         }
     }
     #[test]

@@ -131,6 +131,52 @@ impl SettingsWindow {
                 this.save_desktop(next, cx);
             },
         );
+        let help = self.help_button(
+            "reduced-motion-help",
+            l.text("减少动态说明", "Reduced motion help"),
+            l.text(
+                "关闭时仍会遵循系统的减少动态偏好。",
+                "When off, the system reduced motion preference still applies.",
+            )
+            .into(),
+            cx,
+        );
+        self.desktop_switch_row(l.text("减少动态", "Reduced motion"), help, control)
+    }
+    pub(super) fn classic_when_collapsed_row(&self, cx: &mut Context<Self>) -> Div {
+        let l = self.projection.language;
+        let label = l.text("收起时用经典阿喵", "Use classic Ameow when collapsed");
+        let on = self.projection.desktop.classic_when_collapsed;
+        let control = self.settings_switch(
+            "classic-when-collapsed",
+            label,
+            on,
+            self.projection.desktop_writable,
+            cx,
+            move |this, cx| {
+                let mut next = this.projection.desktop.clone();
+                next.classic_when_collapsed = !on;
+                this.save_desktop(next, cx);
+            },
+        );
+        let help = self.help_button(
+            "classic-when-collapsed-help",
+            l.text("收起时用经典阿喵说明", "Classic Ameow help"),
+            l.text(
+                "收起窗口后显示经典阿喵及其待机动画，其他位置仍使用所选伙伴。",
+                "When the window is collapsed, classic Ameow appears with idle animations. Your selected companion still appears everywhere else.",
+            )
+            .into(),
+            cx,
+        );
+        self.desktop_switch_row(label, help, control)
+    }
+    fn desktop_switch_row(
+        &self,
+        label: &'static str,
+        help: impl IntoElement,
+        control: AnyElement,
+    ) -> Div {
         div()
             .min_h(px(38.))
             .flex()
@@ -143,19 +189,8 @@ impl SettingsWindow {
                     .flex()
                     .items_center()
                     .gap(px(3.))
-                    .child(l.text("减少动态", "Reduced motion"))
-                    .child(
-                        self.help_button(
-                            "reduced-motion-help",
-                            l.text("减少动态说明", "Reduced motion help"),
-                            l.text(
-                                "关闭时仍会遵循系统的减少动态偏好。",
-                                "When off, the system reduced motion preference still applies.",
-                            )
-                            .into(),
-                            cx,
-                        ),
-                    ),
+                    .child(label)
+                    .child(help),
             )
             .child(control)
     }

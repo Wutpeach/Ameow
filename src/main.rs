@@ -1001,7 +1001,8 @@ impl Render for Prototype {
         let g = native::presented_geometry(g, drawable);
         self.presented_geometry = g;
         let p = Palette::new(night);
-        let appearance = self.cat_appearance();
+        let selected_appearance = self.cat_appearance();
+        let appearance = self.desktop_preferences.compact_appearance(selected_appearance);
         let native = self.native.as_ref().unwrap();
         let cursor = Native::try_cursor();
         let scale = native.scale();
@@ -1099,7 +1100,7 @@ impl Render for Prototype {
         self.visual_offset = visual_offset;
         let show_corner = self.corner_visible(g) && native.visible();
         let corner_available = show_corner && !self.window_dragging();
-        self.corner.set_appearance(appearance, now, self.model.reduced);
+        self.corner.set_appearance(selected_appearance, now, self.model.reduced);
         self.corner.set_visible(show_corner, now, self.model.reduced);
         self.corner.set_available(corner_available, now, self.model.reduced);
         let corner_focus = corner_available.then(|| self.corner_focus.iter().position(|f| f.is_focused(window))).flatten()

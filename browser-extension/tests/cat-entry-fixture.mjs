@@ -88,7 +88,7 @@ export function createCatEntryFixture({worker,context,root,pause}) {
     await pause(2300);const settled=await catState(host);assert.equal(settled.animations.length,0,'long hover must not repeat');
     const trace=await stopCatTrace(page);
     await writeFile(join(root,site+'-'+theme+'-'+cat_appearance+'-trace.json'),JSON.stringify(trace,null,2));
-    checkCatTrace(trace,['milk','ginger','soot','huajuan','waipi'].includes(cat_appearance));
+    checkCatTrace(trace,['milk','ginger','soot','huajuan','waipi','jojo','huoguo'].includes(cat_appearance));
     await host.locator('.toolbar').screenshot({path:join(root,site+'-'+theme+'-'+cat_appearance+'-capsule.png')});
     await reset(page,host);await page.emulateMedia({reducedMotion:'reduce'});await move(page,host);await pause(60);
     const reduced=await catState(host);assert(reduced.highlighted);assert.equal(reduced.animations.length,0);assert.equal(reduced.toolbarAnimations,0);assert.equal(reduced.toolbarWidth,177);

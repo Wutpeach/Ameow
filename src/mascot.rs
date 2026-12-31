@@ -217,18 +217,17 @@ fn rounded_path(origin: f32, side: f32, radius: f32) -> tiny_skia::Path {
 }
 
 pub(crate) fn crayon_pixels(choice: CatAppearance, night: bool) -> image::RgbaImage {
+    let portrait = |bytes: &[u8]| {
+        let art = image::load_from_memory(bytes).expect("embedded portrait").into_rgba8();
+        if night && choice.dark_coat() { dark_coat_outline(&art) } else { art }
+    };
     let i = match choice {
         CatAppearance::Milk => 0,
         CatAppearance::Ginger => 1,
-        CatAppearance::Huajuan | CatAppearance::Waipi => {
-            let bytes: &[u8] = if choice == CatAppearance::Waipi {
-                include_bytes!("../assets/cat-appearance/waipi-art.png")
-            } else {
-                include_bytes!("../assets/cat-appearance/huajuan-art.png")
-            };
-            let art = image::load_from_memory(bytes).expect("embedded portrait").into_rgba8();
-            return if night { dark_coat_outline(&art) } else { art };
-        }
+        CatAppearance::Huajuan => return portrait(include_bytes!("../assets/cat-appearance/huajuan-art.png")),
+        CatAppearance::Waipi => return portrait(include_bytes!("../assets/cat-appearance/waipi-art.png")),
+        CatAppearance::Jojo => return portrait(include_bytes!("../assets/cat-appearance/jojo-art.png")),
+        CatAppearance::Huoguo => return portrait(include_bytes!("../assets/cat-appearance/huoguo-art.png")),
         _ => 2,
     };
     let heads: [&[u8]; 3] = [

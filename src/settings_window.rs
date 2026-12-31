@@ -291,6 +291,22 @@ struct PreferenceSelect {
     kind: PreferenceKind, trigger: FocusHandle, menu: FocusHandle, open: bool, cursor: usize,
     trigger_focused: bool,
 }
+const COMPANION_ROW: f32 = 27.;
+
+#[derive(Clone, Copy, Default, PartialEq)]
+struct CompanionMenu {
+    above: bool,
+    height: f32,
+}
+impl CompanionMenu {
+    fn layout(trigger: Bounds<Pixels>, viewport: Pixels, count: usize) -> Self {
+        // Clear the close button, trigger gap, entrance travel and menu padding + border.
+        let above = f32::from(trigger.top()) - 35. - 4. - 4. - 10.;
+        let below = f32::from(viewport - trigger.bottom()) - 12. - 6. - 10.;
+        let rows = (above.max(below) / COMPANION_ROW).floor().max(1.).min(count as f32);
+        Self { above: above >= below, height: rows * COMPANION_ROW }
+    }
+}
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ButtonStyle {
     Standard,
@@ -328,6 +344,8 @@ pub struct SettingsWindow {
     startup: Option<Result<StartupState, String>>,
     startup_pending: bool,
     selects: Vec<PreferenceSelect>,
+    companion_menu: Rc<Cell<CompanionMenu>>,
+    companion_scroll: ScrollHandle,
     _select_subscriptions: Vec<Subscription>,
     motion: crate::ui_motion::Motion,
     tooltips: crate::ui_tooltip::Host,
@@ -489,7 +507,7 @@ impl SettingsWindow {
             let _ = this.main.update(cx, |main, cx| { main.screen_end_shortcut(cx); main.resume_shortcuts(); cx.notify(); });
         }));
         let mut help_focus_subscriptions = Vec::new();
-        for id in ["download-read-help", "encoding-help", "reduced-motion-help", "update-automatic-help", "update-notifications-help", "concurrent-downloads-help", "connections-per-task-help", "download-rate-help", "notes-capture-help"] {
+        for id in ["download-read-help", "encoding-help", "reduced-motion-help", "classic-when-collapsed-help", "update-automatic-help", "update-notifications-help", "concurrent-downloads-help", "connections-per-task-help", "download-rate-help", "notes-capture-help"] {
             let focus = cx.focus_handle().tab_index(0).tab_stop(true);
             help_focus_subscriptions.push(cx.on_focus_in(&focus, window, move |this, _, cx| {
                 if this.keyboard_focus { this.help_open = Some(id); cx.notify(); }
@@ -529,6 +547,8 @@ impl SettingsWindow {
             startup: None,
             startup_pending: false,
             selects,
+            companion_menu: Rc::default(),
+            companion_scroll: ScrollHandle::new(),
             _select_subscriptions: select_subscriptions,
             motion: crate::ui_motion::Motion::default(),
             tooltips: crate::ui_tooltip::Host::new(cx),
@@ -872,7 +892,8 @@ impl SettingsWindow {
             .child(self.group_separator())
             .child(self.group_heading(l.text("外观", "Appearance")))
             .child(row(l.text("主题", "Theme"), self.theme_choices(self.preference_available(PreferenceKind::Theme), cx)))
-            .child(row(l.text("猫咪外观", "Cat appearance"), self.preference_select(2, l.text("猫咪外观", "Cat appearance"), enabled, cx)))
+            .child(row(l.text("伙伴外观", "Companion appearance"), self.preference_select(2, l.text("伙伴外观", "Companion appearance"), enabled, cx)))
+            .child(self.classic_when_collapsed_row(cx))
             .child(self.group_separator())
             .child(row(l.text("语言", "Language"), self.preference_select(1, l.text("语言", "Language"), enabled, cx)));
         let status = if let Some((message, danger)) = &self.notice {
@@ -895,7 +916,9 @@ impl SettingsWindow {
         div()
             .flex()
             .flex_col()
-            .child(self.notice_bar("desktop-read-error",self.projection.desktop_error.clone().map(|error|(error,true))))
+            .child(self.notice_bar("desktop-read-error", self.projection.desktop_error.as_ref()
+                .filter(|error| !self.notice.as_ref().is_some_and(|(message, _)| message == *error))
+                .map(|error| (error.clone(), true))))
             .child(group)
             .child(self.notice_bar("general_page", status))
             .into_any_element()
@@ -912,7 +935,14 @@ impl SettingsWindow {
             if other != index { select.open = false; }
         }
         let select = &mut self.selects[index];
-        if open && !select.open { select.cursor = select.kind.selected(&self.projection).unwrap_or(0); }
+        if open && !select.open {
+            select.cursor = select.kind.selected(&self.projection).unwrap_or(0);
+            if matches!(select.kind, PreferenceKind::TrayIcon) {
+                // GPUI clamps both ends in prepaint. Never reset the user's scroll on redraw.
+                let center = (select.cursor as f32 + 0.5) * COMPANION_ROW;
+                self.companion_scroll.set_offset(point(px(0.), px(self.companion_menu.get().height / 2. - center)));
+            }
+        }
         select.open = open;
         window.focus(if open { &select.menu } else { &select.trigger }, cx);
         cx.notify();
@@ -959,14 +989,15 @@ impl SettingsWindow {
         let id = select.kind.id();
         let open = select.open && enabled;
         let presence = self.motion.presence(format!("select:{id}"), open);
-        // Keep all eight avatars between the window close button and the trigger.
-        let row_height = if cat { 24. } else { 31. };
-        let cursor_y = self.motion.value(format!("select-cursor:{id}"), select.cursor as f32 * row_height);
+        let row_height = if cat { COMPANION_ROW } else { 31. };
+        let cursor_y = select.cursor as f32 * row_height;
+        let cursor_y = if cat { cursor_y } else { self.motion.value(format!("select-cursor:{id}"), cursor_y) };
         self.control_focus.borrow_mut().insert(id.to_owned(), select.trigger.clone());
         let (container, _) = self.control_container(id, enabled, cx);
         let owner = cx.entity(); let confirm = owner.clone();
         let trigger_bounds = Rc::new(Cell::new(None::<Bounds<Pixels>>));
         let measured_trigger = trigger_bounds.clone();
+        let companion_menu = self.companion_menu.clone();
         let trigger = div().id(("preference-trigger", index)).h(px(32.)).w_full().px(px(10.)).rounded(px(tokens::FIELD_RADIUS))
             .border_1().border_color(if enabled && self.keyboard_focus && (open || select.trigger_focused) { p.blue } else { material.control_edge() })
             .bg(if open { p.badge } else { material.control_fill() })
@@ -983,9 +1014,16 @@ impl SettingsWindow {
             .w_full().relative()
             .on_open_change(move |open, window, cx| owner.update(cx, |this, cx| this.set_preference_open(index, open, window, cx)))
             .on_confirm(move |window, cx| confirm.update(cx, |this, cx| this.confirm_preference(index, window, cx)))
-            .child(div().on_children_prepainted(move |children, _, _| measured_trigger.set(children.first().copied())).child(trigger));
+            .child(div().on_children_prepainted(move |children, window, _| {
+                let Some(bounds) = children.first().copied() else { return; };
+                measured_trigger.set(Some(bounds));
+                if cat && enabled {
+                    let layout = CompanionMenu::layout(bounds, window.viewport_size().height, option_count);
+                    if companion_menu.replace(layout) != layout && open { window.refresh(); }
+                }
+            }).child(trigger));
         if presence.visible() {
-            let menu = div();
+            let menu = div().relative();
             #[cfg(any(test, all(feature = "app-update-fixture", debug_assertions)))]
             let menu = {
                 let measured = self.acceptance_bounds.clone();
@@ -996,7 +1034,7 @@ impl SettingsWindow {
                     }
                 })
             };
-            let mut menu = menu.id(("preference-popup", index)).relative().w(px(tokens::SETTINGS_CONTROL_WIDTH)).p(px(4.))
+            let popup = div().id(("preference-popup", index)).relative().w(px(tokens::SETTINGS_CONTROL_WIDTH)).p(px(4.))
                 .rounded(px(tokens::MENU_RADIUS)).border_1().border_color(material.control_edge()).bg(material.menu_fill()).occlude()
                 .opacity(presence.alpha).top(px(if self.projection.reduced { 0. } else { presence.travel(-4.) }))
                 .shadow(material.menu_shadow())
@@ -1008,12 +1046,12 @@ impl SettingsWindow {
                     if this.selects[index].open { this.set_preference_open(index, false, window, cx); }
                 }))
                 .on_action(cx.listener(move |this, _: &gpui_base::actions::SelectDown, _, cx| {
-                    if this.selects[index].open { this.selects[index].cursor = (this.selects[index].cursor + 1) % option_count; cx.notify(); cx.stop_propagation(); }
+                    this.move_preference_cursor(index, 1, option_count, cx);
                 }))
                 .on_action(cx.listener(move |this, _: &gpui_base::actions::SelectUp, _, cx| {
-                    if this.selects[index].open { this.selects[index].cursor = (this.selects[index].cursor + option_count - 1) % option_count; cx.notify(); cx.stop_propagation(); }
-                }))
-                .child(div().absolute().left(px(4.)).right(px(4.)).top(px(4. + cursor_y)).h(px(row_height)).rounded(px(tokens::MENU_ITEM_RADIUS)).bg(material.control_hover()));
+                    this.move_preference_cursor(index, option_count - 1, option_count, cx);
+                }));
+            let mut menu = menu.child(div().absolute().left_0().right_0().top(px(cursor_y)).h(px(row_height)).rounded(px(tokens::MENU_ITEM_RADIUS)).bg(material.control_hover()));
             for (option, text) in labels.into_iter().enumerate() {
                 let text = if option == 3 && matches!(select.kind, PreferenceKind::RecordingFps | PreferenceKind::RecordingCountdown) { value_label.clone() } else { text.to_owned() };
                 let detail = select.kind.option_detail(option, self.projection.language);
@@ -1025,17 +1063,40 @@ impl SettingsWindow {
                     .child(option_label(Some(option), text)).child(div().flex().items_center().gap(px(6.))
                         .when_some(detail, |s, detail| s.child(div().text_size(px(10.)).text_color(p.neutral).child(detail)))
                         .child(div().size(px(12.)).when(selected == Some(option), |s| s.child(svg().path("icons/check.svg").size(px(12.)).text_color(p.neutral)))))
-                    .when(open, |s| s.cursor_pointer().on_hover(cx.listener(move |this, inside, _, cx| {
+                    .when(open && cat, |s| s.on_mouse_move(cx.listener(move |this, _, _, cx| {
+                        if this.selects[index].cursor != option { this.selects[index].cursor = option; cx.notify(); }
+                    })))
+                    .when(open && !cat, |s| s.on_hover(cx.listener(move |this, inside, _, cx| {
                         if *inside { this.selects[index].cursor = option; cx.notify(); }
-                    })).on_click(cx.listener(move |this, _, window, cx| {
+                    })))
+                    .when(open, |s| s.cursor_pointer().on_click(cx.listener(move |this, _, window, cx| {
                         if this.selects[index].open { this.selects[index].cursor = option; this.confirm_preference(index, window, cx); }
                     }))));
             }
-            let (top, anchor) = if cat { (-4., gpui::Anchor::BottomRight) } else { (38., gpui::Anchor::TopRight) };
+            let layout = self.companion_menu.get();
+            let popup = if cat {
+                popup.on_scroll(|_, _, cx| cx.stop_propagation()).child(
+                    div().id("companion-options").h(px(layout.height)).overflow_y_scroll()
+                        .track_scroll(&self.companion_scroll).child(menu))
+            } else { popup.child(menu) };
+            let (top, anchor) = if cat && layout.above { (-4., gpui::Anchor::BottomRight) } else { (38., gpui::Anchor::TopRight) };
             root = root.child(div().absolute().right_0().top(px(top)).child(deferred(
-                anchored().anchor(anchor).snap_to_window_with_margin(Edges::all(px(12.))).child(menu))));
+                anchored().anchor(anchor).snap_to_window_with_margin(Edges::all(px(12.))).child(popup))));
         }
         container.w(px(tokens::SETTINGS_CONTROL_WIDTH)).child(root).into_any_element()
+    }
+    fn move_preference_cursor(&mut self, index: usize, step: usize, count: usize, cx: &mut Context<Self>) {
+        let select = &mut self.selects[index];
+        if !select.open { return; }
+        select.cursor = (select.cursor + step) % count;
+        if matches!(select.kind, PreferenceKind::TrayIcon) {
+            let top = px(select.cursor as f32 * COMPANION_ROW);
+            let height = px(self.companion_menu.get().height);
+            let offset = (-self.companion_scroll.offset().y).clamp(top + px(COMPANION_ROW) - height, top);
+            self.companion_scroll.set_offset(point(px(0.), -offset));
+        }
+        cx.notify();
+        cx.stop_propagation();
     }
     fn select_option(&mut self, kind: PreferenceKind, index: usize, cx: &mut Context<Self>) {
         if index >= kind.labels(self.projection.language).len() || !self.preference_available(kind) { cx.notify(); return; }

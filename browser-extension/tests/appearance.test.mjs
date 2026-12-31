@@ -16,10 +16,11 @@ test('cover saved requires settled success and verified image outputs, never onl
   assert.equal(coverDelivery({phase:'Cancelled',resources_released:true}),'cancelled');
 });
 
-test('eight canonical cats override legacy tray settings and keep a resolved theme', () => {
+test('ten companions override legacy tray settings and keep a resolved theme', () => {
+  assert.equal(CAT_APPEARANCES.length,10);
   for (const cat_appearance of CAT_APPEARANCES) for (const theme of ['light','dark']) {
     assert.deepEqual(normalizeAppearance({settings:{cat_appearance,theme,tray_icon:'apricot'}}),{cat_appearance,theme});
-    assert.match(catAssetName({cat_appearance,theme},true), /^(icon-)?(classic-(light|dark)|ameow_blue|apricot|milk|ginger|soot|huajuan|waipi)$/);
+    assert.match(catAssetName({cat_appearance,theme},true), /^(icon-)?(classic-(light|dark)|ameow_blue|apricot|milk|ginger|soot|huajuan|waipi|jojo|huoguo)$/);
   }
   assert.equal(normalizeAppearance({settings:{tray_icon:'ameow_blue'}}).cat_appearance,'ameow_blue');
   assert.equal(normalizeAppearance({snapshot:{settings:{tray_icon:'apricot'}}}).cat_appearance,'apricot');
@@ -39,8 +40,8 @@ test('saved appearance survives disconnect and restart, and reconnect replaces c
   await restarted.refresh(true);
   assert.equal(writes,CAT_APPEARANCES.length);
   disconnected = true;
-  assert.deepEqual(await restarted.refresh(true),{cat_appearance:'waipi',theme:'dark'});
-  assert.deepEqual(saved.appearance,{cat_appearance:'waipi',theme:'dark'});
+  assert.deepEqual(await restarted.refresh(true),{cat_appearance:'huoguo',theme:'dark'});
+  assert.deepEqual(saved.appearance,{cat_appearance:'huoguo',theme:'dark'});
   disconnected = false; response = {cat_appearance:'milk',theme:'light'}; await restarted.refresh(true);
   assert.deepEqual(saved.appearance,{cat_appearance:'milk',theme:'light'});
   assert.equal(writes,CAT_APPEARANCES.length+1);

@@ -103,7 +103,7 @@ try {
   report.checks.push('early exit, no loop, reduced motion');
   if(process.env.AMEOW_MOTION_EVIDENCE==='1') {
     report.motion={};
-    for (const cat_appearance of ['classic','ameow_blue','apricot','milk','ginger','soot','huajuan','waipi']) {
+    for (const cat_appearance of ['classic','ameow_blue','apricot','milk','ginger','soot','huajuan','waipi','jojo','huoguo']) {
       await p.mouse.move(70,180);await worker.evaluate(cat_appearance=>chrome.storage.local.set({appearance:{theme:'light',cat_appearance}}),cat_appearance);
       await p.waitForTimeout(550);await cat.hover();
       const start=performance.now(),times=[];

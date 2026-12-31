@@ -16,7 +16,7 @@ import psutil
 from test_full_corner_native import Fixture, corner, fan_settled
 
 
-CHOICES = ("classic", "ameow_blue", "apricot", "milk", "ginger", "soot", "huajuan", "waipi")
+CHOICES = ("classic", "ameow_blue", "apricot", "milk", "ginger", "soot", "huajuan", "waipi", "jojo", "huoguo")
 
 
 def main():
@@ -94,10 +94,11 @@ def main():
                 check(choice + ("-dark" if night else "-light"),
                       lambda s: s["night"] == night and not s["settings_pending"])
                 expected_resource = {"classic": 102 if night else 101, "ameow_blue": 103,
-                                     "apricot": 104, "milk": 105, "ginger": 106, "soot": 107, "huajuan": 108, "waipi": 109}[choice]
+                                     "apricot": 104, "milk": 105, "ginger": 106, "soot": 107, "huajuan": 108, "waipi": 109,
+                                     "jojo": 110, "huoguo": 111}[choice]
                 check(choice + "-registered-shell-tray", lambda s: bool(s["tray"]) and
                       s["tray"]["resource"] == expected_resource and not s["tray"]["retry"] and s["tray"]["icon_loaded"])
-                if choice in ("classic", "waipi"):
+                if choice in ("classic", "ginger", "huoguo"):
                     fixture.command("appearance-settings")
                     for stem in ("settings-appearance", "cat-menu"):
                         settings_path = fixture.root / (stem + ("-dark.png" if night else "-light.png"))
@@ -110,24 +111,38 @@ def main():
                             controls = {c["id"]: c["bounds"] for c in state["controls"]}
                             with Image.open(settings_path) as shot:
                                 width, height = (v / state["scale_factor"] for v in shot.size)
-                            for i in range(len(CHOICES)):
-                                x, y, w, h = controls[f"tray-icon-menu-option-{i}"]
-                                assert 0 <= x < x + w <= width and 0 <= y < y + h <= height
-                                assert y + h <= controls["tray-icon-menu"][1]
-                            trace = json.loads(settings_path.with_suffix(".trace.json").read_text(encoding="utf-8"))
+                            assert (width, height) == ((520, 440) if night else (580, 440))
                             initial = CHOICES.index(choice)
                             following = (initial + 1) % len(CHOICES)
+                            first = json.loads(settings_path.with_suffix(".first.json").read_text(encoding="utf-8"))
+                            # Seven complete rows fit between the close button and trigger at these sizes.
+                            for frame in (first, state):
+                                bounds = {c["id"]: c["bounds"] for c in frame["controls"]}
+                                start = min(max(initial - 3, 0), len(CHOICES) - 7)
+                                for i in range(start, start + 7):
+                                    x, y, w, h = bounds[f"tray-icon-menu-option-{i}"]
+                                    assert h == 27 and 0 <= x < x + w <= width
+                                    assert 35 <= y < y + h <= controls["tray-icon-menu"][1]
+                                assert bounds["language-menu"][1] + bounds["language-menu"][3] <= height
+                            trace = json.loads(settings_path.with_suffix(".trace.json").read_text(encoding="utf-8"))
                             assert trace[0]["menu"]["cursor"] == following, trace
+                            assert 0 <= following * 27 + trace[0]["menu_y"] <= 6 * 27
                             assert trace[6]["menu"]["focused"], trace
-                            assert [(step["menu"]["open"], step["menu"]["value"]) for step in trace] == [
+                            assert [(step["menu"]["open"], step["menu"]["value"]) for step in trace[:8]] == [
                                 (True, initial), (False, initial), (True, initial), (False, initial),
-                                (True, initial), (True, initial), (False, following), (True, following), (False, len(CHOICES) - 1),
+                                (True, initial), (True, initial), (False, following), (True, following),
                             ], trace
+                            assert all(step["menu"]["value"] == following for step in trace[8:-1])
+                            assert [step["menu_y"] for step in trace[8:12]] == [0, -13, -81, -81]
+                            assert all(step["page_y"] == 0 for step in trace)
+                            assert trace[13]["menu_y"] == trace[7]["menu_y"] == -27 * min(max(following - 3, 0), 3)
+                            assert not trace[-1]["menu"]["open"] and trace[-1]["menu"]["value"] == len(CHOICES) - 1
                         report["captures"].append({"path": str(settings_path),
                                                    "sha256": hashlib.sha256(settings_path.read_bytes()).hexdigest()})
                     save()
-                fixture.command("pointer", x=10, y=10)
+                fixture.command("pointer", x=30, y=30)
                 fixture.command("full")
+                fixture.command("pointer", x=60, y=60)
                 check(choice + "-full-settled", lambda s: s["fullness"] == 1 and corner(s)["visible"] and corner(s)["entry_progress"] == 1)
                 capture(choice + ("-full-dark" if night else "-full-light"))
                 fixture.command("pointer", x=500, y=500)
@@ -141,7 +156,7 @@ def main():
                         fixture.command("pose", state=state)
                         capture(choice + ("-dark-" if night else "-light-") + state.replace("mascot-", "").replace("@", "-"))
                     fixture.command("pose", state=None)
-                if choice in ("milk", "ginger", "soot", "huajuan", "waipi"):
+                if choice in ("milk", "ginger", "soot", "huajuan", "waipi", "jojo", "huoguo"):
                     before = fixture.state()["mascot_pose"]
                     time.sleep(1.25)
                     second = capture(choice + ("-still-dark" if night else "-still-light"))
@@ -149,8 +164,21 @@ def main():
                     with Image.open(first) as a, Image.open(second) as b:
                         assert a.size == b.size and ImageChops.difference(a, b).getbbox() is None, "crayon pixels moved"
                     check(choice + "-static", lambda s: s["mascot_pose"] == before)
+            if choice == "jojo":
+                desktop_path = preferences / "desktop-preferences.json"
+                desktop = json.loads(desktop_path.read_text(encoding="utf-8")) if desktop_path.exists() else {}
+                fixture.command("preferences", preferences={**desktop, "classic_when_collapsed": True})
+                check("classic-compact-only", lambda s: s["compact_appearance"] == "classic" and corner(s)["cat_appearance"] == choice)
+                fixture.command("appearance", value="huoguo")
+                check("switch-companion-while-classic", lambda s: not s["settings_pending"] and s["compact_appearance"] == "classic"
+                      and corner(s)["cat_appearance"] == "huoguo" and s["tray"] and s["tray"]["resource"] == 111)
             fixture.close()
             fixture = Fixture(exe, output / (choice + "-restart"), preferences)
+            if choice == "jojo":
+                check("classic-restarted", lambda s: s["classic_when_collapsed"] and corner(s)["cat_appearance"] == "huoguo")
+                fixture.command("preferences", preferences={**desktop, "classic_when_collapsed": False})
+                check("latest-companion-restored", lambda s: s["compact_appearance"] == "huoguo")
+                fixture.command("appearance", value=choice)
             check(choice + "-restarted", lambda s: bool(s["settings"])
                   and s["settings"]["cat_appearance"] == choice
                   and corner(s)["cat_appearance"] == choice)

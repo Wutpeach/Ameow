@@ -137,8 +137,8 @@ try {
     New-Item -ItemType Directory -Path $extensionOutput | Out-Null
     foreach ($asset in @('manifest.json','background.js','popup.js','popup.html','popup.css','build.json','LICENSES.txt','page.js','page.css','ameow-cat.svg','icons/16.png','icons/24.png','icons/32.png','icons/48.png','icons/128.png',
         'cats/ameow_blue.png','cats/apricot.png','cats/classic-dark.png','cats/classic-light.png',
-        'cats/ginger.png','cats/huajuan.png','cats/icon-ameow_blue.png','cats/icon-apricot.png','cats/icon-classic-dark.png',
-        'cats/icon-classic-light.png','cats/milk.png','cats/soot.png','cats/waipi.png')) {
+        'cats/ginger.png','cats/huajuan.png','cats/huoguo.png','cats/icon-ameow_blue.png','cats/icon-apricot.png','cats/icon-classic-dark.png',
+        'cats/icon-classic-light.png','cats/jojo.png','cats/milk.png','cats/soot.png','cats/waipi.png')) {
         $destination = Join-Path $extensionOutput $asset
         New-Item -ItemType Directory -Path ([IO.Path]::GetDirectoryName($destination)) -Force | Out-Null
         Copy-Item -LiteralPath (Join-Path $packageRoot "browser-extension/dist/$asset") -Destination $destination
