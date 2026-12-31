@@ -63,6 +63,13 @@ class EncodingEvents(unittest.TestCase):
             pp.run(dict(filepath='owned.mkv', ext='mkv'))
         return calls, events(self.output)
 
+    def test_mux_error_requires_explicit_ffmpeg_output_failure(self):
+        for streams in ([video('vp9')], [video()]):
+            with self.assertRaisesRegex(policy.PostProcessingError, '^E_MEDIA_MUX$'):
+                self.compatible(streams, container='matroska', failure='[out#0/mp4 @ 0000ffee] Could not write header: secret')
+            with self.assertRaises(policy.FFmpegPostProcessorError):
+                self.compatible(streams, container='matroska', failure='Conversion failed!')
+
     @contextlib.contextmanager
     def simulate_encoder(self, *, click=True, completed=False):
         # Exercise the scoped Popen subclass and actual loopback protocol without
@@ -114,6 +121,7 @@ class EncodingEvents(unittest.TestCase):
         self.assertEqual([e['state'] for e in events(self.output)], ['begin', 'end'])
         token = self.output.getvalue().split('AMEOW_SKIP_READY=')[1].splitlines()[0].split(':')[-1]
         self.assertEqual(result['_ameow_output'], dict(skipped_encoding=token, container='mp4',
+                         rotation=0, autorotate=False, auxiliary=[],
                          compatible_mp4=False, video_codec='vp9', width=320, height=180,
                          duration=10, fps=30, audio_channels=[6], audio_codecs=['opus']))
 
@@ -289,6 +297,8 @@ class EncodingEvents(unittest.TestCase):
         info = dict(section_start=1, section_end=2, dynamic_range='SDR')
         pp.run(info)
         self.assertIn('h264_nvenc', info['downloader_options']['ffmpeg_args_out'])
+        self.assertIn('-c:V', info['downloader_options']['ffmpeg_args_out'])
+        self.assertIn('copy', info['downloader_options']['ffmpeg_args_out'])
         self.assertTrue(info['_ameow_precise'])
         hdr = dict(section_start=1, section_end=2, dynamic_range='HDR10')
         pp.run(hdr)

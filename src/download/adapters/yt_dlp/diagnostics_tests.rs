@@ -2,6 +2,24 @@ use super::*;
 use crate::download::diagnostics::copy_text;
 
 #[test]
+fn media_reasons_use_only_confirmed_fixed_evidence() {
+    use crate::download::diagnostics::CurrentPageCandidateFailure;
+    let dimension = "E_MEDIA_INVALID: selected and actual video height differ";
+    let mux = "transfer engine exit 1: ERROR: Postprocessing: E_MEDIA_MUX";
+    let mut tracks = known("E_PAGE_CANDIDATES_EXHAUSTED", "transfer");
+    tracks.candidate_failure = Some(CurrentPageCandidateFailure::from_code("E_MEDIA_INVALID: unsupported tracks"));
+    let text = copy_text(1, "unknown", &[Failure::from_error(&Phase::Validating, dimension), tracks,
+        classify(&Phase::Downloading, mux)]);
+    for expected in ["E_MEDIA [verify]", "dimensions or orientation", "unsupported tracks", "container could not be written"] {
+        assert!(text.contains(expected), "{text}");
+    }
+    for suffix in [" https://private/SECRET", "\nERROR: SECRET", "\n[truncated stderr]"] {
+        let text = copy_text(1, "unknown", &[classify(&Phase::Downloading, &format!("{mux}{suffix}"))]);
+        assert!(!text.contains("SECRET") && !text.contains("container could not be written"));
+    }
+}
+
+#[test]
 fn work_login_messages_are_specific_and_never_imply_unsupported() {
     for (message, code) in [
         ("ERROR: [site] Login required", "E_LOGIN_REQUIRED"),

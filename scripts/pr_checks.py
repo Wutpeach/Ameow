@@ -1,6 +1,7 @@
 """Run scoped pull request checks against the merge base and local edits."""
 import argparse
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -9,6 +10,14 @@ ROOT = Path(__file__).resolve().parents[1]
 READINESS = '.agents/skills/ameow-release-prep/scripts'
 sys.path.insert(0, str(ROOT / READINESS))
 import check_release_readiness as receipts
+
+MEDIA_PATHS = (
+    'src/download/adapters/yt_dlp/compatible_mp4', 'src/download/adapters/yt_dlp/local_output.rs',
+    'src/download/adapters/yt_dlp/mod.rs', 'src/download/adapters/yt_dlp/selection.rs',
+    'src/download/adapters/yt_dlp/diagnostics', 'src/download/diagnostics.rs',
+    'src/download/verification/video', 'src/download/contract.rs',
+    'scripts/test_compatible_mp4.py', 'scripts/test_encoding_events.py',
+)
 
 
 def changed_paths(base):
@@ -28,6 +37,23 @@ def behavior_check(paths):
         return shared or any(path.startswith(prefixes) for path in paths)
 
     library, desktop = [], []
+    if any(path.startswith(MEDIA_PATHS) for path in paths):
+        if os.environ.get('GITHUB_ACTIONS') == 'true':
+            yield [sys.executable, '-m', 'pip', 'install', '--no-deps', 'yt-dlp==2026.3.17']
+        yield [sys.executable, '-B', 'scripts/test_compatible_mp4.py']
+        yield [sys.executable, '-B', 'scripts/test_encoding_events.py']
+        library.extend('download::adapters::yt_dlp::compatible_mp4_tests::' + name for name in (
+            'quality_exact_checks_actual_output_before_generic_source_dimension_conflict',
+            'rotation_requires_source_evidence_and_matching_delivery',
+            'original_track_receipt_needs_a_matching_request_and_verified_file',
+            'output_receipt_is_separate_from_source_codec_and_rejects_dimension_changes',
+        ))
+        library.extend([
+            'download::adapters::yt_dlp::local_output::tests::only_unchanged_sdr_mp4_can_skip_the_output_policy',
+            'download::adapters::yt_dlp::diagnostics::tests::media_reasons_use_only_confirmed_fixed_evidence',
+            'download::verification::video::tests::covers_and_text_require_one_main_video_and_preserved_tracks',
+            'download::verification::video::tests::compatible_output_checks_actual_tracks_pixels_dimensions_and_fps',
+        ])
     if affected('src/download/runtime', 'src/download/upstream.rs', 'assets/runtime-manifest.json'):
         library.extend('download::runtime::onedir_tests::' + name for name in (
             'archive_inventory_rejects_aliases_links_malformed_and_wrong_members',

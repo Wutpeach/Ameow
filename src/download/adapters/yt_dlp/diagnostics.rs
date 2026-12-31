@@ -103,6 +103,19 @@ pub(crate) fn observe(outcome: &crate::download::process_supervisor::ProcessOutc
         engine_stderr(&outcome.stderr, outcome.facts.stderr_truncated))).engine.expect("native invocation envelope")
 }
 
+pub(super) fn output_error(evidence: &str) -> Option<&'static str> {
+    let (exit, stderr) = evidence.strip_prefix("transfer engine exit ")?.split_once(": ")?;
+    if exit.parse::<u32>().ok()? == 0 || stderr.contains("[truncated stderr]") {
+        return None;
+    }
+    let mut errors = stderr.lines().filter(|line| line.starts_with("ERROR:"));
+    match (errors.next()?, errors.next()) {
+        ("ERROR: Postprocessing: E_MEDIA_MUX", None) => Some("E_MEDIA_MUX"),
+        ("ERROR: Postprocessing: E_MEDIA_TRACKS", None) => Some("E_MEDIA_TRACKS"),
+        _ => None,
+    }
+}
+
 pub fn classify(phase: &Phase, evidence: &str) -> Failure {
     let stage = match phase {
         Phase::Accepted => "admission",
@@ -283,6 +296,9 @@ pub fn classify(phase: &Phase, evidence: &str) -> Failure {
     // Opaque engine stderr cannot establish a real HTTP response header, even if a line looks
     // like one. The current native engine has no verified response-header side channel.
     let mut failure = known(code, stage);
+    if matches!(code, "E_MEDIA" | "E_ENGINE_FAILED") {
+        failure = failure.media_evidence(output_error(evidence).unwrap_or(evidence));
+    }
     failure.engine = engine_failure;
     if code == "E_UNSUPPORTED_URL" && let Some(engine) = &mut failure.engine
         && engine.exit_code != 0 && engine.output == EngineOutput::CompleteLines
