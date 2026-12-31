@@ -4,7 +4,23 @@ import { Appearance, catAssetName } from './appearance.mjs';
 import { reloadCheck } from './reload.mjs';
 const pages = new PageTools(chrome);
 const sessions = new Sessions(chrome);
-const renderCatIcon = appearance => chrome.action?.setIcon({path:{16:'cats/' + catAssetName(appearance, true) + '.png', 32:'cats/' + catAssetName(appearance, true) + '.png'}});
+// Serialize cache restoration with fresh reads. Only a successful setIcon counts.
+let iconWork=Promise.resolve(), renderedIcon;
+function renderCatIcon(value) {
+  const path='cats/'+catAssetName(value,true)+'.png';
+  iconWork=iconWork.then(async()=>{
+    if (!chrome.action?.setIcon) return;
+    if (renderedIcon===undefined) {
+      const session=await chrome.storage.session?.get('appearanceIcon').catch(()=>null);
+      renderedIcon=session?.appearanceIcon ?? null;
+    }
+    if (path===renderedIcon) return;
+    await chrome.action.setIcon({path:{16:path,32:path}});
+    renderedIcon=path;
+    await chrome.storage.session?.set({appearanceIcon:path});
+  }).catch(()=>{});
+  return iconWork;
+}
 const appearance = new Appearance(chrome, renderCatIcon);
 // Compile the running identity into the worker: reading build.json after replacement would report code that is not loaded.
 const loadedIdentity = typeof __AMEOW_EXTENSION_IDENTITY__ === 'undefined' ? null : __AMEOW_EXTENSION_IDENTITY__;
@@ -35,16 +51,57 @@ let work = Promise.resolve();
 const enqueue = action => { const next = track(work.then(action)); work = next.catch(() => {}); return next; };
 async function reconcile() {
   void reportLoadedIdentity();
-  const refreshing = appearance.refresh(true);
   await enqueue(() => pages.reconcile());
   await chrome.alarms.create('ameow-sync', { periodInMinutes: 1 });
   const result = await enqueue(() => sessions.sync());
-  await refreshing;
   void checkReload?.();
   return result;
 }
-chrome.runtime.onInstalled.addListener(() => { void reconcile(); });
-chrome.runtime.onStartup.addListener(() => { void reconcile(); });
+function start() {
+  void appearance.refresh(true).catch(()=>{});
+  void reconcile();
+}
+chrome.runtime.onInstalled.addListener(start);
+chrome.runtime.onStartup.addListener(start);
+
+// Chrome may emit a transient WINDOW_ID_NONE between two of its own windows.
+// Keep only a confirmed absence in session storage, across MV3 worker suspension.
+let blurTimer, returnTimer, lastWindow, away;
+chrome.windows?.onFocusChanged?.addListener(id=>{
+  if (id===(chrome.windows.WINDOW_ID_NONE ?? -1)) {
+    clearTimeout(blurTimer);
+    blurTimer=setTimeout(()=>{
+      away=true;
+      void chrome.storage.session?.set({appearanceAway:true}).catch(()=>{});
+    },120);
+    return;
+  }
+  clearTimeout(blurTimer);
+  const sameWindow=lastWindow===id;
+  lastWindow=id;
+  const returnedAt=Date.now();
+  const schedule=()=>{
+    clearTimeout(returnTimer);
+    returnTimer=setTimeout(async()=>{
+      await appearance.pending?.catch(()=>{});
+      // A Popup or page action after the return already read the latest state.
+      if (away || blurTimer || appearance.checked>=returnedAt) return;
+      void appearance.refresh(true).catch(()=>{});
+    },Math.max(180,1200-(returnedAt-(appearance.checked || 0))));
+  };
+  const previous=away;
+  away=false;
+  if (previous || sameWindow && blurTimer) schedule();
+  blurTimer=null;
+  if (previous) void chrome.storage.session?.remove('appearanceAway').catch(()=>{});
+  if (previous===undefined && chrome.storage.session) {
+    void chrome.storage.session.get('appearanceAway').then(async state=>{
+      if (!state.appearanceAway || away) return;
+      schedule();
+      await chrome.storage.session.remove('appearanceAway');
+    }).catch(()=>{});
+  }
+});
 chrome.alarms.onAlarm.addListener(alarm => { if (alarm.name === 'ameow-sync') void reconcile(); });
 chrome.permissions.onRemoved.addListener(() => { pages.invalidateQuality(); void reconcile(); });
 chrome.permissions.onAdded.addListener(() => { pages.invalidateQuality(); void enqueue(() => pages.reconcile()); });
@@ -69,7 +126,7 @@ chrome.cookies.onChanged.addListener(({cookie}) => {
 chrome.runtime.onMessage.addListener((message, sender, respond) => {
   if (sender.id === chrome.runtime.id && sender.tab && ["page-binding", "page-submit", "page-options", "page-subtitles", "page-save-subtitle", "page-cover", "page-audio", "page-task-status"].includes(message.action)) {
     // Binding and task checks consume the cached appearance without waking the native host.
-    if (!message.prefetch && ['page-submit', 'page-options', 'page-cover', 'page-audio'].includes(message.action)) void appearance.refresh();
+    if (!message.prefetch && ['page-submit', 'page-options', 'page-cover', 'page-audio'].includes(message.action)) void appearance.refresh().catch(()=>{});
     const action = {"page-binding":() => pages.binding(sender), "page-submit":() => pages.submit(message, sender),
       "page-subtitles":() => pages.subtitles(message,sender),
       "page-save-subtitle":() => pages.once(message,sender,['subtitle',message.language,message.automatic],()=>pages.subtitles(message,sender,true)),

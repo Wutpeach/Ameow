@@ -28,12 +28,13 @@ function nativeFixture(allowed) {
     throw Error('Unexpected fixture operation');
   };
 }
-const context = await chromium.launchPersistentContext(join(output,'profile'),{executablePath:browser,headless:true,locale:'zh-CN',viewport:{width:1100,height:800},ignoreDefaultArgs:['--disable-extensions'],args:['--headless=new','--load-extension='+extension,'--disable-extensions-except='+extension,'--no-first-run','--no-default-browser-check']});
+const context = await chromium.launchPersistentContext(join(output,'profile'),{executablePath:browser,headless:true,locale:'zh-CN',viewport:{width:1100,height:800},ignoreDefaultArgs:['--disable-extensions'],args:['--headless=new','--mute-audio','--disable-background-networking','--disable-sync','--load-extension='+extension,'--disable-extensions-except='+extension,'--no-first-run','--no-default-browser-check']});
 const report = {scope:'owned actual extension, synthetic player/media and controlled native replies; no desktop/profile changes',fixture};
 try {
   const worker = context.serviceWorkers()[0] || await context.waitForEvent('serviceworker');
   report.isolation = await assertRuntimeIsolation(worker,host);
-  await context.route('https://www.youtube.com/**',route => {
+  await context.route('**/*',route => {
+    if (new URL(route.request().url()).hostname!=='www.youtube.com') return route.abort();
     if (new URL(route.request().url()).pathname === '/owned.mp4') return route.fulfill({contentType:'video/mp4',body:media});
     return route.fulfill({contentType:'text/html',body:'<!doctype html><style>body{margin:0}.player{position:relative;width:800px;height:450px;margin:35px auto;background:#333}video{width:100%;height:100%}</style><div id="movie_player" class="player"><video controls preload="auto" src="/owned.mp4"></video></div><script>document.querySelector("#movie_player").getVideoData=()=>({video_id:"jNQXAC9IVRw"})</script>'});
   });
@@ -52,11 +53,12 @@ try {
   assert.equal(refreshed.idle_calls,(after.idle_calls || 0) + 1);
   assert.deepEqual(refreshed.appearance,{cat_appearance:'soot',theme:'dark'});
   await page.screenshot({path:join(output,'explicit-refresh.png')});
-  await page.keyboard.press('Escape'); await page.waitForTimeout(3100);
+  await page.keyboard.press('Escape'); await page.waitForTimeout(10100);
   await worker.evaluate(() => chrome.storage.local.set({idle_offline:true,idle_desktop:{cat_appearance:'milk',theme:'light'}}));
   await capsule.locator('.download').hover(); await capsule.locator('.quality').click();
   await page.waitForTimeout(400);
   const disconnected = await worker.evaluate(() => chrome.storage.local.get(['idle_calls','appearance']));
+  assert.equal(disconnected.idle_calls,refreshed.idle_calls+1);
   assert.deepEqual(disconnected.appearance,refreshed.appearance);
   assert.equal(await capsule.getAttribute('data-theme'),'dark');
   report.checks = {stableVisibleBindingMs:10400,appearanceCallsDuringIdle:(after.idle_calls || 0)-(before.idle_calls || 0),explicitActionRefreshed:true,disconnectRetainedCache:true};

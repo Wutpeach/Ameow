@@ -17,7 +17,7 @@ export class Appearance {
   async current() { return normalizeAppearance((await this.api.storage.local.get('appearance')).appearance); }
   async refresh(force = false) {
     if (this.pending) return this.pending;
-    if (!force && Date.now() - (this.checked || 0) < 3000) return this.current();
+    if (!force && Date.now() - (this.checked || 0) < 10000) return this.current();
     this.checked = Date.now();
     this.pending = this.read().finally(() => { this.pending = null; });
     return this.pending;

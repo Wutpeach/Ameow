@@ -1,19 +1,27 @@
 # Appearance refresh timing
 
-Mounted capsules read the last confirmed appearance from local extension storage.
-Storage change events update their cat and theme without contacting the native host.
-The repeated 800ms player-binding checks and task-status reads never request appearance.
+Mounted capsules read the last confirmed cat and resolved theme from local extension
+storage. Changes reach already mounted players through storage events. The player
+binding checks, hover quality prefetch, task status and one-minute sync alarm never
+ask the native host for appearance. Session sync, permission cleanup, extension
+identity reporting and development reload checks keep their existing schedules.
 
-The extension refreshes appearance on browser startup, extension installation,
-the existing one-minute sync alarm, existing permission-removal reconciliation,
-opening the settings Popup, and explicit
-video download, quality-menu or cover actions. Page actions share the existing
-three-second request throttle; Popup and scheduled refreshes request fresh data.
-Opening a new video page adds no separate appearance request.
+Startup, installation and opening the settings Popup request fresh appearance.
+On browsers with window focus events, returning from another application also
+refreshes it. Moving directly between browser windows does not. The worker filters
+brief focus gaps between different windows (120 ms), combines returns for 180 ms
+and spaces foreground reads by at least 1.2 seconds. A return during an older
+read gets a trailing check. An intervening fresh read can satisfy that return.
+Only the away flag and successfully applied icon path use browser session storage.
 
-While the desktop connection is unavailable, all surfaces keep the last confirmed
-appearance. A later explicit or scheduled refresh updates that cache on reconnect.
-There are no additional alarms, permissions, services or high-frequency refresh loops.
+Explicit page downloads, quality-menu lookups, audio and cover requests share a
+10-second appearance throttle and never wait for the result. An already populated
+quality menu needs no new lookup. The last confirmed choice survives disconnects;
+a later foreground return, Popup or eligible action checks again. An unchanged
+cat and theme require no appearance write. The toolbar uses the resolved asset
+name, so a theme-only change redraws only a theme-dependent icon. A failed icon
+update can retry on the next refresh. Compact display preferences are not a cat
+selection. No dedicated native connection, extra permission or polling is needed.
 
 ## Huajuan artwork
 
