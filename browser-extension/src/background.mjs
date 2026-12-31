@@ -69,7 +69,7 @@ chrome.cookies.onChanged.addListener(({cookie}) => {
 chrome.runtime.onMessage.addListener((message, sender, respond) => {
   if (sender.id === chrome.runtime.id && sender.tab && ["page-binding", "page-submit", "page-options", "page-subtitles", "page-save-subtitle", "page-cover", "page-audio", "page-task-status"].includes(message.action)) {
     // Binding and task checks consume the cached appearance without waking the native host.
-    if (['page-submit', 'page-options', 'page-cover', 'page-audio'].includes(message.action)) void appearance.refresh();
+    if (!message.prefetch && ['page-submit', 'page-options', 'page-cover', 'page-audio'].includes(message.action)) void appearance.refresh();
     const action = {"page-binding":() => pages.binding(sender), "page-submit":() => pages.submit(message, sender),
       "page-subtitles":() => pages.subtitles(message,sender),
       "page-save-subtitle":() => pages.once(message,sender,['subtitle',message.language,message.automatic],()=>pages.subtitles(message,sender,true)),

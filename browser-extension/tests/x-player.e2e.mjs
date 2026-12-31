@@ -48,9 +48,16 @@ try {
  const hover=async n=>{await p.locator('#p'+n+' video').hover();await p.locator('#p'+n+' ameow-page-tools .download').waitFor();};
  const set=async(html,path)=>{await p.mouse.move(2,2);await p.evaluate(([html,path])=>{document.querySelector('main').innerHTML=html;history.pushState(null,'',path)},[html,path]);};
  const empty=async()=>{await p.waitForTimeout(950);assert.equal(await cat.count(),0)};
- const click=async url=>{let before=(await calls()).length;await cat.hover();await p.waitForTimeout(300);await cat.click();const deadline=Date.now()+9000;let rows=await calls();while(rows.length===before && Date.now()<deadline){await p.waitForTimeout(100);rows=await calls()}if(rows.length===before)console.log('click diagnostic',await p.locator('ameow-page-tools .feedback').allTextContents());assert.equal(rows.length,before+1);assert.equal(rows.at(-1).operation.url,url);assert.equal(rows.at(-1).operation.operation,'submit');await p.locator('.toolbar:not([data-status]) .download:enabled').waitFor();};
+ const click=async(url,dwell=false)=>{
+   const before=(await calls()).length;await cat.hover();
+   if(dwell)await p.waitForTimeout(500);
+   await cat.click();await p.locator('.toolbar[data-status=accepted]').waitFor();
+   const sent=(await calls()).slice(before).map(row=>row.operation);
+   assert.deepEqual(sent.map(o=>o.operation),dwell?['quality_options','submit']:['submit']);
+   assert(sent.every(o=>o.url===url));
+   await p.locator('.toolbar:not([data-status]) .download:enabled').waitFor();};
  report.access=await worker.evaluate(async()=>[await chrome.permissions.contains({origins:['https://x.com/*']}),(await chrome.scripting.getRegisteredContentScripts()).some(s=>s.id==='ameow-page-x-com')]);assert.deepEqual(report.access,[true,true]);
- await empty();await hover(1);await cat.evaluate(button=>button.click());await p.waitForTimeout(350);assert.equal((await calls()).length,0);check('untrusted click rejected');await hover(2);assert.equal(await cat.count(),1);await click(root+b+'/video/1');check('two posts, pointer switches target, whole click no catalogue');
+ await empty();await hover(1);await cat.evaluate(button=>button.click());await p.waitForTimeout(350);assert.equal((await calls()).length,0);check('untrusted click rejected');await hover(2);assert.equal(await cat.count(),1);await click(root+b+'/video/1',true);check('two posts, hover query and single default click both bind the pointed post');
  await set(post(a,player(3)+player(4),false),'/example/status/'+a);await hover(4);await cat.hover();await p.locator('ameow-page-tools .quality').click();await menu.locator('[data-preset="720"]').waitFor();
  assert.equal((await calls()).at(-1).operation.url,root+a+'/video/2');
  await p.waitForTimeout(300);const bar=await p.locator('ameow-page-tools .toolbar').boundingBox();report.toolbarWidth=bar.width;assert.equal(bar.width,146);await p.locator('#p4').screenshot({path:join(dir,'capsule.png')});

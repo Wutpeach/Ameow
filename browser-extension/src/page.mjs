@@ -83,7 +83,7 @@ class PageVideoTools {
     this.onAppearance = (changes, area) => { if (area === 'local' && changes.appearance) this.applyAppearance(changes.appearance.newValue); };
     chrome.storage?.onChanged?.addListener(this.onAppearance);
     void chrome.storage?.local?.get('appearance').then(value => { if (value.appearance) this.applyAppearance(value.appearance); }).catch(() => {});
-    this.onVisibility = () => { this.syncNativeFeedback(); this.syncCatMotion(); if (!document.hidden) void this.refresh(); };
+    this.onVisibility = () => { if (document.hidden) this.cancelHover(); this.syncNativeFeedback(); this.syncCatMotion(); if (!document.hidden) void this.refresh(); };
     document.addEventListener("visibilitychange", this.onVisibility);
     this.onEntryChange = event => {
       // Players also replace history state to track controls without changing the work.
@@ -106,7 +106,11 @@ class PageVideoTools {
     window.addEventListener("resize", this.onResize);
     this.onStop = message => {
       if (message.action === 'page-stop') this.stop();
-      if (message.action === 'quality-invalidated' && this.qualityMenu?.hidden===false) {
+      if (message.action === 'quality-expired') this.readyQuality=null;
+      if (message.action === 'quality-invalidated') {
+        this.readyQuality=null;
+        this.cancelHover(); this.qualityRead=null;
+        if (this.qualityMenu?.hidden!==false) return;
         if (message.reason!=='cookies') return this.closeQuality();
         if (this.pending) return;
         this.optionsGeneration++;
@@ -206,7 +210,21 @@ class PageVideoTools {
       if (event.key === "ArrowDown" && event.target === this.quality) { event.preventDefault(); this.openQuality(event.isTrusted,true); this.qualityMenu?.querySelector("button")?.focus({preventScroll:true}); }
     });
     this.toolbar.addEventListener("mouseenter", () => this.wake());
-    this.toolbar.addEventListener("mouseleave", () => this.rest());
+    this.toolbar.addEventListener("mouseleave", () => { this.cancelHover(); this.rest(); });
+    this.download.addEventListener('pointermove', event => {
+      // A new player under a stationary pointer can fire pointerenter without intent.
+      if (!event.isTrusted || event.pointerType!=='mouse' || event.buttons || this.hoverTimer || this.qualityRead ||
+          this.pending || this.qualityMenu?.hidden===false || document.hidden) return;
+      const source=this.video.currentSrc;
+      this.hoverTimer=setTimeout(()=>{
+        if (this.pending || this.download.disabled || this.dialog || this.qualityMenu?.hidden===false ||
+            !this.toolbar.matches(':hover') || !this.toolbar.checkVisibility({checkVisibilityCSS:true,checkOpacity:true}) ||
+            source!==this.video.currentSrc || !this.currentPlayer()) return;
+        void this.readQuality(true).catch(()=>{});
+      },250);
+    });
+    this.toolbar.addEventListener('pointerdown',()=>this.cancelHover());
+    this.toolbar.addEventListener('wheel',()=>this.cancelHover(),{passive:true});
     this.toolbar.addEventListener("focusin", () => this.wake());
     this.toolbar.addEventListener("focusout", () => queueMicrotask(() => this.rest()));
     for (const button of [this.download, this.select, this.quality]) {
@@ -356,11 +374,47 @@ class PageVideoTools {
     this.catMotion=null;
     if (!immediate && !this.motion.matches) this.runCatMotion(tracks,110,'reset');
   }
+  cancelHover() {
+    clearTimeout(this.hoverTimer);this.hoverTimer=null;
+  }
+  currentPlayer() {
+    if (!this.binding || document.hidden) return false;
+    const media=this.sitePlayers ? this.sitePlayers.select(this) : mediaForPage(this.video);
+    return media?.video===this.video && media.player===this.player && media.source===this.boundSource &&
+      media.stream===this.boundStream && (!this.sitePlayers || media.target.url===this.binding.url);
+  }
+  readQuality(prefetch=false) {
+    const {key,url}=this.binding, epoch=this.bindingEpoch, source=this.video.currentSrc, href=location.href;
+    const ready=this.readyQuality;
+    if (ready && ready.url===url && ready.source===source && ready.href===href && Date.now()<ready.until && this.currentPlayer()) {
+      return Promise.resolve(ready.options);
+    }
+    this.readyQuality=null;
+    const previous=this.qualityRead;
+    if (previous && previous.source===source && previous.url===url) return previous.promise;
+    const generation=this.optionsGeneration=(this.optionsGeneration || 0)+1;
+    const read=this.qualityRead={generation,source,url};
+    let timer;
+    read.promise=Promise.race([
+      request('page-options',{key,url,generation,epoch,prefetch}),
+      new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('E_TIMEOUT')),50000)})
+    ]).then(options=>{
+      if (this.qualityRead!==read || this.video.currentSrc!==source || !this.currentPlayer()) throw Error('E_PAGE_TARGET');
+      // A single display summary, shorter than the native port's 20s idle deadline.
+      if (options.warm && href===location.href) this.readyQuality={source,url,href,options,until:Date.now()+15000};
+      return options;
+    }).finally(()=>{
+      clearTimeout(timer);
+      if (this.qualityRead===read) this.qualityRead=null;
+    });
+    return read.promise;
+  }
   async openQuality(trusted,keyboard=false) {
     if (!trusted || !this.binding || this.pending || this.download.disabled || this.qualityMenu?.hidden===false) return;
     this.wake();
     this.status("");
-    const {key,url}=this.binding, generation=this.optionsGeneration=(this.optionsGeneration || 0)+1;
+    this.cancelHover();
+    const {key,url}=this.binding;
     const menu=document.createElement('div');
     this.qualityMenu?.remove(); this.qualityMenu=menu;
     menu.className='quality-menu'; menu.setAttribute('role','menu');
@@ -383,9 +437,9 @@ class PageVideoTools {
     menu.addEventListener('mouseenter',()=>this.wake());
     menu.addEventListener('mouseleave',()=>this.rest());
     const output=document.createElement('p'); output.setAttribute('role','status');
-    output.textContent=t('正在读取可用画质…','Checking resolutions…');
     menu.append(output);
     const epoch=this.bindingEpoch;
+    let generation;
     const active=()=>epoch===this.bindingEpoch && this.binding?.url===url && this.qualityMenu===menu && !menu.hidden && generation===this.optionsGeneration && this.binding?.key===key;
     let catalogue;
     const add=(label,detail,choice)=>{
@@ -421,12 +475,14 @@ class PageVideoTools {
     const subtitle=addArtifact('subtitle',t('下载字幕','Download subtitles'));
     this.root.append(menu); this.quality.setAttribute('aria-expanded','true'); this.syncCatMotion();
     if (keyboard) audio.focus({preventScroll:true});
-    let timer;
+    const timer=setTimeout(()=>{
+      if (active() && menu.dataset.subtitles===undefined && !artifactRequested && !output.textContent)
+        output.textContent=t('正在读取可用画质…','Checking resolutions…');
+    },120);
     try {
-      const options=await Promise.race([
-        request('page-options',{key,url,generation,epoch}),
-        new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('E_TIMEOUT')),50000)})
-      ]);
+      const reading=this.readQuality();
+      generation=this.optionsGeneration;
+      const options=await reading;
       if (!active()) return;
       if (menu.dataset.subtitles!==undefined) return;
       const focused=this.root.activeElement;
@@ -1109,6 +1165,7 @@ class PageVideoTools {
   unbind() {
     this.stopCatMotion(true); this.catEntryPlayed = false;
     this.catPointerTarget=null; this.catInput='pointer'; this.catStateObserver?.disconnect();
+    this.cancelHover(); this.qualityRead=null; this.readyQuality=null;
     this.bindingEpoch++; this.pending=false; this.explicitCapture=false; clearTimeout(this.feedbackTimer);
     this.closePeek(true);
     clearTimeout(this.artifactTimer); this.artifactTask = null;

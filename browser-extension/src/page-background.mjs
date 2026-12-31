@@ -38,8 +38,7 @@ export function readPlayer() {
   return { page_url: location.href, id, cid, aid: Number(params?.aid), part, live: false, ad: Boolean(window.player?.hasValidAdv?.()),
     duration: videos[0]?.duration, count: videos.length, bound: videos[0] === window.player?.mediaElement?.() };
 }
-// Keep only the native connection warm, never the page body, cookies or rows.
-// The host checks the current owner, grants, component and source on every read.
+// A capsule may display its last confirmed rows only while its native port lives.
 function cataloguePort(runtime, dispose) {
   const port=runtime.connectNative(HOST), pending=new Map();
   let idle=setTimeout(close,20000), closed=false;
@@ -79,6 +78,7 @@ export class PageTools {
     this.api.runtime?.sendMessage?.({action:'quality-invalidated',domain,reason}).catch(()=>{});
     for (const entry of this.catalogues.values()) {
       if (domain && entry.host!==domain && !entry.host.endsWith('.'+domain)) continue;
+      entry.warm=false; // The invalidation below also clears the capsule summary.
       entry.port.close();
       this.api.tabs.sendMessage(entry.tab,{action:'quality-invalidated',reason}, {documentId:entry.documentId}).catch(()=>{});
     }
@@ -104,7 +104,10 @@ export class PageTools {
     let entry=this.catalogues.get(id);
     if (!entry) {
       if (this.catalogues.size>=8) return null;
-      const port=cataloguePort(runtime,()=>this.catalogues.delete(id));
+      const port=cataloguePort(runtime,()=>{
+        this.catalogues.delete(id);
+        if (entry.warm) this.api.tabs.sendMessage(entry.tab,{action:'quality-expired'},{documentId:id}).catch(()=>{});
+      });
       entry={tab:sender.tab.id,documentId:id,host:pageHost(target.url),port,capabilities};
       this.catalogues.set(id,entry);
     }
@@ -307,6 +310,7 @@ export class PageTools {
     return null;
   }
   async options(sender, message) {
+    if (message?.prefetch && (!sender.tab?.active || sender.tab.discarded || !sender.documentId)) throw Error('E_PAGE_TARGET');
     const target=await this.binding(sender);
     if (!target || message && (message.key!==target.key || message.url!==target.url)) throw Error('E_PAGE_TARGET');
     return this.optionsForTarget(sender,target,message);
@@ -320,7 +324,7 @@ export class PageTools {
     }
     if (target.key.startsWith('x:') && !capabilities.includes('indexed_x_video_v1')) throw Error('E_PAGE_UNSUPPORTED');
     const fallback={...(capabilities.includes('subtitles_v1')?{subtitles:true}:{}),quality:capabilities.includes('quality_submit_v1') ? QUALITY_PRESETS : [], audio:capabilities.includes('audio_submit_v1'), cover:capabilities.includes('cover_submit_v1')};
-    // Audio and cover only need capability discovery. A catalogue lookup requires a live menu.
+    // Audio and cover only need capability discovery.
     if (!message || !capabilities.includes('quality_options_v1')) return fallback;
     try {
       const context=await this.qualityContext(sender,target,message,capabilities);
@@ -338,6 +342,10 @@ export class PageTools {
       const reuse=context?.current() && (!capture || capture.page_epoch===message.epoch) ? {cache_context:context.cache_context} : {};
       const operation={operation:'quality_options',url:target.url,...(capture?{capture}:{}),...reuse};
       if (new TextEncoder().encode(JSON.stringify(operation)).length>380*1024) throw Error('E_PAGE_TOO_LARGE');
+      if (message.prefetch) {
+        const tab=await this.api.tabs.get(sender.tab.id);
+        if (!tab.active || tab.discarded || context && !context.current()) throw Error('E_PAGE_TARGET');
+      }
       const request_id=crypto.randomUUID();
       const frame={version:1,request_id,operation};
       const reply=await (port ? port.read(frame) : this.api.runtime.sendNativeMessage(HOST,frame));
@@ -345,7 +353,13 @@ export class PageTools {
       await this.confirmBinding(sender,target);
       if (context && !context.current()) return {...fallback,reason:'failed'};
       const {levels,default_quality,reason}=reply.quality_options;
-      return {...fallback,catalogue:reuse.cache_context,levels:capabilities.includes('exact_quality_v1') ? levels : [],default_quality,reason};
+      const options={...fallback,catalogue:reuse.cache_context,levels:capabilities.includes('exact_quality_v1') ? levels : [],default_quality,reason};
+      const entry=this.catalogues.get(sender.documentId);
+      if (!sender.popup && port && entry?.port===port && context && !reason && options.levels?.length) {
+        entry.warm=true;
+        options.warm=true;
+      }
+      return options;
     } catch (error) {
       if (error.message==='E_PAGE_TARGET' || error.message==='E_PAGE_DISABLED') throw error;
       return {...fallback,reason:error.message==='E_TIMEOUT'?'timeout':error.message==='E_CURRENT_PAGE_UNAVAILABLE'?'unavailable':'failed'};

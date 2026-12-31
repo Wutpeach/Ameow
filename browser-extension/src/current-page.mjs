@@ -562,24 +562,26 @@ export async function captureForSubmit(api,sender,target,generation,official=fal
     if (!tools?.binding || tools.binding.key!==key) return null;
     if (key.startsWith('douyin:') && tools.boundSource && tools.video?.currentSrc!==tools.boundSource) return null;
     if (generation!=null) {
-      if (tools.qualityMenu?.hidden!==false || tools.optionsGeneration!==generation) return null;
+      if (tools.optionsGeneration!==generation || (tools.qualityMenu?.hidden!==false && tools.qualityRead?.generation!==generation)) return null;
     } else if (!tools.explicitCapture) return null;
-    globalThis.ameowCaptureGuard={token,key:tools.binding.key,epoch:tools.bindingEpoch,url:location.href,generation,video:tools.video,source:tools.video?.currentSrc,stream:tools.video?.srcObject};
+    globalThis[generation==null?'ameowCaptureGuard':'ameowQualityGuard']={token,key:tools.binding.key,epoch:tools.bindingEpoch,url:location.href,generation,video:tools.video,source:tools.video?.currentSrc,stream:tools.video?.srcObject};
     return {token,epoch:tools.bindingEpoch};
   },args:[token,target.key,generation??null,sender.popup ? sender.epoch : null]});
   if (start?.documentId!==sender.documentId || start.result?.token!==token) throw Error('E_PAGE_TARGET');
   try {
   const [result]=await api.scripting.executeScript({target:execution,world:'MAIN',func:captureCurrentWork,args:[{...expected,official},true]});
-  const [finish]=await api.scripting.executeScript({target:execution,world:'ISOLATED',func:(token,popupEpoch)=>{
+  const [finish]=await api.scripting.executeScript({target:execution,world:'ISOLATED',func:(token,popupEpoch,reading)=>{
     if (popupEpoch!=null) return globalThis.ameowPopupMedia?.()?.epoch===popupEpoch;
-    const guard=globalThis.ameowCaptureGuard;
+    const slot=reading?'ameowQualityGuard':'ameowCaptureGuard';
+    const guard=globalThis[slot];
     if (guard?.token!==token) return false;
-    delete globalThis.ameowCaptureGuard;
+    delete globalThis[slot];
     const tools=globalThis.ameowPageTools;
     return guard.key===tools?.binding?.key && guard.epoch===tools.bindingEpoch && guard.url===location.href &&
       guard.video===tools.video && guard.source===tools.video?.currentSrc && guard.stream===tools.video?.srcObject && (!guard.video || guard.video.isConnected) &&
-      (guard.generation==null ? tools.explicitCapture===true : tools.qualityMenu?.hidden===false && guard.generation===tools.optionsGeneration);
-  },args:[token,sender.popup ? sender.epoch : null]});
+      (guard.generation==null ? tools.explicitCapture===true : guard.generation===tools.optionsGeneration &&
+        (tools.qualityMenu?.hidden===false || tools.qualityRead?.generation===guard.generation));
+  },args:[token,sender.popup ? sender.epoch : null,generation!=null]});
   const currentTab=await api.tabs.get(sender.tab.id);
   if (result?.documentId!==sender.documentId || !result.result || finish?.documentId!==sender.documentId || finish.result!==true || !currentTab.active) throw Error('E_PAGE_TARGET');
   if (result.result.site!==expected.site || result.result.work_id!==expected.id) throw Error('E_PAGE_TARGET');
@@ -590,6 +592,6 @@ export async function captureForSubmit(api,sender,target,generation,official=fal
   }
   return {...result.result,tab_id:sender.tab.id,document_id:sender.documentId,page_epoch:start.result.epoch};
   } finally {
-    await api.scripting.executeScript({target:execution,world:'ISOLATED',func:token=>{if(globalThis.ameowCaptureGuard?.token===token)delete globalThis.ameowCaptureGuard;},args:[token]}).catch(()=>{});
+    await api.scripting.executeScript({target:execution,world:'ISOLATED',func:(token,slot)=>{if(globalThis[slot]?.token===token)delete globalThis[slot];},args:[token,generation==null?'ameowCaptureGuard':'ameowQualityGuard']}).catch(()=>{});
   }
 }
