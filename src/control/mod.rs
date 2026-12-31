@@ -228,6 +228,8 @@ pub enum Command {
         task_id: String,
         after: usize,
     },
+    PinterestCandidates { url: String },
+    SubmitPinterest { url: String, item: String, quality: Option<Quality>, exact_short_edge: Option<u64> },
     SubmitCurrentPage { submission: crate::download::current_page::PageSubmission },
     CurrentPageReady {},
     QualityOptions {url:String, capture:Option<crate::download::current_page::CaptureWire>,cache_context:Option<String>},
@@ -269,7 +271,7 @@ impl Command {
     fn mutation(&self) -> bool {
         matches!(
             self,
-            Self::Inspect { .. } | Self::Submit { .. } | Self::SubmitAudio { .. } | Self::SubmitCover { .. } | Self::SubmitCurrentPage { .. } | Self::Cancel { .. } | Self::Retry { .. }
+            Self::Inspect { .. } | Self::Submit { .. } | Self::SubmitAudio { .. } | Self::SubmitCover { .. } | Self::SubmitCurrentPage { .. } | Self::SubmitPinterest { .. } | Self::Cancel { .. } | Self::Retry { .. }
                 | Self::SetPreference { .. } | Self::ComponentAction { .. }
         ) || matches!(self, Self::AppAction { action } if action != "status")
     }
@@ -386,7 +388,7 @@ fn write_frame(
 }
 pub fn rpc(root: &Path, request: &Request) -> Result<Response, ControlError> {
     let mut stream = transport::connect(root).map_err(io_error)?;
-    let deadline = Instant::now() + if matches!(request.command,Command::QualityOptions{..}){Duration::from_secs(60)}else{DEADLINE};
+    let deadline = Instant::now() + if matches!(request.command,Command::QualityOptions{..}|Command::PinterestCandidates{..}){Duration::from_secs(60)}else{DEADLINE};
     let bytes =
         serde_json::to_vec(request).map_err(|e| ControlError::new("E_PROTOCOL", e.to_string()))?;
     write_frame(&mut stream, &bytes, request_limit(request), deadline).map_err(io_error)?;
@@ -479,7 +481,7 @@ fn serve_connection(
         }
     };
     if bytes.len()>request_limit(&request) { return; }
-    if matches!(request.command,Command::QualityOptions{..}){deadline=Instant::now()+Duration::from_secs(60);}
+    if matches!(request.command,Command::QualityOptions{..}|Command::PinterestCandidates{..}){deadline=Instant::now()+Duration::from_secs(60);}
     let (reply, result) = mpsc::sync_channel(1);
     let fallback = request.clone();
     let response = match sender.try_send(Envelope {
@@ -642,7 +644,7 @@ impl Server {
                 break;
             };
             let allowed = commands_allowed && !self.lifecycle_pending();
-            if let Command::QualityOptions{url,capture,cache_context}=&envelope.request.command {
+            if matches!(envelope.request.command, Command::QualityOptions{..} | Command::PinterestCandidates{..}) {
                 if let Err(error)=self.validate(&envelope.request){let _=envelope.response.send(Response::from_result(&envelope.request,&self.instance_id,Err(error)));continue;}
                 if !allowed || self.queries.len()>=4{let _=envelope.response.send(Response::from_result(&envelope.request,&self.instance_id,Err(ControlError::new("E_BUSY","Quality query unavailable"))));continue;}
                 let control=crate::download::process_supervisor::Control::default();let run_control=control.clone();
@@ -651,9 +653,13 @@ impl Server {
                         Err(ControlError::new("E_BUSY", "Quality query unavailable during shutdown"))));
                     continue;
                 };
-                let url=url.clone();let capture=capture.clone();let cache_context=cache_context.clone();let identity=self.instance_id.clone();
+                let identity=self.instance_id.clone();
                 match std::thread::Builder::new().name("quality-options".into()).spawn(move||{
-                    let result=owner.quality_options(url,capture,cache_context,&run_control).map(|value|json!(value)).map_err(|code|ControlError::new(&code,"Quality query did not complete"));
+                    let result = match &envelope.request.command {
+                        Command::QualityOptions{url,capture,cache_context} => owner.quality_options(url.clone(),capture.clone(),cache_context.clone(),&run_control).map(|value|json!(value)),
+                        Command::PinterestCandidates{url} => owner.pinterest_candidates(url,&run_control),
+                        _ => unreachable!(),
+                    }.map_err(|code|ControlError::new(&code,"Quality query did not complete"));
                     let _=envelope.response.send(Response::from_result(&envelope.request,&identity,result));
                 }){Ok(worker)=>self.queries.push((control,worker)),Err(_)=>{}}
                 continue;
@@ -807,7 +813,7 @@ impl Server {
         };
         match command {
             Command::Hello {} => Ok(
-                json!({"pid":std::process::id(),"app_version":crate::app_update::BUILD_VERSION,"installed_version":self.maintenance.installed_version(),"commands_allowed":allowed,"startup_pending":false,"clip_v1":true,"precise_clip_v1":true,"indexed_x_video_v1":true,"current_page_video_v1":true,"quality_options_v1":true,"quality_context_v1":true,"exact_quality_v1":true,"audio_v1":true,"cover_v1":true,"inspection_v1":true,"task_recovery_v1":true,"browser_sessions_v1":true,"preferences_write_v1":true,"component_maintenance_v1":self.maintenance.available(),"app_maintenance_v1":self.maintenance.available()}),
+                json!({"pid":std::process::id(),"app_version":crate::app_update::BUILD_VERSION,"installed_version":self.maintenance.installed_version(),"commands_allowed":allowed,"startup_pending":false,"clip_v1":true,"precise_clip_v1":true,"indexed_x_video_v1":true,"pinterest_carousel_v1":true,"current_page_video_v1":true,"quality_options_v1":true,"quality_context_v1":true,"exact_quality_v1":true,"audio_v1":true,"cover_v1":true,"inspection_v1":true,"task_recovery_v1":true,"browser_sessions_v1":true,"preferences_write_v1":true,"component_maintenance_v1":self.maintenance.available(),"app_maintenance_v1":self.maintenance.available()}),
             ),
             Command::List {} | Command::ListPage { .. } => {
                 let after = match command {
@@ -872,6 +878,14 @@ impl Server {
                     return Err(ControlError::new("E_REQUEST_REJECTED", "Inspection was not accepted"));
                 };
                 Ok(json!({"task_id":format!("{}:{id}",self.instance_id),"job_id":id,"inspect_only":true}))
+            }
+            Command::PinterestCandidates { .. } => Err(ControlError::new("E_BUSY", "Candidate lookup requires an asynchronous owner")),
+            Command::SubmitPinterest { url, item, quality, exact_short_edge } => {
+                if !allowed {return Err(ControlError::new("E_APP_UPDATE_BUSY","Ameow is draining or updating"));}
+                let id = queue.submit_pinterest(url.clone(), item.clone(), *quality, *exact_short_edge)
+                    .map_err(|_| ControlError::new("E_PAGE_REJECTED", "Pinterest selection was not accepted"))?;
+                *notice=Some((None,CommandReply::Accepted(id)));
+                Ok(json!({"task_id":format!("{}:{id}",self.instance_id),"job_id":id}))
             }
             Command::SubmitCurrentPage { submission } => {
                 if !allowed {return Err(ControlError::new("E_APP_UPDATE_BUSY","Ameow is draining or updating"));}

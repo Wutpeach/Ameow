@@ -1,6 +1,6 @@
 {
   "windows": {
-    "version": "0.6.0",
+    "version": "0.6.1",
     "artifacts": {
       "yt-dlp": "838224680e56894d2873fad6441c29a6f52641d96f7ecfd03dd3c799be53a9d7",
       "deno": "a450f28de01bcad49005eb4a1963883e871c19a0a1f642292882e5d079f3482d",
@@ -8,25 +8,25 @@
     },
     "supplement": {
       "bytes": 1096533,
-      "sha256": "e4ca7c911c24d13731fbbae4bdea9f304a9b6675798f00b423358500dfd6bf5c"
+      "sha256": "d364f786337305cc6f08a8cfc2e7e217c5fad9bf1bf6b74f374d42a47eba215b"
     },
     "extractor": {
       "ameow-extractor-windows-x86_64.exe": {
-        "bytes": 2103808,
-        "sha256": "2170a364e168bca445232c684fe869e88856b1f20274f5c8486f0fac4db42785"
+        "bytes": 2123776,
+        "sha256": "df0eb16e058441051e3da94c611fcd49b04dabe8408bcd5f173d5c259b1c2ab7"
       },
       "extractor-v1.json": {
         "bytes": 310,
-        "sha256": "6d40c88b5b9f494f01e4027c8c5045005b6f23650174cec30a64fb1c4668e8f4"
+        "sha256": "6ca498a49e616d3582ec7a5cc24ba9bd90f62a215bbe37b7cca15af1c4b343be"
       },
       "extractor-v1.json.sig": {
         "bytes": 64,
-        "sha256": "e3be4a47a7f314250af4650d784c33f175a489325336b01e3bc2d2ddf73eab7b"
+        "sha256": "a4bb82d8392897a96546696e3a512121b2ea68dfb530ea29a1867c6b2d48a9e3"
       }
     }
   },
   "macos": {
-    "version": "0.6.0",
+    "version": "0.6.1",
     "artifacts": {
       "python": "2b0c3a141c5af9ea19383ecfc42fd52158e9ef74cfdaf5a18050534436bf27b1",
       "yt-dlp": "64dc23fcd1838b1c085d20b4e60c63add7d8847f93348f58f28dc91ddf9a07cf",
@@ -36,20 +36,20 @@
     },
     "supplement": {
       "bytes": 1120447,
-      "sha256": "85629f77948dfaf98498e7c097c90b67627b730f11b9cfe58fe686c8c7734b37"
+      "sha256": "bbabe1d1547329eb812963ff7ec5c96ef04599c97d0b76cf3e5ddc492fc14e2f"
     },
     "extractor": {
       "ameow-extractor-macos-aarch64": {
-        "bytes": 2032592,
-        "sha256": "b8ba4865a6cc7e5cc76c0af5869a4076a625a0b10a48c0c47d962878c09b1ad0"
+        "bytes": 2049712,
+        "sha256": "fad811e0ccfb78d360be368f99ec50601dd1050ede1912fb19fdc548d702ee3d"
       },
       "extractor-v1.json": {
         "bytes": 310,
-        "sha256": "6d40c88b5b9f494f01e4027c8c5045005b6f23650174cec30a64fb1c4668e8f4"
+        "sha256": "6ca498a49e616d3582ec7a5cc24ba9bd90f62a215bbe37b7cca15af1c4b343be"
       },
       "extractor-v1.json.sig": {
         "bytes": 64,
-        "sha256": "e3be4a47a7f314250af4650d784c33f175a489325336b01e3bc2d2ddf73eab7b"
+        "sha256": "a4bb82d8392897a96546696e3a512121b2ea68dfb530ea29a1867c6b2d48a9e3"
       }
     }
   }

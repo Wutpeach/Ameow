@@ -60,7 +60,9 @@ impl Release {
         if meta.len() != self.size {
             return Err(INVALID.into());
         }
-        lease(&path, &self.digest)
+        let mut tool = lease(&path, &self.digest)?;
+        Arc::get_mut(&mut tool).ok_or(INVALID)?.pinterest = self.order >= [0, 1, 1];
+        Ok(tool)
     }
 }
 fn check(control: &Control) -> Result<(), String> {
@@ -78,6 +80,8 @@ pub(super) fn lease(path: &Path, digest: &str) -> Result<Arc<OptionalToolLease>,
     #[cfg(target_os = "macos")]
     identity.validate_handle(&guard).map_err(|_| INVALID)?;
     Ok(Arc::new(OptionalToolLease {
+        pinterest: false,
+        bundled_version: None,
         path: path.into(),
         expected,
         _guard: guard,
@@ -91,7 +95,7 @@ pub(super) fn probe(
     tool: &OptionalToolLease,
     version: Option<&str>,
     control: &Control,
-) -> Result<(), String> {
+) -> Result<bool, String> {
     const ERROR: &str = "E_EXTRACTOR_PROBE";
     check(control)?;
     let work = tempfile::tempdir().map_err(|_| STORAGE)?;
@@ -122,7 +126,7 @@ pub(super) fn probe(
         return Err(ERROR.into());
     }
     tool.file()?;
-    Ok(())
+    Ok(release::triplet(reported).is_ok_and(|v| v >= [0, 1, 1]))
 }
 
 // Keep the authenticated high-water proof on explicit rollback and uninstall.

@@ -119,7 +119,7 @@ checksum = "683d7910e743518b0e34f1186f92494becacb047c7b6bf616c96772180fef923"
 
 [[package]]
 name = "ameow"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "anyhow",
  "block2 0.6.2",

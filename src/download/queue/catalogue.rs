@@ -78,6 +78,13 @@ impl BrowserCatalogue {
         capture: Option<CaptureWire>,
         context: Option<String>,
     ) -> Result<QualityOptions, String> {
+        self.with_source(|source,control| resolve(source, url, capture, context, control))
+    }
+    pub(crate) fn pinterest_candidates(&self, url: &str) -> Result<serde_json::Value, String> {
+        if !self.ready() { return Err("E_CURRENT_PAGE_UNAVAILABLE".into()); }
+        self.with_source(|source,control| pinterest(source, url, control))
+    }
+    fn with_source<T>(&self, query: impl FnOnce(Source<'_>, &Control) -> Result<T,String>) -> Result<T,String> {
         let mut settings = self.settings(self.services.runtime.root.join("output"))?;
         // Accepted validates an existing directory even for inspection. The user may
         // have unplugged their output drive. Never create it or require it for a read.
@@ -105,7 +112,7 @@ impl BrowserCatalogue {
                 }
             })
             .map_err(|_| "E_BUSY")?;
-        let result = resolve(source, url, capture, context, &control);
+        let result = query(source, &control);
         drop(done);
         result
     }
@@ -141,6 +148,36 @@ impl Source<'_> {
         Ok(model)
     }
 }
+pub(super) fn pinterest_shared(shared: &Shared, url: &str, control: &Control) -> Result<serde_json::Value, String> {
+    pinterest(Source {
+        catalogue: None, owner: Some(shared), local: None, manager: &shared.manager,
+        services: &shared.services, quality_cache: &shared.quality_cache,
+    }, url, control)
+}
+
+fn pinterest(shared: Source<'_>, url: &str, control: &Control) -> Result<serde_json::Value, String> {
+    crate::download::request::pinterest_pin(url).ok_or("E_INVALID_REQUEST")?;
+    let _query = shared.quality_cache.query_guard(control)?;
+    let default = shared.settings()?.quality;
+    let component = shared.manager.pinterest_extractor()?;
+    let observer: Arc<dyn Fn(ProcessObservation) + Send + Sync> = Arc::new(|_| {});
+    let requirements = shared.services.adapter.requirements().subset(&["yt-dlp.exe"]);
+    let lease = shared.owner.and_then(|owner| available_lease(owner, &requirements))
+        .or_else(|| shared.manager.prepare_cached_observed(&requirements, control, observer.clone(), |_| {}).ok().flatten())
+        .ok_or("E_RUNTIME")?;
+    let working = tempfile::Builder::new().prefix("pin-query-").tempdir_in(&shared.manager.root).map_err(|_| "E_STORAGE")?;
+    let observations = crate::download::media_observation::Observations::default();
+    let context = crate::download::adapter::ExecutionContext {
+        extractor: Some(shared.manager), current_page: None, bandwidth: None, connections_per_task: 1,
+        media_observations: &observations, authentication: None, workspace: working.path(), lease: &lease,
+        requirements: &requirements, control, observer, admission: Arc::new(|_| Ok(())), events: Arc::new(|_| {}),
+    };
+    let value = crate::download::adapters::pinterest::candidates(url, default, &context)?;
+    if shared.manager.pinterest_extractor()?.sha256() != component.sha256() { return Err("E_CURRENT_PAGE_UNAVAILABLE".into()); }
+    let _guard = shared.check_owner(control)?;
+    Ok(value)
+}
+
 pub(super) fn quality_options_shared(
     shared: &Shared,
     url: String,

@@ -7,7 +7,11 @@ import ManualFigure from '../../../../components/manual/ManualFigure.astro';
 
 从 Full 右键菜单、Windows 托盘或 Mac 菜单栏打开设置。关闭设置窗口不会退出应用。
 
-在常规页选择主题、语言和小猫外观。画质在 [Full 右键菜单](../../supported-sites/#quality)选择；下载页管理[保存位置](../output-folder/)。
+在「常规」里选择主题和语言。滚动「伙伴外观」一栏，可以从十位伙伴里挑一位。切回浏览器或打开扩展弹窗，就能看到换好的猫头。
+
+打开「收起时用经典阿喵」，窗口收起后就能看到阿喵的待机动画。窗口展开后，桌面和浏览器扩展里仍是你选的伙伴。
+
+画质在 [Full 右键菜单](../../supported-sites/#quality)选择；下载页管理[保存位置](../output-folder/)。
 
 <span id="shortcut"></span>
 
@@ -65,6 +69,10 @@ Windows 从根目录的 `Ameow.exe` 启动。日常更新无需重装。要更�
 <span id="components"></span>
 
 ## 管理下载组件
+
+在「设置 → 更新与维护」的「组件」里找到 **Extractor**。它负责识别 [Pinterest 轮播中的当前视频](../../extension/#pinterest)。标准版启动后会在后台准备，离线完整版优先使用随包组件。你主动停用或回退的选择会保留。
+
+轮播需要 Extractor 0.1.1 或更高的兼容版本。仍是旧版时点这一行的「更新」，已停用时点「恢复」，未安装时点「安装」。准备完成后刷新 Pinterest 详情页。
 
 首次使用时，Ameow 按需准备组件。在「更新与维护」中检查 yt-dlp 更新，查看组件行的状态，再决定是否更新或恢复推荐版本。单独检查不会安装更新。扩展更新后，请按[重载步骤](../../extension/#connection)操作并刷新网页。
 

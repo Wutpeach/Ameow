@@ -83,8 +83,10 @@ class PageVideoTools {
     this.onAppearance = (changes, area) => { if (area === 'local' && changes.appearance) this.applyAppearance(changes.appearance.newValue); };
     chrome.storage?.onChanged?.addListener(this.onAppearance);
     void chrome.storage?.local?.get('appearance').then(value => { if (value.appearance) this.applyAppearance(value.appearance); }).catch(() => {});
+    this.pinCandidates = id => request('page-pinterest',{id});
     this.onVisibility = () => {
       if (document.hidden) {
+        if (this.sitePlayers?.slide) { this.sitePlayers.reset(); this.unbind(); }
         this.cancelHover();
         if (this.artifactTask && (this.artifactTask.poll || this.artifactTimer)) this.artifactTask.resume=true;
         this.stopArtifactPoll();
@@ -98,6 +100,7 @@ class PageVideoTools {
     this.onEntryChange = event => {
       // Players also replace history state to track controls without changing the work.
       if (event.from?.url===location.href && event.navigationType==='replace') { void this.refresh(); return; }
+      this.sitePlayers?.reset?.();
       if (this.binding) this.unbind();
       if (!document.hidden) void this.refresh();
     };
@@ -164,7 +167,7 @@ class PageVideoTools {
       const target = media ? await request("page-binding") : null;
       if (this.stopped || epoch!==this.bindingEpoch) return;
       const after=media && target && select();
-      if (href!==location.href || !media || !target || after?.video!==media.video || (this.sitePlayers && (after.target.url!==target.url || media.target.url!==target.url)) || (media.source!==undefined && media.source!==media.video.currentSrc) ||
+      if (href!==location.href || !media || !target || after?.video!==media.video || (this.sitePlayers && (after.target.url!==target.url || media.target.url!==target.url || target.item && (after.target.key!==target.key || media.target.key!==target.key))) || (media.source!==undefined && media.source!==media.video.currentSrc) ||
           (media.stream ? media.stream!==media.video.srcObject : Math.abs(target.duration-media.video.duration)>.5)) { this.unbind(); return; }
       if (this.binding?.key !== target.key || this.video !== media.video || this.player !== media.player || this.boundStream!==media.stream || this.boundSource!==media.source) {
         const changed = this.binding?.key !== target.key;
@@ -196,7 +199,7 @@ class PageVideoTools {
     for (const event of ["click", "pointerdown"]) this.toolbar.addEventListener(event, e => e.stopPropagation());
     this.select = iconButton(this.toolbar, "peek", "切片", icons.select + '<span>切片</span>', "select");
     this.select.tabIndex = -1; this.select.inert = true;
-    if (this.boundStream) {
+    if (this.boundStream || this.binding?.item) {
       this.toolbar.dataset.unseekable='';
       this.select.disabled=true;
     }
@@ -206,6 +209,7 @@ class PageVideoTools {
     this.select.onclick = () => { this.closeQuality(); this.openPeek(); };
     this.download.onclick = event => { this.closeQuality(); void this.submit(null,undefined,event.isTrusted); };
     this.quality = iconButton(this.toolbar, "quality", t("选择画质、音频、封面或字幕", "Choose quality, audio, cover or subtitles"), '<span>' + t("画质", "Quality") + '</span><svg viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg>', "quality");
+    if (this.binding.item) this.quality.setAttribute('aria-label',t('选择画质','Choose quality'));
     this.quality.setAttribute("aria-expanded", "false");
     this.quality.setAttribute("aria-haspopup", "menu");
     this.quality.inert = true; this.quality.tabIndex = -1;
@@ -397,7 +401,7 @@ class PageVideoTools {
     if (!this.binding || document.hidden) return false;
     const media=this.sitePlayers ? this.sitePlayers.select(this) : mediaForPage(this.video);
     return media?.video===this.video && media.player===this.player && media.source===this.boundSource &&
-      media.stream===this.boundStream && (!this.sitePlayers || media.target.url===this.binding.url);
+      media.stream===this.boundStream && (!this.sitePlayers || media.target.url===this.binding.url && (!this.binding.item || media.target.key===this.binding.key));
   }
   readQuality(prefetch=false) {
     const {key,url}=this.binding, epoch=this.bindingEpoch, source=this.video.currentSrc, href=location.href;
@@ -483,7 +487,7 @@ class PageVideoTools {
         artifactRequested=true;
         void this.submitArtifact(kind);
       };
-      menu.insertBefore(row,output);
+      if (!this.binding.item) menu.insertBefore(row,output);
       return row;
     };
     const audio=addArtifact('audio',t('仅下载音频','Download audio only'));
@@ -550,7 +554,7 @@ class PageVideoTools {
         output.textContent=t('也可点击猫头按默认画质下载。','Click the cat to use default quality.');
       }
       if (this.pending) menu.querySelectorAll('button').forEach(button=>{button.disabled=true});
-      if ((focused===audio || focused===cover || focused===subtitle) && !focused.isConnected) {
+      if (keyboard && this.binding.item || (focused===audio || focused===cover || focused===subtitle) && !focused.isConnected) {
         (menu.querySelector('button:enabled') || this.quality).focus({preventScroll:true});
       }
       if (!artifactRequested && this.artifactTask?.key===key && options[this.artifactTask.kind]) void this.pollArtifact(this.artifactTask);
@@ -739,7 +743,7 @@ class PageVideoTools {
     this.syncCatMotion();
   }
   openPeek() {
-    if (this.boundStream) return;
+    if (this.boundStream || this.binding?.item) return;
     if (!this.binding || !this.player.isConnected) return;
     if (this.dialog || this.pending) return;
     this.status("");
@@ -1217,6 +1221,7 @@ class PageVideoTools {
   stop() {
     clearTimeout(this.siteTimer);
     if (this.onSitePlayer) for (const name of ['pointerover','play','loadeddata','emptied','scroll']) document.removeEventListener(name,this.onSitePlayer,true);
+    this.sitePlayers?.reset?.();
     this.stopped = true; clearTimeout(this.timer); this.unbind();
     document.removeEventListener("visibilitychange", this.onVisibility); chrome.runtime.onMessage.removeListener(this.onStop);
     chrome.storage?.onChanged?.removeListener(this.onAppearance);

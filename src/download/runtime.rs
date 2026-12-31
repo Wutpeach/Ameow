@@ -2287,6 +2287,8 @@ mod requirement_tests {
 
 /// A separately trusted optional executable. Its bytes never enter the source tree.
 pub(crate) struct OptionalToolLease {
+    pinterest: bool,
+    bundled_version: Option<String>,
     path: PathBuf,
     expected: String,
     _guard: File,
@@ -2297,6 +2299,18 @@ pub(crate) struct OptionalToolLease {
 }
 impl OptionalToolLease {
     pub(crate) fn sha256(&self)->&str{&self.expected}
+    /// Managed installs and rollbacks already probe before activation. A read-only
+    /// offline bundle has no install step, so check it on first carousel use.
+    pub(crate) fn verify_bundle_version(&self, control: &Control) -> Result<(), String> {
+        let Some(version) = &self.bundled_version else { return Ok(()) };
+        static VERIFIED: std::sync::Mutex<Option<(String, String)>> = std::sync::Mutex::new(None);
+        let key = (self.expected.clone(), version.clone());
+        if VERIFIED.lock().unwrap_or_else(|e| e.into_inner()).as_ref() != Some(&key) {
+            extractor::probe(self, Some(version), control)?;
+            *VERIFIED.lock().unwrap_or_else(|e| e.into_inner()) = Some(key);
+        }
+        Ok(())
+    }
     pub(crate) fn file(&self) -> Result<(PathBuf, File), String> {
         #[cfg(target_os="macos")]
         self.identity.validate_handle(&self._guard).map_err(|_| "E_EXTRACTOR_IDENTITY")?;
@@ -2313,6 +2327,13 @@ impl RuntimeManager {
         extractor::cached(&self.root)
     }
 
+    // A read must respect the selected release, including explicit rollback and uninstall.
+    pub(crate) fn pinterest_extractor(&self) -> Result<Arc<OptionalToolLease>, String> {
+        let component = self.extractor().map_err(|_| "E_CURRENT_PAGE_UNAVAILABLE")?;
+        if !component.pinterest { return Err("E_CURRENT_PAGE_UNAVAILABLE".into()); }
+        Ok(component)
+    }
+
     pub(crate) fn require_extractor(&self, control: &Control) -> Result<Arc<OptionalToolLease>, String> {
         self.extractor_preparation.run(control, || match self.extractor() {
             Err(code) if code == extractor::MISSING => extractor::bootstrap(&self.root, control),
@@ -2325,8 +2346,9 @@ impl RuntimeManager {
     pub fn provision_local_extractor(&self,path:&Path,expected:&str,control:&Control)->Result<(),String>{
         if !path.is_absolute() || expected.len()!=64 || !expected.bytes().all(|b|b.is_ascii_hexdigit()) { return Err("E_EXTRACTOR_INPUT".into()); }
         safe_dir(&self.root)?;
-        let lease = extractor::lease(path, expected)?;
-        extractor::probe(&lease, None, control)?;
+        let mut lease = extractor::lease(path, expected)?;
+        let pinterest = extractor::probe(&lease, None, control)?;
+        Arc::get_mut(&mut lease).ok_or("E_EXTRACTOR_INPUT")?.pinterest = pinterest;
         *self.extractor.lock().unwrap_or_else(|e|e.into_inner())=Some(lease);
         Ok(())
     }

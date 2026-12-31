@@ -2,8 +2,7 @@ use super::{
     lock,
     network::{self, Route},
     process_supervisor::Control,
-    public_transfer,
-    work_identity::WorkSite,
+    public_transfer::{self, MediaSite},
 };
 use std::{
     collections::{BTreeMap, VecDeque},
@@ -122,7 +121,7 @@ impl Drop for ConnectionCleanup<'_> {
 enum ProxyMode {
     Engine(Route),
     Media {
-        site: WorkSite,
+        site: MediaSite,
         https_only: AtomicBool,
         observed: Mutex<MediaRoute>,
     },
@@ -156,7 +155,7 @@ impl Proxy {
     pub(crate) fn start_media(
         bandwidth: Arc<Bandwidth>,
         task: u64,
-        site: WorkSite,
+        site: impl Into<MediaSite>,
         https_only: bool,
         control: Control,
     ) -> Result<Self, String> {
@@ -164,7 +163,7 @@ impl Proxy {
             bandwidth,
             task,
             ProxyMode::Media {
-                site,
+                site: site.into(),
                 https_only: AtomicBool::new(https_only),
                 observed: Mutex::default(),
             },
@@ -572,15 +571,18 @@ fn write_all(
     }
     Ok(())
 }
-fn media_route(destination: &url::Url, site: WorkSite) -> io::Result<Route> {
+fn media_route(destination: &url::Url, site: MediaSite) -> io::Result<Route> {
     #[cfg(all(feature = "dev-tools", debug_assertions))]
     if let Some(fixture) = network::current_page_fixture_route(destination.as_str()) {
         return fixture.map_err(io::Error::other);
     }
+    if matches!(site, MediaSite::Pinterest) && !site.permits(destination) {
+        return Err(io::Error::other("E_MEDIA_PROXY_HOST"));
+    }
     let route = network::resolve(destination.as_str())
         .map_err(|_| io::Error::other("E_MEDIA_PROXY_UNSUPPORTED"))?;
     if let Route::Proxy(proxy) = &route {
-        if !public_transfer::proxy_media_host(destination, site) {
+        if !site.permits(destination) {
             return Err(io::Error::other("E_MEDIA_PROXY_HOST"));
         }
         network::parse_proxy(proxy, destination.scheme()).map_err(io::Error::other)?;

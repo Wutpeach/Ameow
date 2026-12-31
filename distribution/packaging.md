@@ -79,7 +79,7 @@ LICENSES.txt remain separate. The pinned Mac aria2 archive retains its upstream
 COPYING and AUTHORS members unchanged.
 
 `scripts/package_notices.py` checks the inputs and builds one page per platform
-before signing. The pinned Extractor 0.1.0 notice is an input only. Its 72 shared
+before signing. The pinned Extractor 0.1.1 notice is an input only. Its 72 shared
 references and both extra texts resolve in the same HTML page. Recheck the
 mapping before updating the Rust table or the Extractor input. Windows retains the mandatory Markdown pointer and hashed JSON
 index. The 0.5.2–0.5.4 update readers require matching root and version-slot

@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parents[1]
 HTML = 'THIRD_PARTY_NOTICES.html'
 INDEX = 'THIRD_PARTY_NOTICES.md'
 RUST = 'distribution/notices/rust-notices.txt'
-EXTRACTOR = 'distribution/notices/Extractor-0.1.0.txt'
+EXTRACTOR = 'distribution/notices/Extractor-0.1.1.txt'
 MAC = 'distribution/notices/rust-macos.txt'
 ARIA = 'distribution/notices/aria2/windows-slim2.txt'
 MAC_RUNTIME = 'src/download/macos-runtime-licenses.txt'
@@ -177,7 +177,7 @@ def render(platform, root=ROOT):
         data = (root / name).read_bytes()
         if hashlib.sha256(data).hexdigest() != item['sha256'].lower():
             raise ValueError(f'License hash mismatch: {name}')
-        # Extractor 0.1.0 refers to this exact Rust table. Reconcile IDs before repinning it.
+        # Extractor 0.1.1 refers to this exact Rust table. Reconcile IDs before repinning it.
         if name == RUST and item['sha256'].lower() != (
                 '99cf31f94cf4aeba511d152ea1944fbc8c757f6469cb1c90f2815ab93cb816a5'):
             raise ValueError('Reconcile Extractor references with the new Rust notices first')

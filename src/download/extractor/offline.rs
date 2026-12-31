@@ -81,7 +81,10 @@ impl Store<'_> {
                 return Err(INVALID.into());
             }
         }
-        let tool = lease(&path, &release.digest)?;
+        let mut tool = lease(&path, &release.digest)?;
+        let local = Arc::get_mut(&mut tool).ok_or(INVALID)?;
+        local.pinterest = release.order >= [0, 1, 1];
+        local.bundled_version = Some(release.version.clone());
         #[cfg(windows)]
         let tool = {
             let mut tool = tool;

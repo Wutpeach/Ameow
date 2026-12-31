@@ -1983,6 +1983,36 @@ mod tests {
         }
     }
     #[test]
+    fn pinterest_items_have_independent_admission_and_retry_keeps_both_ids() -> Result<(), String> {
+        let root = tempfile::tempdir().unwrap();
+        let queue = fake_backend(root.path());
+        let url = "https://www.pinterest.com/pin/123/";
+        let a = "9007199254740993001:9007199254740993991";
+        let b = "9007199254740993002:9007199254740993992";
+        assert_eq!(queue.submit_pinterest(url.into(), a.into(), None, None).unwrap_err(), "E_CURRENT_PAGE_UNAVAILABLE");
+        assert!(queue.snapshot().jobs.is_empty());
+        let submit = |item: &str| queue.submit_kind(url.into(),None,None,None,false,
+            super::super::request::RequestedArtifact::Media,Some(720),None,Some(item.into()));
+        let first = submit(a)?;
+        let second = submit(b)?;
+        assert_ne!(first,second);
+        assert!(submit(b).unwrap_err().starts_with("E_DUPLICATE"));
+        {
+            let mut model = lock(&queue.shared.model);
+            let job = model.records.get_mut(&second).unwrap();
+            job.view.phase = JobPhase::Failure;
+            job.view.terminal_count = 1;
+        }
+        let retry = queue.retry(second)?;
+        let snapshot = queue.snapshot();
+        let accepted = &snapshot.jobs.iter().find(|j| j.job_id == retry).unwrap().accepted;
+        assert_eq!(accepted.pinterest_item.as_deref(), Some(b));
+        assert_eq!(accepted.intent.url, url);
+        assert_eq!(accepted.exact_short_edge, Some(720));
+        assert!(submit(b).unwrap_err().starts_with("E_DUPLICATE"));
+        Ok(())
+    }
+    #[test]
     fn clip_ranges_are_distinct_and_retry_keeps_the_frozen_interval() -> Result<(), String> {
         use super::super::request::ClipRange;
         let root = tempfile::tempdir().map_err(|e| e.to_string())?;
@@ -3670,13 +3700,13 @@ impl Model {
         if self.preparation_owner_lost {
             return Err("E_RUNTIME_OWNER_LOST: Runtime preparation ended without confirmed cleanup; further downloads are blocked".into());
         }
-        let key = accepted.object.provisional_key();
+        let key = accepted.provisional_key();
         if let Some(existing) = self.records.values().find(|r| {
             !r.view.phase.terminal()
                 && r.view.accepted.artifact == accepted.artifact
                 && r.view.accepted.intent.clip == accepted.intent.clip
                 && (super::work_identity::alias(&accepted.intent.url).is_some_and(|alias|super::work_identity::alias(&r.view.accepted.intent.url)==Some(alias))
-                    || r.view.accepted.object.provisional_key() == key
+                    || r.view.accepted.provisional_key() == key
                     || r.frozen_identity.as_ref() == Some(&key)
                     || r.view
                         .identity
@@ -4007,7 +4037,11 @@ impl Drop for QualityQueryHandle {
         lock(&self.0.model).quality_queries -= 1;
     }
 }
-impl QualityQueryHandle {pub(crate) fn quality_options(&self,url:String,capture:Option<super::current_page::CaptureWire>,cache_context:Option<String>,control:&Control)->Result<super::quality::QualityOptions,String>{quality_options_shared(&self.0,url,capture,cache_context,control)}}
+impl QualityQueryHandle {
+    pub(crate) fn pinterest_candidates(&self, url: &str, control: &Control) -> Result<serde_json::Value, String> {
+        catalogue::pinterest_shared(&self.0, url, control)
+    }
+    pub(crate) fn quality_options(&self,url:String,capture:Option<super::current_page::CaptureWire>,cache_context:Option<String>,control:&Control)->Result<super::quality::QualityOptions,String>{quality_options_shared(&self.0,url,capture,cache_context,control)}}
 pub struct DownloadCoordinator {
     shared: Arc<Shared>,
 }
@@ -4181,7 +4215,7 @@ impl DownloadCoordinator {
         self.submit_clip(url, quality, output_dir, None)
     }
     pub fn submit_clip(&self, url: String, quality: Option<Quality>, output_dir: Option<PathBuf>, clip: Option<super::request::ClipRange>) -> Result<u64, String> {
-        self.submit_kind(url, quality, output_dir, clip, false, super::request::RequestedArtifact::Media,None,None)
+        self.submit_kind(url, quality, output_dir, clip, false, super::request::RequestedArtifact::Media,None,None,None)
     }
     pub fn submit_exact(&self,url:String,quality:Option<Quality>,output_dir:Option<PathBuf>,clip:Option<super::request::ClipRange>,exact:Option<u64>)->Result<u64,String>{
         self.submit_bound(url,quality,output_dir,clip,exact,None)
@@ -4189,18 +4223,24 @@ impl DownloadCoordinator {
     pub(crate) fn submit_bound(&self, url: String, quality: Option<Quality>, output_dir: Option<PathBuf>,
         clip: Option<super::request::ClipRange>, exact: Option<u64>, binding: Option<String>) -> Result<u64,String> {
         super::quality::validate(quality,exact,clip.is_some())?;
-        self.submit_kind(url,quality,output_dir,clip,false,super::request::RequestedArtifact::Media,exact,binding)
+        self.submit_kind(url,quality,output_dir,clip,false,super::request::RequestedArtifact::Media,exact,binding,None)
     }
     pub fn inspect(&self, url: String, quality: Quality) -> Result<u64, String> {
-        self.submit_kind(url, Some(quality), None, None, true, super::request::RequestedArtifact::Media,None,None)
+        self.submit_kind(url, Some(quality), None, None, true, super::request::RequestedArtifact::Media,None,None,None)
     }
     pub fn submit_audio(&self, url: String) -> Result<u64, String> {
-        self.submit_kind(url, Some(Quality::Highest), None, None, false, super::request::RequestedArtifact::Audio,None,None)
+        self.submit_kind(url, Some(Quality::Highest), None, None, false, super::request::RequestedArtifact::Audio,None,None,None)
     }
     pub fn submit_cover(&self, url: String) -> Result<u64, String> {
-        self.submit_kind(url, Some(Quality::Highest), None, None, false, super::request::RequestedArtifact::Cover,None,None)
+        self.submit_kind(url, Some(Quality::Highest), None, None, false, super::request::RequestedArtifact::Cover,None,None,None)
     }
-    fn submit_kind(&self, url: String, quality: Option<Quality>, output_dir: Option<PathBuf>, clip: Option<super::request::ClipRange>, inspect_only: bool, artifact: super::request::RequestedArtifact, exact:Option<u64>, binding:Option<String>) -> Result<u64, String> {
+    pub(crate) fn submit_pinterest(&self, url: String, item: String, quality: Option<Quality>, exact: Option<u64>) -> Result<u64,String> {
+        super::request::validate_pinterest(&url, &item)?;
+        super::quality::validate(quality, exact, false)?;
+        self.shared.manager.pinterest_extractor()?;
+        self.submit_kind(url, quality, None, None, false, super::request::RequestedArtifact::Media, exact, None, Some(item))
+    }
+    fn submit_kind(&self, url: String, quality: Option<Quality>, output_dir: Option<PathBuf>, clip: Option<super::request::ClipRange>, inspect_only: bool, artifact: super::request::RequestedArtifact, exact:Option<u64>, binding:Option<String>, pinterest_item:Option<String>) -> Result<u64, String> {
         let _ordered = lock(&self.shared.command_gate);
         let settings = lock(&self.shared.model).settings.clone();
         if inspect_only { super::runtime::safe_dir(&self.shared.manager.root)?; }
@@ -4211,6 +4251,7 @@ impl DownloadCoordinator {
             output_dir: if inspect_only { self.shared.manager.root.clone() } else { output_dir.unwrap_or(settings.output_dir) },
         })
         .map_err(|_| "E_INPUT: Use a public single-video URL and existing destination")?;
+        accepted.pinterest_item = pinterest_item;
         accepted.artifact = artifact;
         if exact.is_some() && matches!(accepted.object,super::request::Object::Gallery{..}) {return Err("E_QUALITY_UNAVAILABLE".into());}
         accepted.exact_short_edge=exact;
@@ -4227,7 +4268,7 @@ impl DownloadCoordinator {
         let binding = if let Some(expected) = binding {
             if !super::quality_cache::valid_binding(&accepted, &expected) { return Err("E_INVALID_REQUEST".into()); }
             Some(expected)
-        } else if !inspect_only && artifact.is_media() && (exact.is_some() || quality.is_some()) {
+        } else if accepted.pinterest_item.is_none() && !inspect_only && artifact.is_media() && (exact.is_some() || quality.is_some()) {
             self.shared.quality_cache.summary(super::quality_cache::share_key(&accepted))
                 .and_then(|summary| summary.work_binding)
         } else { None };
@@ -4763,7 +4804,7 @@ fn admit_identity(shared: &Shared, job: u64, proof: &IdentityAttestation) -> Res
                     .as_ref()
                     .is_some_and(|id| id.canonical_key() == key)
                 || (record.view.job_id < job
-                    && aliases.contains(&record.view.accepted.object.provisional_key())))
+                    && aliases.contains(&record.view.accepted.provisional_key())))
     }) {
         return Err(format!(
             "E_DUPLICATE: Existing unfinished Job {}",

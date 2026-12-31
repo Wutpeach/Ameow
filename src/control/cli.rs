@@ -499,7 +499,7 @@ fn start_app(options: &Options, instance_root: &Path) -> Result<(), ControlError
             .arg("--output")
             .arg(output);
         #[cfg(all(windows,debug_assertions,feature="dev-tools"))]
-        if matches!(options.action,Action::Request(Command::SubmitCurrentPage{..}))
+        if matches!(options.action,Action::Request(Command::SubmitCurrentPage{..}|Command::SubmitPinterest{..}))
             && let Some((path,hash))=crate::download::queue::catalogue::development_component() {
             process.arg("--dev-extractor").arg(path).arg("--dev-extractor-sha256").arg(hash);
             // The existing dev-only route accepts only the eight fixed example.com fixture URLs.
@@ -869,7 +869,7 @@ fn execute(options: &Options) -> Result<(Response, i32), CliError> {
     if connection
         .as_ref()
         .is_err_and(|e| e.code == "E_NOT_RUNNING")
-        && matches!(&options.action, Action::Request(Command::Submit { .. } | Command::SubmitAudio { .. } | Command::SubmitCover { .. } | Command::SubmitCurrentPage { .. } | Command::Inspect { .. }))
+        && matches!(&options.action, Action::Request(Command::Submit { .. } | Command::SubmitAudio { .. } | Command::SubmitCover { .. } | Command::SubmitCurrentPage { .. } | Command::SubmitPinterest { .. } | Command::Inspect { .. }))
         && !options.no_start
         && options.instance_id.is_none()
     {
@@ -894,7 +894,7 @@ fn execute(options: &Options) -> Result<(Response, i32), CliError> {
         }
     }
     let mut greeting = response_ok(connection?)?;
-    let exact=match &options.action{Action::Request(Command::Submit{exact_short_edge,..})=>exact_short_edge.is_some(),Action::Request(Command::SubmitCurrentPage{submission})=>submission.exact_short_edge.is_some(),_=>false};
+    let exact=match &options.action{Action::Request(Command::Submit{exact_short_edge,..}|Command::SubmitPinterest{exact_short_edge,..})=>exact_short_edge.is_some(),Action::Request(Command::SubmitCurrentPage{submission})=>submission.exact_short_edge.is_some(),_=>false};
     if exact && greeting.result.as_ref().is_none_or(|state|state["exact_quality_v1"]!=true){return Err(ControlError::new("E_QUALITY_UNAVAILABLE","Selected owner does not support exact quality; request was not sent").into());}
     let instance = greeting.instance_id.clone();
     if options
@@ -908,7 +908,7 @@ fn execute(options: &Options) -> Result<(Response, i32), CliError> {
         )
         .into());
     }
-    if matches!(&options.action, Action::Request(Command::Submit { .. } | Command::SubmitAudio { .. } | Command::SubmitCover { .. } | Command::SubmitCurrentPage { .. } | Command::Inspect { .. })) {
+    if matches!(&options.action, Action::Request(Command::Submit { .. } | Command::SubmitAudio { .. } | Command::SubmitCover { .. } | Command::SubmitCurrentPage { .. } | Command::SubmitPinterest { .. } | Command::Inspect { .. })) {
         if let Action::Request(Command::Submit { clip: Some(range), .. }) = &options.action {
             clip_ready(greeting.result.as_ref().ok_or_else(|| ControlError::new("E_PROTOCOL", "hello omitted result"))?, *range)?;
         }
@@ -954,6 +954,7 @@ fn execute(options: &Options) -> Result<(Response, i32), CliError> {
         let required = match command {
             Command::Submit { url, .. } | Command::SubmitAudio { url } | Command::SubmitCover { url } | Command::QualityOptions { url, .. }
                 if crate::download::adapters::yt_dlp::indexed_x_video(url) => Some("indexed_x_video_v1"),
+            Command::SubmitPinterest { .. } | Command::PinterestCandidates { .. } => Some("pinterest_carousel_v1"),
             Command::SubmitCurrentPage { .. } | Command::QualityOptions { capture: Some(_), .. } => Some("current_page_video_v1"),
             _ => None,
         };
@@ -1210,6 +1211,15 @@ pub(crate) fn browser_current_page_ready(catalogue:&crate::download::queue::Brow
         Ok((reply,_)) => reply.result.filter(|value|value["ready"].is_boolean()).ok_or_else(||"E_PROTOCOL".into()),
         Err(error) if error.error.code == "E_NOT_RUNNING" => Ok(serde_json::json!({"ready":catalogue.ready()})),
         Err(error) => Err(error.error.code),
+    }
+}
+pub(crate) fn browser_pinterest_candidates(catalogue:&crate::download::queue::BrowserCatalogue,instance_root:Option<PathBuf>,url:String)->Result<serde_json::Value,String>{
+    crate::download::request::pinterest_pin(&url).ok_or("E_INVALID_REQUEST")?;
+    let options=Options{json:true,no_start:true,app:None,instance_root,request_id:None,instance_id:None,operation_id:None,action:Action::Request(Command::PinterestCandidates{url:url.clone()})};
+    match execute(&options) {
+        Ok((reply,_)) => reply.result.ok_or_else(||"E_PROTOCOL".into()),
+        Err(error) if error.error.code=="E_NOT_RUNNING" => catalogue.pinterest_candidates(&url),
+        Err(error)=>Err(error.error.code),
     }
 }
 pub(crate) fn browser_quality_options(catalogue:&crate::download::queue::BrowserCatalogue,instance_root:Option<PathBuf>,url:String,capture:Option<crate::download::current_page::CaptureWire>,cache_context:Option<String>)->Result<serde_json::Value,String>{

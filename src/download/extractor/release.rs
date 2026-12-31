@@ -65,7 +65,7 @@ impl Asset {
                 .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
     }
 }
-fn triplet(s: &str) -> Result<[u32; 3], String> {
+pub(super) fn triplet(s: &str) -> Result<[u32; 3], String> {
     let mut parts = s.split('.');
     let mut out = [0; 3];
     for n in &mut out {
