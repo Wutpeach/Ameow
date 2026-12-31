@@ -9,6 +9,32 @@ use crate::download::{composition, process_supervisor::Control, request::{ClipRa
 }
 
 #[test]
+fn rotation_requires_source_evidence_and_matching_delivery() {
+    use serde_json::json;
+    for (angle, encode) in [(90, true), (-90, true), (180, true), (90, false), (0, true)] {
+        let source = json!({"width":1280,"height":720,"vcodec":if encode {"vp9"} else {"h264"},
+            "_ameow_output":{"compatible_mp4":true,"video_codec":"h264","width":1280,"height":720,
+                "rotation":angle,"autorotate":encode,"audio_channels":[]}});
+        let mut plan = selection::expectation(&source, Quality::Highest);
+        apply_output(&mut plan, &source, None).unwrap();
+        let (w,h) = if encode && matches!(angle, 90 | -90) { (720,1280) } else { (1280,720) };
+        let mut media = json!({"format":{"format_name":"mov,mp4","tags":{"major_brand":"isom"}},
+            "streams":[{"codec_type":"video","codec_name":"h264","profile":"High","pix_fmt":"yuv420p",
+                "width":w,"height":h}]});
+        let video = &mut media["streams"][0];
+        if !encode { video["side_data_list"] = json!([{"side_data_type":"Display Matrix","rotation":angle}]); }
+        let verify = |info: &Value| crate::download::verification::video::facts(info, &plan);
+        verify(&media).unwrap();
+        let mut swapped = media.clone();
+        swapped["streams"][0]["width"] = json!(h);
+        swapped["streams"][0]["height"] = json!(w);
+        assert!(verify(&swapped).is_err());
+        media["streams"][0]["side_data_list"] = json!([{"side_data_type":"Display Matrix","rotation":-90}]);
+        assert!(verify(&media).is_err());
+    }
+}
+
+#[test]
 fn original_track_receipt_needs_a_matching_request_and_verified_file() {
     let source = serde_json::json!({"vcodec":"vp9","acodec":"opus","_ameow_output":{
         "skipped_encoding":"41","compatible_mp4":false,"container":"mkv","width":1280,"height":720,

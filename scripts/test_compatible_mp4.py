@@ -91,10 +91,31 @@ class OutputPolicy(unittest.TestCase):
         source = policy._source([self.video, self.audio, dict(self.audio, channels=2)])
         self.assertEqual(source['audio_channels'], [6, 2])
         self.assertAlmostEqual(source['fps'], 59.94005994)
-        self.assertEqual(policy._source([self.video, self.video])['width'], 1920)
+        for extra in (self.video, dict(codec_type='data'), dict(codec_type='subtitle', codec_name='ass'),
+                      dict(self.video, disposition={'attached_pic': 1})):
+            with self.assertRaisesRegex(policy.PostProcessingError, 'E_MEDIA_TRACKS'):
+                policy._source([self.video, extra])
         self.assertIsNone(policy._source([dict(self.video, avg_frame_rate='48/1')])['fps'])
         self.assertIsNone(policy._source([dict(self.video, nb_frames=None, duration=None)])['fps'])
         self.assertIsNone(policy._source([dict(self.video, nb_frames='221', duration='8.095')])['fps'])
+
+    def test_cover_mapping_and_rotation_evidence(self):
+        cover = dict(codec_type='video', codec_name='mjpeg', disposition={'attached_pic': 1})
+        sub = dict(codec_type='subtitle', codec_name='mov_text')
+        streams = [cover, self.audio, self.video, sub]
+        self.assertEqual(policy._options(streams), ('mp4', ['-c', 'copy'], False))
+        self.assertEqual(policy._source(streams)['auxiliary'], ['mjpeg', 'mov_text'])
+        streams[2] = dict(self.video, codec_name='hevc', profile='Main', codec_tag_string='hev1')
+        self.assertEqual(policy._options(streams)[1], ['-c', 'copy', '-tag:v:1', 'hvc1'])
+        for angle in (90, -90, 180):
+            streams[2] = dict(self.video, codec_name='vp9', side_data_list=[
+                dict(side_data_type='Display Matrix', rotation=angle)])
+            options = policy._options(streams)[1]
+            self.assertIn('-c:v:1', options)
+            self.assertNotIn('-c:v:0', options)
+            source = policy._source(streams, options)
+            self.assertEqual((source['rotation'], source['autorotate']), (angle, True))
+            self.assertFalse(policy._skip_source({}, [dict(streams=streams)])['autorotate'])
 
     def test_bt2020_sdr_does_not_override_hdr_signals(self):
         for transfer in ['bt2020-10', 'bt2020-12', 'bt709', 'smpte170m', 'gamma22']:

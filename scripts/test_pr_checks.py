@@ -7,6 +7,19 @@ import pr_checks
 
 
 class PullRequestChecks(unittest.TestCase):
+    def test_media_paths_run_light_policy_and_delivery_checks(self):
+        for path in ['src/download/verification/video.rs', 'src/download/adapters/yt_dlp/compatible_mp4.py',
+                     'src/download/adapters/yt_dlp/local_output.rs', 'scripts/test_encoding_events.py']:
+            with self.subTest(path=path), patch.dict('os.environ', GITHUB_ACTIONS='true'):
+                commands = list(pr_checks.checks({path}, windows=True))
+                self.assertTrue(any(cmd[-1].startswith('yt-dlp==') for cmd in commands))
+                for script in ('scripts/test_compatible_mp4.py', 'scripts/test_encoding_events.py'):
+                    self.assertIn([sys.executable, '-B', script], commands)
+                cargo, = [cmd for cmd in commands if cmd[:2] == ['cargo', 'test']]
+                self.assertIn('download::adapters::yt_dlp::compatible_mp4_tests::rotation_requires_source_evidence_and_matching_delivery', cargo)
+                self.assertNotIn('--ignored', cargo)
+                self.assertFalse(pr_checks.downloader_native({path}))
+
     def test_paths_select_only_affected_checks(self):
         cases = [
             ({'docs/notes.md', 'site/index.html'}, set()),

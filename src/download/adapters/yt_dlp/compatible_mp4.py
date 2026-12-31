@@ -3,6 +3,7 @@ import itertools
 import json
 import math
 import os
+import re
 import secrets
 import socket
 import subprocess
@@ -33,7 +34,7 @@ def _event(run, state, kind, encoder):
                                         separators=(',', ':')), flush=True)
 
 
-def _video_options(encoder, suffix=':v'):
+def _video_options(encoder, suffix):
     settings = _VIDEO_ENCODERS[encoder]
     args = ['-c' + suffix, encoder]
     for index in range(0, len(settings), 2):
@@ -81,7 +82,7 @@ def _encoding_kind(options):
 def _duration_us(inputs):
     # Use the downloaded video, never a remote duration or an audio-only input.
     videos = [(s, item.get('format') or {}) for item in inputs for s in item['streams']
-              if s.get('codec_type') == 'video' and not s.get('disposition', {}).get('attached_pic')]
+              if _main_video(s)]
     if len(videos) != 1:
         return None
     video, container = videos[0]
@@ -180,9 +181,6 @@ def _run_output(pp, streams, preserve_hdr, invoke, whole=True, duration_us=None,
     encoder = pp.get_param('_ameow_encoder', 'libx264')
     ext, options, _ = _options(streams, preserve_hdr, encoder, whole)
     kind = _encoding_kind(options)
-    if kind is None:
-        invoke(options)
-        return ext
     selected = encoder if kind != 'audio' else 'aac'
     for attempt in range(2):
         run = next(_RUNS)
@@ -193,9 +191,12 @@ def _run_output(pp, streams, preserve_hdr, invoke, whole=True, duration_us=None,
             del diagnostic[:-2]
             return original_debug(message, *args, **kwargs)
         pp.write_debug = debug
-        _event(run, 'begin', kind, selected)
         original_popen = ffmpeg.Popen
         try:
+            if kind is None:
+                invoke(options)
+                return ext
+            _event(run, 'begin', kind, selected)
             if whole and duration_us and kind in ('video', 'av'):
                 print(f'AMEOW_VIDEO_TIME={run}:{duration_us}', flush=True)
                 options = [*options, '-nostats', '-stats_period', '0.5', '-progress', 'pipe:1']
@@ -205,12 +206,16 @@ def _run_output(pp, streams, preserve_hdr, invoke, whole=True, duration_us=None,
             invoke(options)
             return ext
         except FFmpegPostProcessorError:
-            if attempt or kind == 'audio' or not _encoder_failure('\n'.join(diagnostic), selected):
+            stderr = diagnostic[-1] if diagnostic else ''
+            if re.search(r'^\[(?:out#\d+/)?(?:mp4|matroska) @ [\da-fA-F]+\] (?:Could not write header|Error writing trailer)\b', stderr, re.M):
+                raise PostProcessingError('E_MEDIA_MUX') from None
+            if attempt or kind in (None, 'audio') or not _encoder_failure('\n'.join(diagnostic), selected):
                 raise
         finally:
             ffmpeg.Popen = original_popen
             pp.write_debug = original_debug
-            _event(run, 'end', kind, selected)
+            if kind:
+                _event(run, 'end', kind, selected)
         _event(run, 'recovery', kind, selected)
         selected = 'libx264'
         ext, options, _ = _options(streams, preserve_hdr, selected, whole)
@@ -277,7 +282,8 @@ def _precise_call(fd, filename, info):
 
 
 def _precise_options(encoder, hdr):
-    return [*_video_options(encoder), '-c:a', 'aac',
+    # Uppercase V excludes attached pictures even before the owned cut can be probed.
+    return ['-c:v', 'copy', *_video_options(encoder, ':V'), '-c:a', 'aac',
             '-f', 'matroska' if hdr else 'mp4', '-movflags', '+faststart']
 
 
@@ -317,12 +323,28 @@ def _positive(value):
         return None
 
 
-def _source(streams):
-    videos = [s for s in streams if s.get('codec_type') == 'video'
-              and not s.get('disposition', {}).get('attached_pic')]
+def _main_video(stream):
+    return stream.get('codec_type') == 'video' and not stream.get('disposition', {}).get('attached_pic')
+
+
+def _source(streams, options=()):
+    videos = [s for s in streams if _main_video(s)]
     if not videos:
         raise PostProcessingError('E_MEDIA_UNVERIFIED: output video evidence missing')
+    if len(videos) != 1:
+        raise PostProcessingError('E_MEDIA_TRACKS')
+    auxiliary = []
+    for stream in streams:
+        kind, codec = stream.get('codec_type'), stream.get('codec_name')
+        if kind == 'audio' or _main_video(stream):
+            continue
+        if not ((kind == 'video' and codec in ('mjpeg', 'png'))
+                or (kind == 'subtitle' and codec == 'mov_text')):
+            raise PostProcessingError('E_MEDIA_TRACKS')
+        auxiliary.append(codec)
     video = videos[0]
+    rotation = next((s['rotation'] for s in video.get('side_data_list', [])
+                     if s.get('side_data_type') == 'Display Matrix' and 'rotation' in s), 0)
     average, nominal = _rate(video.get('avg_frame_rate')), _rate(video.get('r_frame_rate'))
     # Matroska may echo nominal fps without measuring packet cadence. Require
     # frame-count/duration evidence before treating the reported average as CFR.
@@ -332,15 +354,15 @@ def _source(streams):
                       and abs(average - nominal) <= nominal * 0.001
                       and abs(measured - average) <= average * 0.001) else None
     return dict(width=video.get('width'), height=video.get('height'),
-                fps=fps,
+                fps=fps, auxiliary=sorted(auxiliary), rotation=rotation,
+                autorotate=_encoding_kind(options) in ('video', 'av'),
                 audio_channels=[s.get('channels') for s in streams if s.get('codec_type') == 'audio'])
 
 
 def _keep_hevc(streams, whole):
-    videos = [s for s in streams if s.get('codec_type') == 'video']
+    videos = [s for s in streams if _main_video(s)]
     return (whole and len(videos) == 1 and videos[0].get('codec_name') == 'hevc'
             and videos[0].get('profile') == 'Main' and videos[0].get('pix_fmt') == 'yuv420p'
-            and not videos[0].get('disposition', {}).get('attached_pic')
             and not _hdr(videos[0]))
 
 
@@ -349,7 +371,7 @@ def _whole(info):
 
 
 def _options(streams, preserve_hdr=False, encoder='libx264', whole=True):
-    preserve_hdr = preserve_hdr or any(_hdr(s) for s in streams if s.get('codec_type') == 'video')
+    preserve_hdr = preserve_hdr or any(_hdr(s) for s in streams if _main_video(s))
     options = ['-c', 'copy']
     if preserve_hdr:
         return 'mkv', options, False
@@ -358,17 +380,20 @@ def _options(streams, preserve_hdr=False, encoder='libx264', whole=True):
     for stream in streams:
         kind = stream.get('codec_type')
         if kind == 'video':
+            index = video_index
+            video_index += 1  # -map retains covers in the video stream numbering.
+            if not _main_video(stream):
+                continue
             if _keep_hevc(streams, whole):
-                options += ['-tag:v:0', 'hvc1']
+                options += [f'-tag:v:{index}', 'hvc1']
                 changed |= stream.get('codec_tag_string') != 'hvc1'
             elif (stream.get('codec_name') != 'h264'
                     or not (stream.get('pix_fmt') == 'yuv420p'
                             or (stream.get('pix_fmt') == 'yuvj420p' and stream.get('color_range') == 'pc'))
                     or stream.get('profile') not in ('Baseline', 'Constrained Baseline', 'Main', 'High')):
-                options += [*_video_options(encoder, f':v:{video_index}'),
-                            f'-pix_fmt:v:{video_index}', 'yuv420p']
+                options += [*_video_options(encoder, f':v:{index}'),
+                            f'-pix_fmt:v:{index}', 'yuv420p']
                 changed = True
-            video_index += 1
         elif kind == 'audio':
             if stream.get('codec_name') != 'aac' or stream.get('profile') != 'LC':
                 # Preserve channel layout; no -ac, and no fixed mono/stereo bitrate for surround.
@@ -384,7 +409,7 @@ def _skip_source(info, inputs):
         return None
     duration = _duration_us(inputs)
     streams = [s for item in inputs for s in item['streams']]
-    videos = [s for s in streams if s.get('codec_type') == 'video']
+    videos = [s for s in streams if _main_video(s)]
     if not duration or len(videos) != 1 or any(not item['streams'] for item in inputs):
         return None
     if any(s.get('codec_name') in (None, '', 'unknown', 'none') for s in streams):
@@ -406,9 +431,9 @@ class _CompatibleMergerPP(FFmpegPostProcessor):
         paths = info['__files_to_merge']
         inputs = [self.get_metadata_object(path) for path in paths]
         streams = [s for item in inputs for s in item['streams']]
-        source = _source(streams)
         preserve_hdr = _native_hdr(info)
-        ext, _, _ = _options(streams, preserve_hdr, whole=_whole(info))
+        ext, options, _ = _options(streams, preserve_hdr, whole=_whole(info))
+        source = _source(streams, options)
         merge_options = []
         audio_index = 0
         for item in inputs:
@@ -501,9 +526,10 @@ class AmeowCompatibleMP4PP(FFmpegPostProcessor):
             return [], info
         probe = self.get_metadata_object(path)
         streams = probe['streams']
-        source = info.get('_ameow_source_media') or _source(streams)
-        source = {key: source.get(key) for key in ('width', 'height', 'fps', 'audio_channels')}
         ext, options, changed = _options(streams, _native_hdr(info), whole=_whole(info))
+        source = info.get('_ameow_source_media') or _source(streams, options)
+        source = {key: source.get(key) for key in ('width', 'height', 'fps', 'audio_channels',
+                                                    'auxiliary', 'rotation', 'autorotate')}
         container = probe.get('format', {}).get('format_name', '').split(',')
         brand = str(probe.get('format', {}).get('tags', {}).get('major_brand') or '').strip()
         right_container = ('mov' in container and brand and brand != 'qt'

@@ -65,7 +65,7 @@ fn verify_clip_timing(
     decode: impl FnOnce() -> Result<f64, String>,
 ) -> Result<(), String> {
     let duration = positive(&info["format"]["duration"]).ok_or("E_MEDIA_UNVERIFIED: clip duration missing")?;
-    let frame_seconds = info["streams"].as_array().and_then(|streams| streams.iter().find(|s| s["codec_type"] == "video"))
+    let frame_seconds = info["streams"].as_array().and_then(|streams| streams.iter().find(|s| main_video(s)))
         .and_then(|stream| stream["avg_frame_rate"].as_str()).and_then(|rate| rate.split_once('/'))
         .and_then(|(num, den)| Some(den.parse::<f64>().ok()? / num.parse::<f64>().ok()?))
         .filter(|frame| frame.is_finite() && *frame > 0.);
@@ -305,13 +305,33 @@ fn ratio(value: &Value) -> Option<f64> {
     let value = a.parse::<f64>().ok()? / b.parse::<f64>().ok()?;
     (value.is_finite() && value > 0.).then_some(value)
 }
+fn main_video(stream: &Value) -> bool {
+    stream["codec_type"] == "video" && stream["disposition"]["attached_pic"] != 1
+}
+
+pub(in crate::download) fn output_tracks(streams: &[Value]) -> Result<(&Value, Vec<String>), &'static str> {
+    let mut video = None;
+    let mut auxiliary = Vec::new();
+    for stream in streams {
+        match (stream["codec_type"].as_str(), stream["codec_name"].as_str()) {
+            (Some("audio"), _) => (),
+            (Some("video"), _) if main_video(stream) && video.is_none() => video = Some(stream),
+            (Some("video"), Some(codec @ ("mjpeg" | "png"))) if !main_video(stream) => auxiliary.push(codec.to_owned()),
+            (Some("subtitle"), Some("mov_text")) => auxiliary.push("mov_text".into()),
+            _ => return Err("E_MEDIA_INVALID: unsupported tracks"),
+        }
+    }
+    auxiliary.sort_unstable();
+    Ok((video.ok_or("E_MEDIA_PROBE")?, auxiliary))
+}
+
 pub(in crate::download) fn facts(info: &Value, expected: &VideoExpectation) -> Result<VerifiedFacts, String> {
     let streams = info["streams"]
         .as_array()
         .ok_or("E_MEDIA_UNVERIFIED: missing stream evidence")?;
     let video = streams
         .iter()
-        .find(|s| s["codec_type"] == "video" && s["disposition"]["attached_pic"] != 1)
+        .find(|s| main_video(s))
         .ok_or("E_OBJECT_UNSUPPORTED: delivered object is not an image or video")?;
     let width = video["width"]
         .as_u64()
@@ -346,10 +366,18 @@ pub(in crate::download) fn facts(info: &Value, expected: &VideoExpectation) -> R
     }
     if let Some(output) = &expected.output {
         let audio: Vec<_> = streams.iter().filter(|s| s["codec_type"] == "audio").collect();
-        if width != output.width || height != output.height
-            || audio.len() != output.audio_channels.len()
+        if output_tracks(streams)?.1 != output.auxiliary {
+            return Err("E_MEDIA_INVALID: auxiliary tracks differ".into());
+        }
+        let rotation = video["side_data_list"].as_array().into_iter().flatten()
+            .find(|s| s["side_data_type"] == "Display Matrix")
+            .and_then(|s| s["rotation"].as_i64()).unwrap_or(0).rem_euclid(360);
+        if width != output.width || height != output.height || rotation != output.rotation {
+            return Err("E_MEDIA_INVALID: output dimensions or orientation differ".into());
+        }
+        if audio.len() != output.audio_channels.len()
             || audio.iter().zip(&output.audio_channels).any(|(s, channels)| s["channels"].as_u64() != Some(*channels)) {
-            return Err("E_MEDIA_INVALID: output dimensions or selected audio tracks/channels differ".into());
+            return Err("E_MEDIA_INVALID: selected audio tracks/channels differ".into());
         }
         if let Some(fps) = output.fps {
             let actual = ratio(&video["avg_frame_rate"]).or_else(|| ratio(&video["r_frame_rate"]));
@@ -359,8 +387,7 @@ pub(in crate::download) fn facts(info: &Value, expected: &VideoExpectation) -> R
         }
         if let Some(original) = &output.original {
             let duration = positive(&video["duration"]).or_else(|| positive(&info["format"]["duration"]));
-            if streams.iter().filter(|s| s["codec_type"] == "video").count() != 1
-                || actual_extension(info).as_deref() != Some(original.container.as_str())
+            if actual_extension(info).as_deref() != Some(original.container.as_str())
                 || codec != original.video_codec || audio.len() != original.audio_codecs.len()
                 || audio.iter().zip(&original.audio_codecs).any(|(s, c)| s["codec_name"].as_str() != Some(c.as_str()))
                 || duration.is_none_or(|d| (d - original.duration).abs() > 0.5)
@@ -372,8 +399,7 @@ pub(in crate::download) fn facts(info: &Value, expected: &VideoExpectation) -> R
             .is_some_and(|brand| !brand.trim().is_empty() && brand.trim() != "qt");
         if output.compatible_mp4 && (actual_extension(info).as_deref() != Some("mp4") || !mp4_brand
             || copy_codec(video).is_none()
-            || (codec == "hevc" && (video["codec_tag_string"] != "hvc1"
-                || streams.iter().filter(|s| s["codec_type"] == "video").count() != 1))
+            || (codec == "hevc" && video["codec_tag_string"] != "hvc1")
             || audio.iter().any(|s| s["codec_name"] != "aac" || s["profile"] != "LC")) {
             return Err("E_MEDIA_INVALID: delivered media does not satisfy compatible MP4".into());
         }
@@ -449,7 +475,7 @@ fn decoded_duration(
                 .chain(
                     [
                         "-map",
-                        if mode == Decode::Audio { "0:v:0?" } else { "0:v:0" },
+                        if mode == Decode::Audio { "0:v:0?" } else { "0:V:0" },
                         "-map",
                         if mode == Decode::Audio { "0:a:0" } else { "0:a?" },
                         "-progress",
@@ -637,6 +663,32 @@ mod tests {
         assert!(!is_image(&json!({"format":{"format_name":"mov,mp4"}})));
     }
     #[test]
+    fn covers_and_text_require_one_main_video_and_preserved_tracks() {
+        let mut info = json!({"format":{"format_name":"mov,mp4","tags":{"major_brand":"isom"}},"streams":[
+            {"codec_type":"video","codec_name":"mjpeg","disposition":{"attached_pic":1}},
+            {"codec_type":"video","codec_name":"hevc","codec_tag_string":"hvc1","profile":"Main",
+             "pix_fmt":"yuv420p","width":64,"height":48},
+            {"codec_type":"subtitle","codec_name":"mov_text"}]});
+        let mut plan = expected();
+        plan.codec = Some(VideoCodec::Hevc);
+        plan.output = Some(crate::download::contract::VideoOutputExpectation {
+            original: None, compatible_mp4: true, rotation: 0, width: 64, height: 48,
+            auxiliary: vec!["mjpeg".into(), "mov_text".into()], fps: None, audio_channels: vec![],
+        });
+        facts(&info, &plan).unwrap();
+        for extra in [info["streams"][1].clone(), json!({"codec_type":"data"}),
+                      json!({"codec_type":"subtitle","codec_name":"unknown"})] {
+            let mut bad = info.clone();
+            bad["streams"].as_array_mut().unwrap().push(extra);
+            assert_eq!(facts(&bad, &plan).unwrap_err(), "E_MEDIA_INVALID: unsupported tracks");
+        }
+        info["streams"].as_array_mut().unwrap().pop();
+        assert!(facts(&info, &plan).is_err());
+        info["streams"].as_array_mut().unwrap().remove(0);
+        assert!(facts(&info, &plan).is_err());
+    }
+
+    #[test]
     fn compatible_output_checks_actual_tracks_pixels_dimensions_and_fps() {
         let mut info = video();
         info["format"]["format_name"] = json!("mov,mp4,m4a,3gp,3g2,mj2");
@@ -647,7 +699,7 @@ mod tests {
         info["streams"].as_array_mut().unwrap().push(json!({"codec_type":"audio","codec_name":"aac","profile":"LC","channels":6}));
         let mut plan = expected();
         plan.output = Some(crate::download::contract::VideoOutputExpectation {
-            original: None, compatible_mp4: true, width: 64, height: 48, fps: Some(60000. / 1001.), audio_channels: vec![6],
+            original: None, compatible_mp4: true, rotation: 0, auxiliary: vec![], width: 64, height: 48, fps: Some(60000. / 1001.), audio_channels: vec![6],
         });
         assert!(facts(&info, &plan).is_ok());
         info["streams"][0]["pix_fmt"] = json!("yuvj420p");

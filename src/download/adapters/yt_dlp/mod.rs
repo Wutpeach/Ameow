@@ -526,6 +526,17 @@ fn apply_output(video: &mut VideoExpectation, actual: &Value, requested: Option<
             _ => return Err("E_MEDIA_UNVERIFIED: missing compatible video codec".into()),
         });
     }
+    if video.height.is_some_and(|height| height != output.height) {
+        return Err("E_MEDIA_INVALID: output policy differs from selected dimensions".into());
+    }
+    // Check selection in encoded coordinates before FFmpeg consumes the display matrix.
+    if facts["autorotate"] == true && output.compatible_mp4 {
+        if matches!(output.rotation, 90 | 270) {
+            std::mem::swap(&mut output.width, &mut output.height);
+        }
+        output.rotation = 0;
+        video.height = Some(output.height);
+    }
     video.output = Some(output);
     Ok(())
 }
@@ -545,7 +556,12 @@ fn output_expectation(actual: &Value) -> Result<crate::download::contract::Video
         return Err("E_MEDIA_INVALID: output policy differs from selected dimensions".into());
     }
     let fps = value["fps"].as_f64().filter(|n| n.is_finite() && *n > 0.);
-    Ok(VideoOutputExpectation { original: None, compatible_mp4: value["compatible_mp4"].as_bool().ok_or_else(missing)?, width, height, fps, audio_channels })
+    let rotation = value.get("rotation").map_or(Some(0), Value::as_i64).ok_or_else(missing)?.rem_euclid(360);
+    let auxiliary = match value.get("auxiliary") {
+        None => Vec::new(),
+        Some(items) => serde_json::from_value(items.clone()).map_err(|_| missing())?,
+    };
+    Ok(VideoOutputExpectation { rotation, auxiliary, original: None, compatible_mp4: value["compatible_mp4"].as_bool().ok_or_else(missing)?, width, height, fps, audio_channels })
 }
 fn check_output_quality(accepted:&Accepted,actual:&Value)->Result<(),String>{
     let measured=&actual["_ameow_output"];

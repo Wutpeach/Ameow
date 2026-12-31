@@ -2,6 +2,11 @@
 use super::Phase;
 use serde::{Deserialize, Serialize};
 
+const DIMENSIONS: &str = "The video dimensions or orientation differ from the selected video";
+const TRACKS: &str = "The media contains unsupported tracks";
+const MUX: &str = "The media container could not be written";
+const AUXILIARY: &str = "The embedded cover or subtitle tracks changed";
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Failure {
     #[serde(default)]
@@ -41,6 +46,12 @@ pub enum CurrentPageCandidateFailure {
     Probe,
     #[serde(rename = "E_MEDIA_LOCAL_OUTPUT")]
     LocalOutput,
+    #[serde(rename = "E_MEDIA_TRACKS")]
+    UnsupportedTracks,
+    #[serde(rename = "E_MEDIA_MUX")]
+    Mux,
+    #[serde(rename = "E_MEDIA_DIMENSIONS")]
+    Dimensions,
     #[serde(rename = "E_FORMAT_UNAVAILABLE")]
     Format,
     #[serde(rename = "E_PAGE_AUDIO_UNSUPPORTED")]
@@ -66,6 +77,9 @@ impl CurrentPageCandidateFailure {
             "E_MEDIA_TOO_LARGE" => Self::TooLarge,
             "E_MEDIA_PROBE" => Self::Probe,
             "E_MEDIA_LOCAL_OUTPUT" => Self::LocalOutput,
+            "E_MEDIA_INVALID: unsupported tracks" | "E_MEDIA_TRACKS" => Self::UnsupportedTracks,
+            "E_MEDIA_MUX" => Self::Mux,
+            "E_MEDIA_INVALID: output policy differs from selected dimensions" => Self::Dimensions,
             "E_FORMAT_UNAVAILABLE" => Self::Format,
             "E_PAGE_AUDIO_UNSUPPORTED" => Self::AudioUnsupported,
             "E_PAGE_AUDIO_UNVERIFIED" => Self::AudioUnverified,
@@ -86,6 +100,9 @@ impl CurrentPageCandidateFailure {
             Self::TooLarge => ("E_MEDIA_TOO_LARGE", "transfer"),
             Self::Probe => ("E_MEDIA_PROBE", "verify"),
             Self::LocalOutput => ("E_MEDIA_LOCAL_OUTPUT", "finalize"),
+            Self::UnsupportedTracks => return known("E_MEDIA_PROBE", "verify").media_reason(TRACKS),
+            Self::Mux => return known("E_MEDIA_LOCAL_OUTPUT", "finalize").media_reason(MUX),
+            Self::Dimensions => return known("E_MEDIA_LOCAL_OUTPUT", "finalize").media_reason(DIMENSIONS),
             Self::Format => ("E_FORMAT_UNAVAILABLE", "resolve"),
             Self::AudioUnsupported => ("E_PAGE_AUDIO_UNSUPPORTED", "transfer"),
             Self::AudioUnverified => ("E_PAGE_AUDIO_UNVERIFIED", "verify"),
@@ -180,8 +197,27 @@ pub enum FailureCode {
     FormatUnavailable,
 }
 impl Failure {
+    fn media_reason(mut self, reason: &str) -> Self {
+        if matches!(reason, DIMENSIONS | TRACKS | MUX | AUXILIARY) {
+            self.reason = reason.into();
+        }
+        self
+    }
+
+    pub(crate) fn media_evidence(self, error: &str) -> Self {
+        match error {
+            "E_MEDIA_INVALID: selected and actual video height differ"
+            | "E_MEDIA_INVALID: output policy differs from selected dimensions"
+            | "E_MEDIA_INVALID: output dimensions or orientation differ" => self.media_reason(DIMENSIONS),
+            "E_MEDIA_INVALID: unsupported tracks" | "E_MEDIA_TRACKS" => self.media_reason(TRACKS),
+            "E_MEDIA_INVALID: auxiliary tracks differ" => self.media_reason(AUXILIARY),
+            "E_MEDIA_MUX" => self.media_reason(MUX),
+            _ => self,
+        }
+    }
+
     pub(crate) fn safe(&self) -> Self {
-        let mut safe = known(&self.code, &self.stage);
+        let mut safe = known(&self.code, &self.stage).media_reason(&self.reason);
         safe.downloader = self.downloader;
         safe.engine = self.engine.clone();
         safe.context = self.context.clone();
@@ -220,7 +256,7 @@ impl Failure {
     pub fn from_error(phase: &Phase, error: &str) -> Self {
         if matches!(error,"E_QUALITY_UNAVAILABLE"|"E_QUALITY_MISMATCH"|"E_QUALITY_UNVERIFIED"){return known(error,"verify");}
         if error.starts_with("E_MEDIA_UNVERIFIED:") { known("E_MEDIA_UNVERIFIED", "verify") }
-        else if error.starts_with("E_MEDIA_INVALID:") { known("E_MEDIA", "verify") }
+        else if error.starts_with("E_MEDIA_INVALID:") { known("E_MEDIA", "verify").media_evidence(error) }
         else if error.starts_with("E_OBJECT_UNSUPPORTED:") { known("E_OBJECT_UNSUPPORTED", "verify") }
         else if error.starts_with("E_CLIP_UNSUPPORTED:") { known("E_CLIP_UNSUPPORTED", "verify") }
         else { Self::local(phase) }
