@@ -154,7 +154,9 @@ export function setupDownload({tab,host,t,refresh,makeIcon}) {
         show(all); hint.nextSibling.focus();
       });
     } catch (error) {
-      if (active()) { close(true); failure(error); }
+      if (!active()) return;
+      if (['E_PAGE_TARGET','E_PAGE_DISABLED','E_PERMISSION'].includes(error.message)) { close(true); failure(error); }
+      else hint.textContent=t('未能读取画质，可按默认下载。','Could not check resolutions. Use default instead.');
     }
   }
   main.onclick = event => {
@@ -179,8 +181,17 @@ export function setupDownload({tab,host,t,refresh,makeIcon}) {
   for (const name of ['pointerdown','focusin']) document.addEventListener(name,event => {
     if (!menu.hidden && !menu.contains(event.target) && !split.contains(event.target)) close();
   });
-  chrome.runtime.onMessage?.addListener(({action,domain}) => {
-    if (action === 'quality-invalidated' && (!domain || host===domain || host.endsWith('.'+domain))) close();
+  chrome.runtime.onMessage?.addListener(({action,domain,reason}) => {
+    if (action!=='quality-invalidated' || menu.hidden || (domain && host!==domain && !host.endsWith('.'+domain))) return;
+    if (reason!=='cookies') return close();
+    generation++;
+    const retry=document.createElement('button');
+    retry.type='button';retry.setAttribute('role','menuitem');
+    retry.textContent=t('会话已变化，重新读取画质','Session changed. Reload resolutions');
+    retry.onclick=event=>{if(event.isTrusted) void open(!event.detail)};
+    const focused=menu.contains(document.activeElement);
+    menu.replaceChildren(retry);
+    if (focused) retry.focus();
   });
   request('popup-binding').then(value => {
     target = value;

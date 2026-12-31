@@ -1,3 +1,4 @@
+import {XPlayers} from '../src/x-player.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {PAGE_ORIGINS,canonicalTarget,pageHost} from '../src/page-core.mjs';
@@ -41,4 +42,62 @@ test('legacy host never receives indexed X queries or submissions',async()=>{
   await assert.rejects(action==='options'?pages.options(sender,m):action==='submitCover'?pages.submitCover(m,sender):pages.submit(m,sender),/E_PAGE_UNSUPPORTED/);
   assert.deepEqual(calls.map(o=>o.operation),['ping']);
  }
+});
+
+function timeline() {
+  const videos=[];
+  Object.assign(globalThis,{innerWidth:1200,innerHeight:800,location:new URL('https://x.com/home'),
+    document:{querySelectorAll:q=>q==='video'?videos:[]}});
+  function card(id,count=1) {
+    const group={contains:v=>items.includes(v)};
+    const post={id,closest:()=>null,querySelector:()=>null,querySelectorAll:q=>{
+      if(q==='video,.ameow-x-slot')return items;
+      if(q==='a[href*="/status/"]')return [link];
+      return [];
+    }};
+    const link={closest:q=>q.startsWith('article')?post:null,querySelector:q=>q==='time',getAttribute:()=>'/example/status/'+post.id};
+    const items=Array.from({length:count},()=>{
+      const n=videos.length+1;
+      const video={isConnected:true,paused:true,duration:9,readyState:4,currentSrc:'blob:'+n,
+        poster:'https://pbs.twimg.com/ext_tw_video_thumb/'+n+'/img/frame.jpg',
+        parentElement:{matches:()=>video.hover,contains:()=>false},
+        closest:q=>q.startsWith('article')?post:q==='[role="group"]'?group:video.block && q.includes(video.block)?post:null,
+        getBoundingClientRect:()=>({top:20,left:20,right:460,bottom:270}),checkVisibility:()=>!video.hidden};
+      videos.push(video);return video;
+    });
+    return {post,items};
+  }
+  return {card,players:new XPlayers()};
+}
+
+test('X search, profile and timeline lock the exact attachment only while the menu and player remain valid',()=>{
+  const {card,players}=timeline(),[first]=card('100').items,[one,two]=card('200',2).items;
+  assert.equal(players.select({}),null);
+  two.hover=true;
+  for(const path of ['/home','/search?q=example','/example','/example/media','/example/with_replies']) {
+    location.href='https://x.com'+path;
+    assert.equal(players.select({})?.target.url,'https://x.com/example/status/200/video/2');
+  }
+  const tools={video:two,boundSource:two.currentSrc,binding:players.select({}).target,qualityMenu:{hidden:false}};
+  two.hover=false;first.hover=true;one.paused=false;
+  assert.equal(players.select(tools)?.video,two);
+  two.hidden=true;assert.equal(players.select(tools),null);two.hidden=false;
+  two.currentSrc='blob:changed';assert.equal(players.select(tools),null);
+  tools.qualityMenu.hidden=true;assert.equal(players.select(tools)?.video,first);
+  first.block='[data-is-ad="true"]';assert.equal(players.select(tools),null);
+});
+
+test('X rejects reused and promoted players until an unambiguous new owner, stream and poster agree',()=>{
+  const {card,players}=timeline(),{post,items:[video]}=card('101');
+  const poster=video.poster;video.poster='blob:placeholder';
+  const closest=video.closest;
+  video.closest=q=>q.startsWith('[data-testid="videoPlayer"]') ? {querySelectorAll:s=>s==='img'?[]:[video],parentElement:{closest:()=>({querySelectorAll:s=>s==='img'?[{src:poster}]:[video]})}} : closest(q);
+  assert.equal(players.select({})?.target.key,'x:101:1');
+  post.id='102';assert.equal(players.select({}),null);
+  video.currentSrc='blob:next';assert.equal(players.select({}),null);
+  video.poster=poster.replace('/1/','/2/');assert.equal(players.select({})?.target.key,'x:102:1');
+  for(const block of ['[data-is-ad="true"]','[data-is-live="true"]','[data-preloaded="true"]']) {
+    video.block=block;assert.equal(players.select({}),null);
+  }
+  video.block=null;video.duration=Infinity;assert.equal(players.select({}),null);
 });

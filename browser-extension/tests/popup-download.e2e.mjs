@@ -48,14 +48,14 @@ function fakeNative(allowed,cold) {
 const bg=join(ext,'background.js');
 await writeFile(bg,'('+fakeNative.toString()+')('+JSON.stringify(host)+','+Boolean(cold)+');'+await readFile(bg,'utf8'));
 const report={source:fixture.originalBuild.sourceSha256,scope:'Headless Edge action Popup. Intercepted fixtures, empty Cookie API, simulated sessions/submission. Only cold quality can be forwarded to an isolated native host.',checks:[]};
-const ctx=await chromium.launchPersistentContext(join(dir,'profile'),{channel:'msedge',env,headless:true,locale:'zh-CN',viewport:{width:980,height:640},ignoreDefaultArgs:['--disable-extensions'],args:['--headless=new','--mute-audio','--disable-sync','--disable-background-networking','--disable-component-update','--load-extension='+ext,'--disable-extensions-except='+ext]});
+const ctx=await chromium.launchPersistentContext(join(dir,'profile'),{channel:'msedge',env,headless:true,locale:'zh-CN',viewport:{width:980,height:640},ignoreDefaultArgs:['--disable-extensions'],args:['--headless=new','--no-proxy-server','--mute-audio','--disable-sync','--disable-background-networking','--disable-component-update','--load-extension='+ext,'--disable-extensions-except='+ext]});
 const dy='7000000000000000001',note='abcdef123456789012345678',wb='5123456789012345';
 const urls=['https://www.douyin.com/jingxuan?modal_id='+dy,'https://www.xiaohongshu.com/explore/'+note,'https://weibo.com/detail/'+wb];
 let popup;
 try {
   const worker=ctx.serviceWorkers()[0]||await ctx.waitForEvent('serviceworker');
   const cdp=await ctx.browser().newBrowserCDPSession();
-  const p=ctx.pages()[0]; p.setDefaultTimeout(6000);
+  const p=ctx.pages()[0]; p.setDefaultTimeout(6000);p.setDefaultNavigationTimeout(45000);
   await ctx.route('**/*',async route=>{
     const url=new URL(route.request().url());
     if(url.pathname==='/media.mp4') return route.fulfill({path:file,contentType:'video/mp4'});
@@ -136,7 +136,12 @@ try {
   await popup.screenshot('queued.png');await popup.click('#download');assert.equal((await submits()).length,2);await popup.close();
   report.checks.push('disabled capsule, menu and single exact submission');
   await open();await ready();await popup.click('#download-options');
+  await popup.move(238,85);await popup.move(225,104);await popup.move(127,175);await popup.move(3,50);
+  await p.evaluate(()=>history.replaceState({controls:true},'',location.href));
+  await ctx.addCookies([{name:'stat',value:'fixture',url:'https://www.douyin.com/'}]);
   await check('document.querySelectorAll("[data-choice]").length===5');
+  await popup.move(152,178);assert(await popup.evaluate('!document.querySelector("#download-menu").hidden'));
+  report.checks.push('pointer down, diagonal, leave, same URL history and anonymous cookie preserve Popup menu');
   await popup.evaluate('document.querySelector("#download-menu button:last-child").scrollIntoView({block:"nearest"})');
   await popup.click('#download-menu button:last-child');await check('document.querySelectorAll("[data-choice]").length===7');
   await popup.screenshot('more.png');
@@ -165,6 +170,12 @@ try {
   await worker.evaluate(()=>globalThis.offline=false);await popup.click('#download');await check('document.querySelector("#connection").hasAttribute("data-ready")');
   await popup.click('#authorize');await popup.click('#confirm-authorize');await check('!document.querySelector("#sync").hidden');
   await p.waitForTimeout(2400);await popup.screenshot('authorized.png');
+  await popup.click('#download-options');await check(`!!document.querySelector('[data-choice="720"]')`);
+  await ctx.addCookies([{name:'fixture_session',value:'changed',url:'https://weibo.com/'}]);
+  await check('document.querySelector("#download-menu").textContent.includes("重新读取画质")');
+  assert(await popup.evaluate('!document.querySelector("#download-menu").hidden && !document.querySelector("[data-choice]")'));
+  await popup.click('#download-menu button');await check(`!!document.querySelector('[data-choice="720"]')`);
+  await popup.click('#download-options');report.checks.push('authorized cookie discards stale choices and supports explicit refresh');
   await popup.click('#toggle-tools');await cat.waitFor({state:'detached'});
   assert(await popup.evaluate('!document.querySelector("#sync").hidden'));
   await popup.click('#toggle-tools');await cat.waitFor();await popup.click('#site-actions');await popup.click('#revoke');

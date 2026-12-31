@@ -2,15 +2,16 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import vm from 'node:vm';
+import {captureCurrentWork} from '../src/current-page.mjs';
 
 const source = await readFile(new URL('../src/player.mjs', import.meta.url), 'utf8');
 const begin = source.indexOf('function mediaForPage(');
 const end = source.length;
 assert(begin >= 0 && end > begin);
-const mediaSource = source.slice(begin, end);
+const mediaSource = captureCurrentWork.toString()+'\n'+source.slice(begin, end);
 
 function player(width = 802, height = 463.125, visible = true) {
-  const video = { readyState: 4, duration: 22.890998,
+  const video = { isConnected:true,currentSrc:'blob:current',readyState: 4, duration: 22.890998,
     getBoundingClientRect: () => ({width,height}), checkVisibility: () => visible };
   const root = { getBoundingClientRect: () => ({width:1120,height:56}),
     checkVisibility: () => true, querySelectorAll: () => [video] };
@@ -19,7 +20,7 @@ function player(width = 802, height = 463.125, visible = true) {
 }
 function select(videos, host = 'www.douyin.com', boundVideo) {
   const read = vm.runInNewContext(mediaSource + '; mediaForPage;', {
-    location: {hostname:host}, document: {querySelectorAll: () => videos},
+    URL, location: new URL('https://'+host+'/video/123'), document: {querySelectorAll: q => q==='video' ? videos : []},
   });
   return read(boundVideo);
 }

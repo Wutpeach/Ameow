@@ -75,12 +75,12 @@ export class PageTools {
     if (this.tasks.size >= 64) this.tasks.delete(this.tasks.keys().next().value);
     this.tasks.set(task_id, {key:target.key,tab_id:sender.tab?.id});
   }
-  invalidateQuality(domain) {
-    this.api.runtime?.sendMessage?.({action:'quality-invalidated',domain}).catch(()=>{});
+  invalidateQuality(domain,reason) {
+    this.api.runtime?.sendMessage?.({action:'quality-invalidated',domain,reason}).catch(()=>{});
     for (const entry of this.catalogues.values()) {
       if (domain && entry.host!==domain && !entry.host.endsWith('.'+domain)) continue;
       entry.port.close();
-      this.api.tabs.sendMessage(entry.tab,{action:'quality-invalidated'}, {documentId:entry.documentId}).catch(()=>{});
+      this.api.tabs.sendMessage(entry.tab,{action:'quality-invalidated',reason}, {documentId:entry.documentId}).catch(()=>{});
     }
     if (!domain) return this.contexts.clear();
     for (const host of this.contexts.keys()) {
@@ -310,7 +310,7 @@ export class PageTools {
       capabilities=ping.bridge?.capabilities || [];
     }
     if (target.key.startsWith('x:') && !capabilities.includes('indexed_x_video_v1')) throw Error('E_PAGE_UNSUPPORTED');
-    const fallback={quality:capabilities.includes('quality_submit_v1') ? QUALITY_PRESETS : [], audio:capabilities.includes('audio_submit_v1'), cover:capabilities.includes('cover_submit_v1')};
+    const fallback={...(capabilities.includes('subtitles_v1')?{subtitles:true}:{}),quality:capabilities.includes('quality_submit_v1') ? QUALITY_PRESETS : [], audio:capabilities.includes('audio_submit_v1'), cover:capabilities.includes('cover_submit_v1')};
     // Audio and cover only need capability discovery. A catalogue lookup requires a live menu.
     if (!message || !capabilities.includes('quality_options_v1')) return fallback;
     try {
@@ -341,6 +341,37 @@ export class PageTools {
       if (error.message==='E_PAGE_TARGET' || error.message==='E_PAGE_DISABLED') throw error;
       return {...fallback,reason:error.message==='E_TIMEOUT'?'timeout':error.message==='E_CURRENT_PAGE_UNAVAILABLE'?'unavailable':'failed'};
     }
+  }
+  async subtitles(message,sender,save=false) {
+    const target=await this.binding(sender);
+    if (!target || target.key!==message.key || target.url!==message.url || sender.popup || !sender.documentId) throw Error('E_PAGE_TARGET');
+    const {language,automatic}=message;
+    if (save && (typeof automatic!=='boolean' || typeof language!=='string' || !/^[A-Za-z][A-Za-z0-9_-]{0,39}$/.test(language))) throw Error('E_INVALID_REQUEST');
+    const native=async operation=>{
+      const request_id=crypto.randomUUID();
+      const reply=await this.api.runtime.sendNativeMessage(HOST,{version:1,request_id,operation});
+      if (reply?.version!==1 || reply.request_id!==request_id) throw Error('E_BRIDGE');
+      if (!reply.ok) throw Error(reply.error || 'E_BRIDGE');
+      return reply;
+    };
+    const ping=await native({operation:'ping'});
+    if (!ping.bridge?.capabilities?.includes('subtitles_v1')) throw Error('E_SUBTITLE_UNSUPPORTED');
+    const confirm=async()=>{
+      await this.confirmBinding(sender,target);
+      const [probe]=await this.api.scripting.executeScript({target:{tabId:sender.tab.id,documentIds:[sender.documentId]},
+        func:(epoch,generation)=>globalThis.ameowPageTools?.subtitleTarget(epoch,generation),args:[message.epoch,message.generation]});
+      if (probe?.documentId!==sender.documentId || probe.result!==true) throw Error('E_PAGE_TARGET');
+    };
+    await confirm();
+    if (save) {
+      const {saved_format}=await native({operation:'save_subtitle',url:target.url,language,automatic});
+      if (!['srt','vtt'].includes(saved_format)) throw Error('E_BRIDGE');
+      return saved_format;
+    }
+    const {subtitles}=await native({operation:'subtitle_options',url:target.url});
+    await confirm();
+    if (!Array.isArray(subtitles)) throw Error('E_BRIDGE');
+    return subtitles.map(({language,automatic})=>({language,automatic}));
   }
   async submitCover(message, sender) {
     return this.once(message,sender,'cover',()=>this.deliverArtifact(message,sender,'cover'));

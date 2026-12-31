@@ -56,9 +56,9 @@ const checkReload = loadedIdentity && chrome.management?.getSelf
 chrome.cookies.onChanged.addListener(({cookie}) => {
   if (cookie.storeId !== '0' || cookie.partitionKey) return;
   const domain = cookie.domain.replace(/^\./, '');
-  pages.invalidateQuality(domain);
   void track(sessions.matchingGrant(domain)).then(site=>{
     if (!site) return;
+    pages.invalidateQuality(site,'cookies');
     clearTimeout(pendingSync.get(site));
     pendingSync.set(site,setTimeout(()=>{
       pendingSync.delete(site);
@@ -67,10 +67,12 @@ chrome.cookies.onChanged.addListener(({cookie}) => {
   }).catch(()=>{});
 });
 chrome.runtime.onMessage.addListener((message, sender, respond) => {
-  if (sender.id === chrome.runtime.id && sender.tab && ["page-binding", "page-submit", "page-options", "page-cover", "page-audio", "page-task-status"].includes(message.action)) {
+  if (sender.id === chrome.runtime.id && sender.tab && ["page-binding", "page-submit", "page-options", "page-subtitles", "page-save-subtitle", "page-cover", "page-audio", "page-task-status"].includes(message.action)) {
     // Binding and task checks consume the cached appearance without waking the native host.
     if (['page-submit', 'page-options', 'page-cover', 'page-audio'].includes(message.action)) void appearance.refresh();
     const action = {"page-binding":() => pages.binding(sender), "page-submit":() => pages.submit(message, sender),
+      "page-subtitles":() => pages.subtitles(message,sender),
+      "page-save-subtitle":() => pages.once(message,sender,['subtitle',message.language,message.automatic],()=>pages.subtitles(message,sender,true)),
       "page-options":() => pages.options(sender,message), "page-audio":() => pages.submitAudio(message, sender), "page-cover":() => pages.submitCover(message, sender), "page-task-status":() => pages.taskStatus(message, sender)}[message.action];
     track(action()).then(value => respond({ ok: true, value }), error => respond({ ok: false, error: /^E_[A-Z_]+$/.test(error.message) ? error.message : "E_BRIDGE" }));
     return true;
