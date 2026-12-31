@@ -95,13 +95,13 @@ test('outer grid permits a single closeup, then binds only the exposed active MP
   const video={closest,addEventListener(){},isConnected:true,checkVisibility:()=>true,parentElement:grid,getAttribute:k=>k==='src'?src:null,
     currentSrc:source+'1',videoWidth:160,videoHeight:90,duration:5,readyState:4,
     getBoundingClientRect:()=>({x:0,y:0,width:160,height:90,left:0,top:0,right:160,bottom:90}),matches:()=>true};
-  const mark={querySelectorAll:()=>[video]}, track={contains:n=>n===mark};
+  const mark={querySelectorAll:()=>[video]}, track={closest,contains:n=>n===mark,querySelectorAll:()=>[mark]};
   let src=video.currentSrc, carousel=false, invalidate, mounted;
   const videos=[video];
   grid.querySelector=()=>carousel?track:null;
-  grid.querySelectorAll=s=>s.includes('closeup-image-container-')?[image]:s.includes('scroller')?[track]:s.includes('active-slide')?[mark]:[];
+  grid.querySelectorAll=s=>s.includes('closeup-image-container-')?[image]:s.includes('scroller')&&carousel?[track]:[];
   image.hasAttribute=()=>false;
-  image.querySelectorAll=()=>videos;
+  image.querySelectorAll=s=>s.includes('scroller')?[track]:videos;
   Object.assign(globalThis,{location:new URL(url),innerWidth:800,innerHeight:600,
     document:{querySelectorAll:s=>s==='video'?videos:[],elementsFromPoint:()=>videos},
     MutationObserver:class {constructor(fn){invalidate=fn} observe(){} disconnect(){}}});
@@ -129,6 +129,31 @@ test('outer grid permits a single closeup, then binds only the exposed active MP
     videos.push({...video,currentSrc:source+'3',getAttribute:()=>source+'3'});
     assert.equal(select(),null);
     videos.pop();
+    let reads=0,lookup;
+    const resolveSlide=players.resolveSlide.bind(players);
+    players.resolveSlide=(...args)=>lookup=resolveSlide(...args);
+    players.cache=null;
+    tools.pinCandidates=async()=>{if (++reads===1) throw Error('E_BUSY');return snapshot};
+    assert.equal(select(),null);
+    await lookup;
+    for(let n=0;n<5;n++) assert.equal(select(),null);
+    assert.equal(reads,1);
+    const recovered=new Promise(resolve=>{mounted=resolve});
+    players.slide.retryAt=performance.now()-1;
+    assert.equal(select(),null);
+    await recovered;
+    assert.equal(select().target.item,'1:11');
+    assert.equal(reads,2);
+    change();players.cache=null;reads=0;
+    tools.pinCandidates=async()=>{reads++;return {pin,items:[]}};
+    assert.equal(select(),null);
+    await lookup;
+    players.slide.retryAt=performance.now()-1;
+    assert.equal(select(),null);
+    await lookup;
+    for(let n=0;n<5;n++) assert.equal(select(),null);
+    assert.equal(reads,2);
+    assert.equal(players.slide.retryAt,undefined);
     carousel=false;
     assert.equal(select(),null);
   } finally {clearTimeout(players.expiry)}

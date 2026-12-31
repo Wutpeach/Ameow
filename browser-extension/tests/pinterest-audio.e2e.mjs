@@ -314,5 +314,21 @@ try {
   await cat.waitFor({state:'detached'});
   assert.deepEqual(await calls(),expected);
   cases.push('two visible players and outer grid ad both revoke the capsule');
+  // URL changes before the old carousel leaves. The new single Pin must not
+  // inherit that lock, even with a nested recommendation carousel.
+  await page.evaluate(()=>document.querySelector('i[data-test-id="ad-label"]').remove());
+  await cat.waitFor();
+  await page.evaluate(()=>history.pushState(null,'','/pin/911/'));
+  await cat.waitFor({state:'detached'});
+  await page.waitForTimeout(900);
+  await page.evaluate(html=>{document.querySelector('main').innerHTML=html},
+    grid(911,pin(911)+'<aside data-test-id="related-pins"><div data-test-id="carousel"></div></aside>'));
+  await cat.click();await submitted(video(911),'old rail after SPA route change and secondary carousel do not block the new single Pin');
+  await open();await ready('!document.querySelector("#download").disabled');await popup.close();
+  await change('/pin/910/',grid(910,pin(910)));
+  await page.waitForFunction(()=>document.querySelector('video').readyState>=2);
+  await page.waitForTimeout(1000);assert.equal(await cat.count(),0);
+  assert.deepEqual(await calls(),expected);
+  cases.push('return to a dismantled rail cannot submit the bare parent');
   await writeFile(join(dir,'report.json'),JSON.stringify({hash:fixture.originalBuild.sourceSha256,browser:ctx.browser().version(),cases,submissions:await calls(),statusReads:await polls(),scope:'Isolated headless Edge, owned media, intercepted pages and Native replies'},null,2));
 } finally {await ctx.close();}

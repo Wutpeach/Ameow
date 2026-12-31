@@ -99,9 +99,15 @@ function exposed(video) {
   const r = video.getBoundingClientRect();
   return document.elementsFromPoint(r.x+r.width/2,r.y+r.height/2).includes(video);
 }
+function primaryCarousel(root) {
+  if (!root) return null;
+  const image = one(root,'[id^="closeup-image-container-"]');
+  return [...root.querySelectorAll(carousel)].find(node=>
+    (!image || image.contains(node)) && !node.closest(secondary) && (node.closest('[data-grid-item]') || root)===root);
+}
 function foreground(root,id) {
   const image = one(root,'[id^="closeup-image-container-"]');
-  const track = one(root,rail), mark = one(root,active);
+  const track = image && one(image,rail), mark = track && one(track,active);
   if (!image || image.id!=='closeup-image-container-'+id || !image.matches('[data-test-id="closeup-image"]') ||
       !image.closest('[data-test-id="closeup-media-container"]') ||
       !track || !mark || !image.contains(track) || !track.contains(mark) || !image.closest('[data-test-id="closeup-body"]') ||
@@ -142,7 +148,7 @@ export class PinterestPlayers {
   constructor() { this.seen = globalThis.ameowPinBindings ??= new WeakMap(); }
   generation = 0;
   // A dismantled rail must never be mistaken for a single-video Pin.
-  carousel = globalThis.ameowCarousel ??= {};
+  carousels = globalThis.ameowCarouselPins ??= new Set();
   reset() {
     this.events?.abort();
     this.observer?.disconnect();
@@ -192,6 +198,21 @@ export class PinterestPlayers {
     if (this.slide!==slide || tools.stopped) return null;
     return match;
   }
+  resolveSlide(tools,slide,retry=false) {
+    // One fresh read after a transient failure. The existing refresh rechecks the
+    // visible player first. No timer, background polling or replay of a write.
+    const failed = error=>{
+      if (!retry && this.slide===slide && !['E_PAGE_DISABLED','E_PAGE_UNSUPPORTED','E_PAGE_TARGET'].includes(error?.message)) {
+        slide.retryAt = performance.now()+5000;
+      }
+    };
+    return this.identify(tools,slide).then(match=>{
+      if (this.slide!==slide || tools.stopped) return;
+      if (!match) return failed();
+      slide.item = match.item;
+      tools.onSitePlayer({});
+    },failed);
+  }
   carouselPlayer(tools,page,root,id,probe) {
     const current = foreground(root,id);
     if (!current || ownerId(current.video,current.video,page,id)!==id) return null;
@@ -203,14 +224,17 @@ export class PinterestPlayers {
       this.reset();
       this.watch(tools,root,video);
       const slide = this.slide = {...current,id};
-      this.identify(tools,slide).then(match=>{
-        if (!match || this.slide!==slide) return;
-        slide.item = match.item;
-        tools.onSitePlayer({});
-      }).catch(()=>{});
+      this.resolveSlide(tools,slide);
       return null;
     }
-    if (!previous.item) return null;
+    if (!previous.item) {
+      if (previous.retryAt && performance.now()>=previous.retryAt) {
+        delete previous.retryAt;
+        this.cache = null;
+        this.resolveSlide(tools,previous,true);
+      }
+      return null;
+    }
     Object.assign(evidence,{item:previous.item,generation:this.generation});
     return {video,source,player:video.parentElement,evidence,target:pinterestTarget(page,evidence)};
   }
@@ -246,11 +270,15 @@ export class PinterestPlayers {
         });
         if (primary.size!==1) return null;
         const [root] = primary;
-        if (root.querySelector(carousel)) {
-          this.carousel.pin = direct;
+        const railNode = primaryCarousel(root);
+        if (railNode) {
+          // SPA navigation can update the route before replacing the old closeup.
+          const image = one(root,'[id^="closeup-image-container-"]');
+          if (!image || image.id!=='closeup-image-container-'+direct || !image.contains(railNode)) return null;
+          this.carousels.add(direct);
           return popup ? null : this.carouselPlayer(tools,page,root,direct,probe);
         }
-        if (this.carousel.pin===direct) return null;
+        if (this.carousels.has(direct)) return null;
       } else {
         const focused = players.filter(node => node.parentElement.matches(':hover,:focus-within'));
         const playing = players.filter(node => !node.paused && !node.ended);
@@ -261,14 +289,14 @@ export class PinterestPlayers {
       if ((tools.qualityMenu?.hidden===false || tools.pending) &&
           (video!==tools.video || video.currentSrc!==tools.boundSource)) return null;
     }
-    if (probe || anchor.closest(carousel) || tools.dialog && mainRegion(anchor)?.querySelector(carousel)) return null;
+    if (probe || anchor.closest(carousel) || tools.dialog && primaryCarousel(mainRegion(anchor))) return null;
     const source = video.currentSrc;
     if (!source || video.srcObject || video.error || !video.videoWidth || !video.videoHeight ||
         video.readyState < (tools.video === video && tools.boundSource === source ? 1 : 2)) return null;
     const id = ownerId(anchor,video,page,direct);
     const evidence = {id,count:1,bound:true,duration:video.duration,page_url:page.origin+page.pathname};
     const target = pinterestTarget(page,evidence);
-    if (this.carousel.pin===id || !target || (tools.dialog && target.key !== tools.binding?.key)) return null;
+    if (this.carousels.has(id) || !target || (tools.dialog && target.key !== tools.binding?.key)) return null;
     const previous = this.seen.get(video);
     // A recycled element can change its source and its owner in either order.
     // Keep the last confirmed pair until both sides have changed together.
