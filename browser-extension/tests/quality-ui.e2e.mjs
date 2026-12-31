@@ -16,11 +16,16 @@ function fakeNative(allowed){
   chrome.runtime.sendNativeMessage=async(target,{operation:o,request_id})=>{
     if (target!==allowed) throw Error('unexpected native host');
     const s=globalThis.scene,op=o.operation;
-    globalThis.calls.push({op,id:o.submission?.capture.work_id,exact:o.submission?.exact_short_edge,policy:o.submission?.quality});
+    globalThis.calls.push({op,id:o.submission?.capture.work_id ?? o.capture?.work_id,exact:o.submission?.exact_short_edge,policy:o.submission?.quality});
     const reply={version:1,request_id,ok:true};
+    if(op==='subtitle_options')return s==='restricted'?{...reply,ok:false,error:'E_SUBTITLE_UNAVAILABLE'}:{...reply,subtitles:s==='empty'?[]:[{language:'zh-Hans',automatic:false},{language:'en',automatic:true}]};
+    if(op==='save_subtitle'){
+      if(o.url!=='https://www.douyin.com/video/7000000000000000001' || o.language!==(o.automatic?'en':'zh-Hans')) throw Error('wrong caption');
+      return {...reply,saved_format:o.automatic?'vtt':'srt'};
+    }
     if(op==='appearance')return {...reply,appearance:{cat_appearance:'soot',theme:globalThis.theme || 'light'}};
     if(op==='submit_audio'||op==='submit_cover')return {...reply,accepted:{task_id:'test:1',artifact:op.slice(7)}};
-    if(op==='ping')return {...reply,bridge:{capabilities:['page_submit_v1','task_status_v1','clip_v1','precise_clip_v1','current_page_video_v1','current_page_ready_v1',...(['legacy','coverOnly'].includes(s)?[]:['audio_submit_v1']),...(s==='legacy'?[]:['cover_submit_v1','quality_submit_v1']),...(['legacy','policy'].includes(s)?[]:['exact_quality_v1','quality_options_v1','quality_context_v1'])]}};
+    if(op==='ping')return {...reply,bridge:{capabilities:[...(['captions','empty','restricted','late'].includes(s)?['subtitles_v1']:[]),'page_submit_v1','task_status_v1','clip_v1','precise_clip_v1','current_page_video_v1','current_page_ready_v1',...(['legacy','coverOnly'].includes(s)?[]:['audio_submit_v1']),...(s==='legacy'?[]:['cover_submit_v1','quality_submit_v1']),...(['legacy','policy'].includes(s)?[]:['exact_quality_v1','quality_options_v1','quality_context_v1'])]}};
     if(op==='current_page_ready')return {...reply,current_page:{ready:true}};
     if(op==='quality_options'){
       if(s==='late')await new Promise(r=>setTimeout(r,1800));
@@ -50,7 +55,36 @@ try{
  const calls=()=>worker.evaluate(()=>globalThis.calls),scene=s=>worker.evaluate(s=>{globalThis.scene=s;globalThis.calls=[]},s);
  const open=async()=>{await cat.hover();await quality.click();await menu.waitFor()};
  const check=async s=>{await scene(s);await open();await menu.locator('.quality-heading').waitFor();await p.mouse.move(0,0);let text=await menu.innerText();const rows=await menu.locator('[data-preset]').evaluateAll(buttons=>buttons.map(b=>b.dataset.preset));report.checks.push({s,text,rows});await menu.screenshot({path:join(dir,s+'.png')});return rows};
- await cat.waitFor();await scene('normal');await cat.click();await p.waitForTimeout(400);
+ await cat.waitFor();await scene('late');await open();
+ const arrow=await quality.boundingBox(),panel=await menu.boundingBox();
+ await p.mouse.move(arrow.x+25,panel.y-3,{steps:5});
+ await p.mouse.move(panel.x+15,panel.y+24,{steps:9});
+ await p.mouse.move(10,10);await p.waitForTimeout(950);
+ await p.mouse.move(panel.x+22,panel.y+50,{steps:7});
+ await menu.locator('.quality-heading').waitFor();assert(await menu.isVisible());
+ report.pointer=true;
+ await p.evaluate(()=>history.replaceState({controls:false},'',location.href));
+ await p.waitForTimeout(250);report.sameEntry=await menu.isVisible();
+ assert(report.sameEntry,'same-work history state closed the menu');
+ await p.evaluate(()=>{document.querySelector('ameow-page-tools').remove();player.focus()});
+ await menu.waitFor();assert(await menu.isVisible());
+ await quality.click();assert(await menu.isHidden());await open();
+ await p.mouse.click(15,15);assert(await menu.isHidden());
+ for(const [sample,expected] of [['late','人工'],['empty','没有可单独'],['restricted','访问受限']]){
+  await scene(sample);await open();assert(!(await calls()).some(x=>x.op==='subtitle_options'));
+  await menu.locator('[data-subtitle]').click();await menu.getByText(expected,{exact:false}).first().waitFor();
+  if(sample==='late'){
+    await p.waitForTimeout(1900);assert.equal(await menu.locator('[data-preset]').count(),0);
+    await menu.screenshot({path:join(dir,'subtitles.png')});
+    for (const [title,format] of [['zh-Hans','SRT'],['en','VTT']]) {
+      await menu.locator('[title="'+title+'"]').click();await menu.getByText('字幕已保存 · '+format).waitFor();
+    }
+    assert.equal((await calls()).filter(x=>x.op==='save_subtitle').length,2);
+  }
+  await p.keyboard.press('Escape');assert(await menu.isHidden());
+ }
+ report.subtitles=true;
+ await scene('normal');await cat.click();await p.waitForTimeout(400);
  report.direct=await calls();assert.equal(report.direct.filter(x=>x.op==='quality_options').length,0);assert.equal(report.direct.filter(x=>x.op==='submit_current_page').length,1);
  await p.reload();await cat.waitFor();
  for(const [s,expected] of Object.entries({normal:['2160','1080','720','480'],portrait:['1080','720','480'],single:['720'],fail:['Highest','Balanced','Saver'],unknown:['Highest','Balanced','Saver'],policy:['Highest','Balanced','Saver'],legacy:[],mixed:['2160','720'],narrow:['2160','720']})){
@@ -81,6 +115,9 @@ try{
  assert.deepEqual(await menu.locator('[data-preset]').evaluateAll(b=>b.map(v=>v.dataset.preset)),['2160','1440','1080','720','540','480','360']);
  assert.equal(await menu.locator('[data-cover]').count(),1);
  assert.equal((await calls()).filter(x=>x.op==='quality_options').length,1);
+ await menu.evaluate(el=>el.style.maxHeight='170px');await menu.hover();await p.mouse.wheel(0,260);
+ await p.waitForFunction(()=>document.querySelector('ameow-page-tools').shadowRoot.querySelector('.quality-menu').scrollTop>0);
+ assert(await menu.isVisible());await menu.evaluate(el=>{el.style.maxHeight='440px';el.scrollTop=0});
  await menu.screenshot({path:join(dir,'expanded.png')});await p.keyboard.press('Escape');
  await scene('late');await cat.hover();await quality.focus();await p.keyboard.press('Enter');
  const first=menu.locator('button').first();
@@ -117,5 +154,26 @@ try{
  await scene('normal');await cat.click();await capsule.locator('.toolbar[data-status=accepted]').waitFor();
  report.afterExact=await calls();
  assert.deepEqual(report.afterExact.filter(x=>x.op==='submit_current_page'),[{op:'submit_current_page',id:'7000000000000000003',exact:undefined,policy:null}]);
+ await p.evaluate(()=>{
+   const frame=document.querySelector('main');frame.removeAttribute('role');
+   const layer=document.createElement('section');layer.setAttribute('role','dialog');
+   frame.before(layer);layer.append(frame);
+   const behind=player.cloneNode();behind.id='behind';behind.setAttribute('data-preload','true');layer.append(behind);
+   window.listWork=(id,tab)=>{
+     history.replaceState(null,'','/user/self?showTab='+tab+'&modal_id='+id);
+     layer.dataset.awemeId=id;delete player.__reactFiber$test;
+     layer.__reactFiber$test={stateNode:layer,memoizedProps:{awemeInfo:{awemeId:id,video:{playAddr:[{src:'https://media.example.com/file.mp4'}]}}}};
+   };
+   listWork('7000000000000000004','favorite');
+ });
+ for(const [tab,id] of [['favorite','7000000000000000004'],['favorite','7000000000000000005'],['like','7000000000000000006']]){
+   await p.evaluate(([id,tab])=>listWork(id,tab),[id,tab]);await cat.waitFor();await scene('normal');await open();
+   await menu.locator('.quality-heading').waitFor();assert.equal((await calls()).find(x=>x.op==='quality_options').id,id);
+   await p.keyboard.press('Escape');
+ }
+ await capsule.locator('.select').click();await p.locator('.ameow-peek[open]').waitFor();
+ await p.waitForTimeout(1700);assert(await p.locator('.ameow-peek[open]').isVisible());
+ await p.keyboard.press('Escape');await p.locator('.ameow-peek').waitFor({state:'detached'});await cat.waitFor();
+ report.listPeek=true;
  report.ok=true;
 }finally{await writeFile(join(dir,'report.json'),JSON.stringify(report,null,2));await context.close()}

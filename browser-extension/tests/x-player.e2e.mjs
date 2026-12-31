@@ -11,6 +11,11 @@ const host='org.ameow.browser_sessions.fixture.xtest_'+randomUUID().replaceAll('
 const fixture=await prepareIsolatedExtension(resolve('dist'),ext,host);
 function testNative(host){
   globalThis.wire=[];
+  chrome.runtime.connectNative=name=>{
+    let receive;
+    return {onMessage:{addListener(f){receive=f}},onDisconnect:{addListener(){}},disconnect(){},
+      postMessage(frame){chrome.runtime.sendNativeMessage(name,frame).then(receive)}};
+  };
   chrome.runtime.sendNativeMessage=async(name,m)=>{
     if(name!==host)throw Error('fixture only');
     const o=m.operation,op=o.operation,reply={version:1,request_id:m.request_id,ok:true};
@@ -48,15 +53,25 @@ try {
  const hover=async n=>{await p.locator('#p'+n+' video').hover();await p.locator('#p'+n+' ameow-page-tools .download').waitFor();};
  const set=async(html,path)=>{await p.mouse.move(2,2);await p.evaluate(([html,path])=>{document.querySelector('main').innerHTML=html;history.pushState(null,'',path)},[html,path]);};
  const empty=async()=>{await p.waitForTimeout(950);assert.equal(await cat.count(),0)};
- const click=async url=>{let before=(await calls()).length;await cat.hover();await p.waitForTimeout(300);await cat.click();const deadline=Date.now()+9000;let rows=await calls();while(rows.length===before && Date.now()<deadline){await p.waitForTimeout(100);rows=await calls()}if(rows.length===before)console.log('click diagnostic',await p.locator('ameow-page-tools .feedback').allTextContents());assert.equal(rows.length,before+1);assert.equal(rows.at(-1).operation.url,url);assert.equal(rows.at(-1).operation.operation,'submit');};
+ const click=async(url,dwell=false)=>{
+   const before=(await calls()).length;await cat.hover();
+   if(dwell)await p.waitForTimeout(500);
+   await cat.click();await p.locator('.toolbar[data-status=accepted]').waitFor();
+   const sent=(await calls()).slice(before).map(row=>row.operation);
+   assert.deepEqual(sent.map(o=>o.operation),dwell?['quality_options','submit']:['submit']);
+   assert(sent.every(o=>o.url===url));
+   await p.locator('.toolbar:not([data-status]) .download:enabled').waitFor();};
  report.access=await worker.evaluate(async()=>[await chrome.permissions.contains({origins:['https://x.com/*']}),(await chrome.scripting.getRegisteredContentScripts()).some(s=>s.id==='ameow-page-x-com')]);assert.deepEqual(report.access,[true,true]);
- await empty();await hover(1);await cat.evaluate(button=>button.click());await p.waitForTimeout(350);assert.equal((await calls()).length,0);check('untrusted click rejected');await hover(2);assert.equal(await cat.count(),1);await click(root+b+'/video/1');check('two posts, pointer switches target, whole click no catalogue');
+ await empty();await hover(1);await cat.evaluate(button=>button.click());await p.waitForTimeout(350);assert.equal((await calls()).length,0);check('untrusted click rejected');await hover(2);assert.equal(await cat.count(),1);await click(root+b+'/video/1',true);check('two posts, hover query and single default click both bind the pointed post');
  await set(post(a,player(3)+player(4),false),'/example/status/'+a);await hover(4);await cat.hover();await p.locator('ameow-page-tools .quality').click();await menu.locator('[data-preset="720"]').waitFor();
  assert.equal((await calls()).at(-1).operation.url,root+a+'/video/2');
- await p.waitForTimeout(300);const bar=await p.locator('ameow-page-tools .toolbar').boundingBox();report.toolbarWidth=bar.width;assert.equal(bar.width,177);await p.locator('#p4').screenshot({path:join(dir,'capsule.png')});
+ await p.waitForTimeout(300);const bar=await p.locator('ameow-page-tools .toolbar').boundingBox();report.toolbarWidth=bar.width;assert.equal(bar.width,146);await p.locator('#p4').screenshot({path:join(dir,'capsule.png')});
+ await p.mouse.move(120,140,{steps:12});await p.waitForTimeout(1050);
+ assert(await p.locator('#p4 .quality-menu').isVisible());check('moving to adjacent player does not retarget an open menu');
  await menu.screenshot({path:join(dir,'quality.png')});await p.keyboard.press('Escape');await menu.waitFor({state:'hidden'});check('detail two videos, quality for slot 2, Escape');
- await click(root+a+'/video/2');
- await cat.hover();await p.locator('ameow-page-tools .quality').click();await menu.locator('[data-preset="720"]').click();await p.waitForTimeout(900);
+ await hover(4);await click(root+a+'/video/2');
+ await cat.hover();await p.locator('ameow-page-tools .quality').click();await menu.locator('[data-preset="720"]').focus();
+ await p.mouse.move(120,140,{steps:8});await p.keyboard.press('Enter');await p.waitForTimeout(900);
  assert.equal((await calls()).at(-1).operation.exact_short_edge,720);assert.equal((await calls()).at(-1).operation.url,root+a+'/video/2');check('explicit quality for slot 2');
  await p.evaluate(()=>{document.querySelector('article a').href='/example/status/1800000000000000002'});await empty();check('reused nodes with stale source refused');
  await p.evaluate(()=>{document.querySelector('article a').innerHTML='<time>12:01</time>';let v=document.querySelector('#p4 video');v.poster='https://pbs.twimg.com/ext_tw_video_thumb/42/img/own.jpg';v.src='/owned.mp4?42';history.replaceState(null,'','/home')});await hover(4);await click(root+b+'/video/2');check('virtual list reused node after all evidence changed');
@@ -69,7 +84,8 @@ try {
  await set(post(a,'<a href="/example/status/'+a+'/photo/1">photo</a>'+player(8)),'/home');await empty();check('mixed album refused');
  await set(post(b,player(9))+'<div role="dialog"><article><a href="/example/status/'+a+'">date</a></article><div role="group"><div aria-hidden="true">'+player(10)+'</div>'+player(11)+'</div></div>','/example/status/'+a+'/video/2');await hover(11);await click(root+a+'/video/2');check('viewer slot 2 ignores hidden slide and background');
  await p.evaluate(()=>{document.querySelector('[role=dialog]').remove();history.replaceState(null,'','/home')});await hover(9);await click(root+b+'/video/1');check('viewer closed, feed restored');
- await set(post(a,player(12)),'/example');await hover(12);await cat.hover();await p.locator('ameow-page-tools .select').click();await p.locator('.ameow-peek[open]').waitFor();await p.waitForTimeout(1050);assert.equal(await p.locator('.ameow-peek[open]').count(),1);const seek=async time=>{await p.locator('.ameow-peek video').evaluate((v,t)=>{v.pause();v.currentTime=t},time);await p.waitForFunction(t=>{const v=document.querySelector('.ameow-peek video');return v&&!v.seeking&&Math.abs(v.currentTime-t)<.01},time)};await seek(0);await p.keyboard.press('i');await seek(1);await p.keyboard.press('o');await p.locator('ameow-peek-controls .submit').click();await p.waitForTimeout(900);const clip=(await calls()).at(-1).operation;assert.equal(clip.url,root+a+'/video/1');assert.equal(clip.clip.end_ms,1000);check('Peek clip submitted for original post');await p.keyboard.press('Escape');await p.locator('.ameow-peek').waitFor({state:'detached'});await hover(12);check('profile Peek survives refresh and restores');
+ const thumbnail='<img src="https://pbs.twimg.com/ext_tw_video_thumb/12/img/own.jpg">';
+ await set(post(a,'<div data-testid="videoComponent">'+thumbnail+player(12).replace(/ poster="[^"]+"/,'')+'</div>'),'/example');await hover(12);await cat.hover();await p.locator('ameow-page-tools .select').click();await p.locator('.ameow-peek[open]').waitFor();await p.waitForTimeout(1050);assert.equal(await p.locator('.ameow-peek[open]').count(),1);const seek=async time=>{await p.locator('.ameow-peek video').evaluate((v,t)=>{v.pause();v.currentTime=t},time);await p.waitForFunction(t=>{const v=document.querySelector('.ameow-peek video');return v&&!v.seeking&&Math.abs(v.currentTime-t)<.01},time)};await seek(0);await p.keyboard.press('i');await seek(1);await p.keyboard.press('o');await p.locator('ameow-peek-controls .submit').click();await p.waitForTimeout(900);const clip=(await calls()).at(-1).operation;assert.equal(clip.url,root+a+'/video/1');assert.equal(clip.clip.end_ms,1000);check('Peek clip submitted for original post');await p.keyboard.press('Escape');await p.locator('.ameow-peek').waitFor({state:'detached'});await hover(12);check('profile Peek survives refresh and restores');
  await p.goto('https://twitter.com/home',{waitUntil:'domcontentloaded'});await hover(2);await click('https://twitter.com/example/status/'+b+'/video/1');check('legacy hostname uses own permission and permalink');
  report.ok=true;
 } finally {

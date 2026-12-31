@@ -32,6 +32,159 @@ fn proof(backend: &DownloadCoordinator, job: u64, id: &str) -> Result<IdentityAt
 }
 
 #[test]
+fn retry_of_failed_page_starts_a_fresh_url_attempt_at_the_selected_quality() -> Result<(), String> {
+    use crate::download::{
+        current_page::{CaptureWire, PageSubmission, WorkSite},
+        quality::QualitySource,
+    };
+    let root = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let backend = super::tests::fake_backend(root.path());
+    let id = "7000000000000000001";
+    let url = format!("https://www.douyin.com/video/{id}");
+    let original = backend.submit_current_page(PageSubmission {
+        quality: None,
+        exact_short_edge: Some(720),
+        cache_context: None,
+        capture: CaptureWire {
+            site: WorkSite::Douyin,
+            work_id: id.into(),
+            tab_id: 1,
+            document_id: "test-page".into(),
+            page_epoch: 1,
+            url: url.clone(),
+            document_url: format!(
+                "https://www.douyin.com/jingxuan?modal_id={id}&private=OLD_CAPTURE"
+            ),
+            body: json!({"aweme_detail":{"aweme_id":id,"video":{}}}).to_string(),
+        },
+    })?;
+    assert!(
+        backend
+            .submit(url.clone())
+            .unwrap_err()
+            .starts_with("E_DUPLICATE:")
+    );
+    fail_resolution(&backend, original);
+    lock(&backend.shared.model).settings.quality = Quality::Saver;
+    let retry = backend.retry(original)?;
+    let model = lock(&backend.shared.model);
+    let old = &model.records[&original];
+    assert!(old.input.page().unwrap().request().is_err());
+    let fresh = &model.records[&retry];
+    assert!(fresh.input.page().is_none());
+    assert_eq!(fresh.view.accepted.intent.url, url);
+    assert_eq!(
+        fresh.view.accepted.intent.quality,
+        old.view.accepted.intent.quality
+    );
+    assert_eq!(fresh.view.accepted.exact_short_edge, Some(720));
+    assert_eq!(
+        fresh.view.accepted.quality_source,
+        Some(QualitySource::Exact)
+    );
+    assert_eq!(fresh.view.attempt, 0);
+    Ok(())
+}
+
+#[test]
+fn resolved_share_blocks_a_duplicate_and_retry_rejects_a_redirect_to_another_work()
+-> Result<(), String> {
+    let root = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let backend = super::tests::fake_backend(root.path());
+    let short = "https://v.douyin.com/AbC/";
+    let original = backend.submit(short.into())?;
+    let accepted = backend.snapshot().jobs[0].accepted.clone();
+    let resolve = |id: &str| {
+        native_identity::proof(
+            &accepted,
+            &json!({
+                "id": id, "extractor_key": "Douyin", "webpage_url": format!("https://www.douyin.com/video/{id}")
+            }),
+        )
+    };
+    let first = resolve("7000000000000000001")?;
+    admit_identity(&backend.shared, original, &first)?;
+    assert!(
+        backend
+            .submit("https://www.douyin.com/jingxuan?modal_id=7000000000000000001".into())
+            .unwrap_err()
+            .starts_with("E_DUPLICATE:")
+    );
+    fail_resolution(&backend, original);
+    let retry = backend.retry(original)?;
+    let changed = resolve("7000000000000000002")?;
+    assert!(
+        admit_identity(&backend.shared, retry, &changed)
+            .unwrap_err()
+            .starts_with("E_IDENTITY:")
+    );
+    admit_identity(&backend.shared, retry, &first)
+}
+
+#[test]
+fn failed_share_keeps_its_destination_before_media_admission() -> Result<(), String> {
+    use crate::download::{adapters::anonymous::bind_share, request::Object};
+    let root = tempfile::tempdir().unwrap();
+    let queue = super::tests::fake_backend(root.path());
+    let job = queue.submit("https://v.douyin.com/abc/".into())?;
+    let target = |id: &str| Object::Generic { url: format!("https://www.douyin.com/video/{id}") };
+    let first = target("7722326767524023579");
+    bind_share(&lock(&queue.shared.model).records[&job].share_target, &first)?;
+    fail_resolution(&queue, job);
+    let retry = queue.retry(job)?;
+    let model = lock(&queue.shared.model);
+    let record = &model.records[&retry];
+    assert!(record.view.identity.is_none());
+    assert!(bind_share(&record.share_target, &target("7721376887217360137")).is_err());
+    bind_share(&record.share_target, &first)
+}
+
+#[test]
+fn quality_choice_freezes_the_previously_resolved_short_link() -> Result<(), String> {
+    let root = tempfile::tempdir().unwrap();
+    let backend = super::tests::fake_backend(root.path());
+    let url = "https://b23.tv/AbCd12";
+    let accepted = Accepted::new(DownloadIntent {
+        url: url.into(), output_dir: root.path().into(), quality: Quality::Balanced,
+        encoding: Default::default(), clip: None,
+    })?;
+    let mut options = crate::download::quality::QualityOptions::from_rows(
+        Quality::Balanced, [(Some(1280), Some(720), json!("aac"))],
+    );
+    options.work_binding = Some("bilibili:BV17x411w7KC:1".into());
+    backend.shared.quality_cache.store(crate::download::quality_cache::share_key(&accepted),
+        options, None, Duration::from_secs(60));
+    let job = backend.submit_exact(url.into(), None, None, None, Some(720))?;
+    let changed = proof(&backend, job, "BV1xx411c7mD")?;
+    assert!(admit_identity(&backend.shared, job, &changed).is_err());
+    admit_identity(&backend.shared, job, &proof(&backend, job, "BV17x411w7KC")?)
+}
+
+#[test]
+fn bridge_binding_survives_a_fresh_queue_without_sharing_authorization() -> Result<(), String> {
+    use crate::download::quality::QualityOptions;
+    let mut options = QualityOptions::from_rows(Quality::Balanced, [(Some(1280), Some(720), json!("aac"))]);
+    let first = "https://www.douyin.com/video/7722326767524023579";
+    options.work_binding = crate::download::work_identity::alias(first);
+    let wire = serde_json::to_value(&options).unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let queue = super::tests::fake_backend(root.path());
+    let submit = |url: &str, binding: &str| queue.submit_bound(url.into(), None, None, None, Some(720), Some(binding.into()));
+    let short = "https://v.douyin.com/abc/";
+    let pin = wire["work_binding"].as_str().unwrap();
+    assert!(submit("https://xhslink.com/a/abc", pin).is_err());
+    assert!(submit(short, "current-work:douyin:bad").is_err());
+    let job = submit(short, pin)?;
+    let actual = |id: &str| {
+        let accepted = Accepted::new(DownloadIntent { url: format!("https://www.douyin.com/video/{id}"),
+            quality: Quality::Balanced, output_dir: root.path().into(), clip: None, encoding: Default::default() })?;
+        native_identity::proof(&accepted, &json!({"id":id,"extractor_key":"Douyin"}))
+    };
+    assert!(admit_identity(&queue.shared, job, &actual("7721376887217360137")?).is_err());
+    admit_identity(&queue.shared, job, &actual("7722326767524023579")?)
+}
+
+#[test]
 fn unknown_short_link_retry_preserves_intent_accepts_first_identity_and_deduplicates()
 -> Result<(), String> {
     let root = tempfile::tempdir().map_err(|e| e.to_string())?;

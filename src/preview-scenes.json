@@ -86,7 +86,7 @@
   {"name": "settings.folder-opening", "surface": "settings", "state": "folder-opening", "description": "正在打开目录：等待图标与禁用状态"},
   {"name": "settings.theme-menu", "surface": "settings", "state": "theme-menu", "description": "常规：浅、深、系统预览卡的选中轮廓与键盘焦点，保留既有场景名"},
   {"name": "settings.language-menu", "surface": "settings", "state": "language-menu", "description": "常规：语言下拉框重复点击收起/展开、选中背景与键盘导航"},
-  {"name": "settings.tray-menu", "surface": "settings", "state": "tray-menu", "description": "常规：原三种托盘图形的中性分段胶囊与键盘焦点，保留既有场景名"},
+  {"name": "settings.tray-menu", "surface": "settings", "state": "tray-menu", "description": "常规：伙伴外观下拉菜单与键盘焦点"},
   {"name": "settings.startup-enabled", "surface": "settings", "state": "startup-enabled", "description": "开机启动已启用"},
   {"name": "settings.startup-unavailable", "surface": "settings", "state": "startup-unavailable", "description": "开机启动状态不可用"},
   {"name": "settings.startup-pending", "surface": "settings", "state": "startup-pending", "description": "开机启动读取中"},

@@ -670,6 +670,7 @@ pub struct RuntimeManager {
     candidate: Option<Candidate>,
     retries: Mutex<BTreeMap<String, AssetRetry>>,
     extractor: Mutex<Option<Arc<OptionalToolLease>>>,
+    extractor_preparation: extractor::Preparation,
     #[cfg(test)]
     test_catalog: Mutex<Option<Manifest>>,
     #[cfg(test)]
@@ -752,6 +753,7 @@ impl RuntimeManager {
             candidate: None,
             retries: Mutex::new(BTreeMap::new()),
             extractor: Mutex::new(None),
+            extractor_preparation: Default::default(),
             #[cfg(test)]
             test_catalog: Mutex::new(None),
             #[cfg(test)]
@@ -2312,10 +2314,10 @@ impl RuntimeManager {
     }
 
     pub(crate) fn require_extractor(&self, control: &Control) -> Result<Arc<OptionalToolLease>, String> {
-        match self.extractor() {
-            Err(code) if code == "E_EXTRACTOR_MISSING" => extractor::bootstrap(&self.root, control),
+        self.extractor_preparation.run(control, || match self.extractor() {
+            Err(code) if code == extractor::MISSING => extractor::bootstrap(&self.root, control),
             result => result,
-        }
+        })
     }
 
     /// Only explicit isolated development input may provision a local component.

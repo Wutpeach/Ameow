@@ -320,6 +320,7 @@ fn parse(args: Vec<String>) -> Result<Options, ControlError> {
         }
         "inspect" => Action::Request(Command::Inspect { url: one()?, quality: quality.unwrap_or(Quality::Highest) }),
         "submit" => Action::Request(Command::Submit {
+            work_binding: None,
             exact_short_edge,
             clip: start_ms.zip(end_ms).map(|(start_ms, end_ms)| crate::download::request::ClipRange { start_ms, end_ms, precise }.validate().map_err(invalid)).transpose()?,
             url: one()?,
@@ -556,7 +557,7 @@ pub(crate) fn assert_cli_cleanup_recovery_for_test(queue: &crate::download::queu
     let mut server = super::Server::start(&path).unwrap();
     let instance = server.instance_id.clone();
     for index in 0..super::MAX_MUTATIONS {
-        let req = request(Command::Submit { exact_short_edge:None,url: String::new(), quality: None, output_dir: None, clip: None },
+        let req = request(Command::Submit { work_binding:None,exact_short_edge:None,url: String::new(), quality: None, output_dir: None, clip: None },
             Some(instance.clone()), Some(format!("ordinary_write_{index:04}"))).unwrap();
         assert!(!server.handle(&req, queue, true).0.ok);
     }
@@ -1177,14 +1178,14 @@ fn precise_clip_requires_explicit_owner_capability_before_submit() {
     assert!(clip_ready(&serde_json::json!({"clip_v1":true,"precise_clip_v1":true}), precise).is_ok());
 }
 /// The browser bridge shares CLI startup, handshake and acceptance.
-pub(crate) fn browser_submit_exact(instance_root: Option<PathBuf>, url: String, clip: Option<crate::download::request::ClipRange>, quality: Option<Quality>, exact_short_edge:Option<u64>,request_id: String) -> Result<serde_json::Value, String> {
+pub(crate) fn browser_submit_exact(instance_root: Option<PathBuf>, url: String, clip: Option<crate::download::request::ClipRange>, quality: Option<Quality>, exact_short_edge:Option<u64>,work_binding:Option<String>,request_id: String) -> Result<serde_json::Value, String> {
     crate::download::quality::validate(quality,exact_short_edge,clip.is_some())?;
     if let Some(range) = clip { range.validate()?; }
     let app = if instance_root.is_some() {
         Some(std::env::current_exe().map_err(|_| "E_LAUNCH")?.with_file_name(if cfg!(windows) { "ameow.exe" } else { "ameow" }))
     } else { None };
     let options = Options { json: true, no_start: false, app, instance_root, request_id: Some(request_id), instance_id: None, operation_id: None,
-        action: Action::Request(Command::Submit { url, clip, quality,exact_short_edge, output_dir: None }) };
+        action: Action::Request(Command::Submit { url, clip, quality,exact_short_edge, work_binding, output_dir: None }) };
     let (reply, _) = execute(&options).map_err(|e| e.error.code)?;
     reply.result.filter(|v| v["task_id"].is_string()).ok_or_else(|| "E_PROTOCOL".into())
 }

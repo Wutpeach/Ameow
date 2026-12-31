@@ -41,6 +41,7 @@ export async function openActionPopup(worker,cdp,root) {
   assert.equal(await evaluate('getComputedStyle(document.querySelector("main")).visibility'),'visible');
   return {
     evaluate, context: views[0],
+    move: (x,y) => send('Input.dispatchMouseEvent',{type:'mouseMoved',x,y}),
     click: async selector => {
       const point = await evaluate('(()=>{const r=document.querySelector(' + JSON.stringify(selector) + ').getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2}})()');
       await send('Input.dispatchMouseEvent', { type: 'mousePressed', button: 'left', clickCount: 1, ...point });

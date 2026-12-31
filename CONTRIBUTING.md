@@ -23,17 +23,25 @@ Windows builds use the Windows SDK's `fxc.exe` to compile GPUI shaders at build 
 
 Run `python -B scripts/pr_checks.py --base main` with Python 3.11+ to check your changes, including untracked files. The PR workflow uses the same command against the merge commit's first parent. License checks fetch locked Windows dependencies without compiling them.
 
-On Windows, changes to queue ownership, installation receipts, Notes or capture select focused Rust tests by path. The command runs the selected library and desktop tests together, using in-memory windows for export and gesture checks. It fails if a required test fails, disappears or is ignored. Update the exact test names in `scripts/pr_checks.py` when renaming those tests. Documentation-only changes skip Rust builds.
+Use `python -B scripts/pr_checks.py --base main --ci-scope` to preview Windows and native job selection from any platform. The Ubuntu scope job explains skips. Docs alone skip compilation, and site-only PRs use Deploy Docs for the build. External contributions use the same read-only PR checks. New pushes cancel superseded checks on the same PR.
+
+On Windows the selector groups exact library, desktop and integration tests in a single Cargo invocation. Alongside queue, installation, Notes and capture checks, adapter changes cover Weibo dispatch, pin changes cover same-timestamp damage, and mascot code, tests and SVGs select pixel comparisons. Shared build inputs select all these groups. Missing, ignored or failing required cases fail the check. Keep exact names in sync when renaming tests.
+
+Work incrementally and push independently reviewable batches when authorized. PRs restore compatible main dependency caches without saving their own. The manual main check seeds the development cache. Packaging uses a separate cache for delivery fixtures and static CRT builds. Keep the standard hosted runners and free storage limits. Daily component checks and path-based Pages deployment remain independent.
 
 Add focused tests for affected behavior and measure performance fixes. Group local builds around stable changes. Use the root `main` checkout and shared `target` for user acceptance. Prepare a package only for installation or release.
 
 Use isolated settings, output folders and caches for live checks. Ordinary startup can download components. For offline tests, seed a matching cache and restrict fallback only in the test process. Use `AMEOW_PROCESS_EVIDENCE_ROOT` for per-run process evidence and `AMEOW_RUNTIME_TEST_ROOT` for tests requiring a genuine tool cache. Record skipped cases separately. Synthetic input cannot establish physical input, display timing or user acceptance.
+
+For a stable pre-tag candidate, coordinate an idle local build slot, then run `python -B scripts/release_checks.py` from the root with the usual shared Cargo target, Node/npm, Python 3.11+, PyYAML and cryptography (versions in pr-checks.yml). It runs low-priority checks serially with four Cargo jobs, including `cargo test --locked --no-fail-fast`, dev-tools, a locked extension install/build/test and release script tests. The install refreshes browser-extension/node_modules. Review the final failures and skips, including checks requiring packages or native fixtures. Fix and retest affected cases first, then consolidate confirmation. Verify affected Windows and Mac workflows separately.
 
 Once the user says they are ready to create a tag, stabilize and push the intended changes to `main`, record its full SHA, then manually run **Rust Windows** (`.github/workflows/rust.yml`) on `main` once before creating the tag:
 
 ```sh
 gh workflow run rust.yml --ref main
 ```
+
+The Windows tests run alongside aria2. Packaging waits for both, checks their source SHAs, downloads the exact artifact from that run and verifies the pinned member size and digest. At the next normal release, compare representative PR durations, cache hits and bytes saved, time to first failure if any, job start times and artifact provenance against the previous runs. Retry only after failure or a candidate change.
 
 Record the resulting run URL and verify that it belongs to this repository, uses `workflow_dispatch` on `main`, has the exact candidate `head_sha`, and finishes with `completed` / `success`. This workflow retains the complete Windows Rust, extension, unsigned release-input and controlled delivery checks. Run the other applicable release checks at this preparation point too; the Windows workflow does not establish Mac or native/user acceptance. Publication still requires explicit authorization.
 

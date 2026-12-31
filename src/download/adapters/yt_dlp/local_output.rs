@@ -55,20 +55,7 @@ pub(crate) fn finalize(
     context.emit(AdapterEvent::Finalizing);
     let info = probe(path, context)?;
     let streams = info["streams"].as_array().ok_or("E_MEDIA_PROBE")?;
-    let videos: Vec<_> = streams
-        .iter()
-        .filter(|stream| {
-            stream["codec_type"] == "video" && stream["disposition"]["attached_pic"] != 1
-        })
-        .collect();
-    if videos.len() != 1
-        || streams
-            .iter()
-            .any(|stream| !matches!(stream["codec_type"].as_str(), Some("video" | "audio")))
-    {
-        return Err("E_MEDIA_PROBE".into());
-    }
-    let video = videos[0];
+    let (video, auxiliary) = crate::download::verification::video::output_tracks(streams)?;
     let width = video["width"]
         .as_u64()
         .filter(|n| *n > 0)
@@ -90,7 +77,7 @@ pub(crate) fn finalize(
     if require_audio && audio.is_none(){return Err("E_PAGE_AUDIO_UNVERIFIED".into());}
     let requires_audio = source_audio
         .after_probe(audio.is_some_and(|stream| stream["channels"].as_u64() != Some(0)))? || require_audio;
-    if let Some(expected) = unchanged_mp4(&info, video, streams, width, height, requires_audio, request.accepted.quality_cap()) {
+    if let Some(expected) = unchanged_mp4(&info, video, streams, auxiliary, (width, height), requires_audio, request.accepted.quality_cap()) {
         #[cfg(windows)]
         let verification = VerificationRequirements::ProbedVideo(expected, std::sync::Arc::new(
             crate::download::verification::video::LockedProbe { file: _source_guard, info },
@@ -193,7 +180,7 @@ pub(crate) fn finalize(
     if context.cancelled() {
         return Err("E_CANCELLED".into());
     }
-    let final_record = final_record.map_err(|_| "E_MEDIA_LOCAL_OUTPUT")?;
+    let final_record = final_record.map_err(|error| diagnostics::output_error(&error).unwrap_or("E_MEDIA_LOCAL_OUTPUT"))?;
     let final_path = parse_final_record(&final_record).map_err(|_| "E_MEDIA_LOCAL_OUTPUT")?;
     let relative = final_path
         .strip_prefix(working)
@@ -209,7 +196,9 @@ pub(crate) fn finalize(
     let mut expected = selection::expectation(&metadata, request.accepted.intent.quality);
     expected.requires_audio = requires_audio;
     expected.height_cap=request.accepted.quality_cap();
-    apply_output(&mut expected, &actual, context.control.encoding_skip.sent()).map_err(|_| "E_MEDIA_LOCAL_OUTPUT")?;
+    apply_output(&mut expected, &actual, context.control.encoding_skip.sent()).map_err(|error| {
+        if error.starts_with("E_MEDIA_INVALID:") { error } else { "E_MEDIA_LOCAL_OUTPUT".into() }
+    })?;
     Ok(ProducedArtifact {
         relative_path: relative,
         identity: identity.clone(),
@@ -220,12 +209,11 @@ pub(crate) fn finalize(
 // Only bypass the policy for a single ordinary SDR video and unchanged AAC tracks.
 // Use the final verifier's compatibility rules, including MP4 brand and profiles.
 fn unchanged_mp4(
-    info: &Value, video: &Value, streams: &[Value], width: u64, height: u64,
+    info: &Value, video: &Value, streams: &[Value], auxiliary: Vec<String>, (width, height): (u64, u64),
     requires_audio: bool, height_cap: u64,
 ) -> Option<VideoExpectation> {
     use crate::download::contract::VideoOutputExpectation;
-    if streams.iter().filter(|s| s["codec_type"] == "video").count() != 1
-        || video["color_primaries"] == "bt2020"
+    if video["color_primaries"] == "bt2020"
         || matches!(video["color_transfer"].as_str(), Some("smpte2084" | "arib-std-b67"))
         || video["side_data_list"].as_array().is_some_and(|items| !items.is_empty())
     {
@@ -239,7 +227,7 @@ fn unchanged_mp4(
         height: Some(height), codec: Some(crate::download::verification::video::copy_codec(video)?),
         requires_audio, height_cap,
         output: Some(VideoOutputExpectation {
-            original: None, compatible_mp4: true, width, height, fps: None, audio_channels,
+            original: None, compatible_mp4: true, rotation: 0, auxiliary, width, height, fps: None, audio_channels,
         }),
     };
     crate::download::verification::video::facts(info, &expected).ok()?.duration_seconds?;
@@ -279,8 +267,25 @@ mod tests {
         let source = json!({"format":{"format_name":"mov,mp4","tags":{"major_brand":"isom"},"duration":"3"},
             "streams":[{"codec_type":"video","codec_name":"h264","width":1280,"height":720,"profile":"High","pix_fmt":"yuv420p"},
                 {"codec_type":"audio","codec_name":"aac","profile":"LC","channels":2}]});
-        let eligible = |info: &Value, required| unchanged_mp4(info, &info["streams"][0], info["streams"].as_array().unwrap(),1280,720,required,1080).is_some();
+        let eligible = |info: &Value, required| {
+            let streams = info["streams"].as_array().unwrap();
+            let Ok((video, auxiliary)) = crate::download::verification::video::output_tracks(streams) else { return false };
+            unchanged_mp4(info, video, streams, auxiliary, (1280, 720), required, 1080).is_some()
+        };
         assert!(eligible(&source, true));
+        let mut embedded = source.clone();
+        let streams = embedded["streams"].as_array_mut().unwrap();
+        streams.insert(0, json!({"codec_type":"video","codec_name":"mjpeg","disposition":{"attached_pic":1}}));
+        streams.push(json!({"codec_type":"subtitle","codec_name":"mov_text"}));
+        assert!(eligible(&embedded, true));
+        embedded["streams"][3]["codec_name"] = json!("unknown");
+        assert!(!eligible(&embedded, true));
+        let mut full = source.clone();
+        full["streams"][0]["pix_fmt"] = json!("yuvj420p");
+        full["streams"][0]["color_range"] = json!("pc");
+        assert!(eligible(&full, true));
+        full["streams"][1]["codec_name"] = json!("opus");
+        assert!(!eligible(&full, true));
         let mut hevc = source.clone();
         hevc["streams"][0]["codec_name"] = json!("hevc");
         hevc["streams"][0]["profile"] = json!("Main");
@@ -346,10 +351,12 @@ mod tests {
         let live = std::env::var_os("AMEOW_EXPECT_LIVE_PROGRESS").is_some();
         let mut accepted = Accepted::new(DownloadIntent {
             url: "https://youtu.be/jNQXAC9IVRw".into(), output_dir: workspace.clone(),
-            quality: Quality::Highest, clip: None,
+            quality: if std::env::var_os("AMEOW_LOCAL_BALANCED").is_some() { Quality::Balanced } else { Quality::Highest }, clip: None,
             encoding: if live || skip { crate::download::encoding::EncodingPreference::Cpu } else { Default::default() },
         })?;
         accepted.exact_short_edge = std::env::var("AMEOW_LOCAL_EDGE").ok().map(|s| s.parse().unwrap());
+        accepted.quality_source = Some(crate::download::quality::QualitySource::selected(None, accepted.exact_short_edge));
+        println!("quality {:?} {:?} {:?}", accepted.intent.quality, accepted.quality_source, accepted.exact_short_edge);
         let request = ExecutionRequest { accepted, resume: None };
         let identity = Identity { id: "owned".into(), title: "owned".into(), site: Site::Generic, part: None };
         let audio = AudioContract { source: SourceAudio::Unknown, selected: SourceAudio::Unknown };
@@ -363,7 +370,7 @@ mod tests {
             let VerificationRequirements::Video(plan) = &artifact.verification else { panic!("missing skip verification"); };
             assert!(plan.output.as_ref().unwrap().original.is_some());
         }
-        let verified = VerifierRegistry::video("ffprobe.exe").verify(&artifact, &workspace, &lease,
+        let mut verified = VerifierRegistry::video("ffprobe.exe").verify(&artifact, &workspace, &lease,
             &control, Arc::new(|_| {}))?;
         println!("verified {:?} {:?} {:?}", started.elapsed(), verified.path, verified.facts);
         let mut encoding = false;
@@ -390,6 +397,14 @@ mod tests {
         }
         assert!(!encoding);
         assert_eq!(saw_encoding, std::env::var_os("AMEOW_EXPECT_ENCODING").is_some());
+        if let Ok(destination) = env_path("AMEOW_LOCAL_DESTINATION") {
+            fs::create_dir(&destination).map_err(|e| e.to_string())?;
+            let mut stage = crate::download::output::DestinationStage::create_owned(&mut verified, &destination, 1)?;
+            stage.fill(&verified)?;
+            let saved = stage.publish(&destination, &identity.title)?;
+            assert!(saved.is_file());
+            println!("published {saved:?}");
+        }
         Ok(())
     }
 }

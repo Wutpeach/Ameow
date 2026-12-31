@@ -18,9 +18,9 @@ function fixture() {
         postMessage(frame){frames.push({frame,answer:(value)=>reply({ok:true,version:1,request_id:frame.request_id,quality_options:value})});sentSignal[frames.length-1].resolve()}};
     },
   };
-  const pages=new PageTools({runtime,tabs:{async sendMessage(...args){notifications.push(args)}}});
+  const pages=new PageTools({runtime,tabs:{get:async()=>({active:true}),async sendMessage(...args){notifications.push(args)}}});
   pages.binding=async()=>target;
-  return {pages,frames,sentSignal,notifications,stats:()=>[opens,disconnects,pings],query:(epoch=1)=>pages.options(sender,{...target,epoch,generation:1})};
+  return {pages,frames,sentSignal,notifications,capsule:(prefetch,epoch=1)=>pages.options({...sender,tab:{id:1,active:true}},{...target,epoch,generation:1,prefetch}),stats:()=>[opens,disconnects,pings],query:(epoch=1)=>pages.options(sender,{...target,epoch,generation:1})};
 }
 async function sent(f,n){
   await f.sentSignal[n-1].promise;
@@ -44,5 +44,22 @@ test('warm channel rechecks the owner and default, concurrent reads stay correla
     const next=f.query(),d=await sent(f,4);
     assert.notEqual(a.frame.operation.cache_context,d.frame.operation.cache_context);
     d.answer({levels:[]});await next;assert.deepEqual(f.stats(),[2,1,2]);
+  } finally { f.pages.invalidateQuality(); }
+});
+
+test('closed capsule drops port summaries and late reads when the session changes',async()=>{
+  const f=fixture();
+  try {
+    const first=f.capsule(true),a=await sent(f,1);
+    a.answer({levels:[{short_edge:720}]});assert.equal((await first).warm,true);
+    f.pages.invalidateQuality('youtube.com','cookies');
+    assert.deepEqual(f.notifications.map(n=>n[1].action),['quality-invalidated']);
+    const next=f.capsule(true),b=await sent(f,2);
+    f.pages.invalidateQuality('youtube.com','cookies');b.answer({levels:[{short_edge:480}]});
+    assert.equal((await next).levels,undefined);
+    const active=f.capsule(false),c=await sent(f,3);
+    c.answer({levels:[{short_edge:1080}]});assert.equal((await active).levels[0].short_edge,1080);
+    const changed=f.capsule(false,2),d=await sent(f,4);
+    d.answer({levels:[]});assert.deepEqual((await changed).levels,[]);
   } finally { f.pages.invalidateQuality(); }
 });

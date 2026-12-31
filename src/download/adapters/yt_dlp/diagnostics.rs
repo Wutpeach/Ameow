@@ -103,6 +103,19 @@ pub(crate) fn observe(outcome: &crate::download::process_supervisor::ProcessOutc
         engine_stderr(&outcome.stderr, outcome.facts.stderr_truncated))).engine.expect("native invocation envelope")
 }
 
+pub(super) fn output_error(evidence: &str) -> Option<&'static str> {
+    let (exit, stderr) = evidence.strip_prefix("transfer engine exit ")?.split_once(": ")?;
+    if exit.parse::<u32>().ok()? == 0 || stderr.contains("[truncated stderr]") {
+        return None;
+    }
+    let mut errors = stderr.lines().filter(|line| line.starts_with("ERROR:"));
+    match (errors.next()?, errors.next()) {
+        ("ERROR: Postprocessing: E_MEDIA_MUX", None) => Some("E_MEDIA_MUX"),
+        ("ERROR: Postprocessing: E_MEDIA_TRACKS", None) => Some("E_MEDIA_TRACKS"),
+        _ => None,
+    }
+}
+
 pub fn classify(phase: &Phase, evidence: &str) -> Failure {
     let stage = match phase {
         Phase::Accepted => "admission",
@@ -227,7 +240,13 @@ pub fn classify(phase: &Phase, evidence: &str) -> Failure {
         // DouyinIE emits this whenever aweme_detail is absent, even if cookies
         // were supplied. It establishes neither a login failure nor a format gap.
         if *phase == Phase::Resolving && cause.starts_with("error: [douyin] ") {
-            "E_DOUYIN_DETAIL"
+            if cause.split_once("] ").and_then(|(_, rest)| rest.split_once(": "))
+                .is_some_and(|(id, message)| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit())
+                    && matches!(message.trim_end_matches('.'), "fresh cookies (not necessarily logged in) are needed" | "fresh cookies needed")) {
+                "E_DOUYIN_DETAIL"
+            } else {
+                "E_ENGINE_FAILED"
+            }
         } else {
             "E_SITE_COOKIES_REQUIRED"
         }
@@ -277,6 +296,9 @@ pub fn classify(phase: &Phase, evidence: &str) -> Failure {
     // Opaque engine stderr cannot establish a real HTTP response header, even if a line looks
     // like one. The current native engine has no verified response-header side channel.
     let mut failure = known(code, stage);
+    if matches!(code, "E_MEDIA" | "E_ENGINE_FAILED") {
+        failure = failure.media_evidence(output_error(evidence).unwrap_or(evidence));
+    }
     failure.engine = engine_failure;
     if code == "E_UNSUPPORTED_URL" && let Some(engine) = &mut failure.engine
         && engine.exit_code != 0 && engine.output == EngineOutput::CompleteLines

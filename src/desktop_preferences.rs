@@ -42,6 +42,7 @@ impl TryFrom<u8> for Cat {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Preferences {
     pub reduced_motion: bool,
+    pub classic_when_collapsed: bool,
     pub corner_tools: Vec<Tool>,
     pub cat: Cat,
     #[serde(flatten)]
@@ -51,6 +52,7 @@ impl Default for Preferences {
     fn default() -> Self {
         Self {
             reduced_motion: false,
+            classic_when_collapsed: false,
             corner_tools: vec![Tool::Screenshot, Tool::Notes],
             cat: Cat::default(),
             extra: BTreeMap::new(),
@@ -63,6 +65,7 @@ impl<'de> Deserialize<'de> for Preferences {
         #[serde(default)]
         struct Stored {
             reduced_motion: bool,
+            classic_when_collapsed: bool,
             corner_tools: Option<Vec<Tool>>,
             cat: Cat,
             toolbar: Option<serde_json::Value>,
@@ -72,6 +75,7 @@ impl<'de> Deserialize<'de> for Preferences {
         let stored = Stored::deserialize(deserializer)?;
         let result = Self {
             reduced_motion: stored.reduced_motion,
+            classic_when_collapsed: stored.classic_when_collapsed,
             corner_tools: stored
                 .corner_tools
                 .unwrap_or_else(|| legacy_corner_tools(stored.toolbar)),
@@ -122,6 +126,16 @@ fn legacy_corner_tools(toolbar: Option<serde_json::Value>) -> Vec<Tool> {
     tools
 }
 impl Preferences {
+    pub fn compact_appearance(
+        &self,
+        selected: crate::cat_appearance::CatAppearance,
+    ) -> crate::cat_appearance::CatAppearance {
+        if self.classic_when_collapsed {
+            crate::cat_appearance::CatAppearance::Classic
+        } else {
+            selected
+        }
+    }
     pub fn validate(&self) -> Result<(), String> {
         if self.corner_tools.len() > Tool::ALL.len()
             || self.corner_tools.iter().enumerate().any(|(index, tool)| {
@@ -202,8 +216,28 @@ mod tests {
         std::fs::write(&path, &compact).unwrap();
         let mut next = Preferences::load(root.path()).unwrap();
         next.reduced_motion = true;
+        next.classic_when_collapsed = true;
         assert!(next.persist(root.path()).is_err());
         assert_eq!(std::fs::read(&path).unwrap(), compact);
+        assert_eq!(Preferences::load(root.path()).unwrap(), prefs);
+    }
+    #[test]
+    fn classic_when_collapsed_preserves_the_latest_partner_across_reopen() {
+        use crate::cat_appearance::CatAppearance;
+        let root = tempfile::tempdir().unwrap();
+        let mut prefs: Preferences = serde_json::from_str(r#"{"reduced_motion":true}"#).unwrap();
+        assert!(!prefs.classic_when_collapsed);
+        assert_eq!(prefs.compact_appearance(CatAppearance::Milk), CatAppearance::Milk);
+        prefs.classic_when_collapsed = true;
+        prefs.persist(root.path()).unwrap();
+        let mut prefs = Preferences::load(root.path()).unwrap();
+        assert!(prefs.reduced_motion);
+        for selected in CatAppearance::ALL {
+            assert_eq!(prefs.compact_appearance(selected), CatAppearance::Classic);
+        }
+        prefs.classic_when_collapsed = false;
+        assert_eq!(prefs.compact_appearance(CatAppearance::Soot), CatAppearance::Soot);
+        prefs.persist(root.path()).unwrap();
         assert_eq!(Preferences::load(root.path()).unwrap(), prefs);
     }
     #[test]

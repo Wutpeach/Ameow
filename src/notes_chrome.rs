@@ -2086,8 +2086,11 @@ impl NotesWindow {
         let drag = drag.when_some(self.native_pointer.clone(), |drag, pointer| {
             let enabled = self.visible && !self.current.editor.is_locked()
                 && self.panel == Panel::Editor && self.slash.is_none();
+            // A separate notice window needs live placement. Let a move stop active scrolling, too.
+            let defer_moves = !self.deletion_notice.active && self.deletion_notice.native.is_none()
+                && self.wheel_motion.is_none();
             drag.child(canvas(
-                move |bounds, _, _| pointer.set_drag(enabled.then_some(bounds)),
+                move |bounds, _, _| pointer.set_drag(enabled.then_some(bounds), defer_moves),
                 |_, _, _, _| {},
             ).size_full())
         });

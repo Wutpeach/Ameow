@@ -232,12 +232,12 @@ impl Prototype {
     }
     pub(super) fn full_corner(&mut self, g: Geometry, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let now = self.now();
-        let p = Palette::new(self.night);
+        let p = Palette::new(self.displayed_night());
         let english = self.language == crate::ui_text::Language::English;
         let [left, top] = [g.gutter + self.visual_offset[0], g.gutter + self.visual_offset[1]];
         let layer = div().id("full-corner").absolute().left(px(left)).top(px(top)).size(px(200.));
         let appearance = self.cat_appearance();
-        let cat = self.corner_art.element(appearance, self.corner.pose(now), self.night);
+        let cat = self.corner_art.element(appearance, self.corner.pose(now), self.displayed_night());
         let bounds = self.full_bounds.probe("corner-cat");
         // While the window owns the drag, paint the cat without a button or focus target.
         if self.window_dragging() {

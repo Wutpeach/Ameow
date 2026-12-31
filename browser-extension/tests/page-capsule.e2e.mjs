@@ -9,7 +9,7 @@ const browser=await chromium.launch({headless:true,args:['--mute-audio'],...(pro
 const report={scope:'synthetic player/media/binding/ACK; actual DOM/layout/keyboard/lifecycle; no desktop or real download',checks:[]};
 try {
   for(const site of ['bilibili','youtube'])for(const theme of ['light','dark']){
-    const context=await browser.newContext({viewport:{width:1100,height:800},colorScheme:theme});
+    const context=await browser.newContext({viewport:{width:1100,height:800},locale:theme==='light'?'en-US':'zh-CN',colorScheme:theme});
     context.setDefaultTimeout(10000);
     const page=await context.newPage(),selector=site==='bilibili'?'.bpx-player-container':'#movie_player';
     const url=site==='bilibili'?'https://www.bilibili.com/video/BV17x411w7KC/':'https://www.youtube.com/watch?v=aqz-KE-bpKQ';
@@ -34,7 +34,7 @@ try {
     await host.waitFor();await waitNative(expected);
     for(const id of ['outside','unrelated'])assert.equal(await page.locator('#'+id).evaluate(node=>node.style.visibility),'');
     await page.mouse.move(1,1);await page.waitForFunction(()=>document.querySelector('ameow-page-tools').shadowRoot.querySelector('.toolbar').hasAttribute('data-dim'));await page.waitForTimeout(400);
-    assert.equal(await toolbar.evaluate(node=>getComputedStyle(node).opacity),'0.5');
+    assert.equal(await toolbar.evaluate(node=>getComputedStyle(node).opacity),'0.72');
     assert.equal((await toolbar.boundingBox()).width,36);assert.equal((await toolbar.boundingBox()).height,36);
     assert.equal(await host.locator('.download-icon > :is(img,svg)').evaluate(node=>node.getBoundingClientRect().width),28);
     await toolbar.screenshot({path:join(output,site+'-'+theme+'-idle.png')});
@@ -44,7 +44,7 @@ try {
     assert.deepEqual(await download.boundingBox(), primary, 'cat primary hit center stays fixed across expansion');
     await host.locator('.quality').click(); await host.locator('.quality-menu').waitFor();
     await host.locator('.quality-menu p').filter({hasText:/猫头|click the cat/i}).waitFor();
-    assert.equal(await host.locator('.quality-menu [role=menuitem]').count(),2,'read failure keeps only the fixed artifact actions');
+    assert.equal(await host.locator('.quality-menu [role=menuitem]').count(),3,'read failure keeps only the fixed artifact actions');
     await page.keyboard.press('Escape'); await host.locator('.quality-menu').waitFor({state:'hidden'}); await host.evaluate(node=>node.shadowRoot.activeElement?.blur());
     assert.deepEqual(await download.boundingBox(), primary);
     await host.locator('.select').hover();assert.equal(await toolbar.getAttribute('data-expanded'),'');
@@ -59,6 +59,17 @@ try {
       await page.locator(selector).evaluate((node,width)=>{node.style.width=width+'px';node.style.height=width*9/16+'px';},width);
       const p=await page.locator(selector).boundingBox(),h=await host.boundingBox();
       assert.equal(p.x+p.width-h.x-h.width,10);assert.equal(h.y-p.y,10);
+      if(width===320){
+        await page.waitForTimeout(250);
+        const bounds=await download.boundingBox(),art=await download.locator('.download-icon > :is(img,svg)').boundingBox();
+        assert.equal(art.width,21);assert.equal(art.x+art.width/2,bounds.x+18);assert.equal(art.y+art.height/2,bounds.y+18);
+        assert.equal((await toolbar.boundingBox()).width,theme==='light'?158:146);
+        const arrow=host.locator('.quality');assert(await arrow.evaluate(el=>el.scrollWidth<=el.clientWidth));
+        await arrow.click();const menu=host.locator('.quality-menu');await menu.waitFor();
+        const m=await menu.boundingBox();assert(m.y+m.height<=p.y+p.height);
+        await page.locator(selector).screenshot({path:join(output,site+'-'+theme+'-small.png')});
+        await page.keyboard.press('Escape');assert.deepEqual(await download.boundingBox(),bounds);
+      }
     }
     await page.locator(selector).evaluate(node=>{node.style.width='640px';node.style.height='360px';});
     await host.evaluate(node=>node.shadowRoot.activeElement?.blur()); await page.locator('#outside').click();await page.locator(selector).evaluate(node=>node.requestFullscreen());
@@ -107,7 +118,7 @@ try {
     await host.evaluate(node=>node.remove());await waitNative('');
     await page.evaluate(()=>ameowPageTools.unbind());await page.evaluate(()=>ameowPageTools.refresh());await host.waitFor();await waitNative(expected);
     await page.evaluate(async()=>{fixtureEnabled=false;await ameowPageTools.refresh();});await host.waitFor({state:'detached'});await waitNative('');
-    report.checks.push({site,theme,idle:36,expanded:177,icon:28,opacity:.5,fixedPrimary:true,unknownMetadataDefault:true,feedback:site==='bilibili'?'exact target hides/restores':'no rule; native preserved',lifecycle:'Peek/offscreen/host hidden+removed/ancestor hidden/target replaced/unbind/disabled',binding:'mock',ack:'mock delayed'});
+    report.checks.push({site,theme,idle:36,expanded:177,icon:28,opacity:.72,fixedPrimary:true,unknownMetadataDefault:true,feedback:site==='bilibili'?'exact target hides/restores':'no rule; native preserved',lifecycle:'Peek/offscreen/host hidden+removed/ancestor hidden/target replaced/unbind/disabled',binding:'mock',ack:'mock delayed'});
     await context.close();
   }
   report.browserVersion=browser.version();report.build=JSON.parse(await readFile('browser-extension/dist/build.json','utf8'));report.result='PASS';

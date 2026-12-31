@@ -1,3 +1,4 @@
+import {mediaForPage} from '../src/player.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { captureCurrentWork, captureForSubmit } from '../src/current-page.mjs';
@@ -93,7 +94,7 @@ function element(tag, children = [], attrs = {}) {
     querySelectorAll(selector) {assert.ok(['video','article','header','a[href]'].includes(selector));return this.children.flatMap(child=>[...((selector==='a[href]' ? child.tag==='a' && Object.hasOwn(child.attrs,'href') : child.tag===selector) ? [child] : []),...child.querySelectorAll(selector)]);},
     closest(selector) {
       for(let current=this;current;current=current.parentElement) {
-        if(current.tag===selector) return current;
+        if(current.tag===selector || Object.keys(current.attrs).some(key=>selector==='['+key+']')) return current;
         for(const [key,value] of Object.entries(current.attrs)) if(selector.includes('['+key+'="'+value+'"]')) return current;
       }
       return null;
@@ -283,12 +284,18 @@ test('Douyin same-ID preloaded or recommended contexts are not ordinary current 
   }
   const page=dyFixture();const preload=element('video');preload.shown=false;preload.parentElement=page.root;page.root.children.push(preload);
   await assert.rejects(()=>captureCurrentWork(null,true),/E_PAGE_TARGET/);
+  document.querySelectorAll=q=>q==='video'?[page.video,preload]:[page.root];
+  await assert.rejects(()=>captureCurrentWork(null,true),/E_PAGE_TARGET/);
 });
 test('Douyin never searches past a mismatched fiber attachment or contradictory ID aliases',async()=>{
   const page=dyFixture();page.video.__reactFiber$owned.stateNode=element('video');
   page.root.__reactFiber$other={stateNode:page.root,memoizedProps:{awemeInfo:dyWork()}};
   await assert.rejects(()=>captureCurrentWork(null,true),/E_PAGE_TARGET/);
   dyFixture({...dyWork(),aweme_id:'7000000000000000002'});
+  await assert.rejects(()=>captureCurrentWork(null,true),/E_PAGE_TARGET/);
+  const near=dyFixture();near.video.__reactFiber$owned.memoizedProps.aweme_info=dyWork('111');
+  await assert.rejects(()=>captureCurrentWork(null,true),/E_PAGE_TARGET/);
+  near.video.__reactFiber$owned.memoizedProps={awemeId:'111'};
   await assert.rejects(()=>captureCurrentWork(null,true),/E_PAGE_TARGET/);
 });
 test('Weibo nearest conflicting post cannot be replaced by a matching ancestor',async()=>{
@@ -689,4 +696,119 @@ test('Weibo TV binds its player to a verified post permalink, never the video ob
   assert.equal(await captureCurrentWork(null,false),null);
   owner.children=[root];
   assert.equal(await captureCurrentWork(null,false),null);
+});
+
+
+test('Douyin list modals and details select only the foreground player and preserve the real document',async()=>{
+  const p=dyFixture(),id=p.work.awemeId,canonical='https://www.douyin.com/video/'+id;
+  p.video.readyState=4;
+  const behind=element('video'),tiny=element('video'),preload=element('video',[],{'data-preload':'true'});
+  tiny.getBoundingClientRect=()=>({width:10,height:10});
+  const frame=element('div',[p.root,element('div',[tiny]),preload]);
+  document.querySelectorAll=q=>q==='video'?[behind,p.video,tiny,preload]:[frame];
+  for (const path of ['/','/jingxuan','/user/self?showTab=favorite','/user/self?showTab=like','/user/owner','/search/%E7%8C%AB','/video/'+id]) {
+    location.href='https://www.douyin.com'+path+(path.includes('?')?'&':'?')+'modal_id='+id;
+    assert.equal(mediaForPage()?.video,p.video);
+    const evidence=await captureCurrentWork();
+    assert.equal(canonicalTarget(location.href,evidence)?.url,canonical);
+    const wire=await captureCurrentWork({site:'douyin',id},true);
+    assert.equal(wire.url,canonical);assert.equal(wire.document_url,location.href);
+    location.href+='#controls';
+    const fragment=await captureCurrentWork({site:'douyin',id},true);
+    assert.equal(fragment.document_url,wire.document_url);
+  }
+  const evidence=await captureCurrentWork();
+  for (const path of ['/user/self','/user/?modal_id='+id,'/search?modal_id='+id,'/search/word?modal_id=18446744073709551616','/live?modal_id='+id,'/user/self?modal_id=0','/user/self?modal_id='+id+'&modal_id='+id,'/video/9?modal_id='+id]) {
+    location.href='https://www.douyin.com'+path;
+    assert.equal(mediaForPage(),null);assert.equal(await captureCurrentWork(),null);
+    assert.equal(canonicalTarget(location.href,evidence),null);
+  }
+});
+
+test('paused Douyin feeds bind the nearest work without inventing a modal or using a tiny helper',async()=>{
+  const p=dyFixture(),id=p.work.awemeId;
+  Object.assign(p.video,{paused:true,readyState:4});
+  p.root.attrs['data-e2e']='feed-active-video';
+  const tiny=element('video');tiny.getBoundingClientRect=()=>({width:10,height:10});
+  element('div',[tiny]).getBoundingClientRect=()=>({width:1120,height:56});
+  const extra=element('video',[],{'data-preload':'true'});
+  document.querySelectorAll=q=>q==='video'?[extra,tiny,p.video]:[];
+  for(const path of ['/follow','/','/jingxuan','/another-channel?tab=1','/follow?modal_id='+id]) {
+    location.href='https://www.douyin.com'+path;
+    assert.equal(mediaForPage()?.video,p.video);
+    const evidence=await captureCurrentWork();
+    const target=canonicalTarget(location.href,evidence);
+    assert.equal(target.url,'https://www.douyin.com/video/'+id);
+    const wire=await captureCurrentWork({site:'douyin',id},true);
+    assert.equal(wire.document_url,location.href);
+    assert.equal(wire.url,target.url);
+    assert.equal(JSON.parse(wire.body).aweme_detail.aweme_id,id);
+  }
+  location.href='https://www.douyin.com/follow';
+  const probe=()=>captureCurrentWork({probe:true},false,true);
+  const confirm=(id,token=probe())=>captureCurrentWork({href:location.href,id,token},false,true);
+  assert.equal(confirm(id),true);
+  const stale=probe();p.video.currentSrc='blob:other';assert.equal(confirm('22',stale),false);
+  assert.equal(confirm(id),false);
+  p.nearest.memoizedProps.awemeInfo=dyWork('22');assert.equal(confirm('22'),true);
+  assert.equal(confirm('33'),false);
+  p.video.currentSrc='blob:third';assert.equal(confirm('33'),true);
+  p.root.attrs['data-aweme-id']='111';await assert.rejects(captureCurrentWork(),/E_PAGE_TARGET/);
+  delete p.root.attrs['data-aweme-id'];
+  extra.attrs={'data-e2e':'feed-active-video'};assert.equal(mediaForPage(),null);
+});
+
+test('a marked corner preview cannot claim a channel or outrank its primary video',async()=>{
+  const p=dyFixture(dyWork(123));location.href='https://www.douyin.com/follow';
+  const card=element('video',[],{'data-e2e':'feed-active-video'});
+  Object.assign(card,{currentSrc:'blob:card',readyState:4,duration:9,getBoundingClientRect:()=>({width:160,height:90,top:0,left:0,right:160,bottom:90})});
+  document.querySelectorAll=q=>q==='video'?[card]:[];
+  assert.equal(mediaForPage(),null);
+  p.video.readyState=4;
+  p.video.getBoundingClientRect=()=>({width:802,height:463,top:30,left:140,right:942,bottom:493});
+  document.querySelectorAll=q=>q==='video'?[card,p.video]:[];
+  globalThis.innerWidth=1000;globalThis.innerHeight=640;
+  try {
+    assert.equal(mediaForPage().video,p.video);
+    const wire=await captureCurrentWork(null,true);
+    assert.equal(JSON.parse(wire.body).aweme_detail.awemeId,'123');
+  } finally {delete globalThis.innerWidth;delete globalThis.innerHeight;}
+});
+
+test('Douyin feeds reject missing VOD evidence, unsafe IDs, conflicts and unrelated cards',async()=>{
+  const p=dyFixture();location.href='https://www.douyin.com/follow';
+  p.video.readyState=4;
+  assert.equal(mediaForPage(),null);
+  p.root.attrs['data-e2e']='feed-active-video';
+  for(const patch of [{isAd:true},{isLive:true},{images:[{}]},{awemeId:7000000000000000001},{awemeId:'0001'},{awemeId:'18446744073709551616'},{itemId:'2'}]) {
+    p.nearest.memoizedProps.awemeInfo={...p.work,...patch};await assert.rejects(captureCurrentWork(),/E_PAGE_TARGET/);
+  }
+  for(const video of [{},{duration:9000},{...p.work.video,duration:4000}]) {
+    p.nearest.memoizedProps.awemeInfo={...p.work,video};assert.equal(await captureCurrentWork(),null);
+  }
+  for(const suffix of ['?modal_id=0','?modal_id=','?modal_id=1&modal_id=1','?modal_id=18446744073709551616']) {
+    location.href='https://www.douyin.com/follow'+suffix;assert.equal(mediaForPage(),null);
+  }
+});
+
+test('Douyin transitions reject stale ownership even with matching ancestor and equal durations',async()=>{
+  const p=dyFixture(),first=p.work.awemeId;
+  p.video.readyState=4;p.root.attrs['data-e2e']='feed-active-video';
+  const old=element('video');document.querySelectorAll=q=>q==='video'?[p.video,old]:[];
+  for(const id of [first,'7000000000000000002','7000000000000000003',first]) {
+    location.href='https://www.douyin.com/user/self?showTab=favorite&modal_id='+id;
+    p.ancestor.memoizedProps.awemeInfo=dyWork(id);
+    p.root.attrs['data-aweme-id']='111';
+    assert.equal(mediaForPage(),null);assert.equal(await captureCurrentWork(),null);
+    p.root.attrs['data-aweme-id']=id;
+    p.nearest.memoizedProps.awemeInfo=dyWork('111');
+    await assert.rejects(captureCurrentWork(),/E_PAGE_TARGET/);
+    p.nearest.memoizedProps.awemeInfo=dyWork(id);
+    p.video.currentSrc='blob:'+id;
+    assert.equal(mediaForPage()?.video,p.video);
+    assert.equal((await captureCurrentWork()).id,id);
+    await assert.rejects(captureCurrentWork({site:'douyin',id:'111'},true),/E_PAGE_TARGET/);
+  }
+  p.root.attrs['data-recommended']='true';
+  assert.equal(mediaForPage(),null);assert.equal(await captureCurrentWork(),null);
 });

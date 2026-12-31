@@ -72,8 +72,9 @@ impl Mascot {
                 let source = RenderImage::new(vec![image::Frame::new(canvas)]);
                 self.prepared = Some((Pose::default(),night,scale,prepared_pixels(&source)));
             }
-            // Crayon Compact has no entrance or idle deformation.
-            return frame.compose(self.prepared.as_ref().map(|(_,_,_,p)|p), alpha, night, scale);
+            // Scale only the cached portrait around its own resting center.
+            let offset_y = if self.appearance == CatAppearance::Jojo { 3. } else { 0. };
+            return frame.compose_offset(self.prepared.as_ref().map(|(_,_,_,p)|p), alpha, night, scale, offset_y, scene.art_scale);
         }
         let resting = scene == crate::mascot_reveal::scene(1.) && frame.surface <= 60.;
         if alpha > 0. && resting && !self.prepared.as_ref().is_some_and(|(pose, n, s, _)| *pose == self.pose && *n == night && *s == scale) {
@@ -171,12 +172,16 @@ impl SurfaceFrame {
         Bounds::new(carrier.origin + point(origin, origin), size(px(self.surface), px(self.surface)))
     }
     pub(crate) fn compose(self, art: Option<&Pixmap>, alpha: f32, night: bool, scale: f32) -> Pixmap {
+        self.compose_offset(art, alpha, night, scale, 0., 1.)
+    }
+    fn compose_offset(self, art: Option<&Pixmap>, alpha: f32, night: bool, scale: f32, offset_y: f32, art_scale: f32) -> Pixmap {
         let mut pixels = self.background(night, scale);
         if let Some(art) = art.filter(|_| alpha > 0.) {
-            let factor = self.surface * scale / (art.width() - 4) as f32;
-            let origin = (self.native - self.surface) * 0.5;
+            let side = self.surface * art_scale;
+            let factor = side * scale / (art.width() - 4) as f32;
+            let origin = (self.native - side) * 0.5;
             let offset = origin * scale - 2. * factor;
-            pixels.draw_pixmap(0, 0, art.as_ref(), &tiny_skia::PixmapPaint { opacity: alpha, quality: tiny_skia::FilterQuality::Bilinear, ..Default::default() }, Transform::from_row(factor, 0., 0., factor, offset, offset), None);
+            pixels.draw_pixmap(0, 0, art.as_ref(), &tiny_skia::PixmapPaint { opacity: alpha, quality: tiny_skia::FilterQuality::Bilinear, ..Default::default() }, Transform::from_row(factor, 0., 0., factor, offset, offset + offset_y * scale), None);
         }
         self.apply_mask(&mut pixels, scale);
         pixels
@@ -217,9 +222,17 @@ fn rounded_path(origin: f32, side: f32, radius: f32) -> tiny_skia::Path {
 }
 
 pub(crate) fn crayon_pixels(choice: CatAppearance, night: bool) -> image::RgbaImage {
+    let portrait = |bytes: &[u8]| {
+        let art = image::load_from_memory(bytes).expect("embedded portrait").into_rgba8();
+        if night && choice.dark_coat() { dark_coat_outline(&art) } else { art }
+    };
     let i = match choice {
         CatAppearance::Milk => 0,
         CatAppearance::Ginger => 1,
+        CatAppearance::Huajuan => return portrait(include_bytes!("../assets/cat-appearance/huajuan-art.png")),
+        CatAppearance::Waipi => return portrait(include_bytes!("../assets/cat-appearance/waipi-art.png")),
+        CatAppearance::Jojo => return portrait(include_bytes!("../assets/cat-appearance/jojo-art.png")),
+        CatAppearance::Huoguo => return portrait(include_bytes!("../assets/cat-appearance/huoguo-art.png")),
         _ => 2,
     };
     let heads: [&[u8]; 3] = [
@@ -236,7 +249,7 @@ pub(crate) fn crayon_pixels(choice: CatAppearance, night: bool) -> image::RgbaIm
         .expect("embedded crayon")
         .into_rgba8();
     if night && i == 2 {
-        head = soot_outline(&head);
+        head = dark_coat_outline(&head);
     }
     let eyes = image::load_from_memory_with_format(eyes[i], image::ImageFormat::Png)
         .expect("embedded eyes")
@@ -245,9 +258,9 @@ pub(crate) fn crayon_pixels(choice: CatAppearance, night: bool) -> image::RgbaIm
     head
 }
 
-fn soot_outline(head: &image::RgbaImage) -> image::RgbaImage {
+pub(crate) fn dark_coat_outline(head: &image::RgbaImage) -> image::RgbaImage {
     let (width, height) = head.dimensions();
-    let radius = 8;
+    let radius = (width * 8 + 150) / 300;
     let mut horizontal = vec![0_u8; (width * height) as usize];
     for y in 0..height {
         for x in 0..width {

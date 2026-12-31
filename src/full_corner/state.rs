@@ -218,10 +218,7 @@ impl CornerPresentation {
             (self.visible() && !reduced && !self.crayon()).then_some(now.saturating_add(1260));
     }
     fn crayon(&self) -> bool {
-        matches!(
-            self.appearance,
-            CatAppearance::Milk | CatAppearance::Ginger | CatAppearance::Soot
-        )
+        !self.appearance.is_classic()
     }
     fn entry_duration(&self) -> u64 {
         if self.crayon() { 344 } else { 438 }
@@ -829,6 +826,10 @@ mod tests {
             CatAppearance::Milk,
             CatAppearance::Ginger,
             CatAppearance::Soot,
+            CatAppearance::Huajuan,
+            CatAppearance::Waipi,
+            CatAppearance::Jojo,
+            CatAppearance::Huoguo,
         ] {
             let mut p = visible(3);
             p.set_appearance(appearance, 0, false);
@@ -864,14 +865,7 @@ mod tests {
     }
     #[test]
     fn visible_cat_does_not_reenter_when_drag_interaction_recovers() {
-        for appearance in [
-            CatAppearance::Classic,
-            CatAppearance::AmeowBlue,
-            CatAppearance::Apricot,
-            CatAppearance::Milk,
-            CatAppearance::Ginger,
-            CatAppearance::Soot,
-        ] {
+        for appearance in CatAppearance::ALL {
             for drag_at in [100, 900] {
                 let mut p = CornerPresentation::new(2);
                 p.set_appearance(appearance, 0, false);

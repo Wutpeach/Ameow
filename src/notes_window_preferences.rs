@@ -144,6 +144,10 @@ impl NotesWindow {
             self.capture_restore = true;
             self.visible = false;
             self.feedback = chrome::Feedback::default();
+            #[cfg(windows)]
+            if self.pending_origin(window).is_some() {
+                self.remember_bounds(window);
+            }
             self.save_now(cx);
             self.suspend_popup(cx);
             self.clear_deleted_notice(cx);

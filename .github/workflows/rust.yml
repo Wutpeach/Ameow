@@ -13,57 +13,60 @@ concurrency:
 
 jobs:
   aria2:
+    if: github.ref == 'refs/heads/main'
+    outputs:
+      artifact: ${{ steps.upload.outputs.artifact-id }}
+      sha: ${{ steps.source.outputs.sha }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v5
         with:
           persist-credentials: false
+      - id: source
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
       - name: Cross-compile the pinned Windows accelerator
         run: |
           work="$RUNNER_TEMP/aria2"
           python3 -I -B scripts/aria2_windows/recipe.py stage "$work"
           bash "$work/setup.sh"
           bash "$work/build.sh"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - id: upload
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: aria2-windows-x64
+          name: aria2-windows-x64-${{ github.run_attempt }}
           path: ${{ runner.temp }}/aria2/out/aria2c.exe
           if-no-files-found: error
           retention-days: 1
           compression-level: 0
   check:
-    needs: aria2
+    outputs:
+      sha: ${{ steps.source.outputs.sha }}
     runs-on: windows-2025
     timeout-minutes: 60
     steps:
+      - run: git config --global core.autocrlf false
       - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
       - name: Install locked toolchain
         shell: pwsh
         run: rustup toolchain install 1.100.1 --profile minimal
-      - name: Locate independent Release cache
-        id: cache-paths
+      - id: source
         shell: pwsh
         run: |
-          $releaseTarget = [IO.Path]::GetRelativePath($env:GITHUB_WORKSPACE, (Join-Path $env:RUNNER_TEMP 'ameow-c1-target'))
-          "release-target=$releaseTarget" >> $env:GITHUB_OUTPUT
-          "image=$env:ImageVersion" >> $env:GITHUB_OUTPUT
-      - name: Cache Rust dependencies for check, test and static CRT Release
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+          if ($env:GITHUB_REF -cne 'refs/heads/main') { throw 'Dispatch on main only.' }
+          "sha=$(git rev-parse HEAD)" >> $env:GITHUB_OUTPUT
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          # Include the native tool image and the script that sets Release flags.
-          # rust-cache also keys Rust versions, Cargo.lock, manifests and compiler env.
-          key: windows-2025-x64-msvc-${{ steps.cache-paths.outputs.image }}-static-crt-${{ hashFiles('scripts/package_portable.ps1') }}
-          # Targets stay separate; only dependency artifacts are saved by default.
-          workspaces: |
-            . -> target
-            . -> ${{ steps.cache-paths.outputs.release-target }}
-          cache-bin: false
+          shared-key: windows-2025-msvc-dev
+          key: ${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', 'Cargo.toml', '.cargo/**') }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
+          cache-bin: false
       - name: Check application and development tools
         run: cargo +1.100.1 check --locked --all-targets
       - name: Run tests without external runtime fixtures
-        run: cargo +1.100.1 test --locked
+        run: cargo +1.100.1 test --locked --no-fail-fast
       - name: Verify isolated development execution, metadata inspection and process exits
         shell: pwsh
         run: |
@@ -73,6 +76,55 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo +1.100.1 test --locked --features dev-tools --test developer_cli
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Run browser session regressions
+        shell: pwsh
+        run: |
+          npm ci --prefix browser-extension --ignore-scripts
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm --prefix browser-extension test
+  package:
+    needs: [aria2, check]
+    runs-on: windows-2025
+    timeout-minutes: 60
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Install locked toolchain
+        shell: pwsh
+        run: rustup toolchain install 1.100.1 --profile minimal
+      - name: Verify candidate and same-run artifact identity
+        env:
+          ACCELERATOR_SHA: ${{ needs.aria2.outputs.sha }}
+          TESTED_SHA: ${{ needs.check.outputs.sha }}
+          ARTIFACT_ID: ${{ needs.aria2.outputs.artifact }}
+        shell: pwsh
+        run: |
+          if ((git rev-parse HEAD) -cne $env:GITHUB_SHA -or $env:ACCELERATOR_SHA -cne $env:GITHUB_SHA -or
+              $env:TESTED_SHA -cne $env:GITHUB_SHA -or $env:ARTIFACT_ID -notmatch '^[0-9]+$') {
+            throw 'Missing artifact or inconsistent candidate SHA.'
+          }
+      - name: Locate independent Release cache
+        id: cache-paths
+        shell: pwsh
+        run: |
+          $releaseTarget = [IO.Path]::GetRelativePath($env:GITHUB_WORKSPACE, (Join-Path $env:RUNNER_TEMP 'ameow-c1-target'))
+          "release-target=$releaseTarget" >> $env:GITHUB_OUTPUT
+          "image=$env:ImageVersion" >> $env:GITHUB_OUTPUT
+      - name: Cache Rust dependencies for delivery fixtures and static CRT Release
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          # Include the native tool image and the script that sets Release flags.
+          # rust-cache also keys Rust versions, Cargo.lock, manifests and compiler env.
+          shared-key: windows-2025-msvc-release
+          key: windows-2025-x64-msvc-${{ steps.cache-paths.outputs.image }}-static-crt-${{ hashFiles('scripts/package_portable.ps1', 'rust-toolchain.toml', 'Cargo.lock', 'Cargo.toml', '.cargo/**') }}
+          # Targets stay separate; only dependency artifacts are saved by default.
+          workspaces: |
+            . -> target
+            . -> ${{ steps.cache-paths.outputs.release-target }}
+          cache-bin: false
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Fetch locked release dependencies before the offline build
         run: cargo +1.100.1 fetch --locked --target x86_64-pc-windows-msvc
       - uses: actions/setup-python@v6
@@ -80,7 +132,8 @@ jobs:
           python-version: '3.12'
       - uses: actions/download-artifact@v4
         with:
-          name: aria2-windows-x64
+          artifact-ids: ${{ needs.aria2.outputs.artifact }}
+          merge-multiple: true
           path: ${{ runner.temp }}/aria2/out
       - name: Verify the same-run executable and create the pinned ZIP
         shell: pwsh
@@ -98,12 +151,8 @@ jobs:
         shell: pwsh
         run: |
           ./scripts/package_portable.ps1 -Aria2Zip (Join-Path $env:RUNNER_TEMP 'aria2/out/aria2c.zip') -TargetDirectory (Join-Path $env:RUNNER_TEMP 'ameow-c1-target') -OutputDirectory (Join-Path $env:RUNNER_TEMP 'ameow-c1-build')
-      - name: Run browser session regressions
-        # The ordinary package step installed the locked extension dependencies.
-        shell: pwsh
-        run: |
-          npm --prefix browser-extension test
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $build = Get-Content (Join-Path $env:RUNNER_TEMP 'ameow-c1-build/release-build.json') -Raw | ConvertFrom-Json
+          if ($build.commit -cne $env:GITHUB_SHA -or $build.dirty -ne $false) { throw 'Unexpected release source.' }
       - name: Verify offline release commands
         shell: pwsh
         run: |

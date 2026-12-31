@@ -1,6 +1,7 @@
 """Run scoped pull request checks against the merge base and local edits."""
 import argparse
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -9,6 +10,14 @@ ROOT = Path(__file__).resolve().parents[1]
 READINESS = '.agents/skills/ameow-release-prep/scripts'
 sys.path.insert(0, str(ROOT / READINESS))
 import check_release_readiness as receipts
+
+MEDIA_PATHS = (
+    'src/download/adapters/yt_dlp/compatible_mp4', 'src/download/adapters/yt_dlp/local_output.rs',
+    'src/download/adapters/yt_dlp/mod.rs', 'src/download/adapters/yt_dlp/selection.rs',
+    'src/download/adapters/yt_dlp/diagnostics', 'src/download/diagnostics.rs',
+    'src/download/verification/video', 'src/download/contract.rs',
+    'scripts/test_compatible_mp4.py', 'scripts/test_encoding_events.py',
+)
 
 
 def changed_paths(base):
@@ -21,14 +30,30 @@ def changed_paths(base):
 
 
 def behavior_check(paths):
-    if sys.platform != 'win32':
-        return
-    shared = paths & {'Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', 'build.rs'}
+    shared = paths & {'Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', 'build.rs', 'src/lib.rs'} or any(
+        path.startswith(('.cargo/', 'build_support/', 'vendor/')) for path in paths)
 
     def affected(*prefixes):
         return shared or any(path.startswith(prefixes) for path in paths)
 
     library, desktop = [], []
+    if any(path.startswith(MEDIA_PATHS) for path in paths):
+        if os.environ.get('GITHUB_ACTIONS') == 'true':
+            yield [sys.executable, '-m', 'pip', 'install', '--no-deps', 'yt-dlp==2026.3.17']
+        yield [sys.executable, '-B', 'scripts/test_compatible_mp4.py']
+        yield [sys.executable, '-B', 'scripts/test_encoding_events.py']
+        library.extend('download::adapters::yt_dlp::compatible_mp4_tests::' + name for name in (
+            'quality_exact_checks_actual_output_before_generic_source_dimension_conflict',
+            'rotation_requires_source_evidence_and_matching_delivery',
+            'original_track_receipt_needs_a_matching_request_and_verified_file',
+            'output_receipt_is_separate_from_source_codec_and_rejects_dimension_changes',
+        ))
+        library.extend([
+            'download::adapters::yt_dlp::local_output::tests::only_unchanged_sdr_mp4_can_skip_the_output_policy',
+            'download::adapters::yt_dlp::diagnostics::tests::media_reasons_use_only_confirmed_fixed_evidence',
+            'download::verification::video::tests::covers_and_text_require_one_main_video_and_preserved_tracks',
+            'download::verification::video::tests::compatible_output_checks_actual_tracks_pixels_dimensions_and_fps',
+        ])
     if affected('src/download/runtime', 'src/download/upstream.rs', 'assets/runtime-manifest.json'):
         library.extend('download::runtime::onedir_tests::' + name for name in (
             'archive_inventory_rejects_aliases_links_malformed_and_wrong_members',
@@ -99,7 +124,28 @@ def behavior_check(paths):
             'capture_editor::gesture_tests::slider_missing_release_settles_and_ignores_buttonless_move',
             'capture_editor::gesture_tests::slider_late_release_does_not_settle_twice_and_can_undo_redo',
         ])
-    if library or desktop:
+    if affected('src/download/adapters/', 'src/download/mod.rs', 'src/download/request',
+                'src/download/current_page', 'src/download/work_identity', 'src/download/network'):
+        library.extend([
+            'download::adapters::automatic::tests::ordinary_weibo_former_gallery_and_generic_have_one_native_attempt_without_retired_tools',
+            'download::adapters::yt_dlp::route_tests::official_capsules_share_query_and_transfer_without_extractor',
+            'download::adapters::yt_dlp::route_tests::f9_real_adapter_routes_drive_guards_and_engine_arguments',
+        ])
+    if affected('src/capture_pin', 'src/capture_host', 'src/capture_annotation', 'src/capture_editor', 'src/screen_tools'):
+        desktop.extend('capture_pin::fast_tests::' + name for name in (
+            'damaged_pixels_are_isolated_and_open_pin_can_repair_them',
+            'failed_descriptor_drops_staged_pixels_and_keeps_previous_pair',
+            'matching_file_stamp_cannot_hide_damage_in_the_last_pixel',
+            'external_change_with_original_mtime_is_repaired_before_saving',
+        ))
+    mascot = []
+    if affected('src/mascot', 'src/cat_', 'src/model.rs', 'src/repair_motion', 'src/tokens.rs',
+                'tests/mascot_reveal', 'assets/mascot/'):
+        mascot.extend([
+            'layers_keep_both_approved_resting_compositions_and_hidden_endpoints',
+            'cached_layers_preserve_the_surface_mask_rest_and_hidden_endpoints',
+        ])
+    if library or desktop or mascot:
         command = ['cargo', 'test', '--locked']
         if library:
             command.append('--lib')
@@ -107,7 +153,9 @@ def behavior_check(paths):
             command.extend(['--bin', 'ameow'])
             if any(name.startswith(('notes_window::', 'capture_editor::')) for name in desktop):
                 command.extend(['--features', 'screen-tools-fixture,notes-fixture'])
-        yield command + ['--', '--test-threads=1', '--color', 'never', '--exact', *library, *desktop]
+        if mascot:
+            command.extend(['--test', 'mascot_reveal'])
+        yield command + ['--', '--test-threads=1', '--color', 'never', '--exact', *library, *desktop, *mascot]
 
 
 def run_behavior(command):
@@ -138,19 +186,26 @@ def downloader_native(paths):
 def downloader_change(paths):
     return downloader_native(paths) or bool(paths & {
         'scripts/pr_checks.py', 'scripts/test_pr_checks.py', 'scripts/test_downloader_updates.py',
-        '.github/workflows/downloader-updates.yml', '.github/workflows/pr-checks.yml',
+        '.github/workflows/downloader-updates.yml', '.github/workflows/pr-checks.yml', '.github/workflows/rust.yml',
         'assets/runtime-notices.md', 'distribution/notices/runtime-acquisition.md',
         'src/download/macos-runtime-notice-inputs.md', 'distribution/macos-license-inputs.json',
     } or any(path.startswith('assets/test/yt-dlp-') and 'SHA2-256SUMS' in path for path in paths))
 
 
-def checks(paths):
-    core = paths & {'scripts/pr_checks.py', 'scripts/test_pr_checks.py', '.github/workflows/pr-checks.yml'}
+def checks(paths, *, windows=None):
+    if windows is None:
+        windows = sys.platform == 'win32'
+    # Site changes are built by Deploy Docs, including the shared logo.
+    paths = {path for path in paths if not path.startswith('site/')}
+    if paths & {'scripts/release_checks.py', 'scripts/test_release_checks.py', '.github/workflows/rust.yml'}:
+        yield [sys.executable, '-B', 'scripts/test_release_checks.py']
+    core = paths & {'scripts/pr_checks.py', 'scripts/test_pr_checks.py', '.github/workflows/pr-checks.yml',
+                    '.github/workflows/rust.yml'}
     if core:
         yield [sys.executable, '-B', 'scripts/test_pr_checks.py']
     if core or downloader_change(paths):
         yield [sys.executable, '-B', 'scripts/test_downloader_updates.py']
-    if core or any(receipts.input_change(path) or path.startswith(READINESS + '/') for path in paths):
+    if core or any(receipts.input_change(path) or (path.startswith(READINESS + '/') and path.endswith('.py')) for path in paths):
         yield [sys.executable, '-B', f'{READINESS}/test_release_readiness.py']
     materials = json.loads((ROOT / 'distribution/license-inputs.json').read_bytes())['materials']
     materials += json.loads((ROOT / 'distribution/macos-license-inputs.json').read_bytes())['materials']
@@ -164,18 +219,29 @@ def checks(paths):
         yield [sys.executable, '-B', 'scripts/test_compact_licenses.py']
         yield ['cargo', 'fetch', '--locked', '--target', receipts.WINDOWS]
         yield [sys.executable, '-B', 'scripts/compact_licenses.py', '--check-graph']
-    yield from behavior_check(paths)
+    if windows:
+        yield from behavior_check(paths)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--base', default='main')
     parser.add_argument('--needs-rust', action='store_true', help='print whether the selected checks use Cargo')
-    parser.add_argument('--downloader-scope', action='store_true')
+    parser.add_argument('--ci-scope', action='store_true')
     parser.add_argument('--needs-downloaders', action='store_true')
     args = parser.parse_args()
     paths = changed_paths(args.base)
-    if args.downloader_scope:
+    if args.ci_scope:
+        commands = list(checks(paths, windows=True))
+        print('windows=' + str(bool(commands)).lower())
+        if not commands:
+            reason = ('site checks handled by Deploy Docs' if any(p.startswith('site/') for p in paths)
+                      else 'no affected Windows checks')
+            print('Skipping Windows: ' + reason, file=sys.stderr)
+        elif not any(command[0] == 'cargo' for command in commands):
+            print('Skipping Cargo: only script checks selected.', file=sys.stderr)
+        if not downloader_native(paths):
+            print('Skipping native probes: no pinned downloader inputs changed.', file=sys.stderr)
         print('units=' + str(downloader_change(paths)).lower())
         print('native=' + str(downloader_native(paths)).lower())
         return 0

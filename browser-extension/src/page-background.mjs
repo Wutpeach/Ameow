@@ -1,6 +1,6 @@
 import { captureCurrentWork, captureForSubmit, currentWork } from "./current-page.mjs";
 import { HOST } from "./core.mjs";
-import { PAGE_ORIGINS, pageHost, canonicalTarget, clipRange } from "./page-core.mjs";
+import { PAGE_ORIGINS, pageHost, canonicalTarget, clipRange, artifactDelivery } from "./page-core.mjs";
 import { QUALITY_PRESETS } from './appearance.mjs';
 import { pinterestHost } from './pinterest-player.mjs';
 import { xHost } from './x-player.mjs';
@@ -38,11 +38,10 @@ export function readPlayer() {
   return { page_url: location.href, id, cid, aid: Number(params?.aid), part, live: false, ad: Boolean(window.player?.hasValidAdv?.()),
     duration: videos[0]?.duration, count: videos.length, bound: videos[0] === window.player?.mediaElement?.() };
 }
-// Keep only the native connection warm, never the page body, cookies or rows.
-// The host checks the current owner, grants, component and source on every read.
-function cataloguePort(runtime, dispose) {
+// Each owner gets its own port. A slow catalogue must never queue a submit behind it.
+function pagePort(runtime, dispose, idleMs=20000, timeoutMs=50000) {
   const port=runtime.connectNative(HOST), pending=new Map();
-  let idle=setTimeout(close,20000), closed=false;
+  let idle=setTimeout(close,idleMs), closed=false;
   function close() {
     if (closed) return;
     closed=true; clearTimeout(idle); dispose();
@@ -56,13 +55,13 @@ function cataloguePort(runtime, dispose) {
     const waiter=pending.get(reply?.request_id);
     if (!waiter) return close();
     pending.delete(reply.request_id); clearTimeout(waiter.timer); waiter.resolve(reply);
-    if (!pending.size) idle=setTimeout(close,20000);
+    if (!pending.size) idle=setTimeout(close,idleMs);
   });
   function read(message) {
     if (closed) throw Error('E_BRIDGE');
     clearTimeout(idle);
     return new Promise((resolve,reject)=>{
-      const timer=setTimeout(()=>{reject(Error('E_TIMEOUT'));close()},50000);
+      const timer=setTimeout(()=>{reject(Error('E_TIMEOUT'));close()},timeoutMs);
       pending.set(message.request_id,{resolve,reject,timer});
       try { port.postMessage(message); } catch { close(); }
     });
@@ -71,16 +70,30 @@ function cataloguePort(runtime, dispose) {
 }
 export class PageTools {
   constructor(api) { this.api = api; this.pending = new Set(); this.tasks = new Map(); this.contexts = new Map(); this.catalogues = new Map(); }
-  remember(task_id, target, sender) {
-    if (this.tasks.size >= 64) this.tasks.delete(this.tasks.keys().next().value);
-    this.tasks.set(task_id, {key:target.key,tab_id:sender.tab?.id});
+  remember(task_id, target, sender, kind) {
+    if (this.tasks.size >= 64) {
+      const oldest=this.tasks.keys().next().value;
+      this.tasks.get(oldest).port?.close();this.tasks.delete(oldest);
+    }
+    this.tasks.get(task_id)?.port?.close();
+    this.tasks.set(task_id,{key:target.key,tab_id:sender.tab?.id,documentId:sender.documentId,host:pageHost(target.url),kind,revision:0});
   }
-  invalidateQuality(domain) {
-    this.api.runtime?.sendMessage?.({action:'quality-invalidated',domain}).catch(()=>{});
+  stopStatus(message,sender) {
+    const owned=this.tasks.get(message.task_id);
+    if (!owned || owned.tab_id!==sender.tab?.id || owned.documentId!==sender.documentId || owned.key!==message.key) return;
+    owned.revision++;owned.port?.close();
+  }
+  invalidateQuality(domain,reason,task_id) {
+    if (!task_id) for (const owned of this.tasks.values()) {
+      if (domain && owned.host!==domain && !owned.host?.endsWith('.'+domain)) continue;
+      owned.revision++;owned.port?.close();
+    }
+    this.api.runtime?.sendMessage?.({action:'quality-invalidated',domain,reason}).catch(()=>{});
     for (const entry of this.catalogues.values()) {
       if (domain && entry.host!==domain && !entry.host.endsWith('.'+domain)) continue;
+      entry.warm=false; // The invalidation below also clears the capsule summary.
       entry.port.close();
-      this.api.tabs.sendMessage(entry.tab,{action:'quality-invalidated'}, {documentId:entry.documentId}).catch(()=>{});
+      this.api.tabs.sendMessage(entry.tab,{action:'quality-invalidated',reason,task_id:this.tasks.get(task_id)?.documentId===entry.documentId ? task_id : undefined}, {documentId:entry.documentId}).catch(()=>{});
     }
     if (!domain) return this.contexts.clear();
     for (const host of this.contexts.keys()) {
@@ -104,7 +117,10 @@ export class PageTools {
     let entry=this.catalogues.get(id);
     if (!entry) {
       if (this.catalogues.size>=8) return null;
-      const port=cataloguePort(runtime,()=>this.catalogues.delete(id));
+      const port=pagePort(runtime,()=>{
+        this.catalogues.delete(id);
+        if (entry.warm) this.api.tabs.sendMessage(entry.tab,{action:'quality-expired'},{documentId:id}).catch(()=>{});
+      });
       entry={tab:sender.tab.id,documentId:id,host:pageHost(target.url),port,capabilities};
       this.catalogues.set(id,entry);
     }
@@ -212,11 +228,20 @@ export class PageTools {
       return canonicalTarget(result.result.page_url,result.result);
     }
     const currentHost = ['www.douyin.com','www.xiaohongshu.com','weibo.com','www.weibo.com'].includes(host);
+    const checkFeed=async expected=>{
+      const [check]=await this.api.scripting.executeScript({target:{tabId:sender.tab.id,documentIds:[sender.documentId]},
+        world:'ISOLATED',func:captureCurrentWork,args:[expected,false,true]});
+      return check?.documentId===sender.documentId && check.result;
+    };
+    const token=host==='www.douyin.com' && sender.documentId && await checkFeed({probe:true});
     const [result] = await this.api.scripting.executeScript({ target: { tabId: sender.tab.id, ...(sender.documentId ? {documentIds:[sender.documentId]} : {frameIds:[0]}) }, world: "MAIN", func: currentHost ? captureCurrentWork : readPlayer, ...(currentHost ? {args:[null,false]} : {}) });
     if (sender.documentId && result?.documentId && sender.documentId !== result.documentId) return null;
     if (host === "www.bilibili.com" && !result?.result?.bound) return null;
     // A content script's sender URL can retain its document URL after SPA navigation.
     if (pageHost(result?.result?.page_url) !== host) return null;
+    if (host==='www.douyin.com' && result.result.foreground) {
+      if (!token || await checkFeed({id:result.result.id,href:result.result.page_url,token})!==true) return null;
+    }
     if (media) await this.popupMedia(sender);
     if (media && !media.stream && Math.abs(result.result.duration-media.duration)>.5) return null;
     return canonicalTarget(result.result.page_url, result.result);
@@ -243,7 +268,17 @@ export class PageTools {
     if (!target || target.key !== message.key || target.url !== message.url) throw Error("E_PAGE_TARGET");
     const clip = message.clip === null ? null : clipRange(message.clip, target.duration);
     if (!/^[a-f0-9-]{36}$/.test(message.request_id || "")) throw Error("E_INVALID_REQUEST");
-    const ping = await this.api.runtime.sendNativeMessage(HOST, { version: 1, request_id: crypto.randomUUID(), operation: { operation: "ping" } });
+    const runtime=this.api.runtime;
+    const direct=!clip && !currentWork(target) && message.quality===undefined && message.exact_short_edge===undefined;
+    const port=direct && runtime.connectNative ? pagePort(runtime,()=>{}) : null;
+    try {
+      const send=frame=>port ? port.read(frame) : runtime.sendNativeMessage(HOST,frame);
+      return await this.deliverVideo(message,sender,target,clip,send,!!port);
+    } finally { port?.close(); }
+  }
+  async deliverVideo(message,sender,target,clip,send,connected) {
+    const ping=await send({version:1,request_id:crypto.randomUUID(),operation:{operation:'ping'}});
+    if (connected && ping?.version!==1) throw Error('E_BRIDGE');
     if (!ping?.ok || !ping.bridge?.capabilities?.includes("page_submit_v1") || clip && !ping.bridge.capabilities.includes("clip_v1")) throw Error("E_CLIP_UNSUPPORTED");
     if (target.key.startsWith('x:') && !ping.bridge.capabilities.includes('indexed_x_video_v1')) throw Error('E_PAGE_UNSUPPORTED');
     if (clip?.precise && !ping.bridge.capabilities.includes("precise_clip_v1")) throw Error("E_CLIP_UNSUPPORTED");
@@ -267,7 +302,7 @@ export class PageTools {
       if (message.catalogue && !context?.current()) throw Error('E_QUALITY_UNAVAILABLE');
       operation={operation:'submit',url:target.url,clip,...(message.quality===undefined?{}:{quality:message.quality}),...choice};
     }
-    const reply = await this.api.runtime.sendNativeMessage(HOST, {version:1,request_id:message.request_id,operation});
+    const reply = await send({version:1,request_id:message.request_id,operation});
     if (reply?.version !== 1 || reply.request_id !== message.request_id || !reply.ok || typeof reply.accepted?.task_id !== "string") throw Error(reply?.error || "E_BRIDGE");
     this.remember(reply.accepted.task_id, target, sender);
     return reply.accepted;
@@ -298,6 +333,7 @@ export class PageTools {
     return null;
   }
   async options(sender, message) {
+    if (message?.prefetch && (!sender.tab?.active || sender.tab.discarded || !sender.documentId)) throw Error('E_PAGE_TARGET');
     const target=await this.binding(sender);
     if (!target || message && (message.key!==target.key || message.url!==target.url)) throw Error('E_PAGE_TARGET');
     return this.optionsForTarget(sender,target,message);
@@ -310,8 +346,8 @@ export class PageTools {
       capabilities=ping.bridge?.capabilities || [];
     }
     if (target.key.startsWith('x:') && !capabilities.includes('indexed_x_video_v1')) throw Error('E_PAGE_UNSUPPORTED');
-    const fallback={quality:capabilities.includes('quality_submit_v1') ? QUALITY_PRESETS : [], audio:capabilities.includes('audio_submit_v1'), cover:capabilities.includes('cover_submit_v1')};
-    // Audio and cover only need capability discovery. A catalogue lookup requires a live menu.
+    const fallback={...(capabilities.includes('subtitles_v1')?{subtitles:true}:{}),quality:capabilities.includes('quality_submit_v1') ? QUALITY_PRESETS : [], audio:capabilities.includes('audio_submit_v1'), cover:capabilities.includes('cover_submit_v1')};
+    // Audio and cover only need capability discovery.
     if (!message || !capabilities.includes('quality_options_v1')) return fallback;
     try {
       const context=await this.qualityContext(sender,target,message,capabilities);
@@ -329,6 +365,10 @@ export class PageTools {
       const reuse=context?.current() && (!capture || capture.page_epoch===message.epoch) ? {cache_context:context.cache_context} : {};
       const operation={operation:'quality_options',url:target.url,...(capture?{capture}:{}),...reuse};
       if (new TextEncoder().encode(JSON.stringify(operation)).length>380*1024) throw Error('E_PAGE_TOO_LARGE');
+      if (message.prefetch) {
+        const tab=await this.api.tabs.get(sender.tab.id);
+        if (!tab.active || tab.discarded || context && !context.current()) throw Error('E_PAGE_TARGET');
+      }
       const request_id=crypto.randomUUID();
       const frame={version:1,request_id,operation};
       const reply=await (port ? port.read(frame) : this.api.runtime.sendNativeMessage(HOST,frame));
@@ -336,11 +376,48 @@ export class PageTools {
       await this.confirmBinding(sender,target);
       if (context && !context.current()) return {...fallback,reason:'failed'};
       const {levels,default_quality,reason}=reply.quality_options;
-      return {...fallback,catalogue:reuse.cache_context,levels:capabilities.includes('exact_quality_v1') ? levels : [],default_quality,reason};
+      const options={...fallback,catalogue:reuse.cache_context,levels:capabilities.includes('exact_quality_v1') ? levels : [],default_quality,reason};
+      const entry=this.catalogues.get(sender.documentId);
+      if (!sender.popup && port && entry?.port===port && context && !reason && options.levels?.length) {
+        entry.warm=true;
+        options.warm=true;
+      }
+      return options;
     } catch (error) {
       if (error.message==='E_PAGE_TARGET' || error.message==='E_PAGE_DISABLED') throw error;
       return {...fallback,reason:error.message==='E_TIMEOUT'?'timeout':error.message==='E_CURRENT_PAGE_UNAVAILABLE'?'unavailable':'failed'};
     }
+  }
+  async subtitles(message,sender,save=false) {
+    const target=await this.binding(sender);
+    if (!target || target.key!==message.key || target.url!==message.url || sender.popup || !sender.documentId) throw Error('E_PAGE_TARGET');
+    const {language,automatic}=message;
+    if (save && (typeof automatic!=='boolean' || typeof language!=='string' || !/^[A-Za-z][A-Za-z0-9_-]{0,39}$/.test(language))) throw Error('E_INVALID_REQUEST');
+    const native=async operation=>{
+      const request_id=crypto.randomUUID();
+      const reply=await this.api.runtime.sendNativeMessage(HOST,{version:1,request_id,operation});
+      if (reply?.version!==1 || reply.request_id!==request_id) throw Error('E_BRIDGE');
+      if (!reply.ok) throw Error(reply.error || 'E_BRIDGE');
+      return reply;
+    };
+    const ping=await native({operation:'ping'});
+    if (!ping.bridge?.capabilities?.includes('subtitles_v1')) throw Error('E_SUBTITLE_UNSUPPORTED');
+    const confirm=async()=>{
+      await this.confirmBinding(sender,target);
+      const [probe]=await this.api.scripting.executeScript({target:{tabId:sender.tab.id,documentIds:[sender.documentId]},
+        func:(epoch,generation)=>globalThis.ameowPageTools?.subtitleTarget(epoch,generation),args:[message.epoch,message.generation]});
+      if (probe?.documentId!==sender.documentId || probe.result!==true) throw Error('E_PAGE_TARGET');
+    };
+    await confirm();
+    if (save) {
+      const {saved_format}=await native({operation:'save_subtitle',url:target.url,language,automatic});
+      if (!['srt','vtt'].includes(saved_format)) throw Error('E_BRIDGE');
+      return saved_format;
+    }
+    const {subtitles}=await native({operation:'subtitle_options',url:target.url});
+    await confirm();
+    if (!Array.isArray(subtitles)) throw Error('E_BRIDGE');
+    return subtitles.map(({language,automatic})=>({language,automatic}));
   }
   async submitCover(message, sender) {
     return this.once(message,sender,'cover',()=>this.deliverArtifact(message,sender,'cover'));
@@ -358,20 +435,38 @@ export class PageTools {
     const reply = await this.api.runtime.sendNativeMessage(HOST, {version:1,request_id:message.request_id,operation:{operation:'submit_'+kind,url:target.url}});
     if (reply?.version !== 1 || reply.request_id !== message.request_id || !reply.ok || typeof reply.accepted?.task_id !== 'string') throw Error(reply?.error || 'E_BRIDGE');
     if (kind === 'audio' && reply.accepted.artifact !== kind) throw Error('E_BRIDGE');
-    this.remember(reply.accepted.task_id, target, sender); return reply.accepted;
+    this.remember(reply.accepted.task_id, target, sender, kind); return reply.accepted;
   }
   async taskStatus(message, sender) {
     const owned = this.tasks.get(message.task_id);
-    if (!owned || owned.tab_id !== sender.tab?.id || owned.key !== message.key) throw Error('E_PAGE_TARGET');
-    const target = await this.binding(sender);
-    if (!target || target.key !== owned.key) throw Error('E_PAGE_TARGET');
-    const ping = await this.api.runtime.sendNativeMessage(HOST, {version:1,request_id:crypto.randomUUID(),operation:{operation:'ping'}});
-    if (!ping?.ok || !ping.bridge?.capabilities?.includes('task_status_v1')) throw Error('E_TASK_STATUS_UNSUPPORTED');
-    const request_id = crypto.randomUUID();
-    const reply = await this.api.runtime.sendNativeMessage(HOST, {version:1,request_id,operation:{operation:'task_status',task_id:message.task_id}});
-    if (reply?.version !== 1 || !reply.ok || reply.request_id !== request_id || reply.task?.task_id !== message.task_id) throw Error(reply?.error || 'E_BRIDGE');
-    if (['Failure','Partial','Cancelled'].includes(reply.task.phase)) this.invalidateQuality(pageHost(target.url));
-    if (sender.popup) await this.confirmBinding(sender,target);
-    return reply.task;
+    if (!owned || owned.tab_id!==sender.tab?.id || owned.documentId!==sender.documentId || owned.key!==message.key) throw Error('E_PAGE_TARGET');
+    const revision=owned.revision;
+    let port;
+    try {
+      const target=await this.binding(sender);
+      if (!target || target.key!==owned.key || owned.revision!==revision || this.tasks.get(message.task_id)!==owned) throw Error('E_PAGE_TARGET');
+      const runtime=this.api.runtime;
+      if (owned.kind && runtime.connectNative) {
+        port=owned.port ??= pagePort(runtime,()=>{owned.port=null},2300,10000);
+      }
+      const send=frame=>port ? port.read(frame) : runtime.sendNativeMessage(HOST,frame);
+      const handshake=async()=>{
+        const hello=await send({version:1,request_id:crypto.randomUUID(),operation:{operation:'ping'}});
+        if (port && hello?.version!==1) throw Error('E_BRIDGE');
+        if (!hello?.ok || !hello.bridge?.capabilities?.includes('task_status_v1')) throw Error('E_TASK_STATUS_UNSUPPORTED');
+      };
+      await (port ? port.ready ??= handshake() : handshake());
+      const request_id=crypto.randomUUID();
+      const reply=await send({version:1,request_id,operation:{operation:'task_status',task_id:message.task_id}});
+      if (reply?.version!==1 || reply.request_id!==request_id || !reply.ok || reply.task?.task_id!==message.task_id) throw Error('E_BRIDGE');
+      if (sender.popup) await this.confirmBinding(sender,target);
+      if (owned.revision!==revision) throw Error('E_PAGE_TARGET');
+      if (artifactDelivery(reply.task,owned.kind)!=='running') port?.close();
+      if (['Failure','Partial','Cancelled'].includes(reply.task.phase)) this.invalidateQuality(pageHost(target.url),'task',message.task_id);
+      return reply.task;
+    } catch (error) {
+      if (owned.revision===revision) owned.port?.close();
+      throw error;
+    }
   }
 }

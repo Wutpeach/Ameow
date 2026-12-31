@@ -651,7 +651,7 @@
         "titlePolicy": "flat navigation, no repeated page title, brand header or outline",
         "rowMinHeight": 38,
         "contentInset": 22,
-        "catCardInset": 4,
+        "catMenu": {"width":192,"height":32,"rowHeight":27,"previewSize":24,"gap":8,"layout":"single-column"},
         "themeSegments": {"width":192,"height":32,"inset":2,"gap":2,"fontSize":12,"transitionMs":170,"order":["light","dark","system"]},
         "scroll": "Interpolate wheel lines like Notes; pixels, dragging and reduced motion apply directly. Stop at edges and reset on page change or close.",
         "menuInset": 4,
@@ -672,7 +672,7 @@
         "menuLight": "{colors.desktop-menu-light}",
         "menuDark": "{colors.desktop-menu-dark}"
       },
-      "selection": "Theme follows the Full quality selector; cat appearance uses a single selection contour and has six actual 38px previews in a 3 by 2 grid, 8px gaps, 12px radius, 4px inset and 11px labels; canonical confirmed owner value only; first three use static Compact SVG with sill at 4x device sampling, classic adapts theme, colored and crayon coats remain fixed; Windows tray follows appearance and macOS remains template",
+      "selection": "Theme follows the Full quality selector; companion appearance uses a 192 by 32px selector with ten 27px rows in a height-limited scrolling menu that centers the selection on open and follows keyboard navigation, 24px previews, 8px label gaps and a checkmark for the current choice; canonical confirmed owner value only; first three use static Compact SVG with sill at 4x device sampling, classic adapts theme, colored, crayon and watercolor coats remain fixed; the optional classic mascot when collapsed defaults off and affects only Compact, Windows tray follows appearance and macOS remains template",
       "quality": "Settings and Full share confirmed DownloadUi quality and request_quality; pending disables, failure retains previous confirmed value",
       "nativeMaterial": "Native GPUI gradients and neutral controls, not a claim of browser backdrop blur or physical refraction",
       "roundingSource": "DESIGN.md rounded.field/menu/menu-item/settings/theme-card and components.theme-segments/settings-icon"
@@ -707,7 +707,7 @@
         "iconFeedback": {"restOpacity": 0.81, "hoverOpacity": 1, "scale": 1.16, "liftPx": 0.6, "pressedScale": 0.95, "durationMs": 150, "reducedMotion": "opacity only"},
         "legacySkins": {"Milk": 0, "Ginger": 1, "Soot": 2},
         "defaultAppearance": "classic",
-        "appearances": ["classic", "ameow_blue", "apricot", "milk", "ginger", "soot"],
+        "appearances": ["classic", "ameow_blue", "apricot", "milk", "ginger", "soot", "huajuan", "waipi", "jojo", "huoguo"],
         "entry": {"classicMs": 438, "crayonMs": 344, "anchor": "fixed bottom right", "crayonIdle": "static"},
         "actions": ["Screenshot", "Notes", "Recording"],
         "defaultActions": ["Screenshot", "Notes"],
@@ -742,7 +742,7 @@
       "limits": "Native cached film approximates the material; no claim of OS refraction or measured FPS"
     },
     "componentDetails": {
-      "compact-crayon-mascot": {"source": "src/mascot.rs", "appearances": ["milk", "ginger", "soot"], "artSizePx": 44, "surfacePx": 60, "alignment": "center", "motion": "static"},
+      "compact-crayon-mascot": {"huajuanStyle": "watercolor", "source": "src/mascot.rs", "appearances": ["milk", "ginger", "soot", "huajuan", "waipi", "jojo", "huoguo"], "artSizePx": 44, "surfacePx": 60, "alignment": "center", "jojoOffsetYPx": 3, "motion": {"trigger": "Full to Compact including automatic collapse", "maxFullness": 0.04, "durationMs": 304, "fadeInMs": 88, "uniformScale": [0.78, 1.04, 1], "peakAt": 0.49, "anchor": "resting portrait center", "onReverse": "cancel", "idle": "static", "startup": "static", "reducedMotion": "static"}},
       "download-quality": {
         "menuWidth": "216px", "menuWidthWithSize": "274px", "primaryLevels": ["highest", 1080, 720, 480], "estimatedPrefix": "≈", "menuPadding": "6px", "menuRadius": "14px", "itemMinHeight": "36px",
         "defaultAction": "immediate on cat click", "pageMenuDefaultRow": false, "artifactIconSize": "16px", "lookup": "on menu open only", "oneShotExact": "short edge",
@@ -756,8 +756,11 @@
         "primaryHitSize": "36px",
         "iconSize": "16px",
         "brandIconSize": "28px",
-        "downloadCatMotion": {"crayon": {"angleDeg": 10, "groupMs": 1100, "pauseMs": 418, "iterationsPerEntry": 1}, "classic": {"durationMs": 1500, "headRiseSvgUnits": 7, "blinkMs": [255, 435], "pawLiftSvgUnits": 4, "fixedLowerClip": true}, "exitMs": 110, "pressedScale": 0.94, "reducedMotion": "static neutral background and focus outline", "trigger": "available primary hover or focus-visible after width transition completes at the current expanded width; replay on return from either secondary action, never on binding refresh"},
-        "idleOpacity": "0.5",
+        "downloadCatMotion": {"crayon": {"appearances": ["milk", "ginger", "soot", "huajuan", "waipi", "jojo", "huoguo"], "angleDeg": 10, "groupMs": 1100, "pauseMs": 418, "iterationsPerEntry": 1}, "classic": {"durationMs": 1500, "headRiseSvgUnits": 7, "blinkMs": [255, 435], "pawLiftSvgUnits": 4, "fixedLowerClip": true}, "exitMs": 110, "pressedScale": 0.94, "reducedMotion": "static neutral background and focus outline", "trigger": "available primary hover or focus-visible after width transition completes at the current expanded width; replay on return from either secondary action, never on binding refresh"},
+        "idleOpacity": "0.72",
+          "idleBackdrop": "#ffffffa8",
+          "smallPlayer": {"when": "width < 480px or height < 260px", "brandIconSize": "21px", "backdropSize": "28px", "expandedWidth": "146px", "expandedWidthEn": "158px"},
+          "subtitleMenu": "capsule only, on demand, language and manual/automatic origin, separate SRT or VTT",
         "idleDelay": "3000ms after leave",
         "playerInset": "10px"
       },
@@ -1067,7 +1070,7 @@
       "name": "页面视频胶囊与 Peek",
       "kind": "toolbar",
       "refersTo": "page-video-toolbar / page-video-controls",
-      "description": "页面胶囊高36px，展开177px，猫头28px，点击中心固定。按下与受理时猫头不缩放、不移位，右下角叠加14px白边绿底角标，角标轻弹展开并写入白勾，210ms入场，受理后820ms恢复操作，110ms退场，减少动态直接切换。固定播放器右上角top/right各10px，闲置整体50%、hover/focus100%。仅显示期间隐藏已核实的绑定播放器反馈按钮，Peek/离屏/关闭/解绑恢复；不匹配不动，不做避让/拖拽/位置记忆。当前仅确认Bilibili .bpx-player-top-issue；YouTube样本未确认，保留原样。Peek为预览→64px全宽轨道→32px图标栏，8px 10px边距，系统UI字。右侧保留Ameow纯色图标+下载胶囊，高32px、图标16px、间距6px、横向内边距12px；左邻为固定64×32px、与下载共用胶囊外轮廓的精确勾选按钮，默认关闭/中性透明底，开启实心勾选与轻微底色。hover/focus说明点击后开启/关闭精确及关键帧偏差、重新编码更慢，Tab/Space可用。同作品关开和清标记保留，换视频/分P重置；提交等待禁用、拒绝保留。等待/受理与禁用态继续辨识。右下不设关闭按钮，点浮窗外或Esc回到原播放器，保留胶囊、草稿和页面工具偏好。单Marker空时添加/有标记时清空，左右边缘直接拉入/出端，不设独立清理按钮；不设时间编辑入口，保留标记拖动及方向键；F与按钮共用单点/选区聚焦与完整时间轴切换。播放头为中性色顶部小三角与向下22px细线，无独立抓手或悬停底；刻度区单击/连续拖动共用当前完整或聚焦视窗定位，标记与平移独立命中且不改选区。左下键盘图标按需展示中英快捷键帮助，Esc先关闭帮助并返回按钮焦点；按钮tooltip只说明动作，锚于上方6px、不额外抬入视频。320px下左侧图标命中28px，右侧动作保持32px高并紧凑排布。进度键盘焦点只突出播放头，不描边全宽输入；页面胶囊键盘焦点只描边当前按钮内侧，不再同时描边整个胶囊。单点完整Marker、有效双端相向端帽；Peek展示禁选而编辑保持原生。现值见browser-extension/src/page-ui.css，正式行为见page-video-tools。小红书单视频笔记复用同一胶囊和Peek；安装或更新时，Ameow 请求所有 HTTP 和 HTTPS 网站的访问权限，不含本地文件和浏览器内部页面。请按浏览器提示确认。扩展只向已适配的六个 HTTPS 主机注册工具，不扫描其他网页。网站访问不等于登录态授权。笔记ID/类型/单播放器/时长对应才显示，关闭帖子撤下，换笔记清除选区与精确模式。复用原XGPlayer节点和视频固有比例，仅在Peek内隐藏已核实controls/start/replay/loading层，保留错误层，退出恢复原样。"
+      "description": "页面胶囊高36px，展开177px，猫头28px，点击中心固定。按下与受理时猫头不缩放、不移位，右下角叠加14px白边绿底角标，角标轻弹展开并写入白勾，210ms入场，受理后820ms恢复操作，110ms退场，减少动态直接切换。固定播放器右上角top/right各10px，收起无底，猫头用细浅描边和约32%柔影，煤球、花卷、歪皮和 JOJO 的描边更亮，跟随桌面伙伴，不单设选项。鼠标指向猫头并在胶囊内停留约250ms后预取当前作品画质，主动打开立即读取或复用，点击猫头仍按默认下载。闲置整体72%、hover/focus100%。小画面猫头21px、命中36px、展开146px（英文158px）。字幕只在胶囊菜单二级按需读取，按语言和人工／自动独立保存。仅显示期间隐藏已核实的绑定播放器反馈按钮，Peek/离屏/关闭/解绑恢复；不匹配不动，不做避让/拖拽/位置记忆。当前仅确认Bilibili .bpx-player-top-issue；YouTube样本未确认，保留原样。Peek为预览→64px全宽轨道→32px图标栏，8px 10px边距，系统UI字。右侧保留Ameow纯色图标+下载胶囊，高32px、图标16px、间距6px、横向内边距12px；左邻为固定64×32px、与下载共用胶囊外轮廓的精确勾选按钮，默认关闭/中性透明底，开启实心勾选与轻微底色。hover/focus说明点击后开启/关闭精确及关键帧偏差、重新编码更慢，Tab/Space可用。同作品关开和清标记保留，换视频/分P重置；提交等待禁用、拒绝保留。等待/受理与禁用态继续辨识。右下不设关闭按钮，点浮窗外或Esc回到原播放器，保留胶囊、草稿和页面工具偏好。单Marker空时添加/有标记时清空，左右边缘直接拉入/出端，不设独立清理按钮；不设时间编辑入口，保留标记拖动及方向键；F与按钮共用单点/选区聚焦与完整时间轴切换。播放头为中性色顶部小三角与向下22px细线，无独立抓手或悬停底；刻度区单击/连续拖动共用当前完整或聚焦视窗定位，标记与平移独立命中且不改选区。左下键盘图标按需展示中英快捷键帮助，Esc先关闭帮助并返回按钮焦点；按钮tooltip只说明动作，锚于上方6px、不额外抬入视频。320px下左侧图标命中28px，右侧动作保持32px高并紧凑排布。进度键盘焦点只突出播放头，不描边全宽输入；页面胶囊键盘焦点只描边当前按钮内侧，不再同时描边整个胶囊。单点完整Marker、有效双端相向端帽；Peek展示禁选而编辑保持原生。现值见browser-extension/src/page-ui.css，正式行为见page-video-tools。小红书单视频笔记复用同一胶囊和Peek；安装或更新时，Ameow 请求所有 HTTP 和 HTTPS 网站的访问权限，不含本地文件和浏览器内部页面。请按浏览器提示确认。扩展只向已适配的六个 HTTPS 主机注册工具，不扫描其他网页。网站访问不等于登录态授权。笔记ID/类型/单播放器/时长对应才显示，关闭帖子撤下，换笔记清除选区与精确模式。复用原XGPlayer节点和视频固有比例，仅在Peek内隐藏已核实controls/start/replay/loading层，保留错误层，退出恢复原样。"
     },
     {
       "name": "标准操作",
@@ -1153,7 +1156,7 @@
       "name": "浏览器 Popup",
       "kind": "panel",
       "refersTo": "browser-popup",
-      "description": "Popup宽276px，左右内边距16px。扩展强调色浅色主题用黑色，深色主题反白，固定白底的胶囊使用黑色焦点描边。连接、成功和错误保留语义色。顶部同一行显示站点与扩展连接状态，长域名保留末尾并可查看全文，连接不代表桌面在线。站点下方的36px分段按钮按默认下载当前视频，右侧展开本次画质。固定操作立即可用，实际档位异步补齐，无法确定当前作品时不提交。页面胶囊开关和登录态同步分行，已授权时显示立即同步和站点菜单，撤销在菜单内。页脚提供复制诊断、使用帮助。开关和授权状态独立加载、失败可重试，迟到响应不覆盖新结果。支持键盘、深浅主题和减少动态。"
+      "description": "Popup宽276px，左右内边距16px。扩展强调色浅色主题用黑色，深色主题反白，胶囊展开后使用黑色焦点描边。连接、成功和错误保留语义色。顶部同一行显示站点与扩展连接状态，长域名保留末尾并可查看全文，连接不代表桌面在线。站点下方的36px分段按钮按默认下载当前视频，右侧展开本次画质。固定操作立即可用，实际档位异步补齐，无法确定当前作品时不提交。页面胶囊开关和登录态同步分行，已授权时显示立即同步和站点菜单，撤销在菜单内。页脚提供复制诊断、使用帮助。开关和授权状态独立加载、失败可重试，迟到响应不覆盖新结果。支持键盘、深浅主题和减少动态。"
     },
     {
       "name": "桌面文字字段",

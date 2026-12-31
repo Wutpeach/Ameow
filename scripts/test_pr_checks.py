@@ -7,6 +7,19 @@ import pr_checks
 
 
 class PullRequestChecks(unittest.TestCase):
+    def test_media_paths_run_light_policy_and_delivery_checks(self):
+        for path in ['src/download/verification/video.rs', 'src/download/adapters/yt_dlp/compatible_mp4.py',
+                     'src/download/adapters/yt_dlp/local_output.rs', 'scripts/test_encoding_events.py']:
+            with self.subTest(path=path), patch.dict('os.environ', GITHUB_ACTIONS='true'):
+                commands = list(pr_checks.checks({path}, windows=True))
+                self.assertTrue(any(cmd[-1].startswith('yt-dlp==') for cmd in commands))
+                for script in ('scripts/test_compatible_mp4.py', 'scripts/test_encoding_events.py'):
+                    self.assertIn([sys.executable, '-B', script], commands)
+                cargo, = [cmd for cmd in commands if cmd[:2] == ['cargo', 'test']]
+                self.assertIn('download::adapters::yt_dlp::compatible_mp4_tests::rotation_requires_source_evidence_and_matching_delivery', cargo)
+                self.assertNotIn('--ignored', cargo)
+                self.assertFalse(pr_checks.downloader_native({path}))
+
     def test_paths_select_only_affected_checks(self):
         cases = [
             ({'docs/notes.md', 'site/index.html'}, set()),
@@ -60,9 +73,65 @@ class PullRequestChecks(unittest.TestCase):
             self.assertIn('--bin', combined[0])
             self.assertIn('screen-tools-fixture,notes-fixture', combined[0])
 
+    def test_windows_selection_from_linux_scope(self):
+        weibo = 'download::adapters::automatic::tests::ordinary_weibo_former_gallery_and_generic_have_one_native_attempt_without_retired_tools'
+        pin = 'capture_pin::fast_tests::external_change_with_original_mtime_is_repaired_before_saving'
+        damage = 'capture_pin::fast_tests::matching_file_stamp_cannot_hide_damage_in_the_last_pixel'
+        pixels = 'cached_layers_preserve_the_surface_mask_rest_and_hidden_endpoints'
+        for paths, names, targets in [
+            ({'src/download/adapters/yt_dlp/route_tests.rs'}, {weibo}, {'--lib'}),
+            ({'src/download/adapters/automatic.rs'}, {weibo}, {'--lib'}),
+            ({'src/capture_pin/pixels.rs'}, {pin, damage}, {'--bin'}),
+            ({'src/capture_pin/fast_tests.rs', 'tests/mascot_reveal.rs'}, {pin, damage, pixels}, {'--bin', '--test'}),
+            *[({path}, {pixels}, {'--test'}) for path in ('src/mascot.rs', 'src/mascot_layers.rs',
+                'tests/mascot_reveal.rs', 'assets/mascot/night-02-compact.svg', 'assets/mascot/light.svg')],
+            *[({path}, {weibo, pin, damage, pixels}, {'--lib', '--bin', '--test'})
+              for path in ('Cargo.lock', 'build_support/version.rs', '.cargo/config.toml')],
+        ]:
+            with self.subTest(paths=paths), patch.object(sys, 'platform', 'linux'):
+                command, = [cmd for cmd in pr_checks.checks(paths, windows=True) if cmd[:2] == ['cargo', 'test']]
+                self.assertEqual(set(command) & {'--lib', '--bin', '--test'}, targets)
+                self.assertEqual(set(command[command.index('--exact') + 1:]) & {weibo, pin, damage, pixels}, names)
+                self.assertEqual('mascot_reveal' in command, pixels in names)
+        for path, enabled in [('docs/notes.md', False), ('site/public/ameow-logo.png', False),
+                              ('tests/mascot_reveal.rs', True), ('src/main.rs', True)]:
+            with (self.subTest(path=path), patch.object(sys, 'platform', 'linux'),
+                  patch.object(sys, 'argv', ['pr_checks.py', '--ci-scope']),
+                  patch.object(pr_checks, 'changed_paths', return_value={path}), patch('builtins.print') as output):
+                self.assertEqual(pr_checks.main(), 0)
+                output.assert_any_call('windows=' + str(enabled).lower())
+
+    def test_release_graph_and_cache_ownership(self):
+        import yaml
+        workflows = pr_checks.ROOT / '.github/workflows'
+        pr, release = [yaml.load((workflows / path).read_bytes(), Loader=yaml.BaseLoader)
+                       for path in ('pr-checks.yml', 'rust.yml')]
+        self.assertEqual(pr['concurrency']['cancel-in-progress'], 'true')
+        self.assertEqual(pr['jobs']['checks']['if'], "needs.scope.outputs.windows == 'true'")
+        self.assertEqual(list(release['on']), ['workflow_dispatch'])
+        jobs = release['jobs']
+        for job in ('aria2', 'check'):
+            self.assertNotIn('needs', jobs[job])
+        package = jobs['package']
+        self.assertEqual(set(package['needs']), {'aria2', 'check'})
+        download, = [step['with'] for step in package['steps'] if 'download-artifact' in step.get('uses', '')]
+        self.assertIn('needs.aria2.outputs.artifact', download['artifact-ids'])
+        self.assertNotIn('run-id', download)
+        for token in ('needs.aria2.outputs.sha', 'needs.check.outputs.sha', 'GITHUB_SHA', 'Get-FileHash', '$pin.bytes'):
+            self.assertIn(token, str(package))
+        def cache(job):
+            config, = [step['with'] for step in job['steps'] if 'rust-cache' in step.get('uses', '')]
+            return config
+        consumer, producer, delivery = map(cache, (pr['jobs']['checks'], jobs['check'], package))
+        self.assertEqual(consumer['save-if'], 'false')
+        self.assertIn('refs/heads/main', producer['save-if'])
+        for key in ('shared-key', 'key'):
+            self.assertEqual(consumer[key], producer[key])
+        self.assertNotEqual(producer['shared-key'], delivery['shared-key'])
+
     def test_filtered_success_must_include_each_required_test(self):
         command = ['cargo', 'test', '--lib', '--', '--exact', 'case_one', 'case_two']
-        for output, code in [('', 1), ('test case_one ... ok\ntest case_two ... ignored\n', 1),
+        for output, code in [('', 1), ('test case_one ... FAILED\ntest case_two ... ok\n', 1), ('test case_one ... ok\ntest case_two ... ignored\n', 1),
                              ('test case_one ... ok\ntest case_two ... ok\n', 0)]:
             with (
                 self.subTest(output=output),

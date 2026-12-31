@@ -14,6 +14,26 @@ pub(crate) fn key(context: Option<&str>, parts: &[&[u8]]) -> Option<[u8;32]> {
     for part in parts { hash.update((part.len() as u64).to_le_bytes()); hash.update(part); }
     Some(hash.finalize().into())
 }
+// Store only the identity behind a short code. Never reuse its formats or grant.
+pub(crate) fn share_key(accepted: &super::request::Accepted) -> Option<[u8;32]> {
+    if matches!(accepted.object, super::request::Object::BilibiliShort { .. })
+        || super::adapters::anonymous::is_short_link(&accepted.intent.url) {
+        key(Some("share"), &[accepted.object.provisional_key().as_bytes()])
+    } else { None }
+}
+// The bridge supplies a constraint only. Normal identity admission still has to
+// independently attest the destination before the first media request.
+pub(crate) fn valid_binding(accepted: &super::request::Accepted, expected: &str) -> bool {
+    if let super::request::Object::BilibiliShort { part, .. } = &accepted.object {
+        return expected.strip_prefix("bilibili:").and_then(|s| s.split_once(':')).is_some_and(|(id, p)| {
+            super::request::valid_bv(id) && p.parse::<u64>().is_ok_and(|n| n > 0 && n.to_string() == p && part.is_none_or(|v| v == n))
+        });
+    }
+    super::adapters::anonymous::Target::parse(&accepted.intent.url).is_some_and(|target| {
+        target.work.is_none() && expected.strip_prefix(&format!("current-work:{}:", accepted.diagnostic_site()))
+            .is_some_and(|digest| validate_context(Some(digest)).is_ok())
+    })
+}
 struct Entry { key: [u8;32], until: Instant, summary: QualityOptions, prepared: Option<PreparedDiscovery> }
 #[derive(Default)]
 pub(crate) struct QualityCache { gate: Mutex<()>, entries: Mutex<Vec<Entry>>, #[cfg(test)] pub(crate) parses: std::sync::atomic::AtomicUsize }

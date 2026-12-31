@@ -96,6 +96,8 @@ pub struct OriginalTracks {
 pub struct VideoOutputExpectation {
     pub original: Option<OriginalTracks>,
     pub compatible_mp4: bool,
+    pub rotation: i64,
+    pub auxiliary: Vec<String>,
     pub width: u64,
     pub height: u64,
     pub fps: Option<f64>,

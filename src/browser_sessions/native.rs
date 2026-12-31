@@ -22,10 +22,12 @@ struct PageMessage { version: u32, request_id: String, operation: PageOperation 
 #[derive(Deserialize)]
 #[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
 enum PageOperation {
+    SubtitleOptions { url: String },
+    SaveSubtitle { url: String, language: String, automatic: bool },
     QualityOptions {url:String,capture:Option<crate::download::current_page::CaptureWire>,cache_context:Option<String>},
     CurrentPageReady {},
     SubmitCurrentPage { submission: crate::download::current_page::PageSubmission },
-    Submit { url: String, clip: Option<crate::download::request::ClipRange>, quality: Option<crate::download::request::Quality>, exact_short_edge: Option<u64> },
+    Submit { url: String, clip: Option<crate::download::request::ClipRange>, quality: Option<crate::download::request::Quality>, exact_short_edge: Option<u64>, work_binding: Option<String> },
     Appearance {},
     SubmitAudio { url: String },
     SubmitCover { url: String },
@@ -42,6 +44,49 @@ mod page_protocol_tests {
         let mut output = Vec::new();
         serve_with_instance(&mut frame.as_slice(), &mut output, root, Some(root.into())).unwrap();
         serde_json::from_slice(&output[4..]).unwrap()
+    }
+    #[test]
+    #[ignore = "Requires AMEOW_FEED_EVIDENCE with synthetic default and exact frames and an isolated companion Host"]
+    fn offline_feed_frames_reach_one_queue_job_each() {
+        use crate::{control::Server, download::queue::DownloadCoordinator};
+        use std::{process::{Command, Stdio}, time::{Duration, Instant}};
+        let inputs = PathBuf::from(std::env::var_os("AMEOW_FEED_EVIDENCE").unwrap());
+        let host = std::env::current_exe().unwrap().with_file_name("ameow-browser-host.exe");
+        assert!(!host.with_file_name("ameow.exe").exists());
+        for (name, edge) in [("default", None), ("exact", Some(720))] {
+            let root = tempfile::tempdir().unwrap();
+            let path = root.path().canonicalize().unwrap();
+            let queue = DownloadCoordinator::update_test_queue(&path);
+            let default = queue.snapshot().settings.quality;
+            let mut server = Server::start(&path).unwrap();
+            let payload = fs::read(inputs.join(format!("{name}.json"))).unwrap();
+            let frame: serde_json::Value = serde_json::from_slice(&payload).unwrap();
+            let capture = &frame["operation"]["submission"]["capture"];
+            assert_eq!(capture["document_url"], "https://www.douyin.com/follow");
+            let mut child = Command::new(&host).arg(ORIGIN).arg("--instance-root").arg(&path)
+                .env_remove("AMEOW_BROWSER_TEST_INSTANCE").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+            let mut stdin = child.stdin.take().unwrap();
+            stdin.write_all(&(payload.len() as u32).to_le_bytes()).unwrap();
+            stdin.write_all(&payload).unwrap();
+            drop(stdin);
+            let deadline = Instant::now() + Duration::from_secs(12);
+            while child.try_wait().unwrap().is_none() {
+                if Instant::now() > deadline { let _ = child.kill(); let _ = child.wait(); panic!("Host timed out"); }
+                server.poll(&queue, true, false);
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            let out = child.wait_with_output().unwrap();
+            assert!(out.status.success() && out.stdout.len()>4);
+            let reply: serde_json::Value = serde_json::from_slice(&out.stdout[4..]).unwrap();
+            assert_eq!(reply["ok"],true,"{reply}");
+            let snapshot = queue.snapshot();
+            assert_eq!(snapshot.jobs.len(),1);
+            let job = &snapshot.jobs[0].accepted;
+            assert_eq!(job.intent.url,capture["url"]);
+            assert_eq!(job.exact_short_edge,edge);
+            assert_eq!(snapshot.settings.quality,default);
+            println!("{name} {} {edge:?} one job",job.intent.url);
+        }
     }
     #[test]
     fn framed_browser_operations_share_the_real_control_owner_and_saved_defaults() {
@@ -117,6 +162,8 @@ mod page_protocol_tests {
             assert!(clip.is_none());
             assert_eq!(actual, quality.map(|quality| match quality { "Highest" => Quality::Highest, "Balanced" => Quality::Balanced, _ => Quality::Saver }));
         }
+        let bound = serde_json::json!({"operation":"submit","url":"https://b23.tv/short","exact_short_edge":720,"work_binding":"bilibili:BV17x411w7KC:2"});
+        assert!(matches!(serde_json::from_value::<PageOperation>(bound), Ok(PageOperation::Submit { work_binding: Some(key), .. }) if key == "bilibili:BV17x411w7KC:2"));
         for extra in [serde_json::json!({"quality":"1080p"}), serde_json::json!({"format_id":"137"}), serde_json::json!({"output_path":"private"})] {
             let mut operation = serde_json::json!({"operation":"submit","url":"https://example.com/video"});
             operation.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
@@ -134,6 +181,22 @@ mod page_protocol_tests {
             serde_json::json!({"operation":"submit_cover","url":"https://example.com/video","output_dir":"private"}),
             serde_json::json!({"operation":"task_status","task_id":"instance:1","output_dir":"private"})] {
             assert!(serde_json::from_value::<PageOperation>(operation).is_err());
+        }
+    }
+    #[test]
+    fn subtitle_operations_reject_untrusted_inputs_before_extraction() {
+        let root = tempfile::tempdir().unwrap();
+        let id = "subtitle-wire-01";
+        let query = exchange(root.path(), id, serde_json::json!({"operation":"subtitle_options","url":"file:///private"}));
+        assert_eq!(query, serde_json::json!({"version":1,"request_id":id,"ok":false,"error":"E_SUBTITLE_UNAVAILABLE"}));
+        let mut save = serde_json::json!({"operation":"save_subtitle","url":"https://youtu.be/00000000001","language":"../en","automatic":false});
+        let reply = exchange(root.path(), id, save.clone());
+        assert_eq!(reply, serde_json::json!({"version":1,"request_id":id,"ok":false,"error":"E_SUBTITLE_MISSING"}));
+        save["language"] = serde_json::json!("en");
+        for key in ["output_dir", "args", "format", "subtitle_url"] {
+            let mut extra = save.clone();
+            extra[key] = serde_json::json!("untrusted");
+            assert_eq!(exchange(root.path(), id, extra)["error"], "E_SESSION_PROTOCOL");
         }
     }
     #[test]
@@ -216,6 +279,14 @@ fn serve_with_identity_directory(input: &mut impl Read, output: &mut impl Write,
                 serde_json::json!({"version":1,"ok":false,"error":"E_SESSION_PROTOCOL"})
             } else {
                 match message.operation {
+                    PageOperation::SubtitleOptions { url } => match crate::download::subtitles::options(&catalogue, url) {
+                        Ok(items) => serde_json::json!({"version":1,"request_id":message.request_id,"ok":true,"subtitles":items}),
+                        Err(code) => serde_json::json!({"version":1,"request_id":message.request_id,"ok":false,"error":code}),
+                    },
+                    PageOperation::SaveSubtitle { url, language, automatic } => match crate::download::subtitles::save(&catalogue, instance.as_deref(), url, language, automatic) {
+                        Ok(format) => serde_json::json!({"version":1,"request_id":message.request_id,"ok":true,"saved_format":format}),
+                        Err(code) => serde_json::json!({"version":1,"request_id":message.request_id,"ok":false,"error":code}),
+                    },
                     PageOperation::QualityOptions {url,capture,cache_context} => match crate::control::cli::browser_quality_options(&catalogue,instance.clone(),url,capture,cache_context) {
                         Ok(options)=>serde_json::json!({"version":1,"request_id":message.request_id,"ok":true,"quality_options":options}),
                         Err(code)=>serde_json::json!({"version":1,"request_id":message.request_id,"ok":false,"error":code}),
@@ -234,7 +305,7 @@ fn serve_with_identity_directory(input: &mut impl Read, output: &mut impl Write,
                     },
                     operation => {
                         let result = match operation {
-                            PageOperation::Submit { url, clip, quality,exact_short_edge } => crate::control::cli::browser_submit_exact(instance.clone(), url, clip, quality,exact_short_edge, message.request_id.clone()),
+                            PageOperation::Submit { url, clip, quality,exact_short_edge,work_binding } => crate::control::cli::browser_submit_exact(instance.clone(), url, clip, quality,exact_short_edge, work_binding, message.request_id.clone()),
                             PageOperation::SubmitCurrentPage { submission } => if bytes.len()>crate::download::current_page::MAX_WIRE {Err("E_PAGE_TOO_LARGE".into())}else{crate::control::cli::browser_submit_current_page(instance.clone(),submission,message.request_id.clone())},
                             PageOperation::SubmitCover { url } => crate::control::cli::browser_artifact(instance.clone(), crate::control::Command::SubmitCover { url }, message.request_id.clone()),
                             PageOperation::SubmitAudio { url } => crate::control::cli::browser_artifact(instance.clone(), crate::control::Command::SubmitAudio { url }, message.request_id.clone()),
@@ -242,6 +313,7 @@ fn serve_with_identity_directory(input: &mut impl Read, output: &mut impl Write,
                             PageOperation::TaskStatus { .. } => unreachable!(),
                             PageOperation::CurrentPageReady {} => unreachable!(),
                             PageOperation::QualityOptions {..} => unreachable!(),
+                            PageOperation::SubtitleOptions {..} | PageOperation::SaveSubtitle {..} => unreachable!(),
                         };
                         match result {
                             Ok(accepted) => serde_json::json!({"version":1,"request_id":message.request_id,"ok":true,"accepted":accepted}),
@@ -269,7 +341,7 @@ fn serve_with_identity_directory(input: &mut impl Read, output: &mut impl Write,
                                 .ok()
                                 .and_then(|p| fs::File::open(p).ok())
                                 .and_then(|f| crate::download::runtime::hash(f).ok());
-                            response["bridge"] = serde_json::json!({"version":env!("CARGO_PKG_VERSION"),"sha256":sha256,"capabilities":["ping","report_failure","page_submit_v1","clip_v1","precise_clip_v1","cat_appearance_v1","quality_submit_v1","audio_submit_v1","cover_submit_v1","task_status_v1","current_page_video_v1","current_page_ready_v1","xhs_official_v1","official_page_v1","indexed_x_video_v1","quality_options_v1","quality_context_v1","exact_quality_v1","quality_port_v1"]});
+                            response["bridge"] = serde_json::json!({"version":env!("CARGO_PKG_VERSION"),"sha256":sha256,"capabilities":["ping","report_failure","page_submit_v1","clip_v1","precise_clip_v1","cat_appearance_v1","quality_submit_v1","audio_submit_v1","cover_submit_v1","task_status_v1","current_page_video_v1","current_page_ready_v1","xhs_official_v1","official_page_v1","indexed_x_video_v1","quality_options_v1","quality_context_v1","exact_quality_v1","quality_port_v1","subtitles_v1"]});
                         }
                         response
                     }

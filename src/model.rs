@@ -117,6 +117,14 @@ impl Geometry {
             native: surface + 2. * gutter,
         }
     }
+    /// The gutter follows the presented contour, without the surface's elastic overshoot.
+    pub fn expansion(self) -> f32 {
+        ((self.gutter - 10.) / 4.).clamp(0., 1.)
+    }
+    pub fn material_opacity(self) -> f32 {
+        let x = self.expansion();
+        x * x * (3. - 2. * x)
+    }
     pub fn origin(self, anchor: [f32; 2]) -> [f32; 2] {
         [anchor[0] - self.gutter, anchor[1] - self.gutter]
     }
@@ -615,6 +623,18 @@ pub fn summon_anchor(cursor: [f32; 2], scale: f32, work: [f32; 4]) -> [f32; 2] {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn material_opacity_tracks_the_presented_contour_in_both_directions() {
+        use super::Geometry;
+        let opacity = |x| Geometry::at(x).material_opacity();
+        assert_eq!((opacity(0.), opacity(0.5), opacity(1.)), (0., 0.5, 1.));
+        for i in 1..=100 {
+            let x = i as f32 / 100.;
+            let step = opacity(x) - opacity(x - 0.01);
+            assert!(step > 0. && step <= 0.0151);
+            assert!((opacity(x) + opacity(1. - x) - 1.).abs() < 1e-6);
+        }
+    }
     fn directory_full(reduced:bool) -> super::Model {
         let mut model = super::Model::new(0, reduced);
         model.pointer(true, 0);

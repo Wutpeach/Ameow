@@ -5,17 +5,17 @@ import { mediaForPage, sitePlayers } from './player.mjs';
 const players = sitePlayers(location.hostname);
 const select = () => {
   const tools = globalThis.ameowPageTools || {};
-  return players ? (tools.sitePlayers || players).select(tools) : mediaForPage(tools.video);
+  return players ? (tools.sitePlayers || players).select(tools,{popup:true}) : mediaForPage(tools.video);
 };
 const initial = !document.hidden && select();
 globalThis.ameowPopupMedia = initial ? bind(initial) : null;
 
 function bind({video, target}) {
   const ref = new WeakRef(video), source = video.currentSrc, stream = video.srcObject;
-  const href = location.href, entry = globalThis.navigation?.currentEntry?.id;
+  const href = location.href, entry=globalThis.navigation?.currentEntry?.key;
   const epoch = crypto.getRandomValues(new Uint32Array(1))[0];
   return () => {
-    if (document.hidden || href !== location.href || entry !== globalThis.navigation?.currentEntry?.id) return null;
+    if (document.hidden || href !== location.href || entry!==globalThis.navigation?.currentEntry?.key) return null;
     const media = select(), current = ref.deref();
     if (!current || media?.video !== current || current.currentSrc !== source || current.srcObject !== stream ||
         media.target?.url !== target?.url) return null;

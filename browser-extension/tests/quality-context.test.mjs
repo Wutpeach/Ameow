@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {qualityMenuLevels,qualitySize} from '../src/page-core.mjs';
+import {qualityReason,qualityMenuLevels,qualitySize} from '../src/page-core.mjs';
 import {PageTools} from '../src/page-background.mjs';
 const rows=edges=>edges.map(short_edge=>({short_edge,width:short_edge,height:short_edge*2}));
 test('best existing short edges under each threshold, no artificial tiers',()=>{
@@ -22,4 +22,10 @@ test('binding context survives menu reopen and separates identities, authority, 
   assert.notEqual(first.cache_context,(await query()).cache_context);
   const second=await query();p.invalidateQuality();assert(!second.current());
   assert.equal(await query(1,'doc','a',4,[]),null);
+});
+
+test('catalogue failures explain why only presets remain, including older hosts',()=>{
+  const zh = text => text;
+  assert.deepEqual(['login_required','access_denied','detail_missing','work_required','component_unavailable','unavailable','policy',undefined].map(reason => qualityReason(reason,zh)),
+    ['需要登录','访问受限','缺少详情','请先选片','组件未就绪','组件未就绪','','']);
 });

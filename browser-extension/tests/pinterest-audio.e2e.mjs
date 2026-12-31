@@ -6,6 +6,7 @@ import {randomUUID} from 'node:crypto';
 import assert from 'node:assert/strict';
 import {prepareIsolatedExtension} from './isolation.mjs';
 import {openActionPopup} from './action-popup.mjs';
+import {markRange} from './page-fixture.mjs';
 const dir=resolve(process.argv[2]), bytes=await readFile(resolve(process.argv[3]));
 await mkdir(dir);
 const host='org.ameow.browser_sessions.fixture.pin_'+randomUUID().replaceAll('-','');
@@ -27,7 +28,7 @@ function fakeNative(allowed) {
       globalThis.blockNextPing=false;
       await new Promise(resolve=>{globalThis.resumePing=resolve;});
     }
-    if(o.operation==='ping')return {...reply,bridge:{capabilities:['page_submit_v1','quality_submit_v1','cover_submit_v1','audio_submit_v1','task_status_v1']}};
+    if(o.operation==='ping')return {...reply,bridge:{capabilities:['page_submit_v1','clip_v1','quality_submit_v1','cover_submit_v1','audio_submit_v1','task_status_v1']}};
     if(o.operation.startsWith('submit')) {
       const task_id='test:'+submits.push(o);
       tasks.set(task_id,o.operation);
@@ -54,7 +55,11 @@ try {
   await ctx.route('**/*',route=>{
     const u=new URL(route.request().url());
     if(u.origin!==origin)return route.abort();
-    if(u.pathname==='/sample.mp4')return route.fulfill({contentType:'video/mp4',body:bytes});
+    if(u.pathname==='/sample.mp4') {
+      const start=Number(route.request().headers().range?.match(/^bytes=(d+)-/)?.[1] || 0);
+      return route.fulfill({status:206,contentType:'video/mp4',headers:{'Accept-Ranges':'bytes',
+        'Content-Range':'bytes '+start+'-'+(bytes.length-1)+'/'+bytes.length},body:bytes.subarray(start)});
+    }
     return route.fulfill({contentType:'text/html',body:'<!doctype html><main>'+pin(123)+'</main>'});
   });
   const page=await ctx.newPage();page.setDefaultTimeout(12000);
@@ -115,9 +120,18 @@ try {
   await toggle(true);
   await cat.waitFor();
 
-  await change('/?tracking=discard',card(345));
-  await cat.hover();await cat.click();
-  await submitted(video(345),'unique feed permalink');
+  await change('/?tracking=discard',card(345).replaceAll('640','229').replace('>Pin</a>',
+    '>Pin</a><button id="save" onclick="window.saves++" style="position:absolute;right:10px;top:10px;z-index:1">Save</button>'));
+  await page.evaluate(()=>{window.saves=0;document.querySelector('[data-test-id=pin]').style='position:relative;width:229px'});
+  await page.locator('video').hover();
+  await page.waitForTimeout(1100);
+  assert.equal(await cat.count(),0);
+  await page.locator('[data-test-id=pin]').screenshot({path:join(dir,'feed.png')});
+  await open();await ready('!document.querySelector("#download").disabled');
+  await popup.click('#download');
+  await submitted(video(345),'feed has no capsule, unique permalink works in Popup');
+  await popup.close();
+  assert.equal(await page.evaluate(()=>window.saves),0);
   await detail(456);
   await cat.hover();
   await worker.evaluate(()=>{globalThis.blockNextPing=true;});
@@ -143,7 +157,7 @@ try {
   await ready('/未识别到视频|No video found/i.test(document.querySelector("#download").textContent)');
   await ready('document.querySelector("#download-split").hidden && document.querySelector("#download").disabled');
   await popup.close();
-  await change('/pin/678/','<img alt="image only">');
+  await change('/pin/678/','<div data-test-id="pin-closeup"><img alt="image only">'+card(678)+'</div>');
   await open();
   await ready('/未识别到视频|No video found/i.test(document.querySelector("#download").textContent)');
   assert.equal(await popup.evaluate('document.querySelector("#download-split").hidden'),true);
@@ -173,5 +187,77 @@ try {
   await cat.waitFor({state:'detached'});
   assert.deepEqual(await polls(),['test:4','test:5']);
   assert.deepEqual(await calls(),expected);
+
+  // A narrow primary and a wider recommendation must not swap roles.
+  const visual='<div id="visual" style="position:relative;width:350px"><video style="object-fit:cover" width="350" height="400" muted autoplay loop src="/sample.mp4?902"></video></div>';
+  await change('/pin/902/','<div data-test-id="pin-closeup">'+visual+
+    '<video data-preload="true" muted src="/sample.mp4?903"></video><aside>Comments</aside>'+card(904)+'</div>');
+  await page.evaluate(()=>{
+    globalThis.saved=0;
+    document.querySelector('main').addEventListener('click',()=>saved++);
+    globalThis.original=document.querySelector('#visual video');
+  });
+  await cat.waitFor();await page.waitForTimeout(1000);
+  assert.equal(await page.locator('#visual ameow-page-tools').count(),1);
+  assert.equal(await page.locator('[data-test-id=pin] ameow-page-tools').count(),0);
+  await cat.hover();await page.waitForTimeout(340);
+  const toolbar=page.locator('ameow-page-tools .toolbar');
+  assert.equal(await toolbar.evaluate(el=>el.offsetWidth),146);
+  await page.locator('#visual').screenshot({path:join(dir,'detail.png')});
+  await page.locator('ameow-page-tools .quality').click();
+  await page.locator('[data-preset=Balanced]').click();
+  await submitted({...video(902),quality:'Balanced'},'linkless detail with preload, grid and short menu');
+  await page.waitForFunction(()=>!document.querySelector('ameow-page-tools').shadowRoot.querySelector('.download').disabled);
+  assert.equal(await page.evaluate(()=>saved),0);
+  for(let n=0;n<2;n++) {
+    await cat.hover();await page.locator('ameow-page-tools .select').click();
+    await page.locator('.ameow-peek[open]').waitFor();await page.waitForTimeout(1100);
+    assert(await page.locator('.ameow-peek[open]').isVisible());
+    await page.keyboard.press('Escape');await page.locator('.ameow-peek').waitFor({state:'detached'});
+    await cat.waitFor();assert(await page.evaluate(()=>document.querySelector('#visual video')===original));
+  }
+  cases.push('Peek survives revalidation twice and restores the original player');
+  await page.evaluate(()=>{
+    const main=document.querySelector('main'),visual=document.querySelector('#visual');
+    history.pushState(null,'','/search/pins/?q=art');main.replaceChildren(visual);
+    visual.dataset.testId='pin';visual.dataset.pinId='902';
+  });
+  await cat.waitFor({state:'detached'});await page.locator('video').hover();await page.waitForTimeout(1000);
+  assert.equal(await cat.count(),0);
+  await page.evaluate(()=>{
+    const visual=document.querySelector('#visual');delete visual.dataset.pinId;delete visual.dataset.testId;
+    const dialog=document.createElement('div');dialog.setAttribute('role','dialog');dialog.dataset.testId='closeup-container';
+    document.querySelector('main').append(dialog);dialog.append(visual);history.pushState(null,'','/pin/902/');
+  });
+  await cat.waitFor();assert(await page.evaluate(()=>document.querySelector('#visual video')===original));
+  await page.evaluate(()=>history.pushState(null,'','/pin/905/'));
+  await cat.waitFor({state:'detached'});await page.waitForTimeout(1000);assert.equal(await cat.count(),0);
+  await page.evaluate(()=>original.src='/sample.mp4?905');await cat.waitFor();
+  await cat.click();await submitted(video(905),'same node leaves detail, returns in dialog and changes work');
+  assert.equal(await page.evaluate(()=>saved),0);
+  await change('/pin/906/',visual.replace('id="visual"','id="visual" data-test-id="closeup-visual-container"').replaceAll('350','229').replace('902','906'));
+  await cat.hover();await page.locator('ameow-page-tools .select').click();
+  await page.locator('.ameow-peek[open]').waitFor();await page.waitForTimeout(1100);
+  assert(await page.locator('.ameow-peek[open]').isVisible());
+  await page.keyboard.press('Escape');await page.locator('.ameow-peek').waitFor({state:'detached'});
+  await cat.waitFor();
+  await page.evaluate(()=>document.querySelector('#visual').dataset.pinId='907');
+  await cat.waitFor({state:'detached'});
+  assert.deepEqual(await calls(),expected);
+  cases.push('229px visual root supports Peek, conflicting owner revokes the binding');
+  await change('/pin/908/','<div data-test-id="pin-closeup"><section><a href="/pin/909/">other</a></section>'+
+    visual.replace('id="visual"','id="visual" data-test-id="closeup-visual-container"').replace('902','908')+'</div>');
+  await page.waitForFunction(()=>document.querySelector('video').readyState>=2);
+  await page.waitForTimeout(1000);assert.equal(await cat.count(),0);
+  await open();await ready('document.querySelector("#download-split").hidden && document.querySelector("#download").disabled');await popup.close();
+  await page.evaluate(()=>document.querySelector('section').dataset.testId='pin');await cat.waitFor();
+  await page.evaluate(()=>document.querySelector('section').insertAdjacentHTML('afterend','<i data-test-id="ad-label"></i>'));
+  await cat.waitFor({state:'detached'});assert.deepEqual(await calls(),expected);
+  await page.evaluate(()=>document.querySelector('i').remove());await cat.hover();
+  await page.locator('ameow-page-tools .select').click();await page.locator('.ameow-peek[open]').waitFor();
+  await page.locator('.ameow-peek video').evaluate(v=>v.pause());await markRange(page);
+  await page.locator('.ameow-peek').screenshot({path:join(dir,'peek.png')});
+  await page.locator('ameow-peek-controls [data-action=submit]').click();
+  await submitted({...video(908),clip:{start_ms:1250,end_ms:4750}},'outer link/ad conflict rejected, recommendation ignored and Peek clip targets primary');
   await writeFile(join(dir,'report.json'),JSON.stringify({hash:fixture.originalBuild.sourceSha256,browser:ctx.browser().version(),cases,submissions:await calls(),statusReads:await polls(),scope:'Isolated headless Edge, owned media, intercepted pages and Native replies'},null,2));
 } finally {await ctx.close();}

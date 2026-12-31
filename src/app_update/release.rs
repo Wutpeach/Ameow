@@ -41,12 +41,16 @@ pub const BROWSER_FILES: &[&str] = &[
     "browser-extension/cats/classic-dark.png",
     "browser-extension/cats/classic-light.png",
     "browser-extension/cats/ginger.png",
+    "browser-extension/cats/huajuan.png",
+    "browser-extension/cats/huoguo.png",
     "browser-extension/cats/icon-ameow_blue.png",
     "browser-extension/cats/icon-apricot.png",
     "browser-extension/cats/icon-classic-dark.png",
     "browser-extension/cats/icon-classic-light.png",
+    "browser-extension/cats/jojo.png",
     "browser-extension/cats/milk.png",
     "browser-extension/cats/soot.png",
+    "browser-extension/cats/waipi.png",
 ];
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

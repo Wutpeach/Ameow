@@ -67,6 +67,33 @@ fn official_capsules_share_query_and_transfer_without_extractor() -> Result<(), 
     }
     Ok(())
 }
+#[test]
+fn settled_douyin_gap_reports_the_component_failure_in_the_original_attempt() -> Result<(), String> {
+    use crate::download::adapters::automatic::AutomaticAdapter;
+    let h = Harness::new()?;
+    let root = tempfile::tempdir().unwrap();
+    let manager = RuntimeManager::new(root.path().into());
+    let work = tempfile::tempdir_in(h.root.path()).unwrap();
+    let request = ExecutionRequest { accepted: Accepted::new(DownloadIntent {
+        encoding: EncodingPreference::Cpu, clip: None, quality: Quality::Balanced,
+        url: "https://www.douyin.com/jingxuan?modal_id=7722326767524023579".into(),
+        output_dir: work.path().into(),
+    })?, resume: None };
+    let _route = test_support::managed_fixture(vec![request.accepted.intent.url.clone()], PROXY.into());
+    fs::create_dir(root.path().join("extractor-v1")).unwrap();
+    fs::write(root.path().join("extractor-v1/selection.json"), b"invalid").unwrap();
+    let context = ExecutionContext { extractor: Some(&manager), current_page: None, bandwidth: None,
+        connections_per_task: 1, media_observations: &Default::default(), authentication: None,
+        workspace: work.path(), lease: &h.lease, requirements: &h.requirements,
+        control: &Default::default(), observer: Arc::new(|_| {}),
+        admission: Arc::new(|_| panic!("no work was admitted")), events: Arc::new(|_| {}) };
+    let failure = AutomaticAdapter::new(h.requirements.clone()).execute(&request, &context).err().unwrap();
+    assert_eq!(failure.code, "E_EXTRACTOR_IDENTITY");
+    assert_eq!(failure.stage, "runtime");
+    assert!(failure.suggestion.contains("Components"));
+    Ok(())
+}
+
 impl Harness {
     fn new() -> Result<Self, String> {
         let root = tempfile::tempdir().map_err(|e| e.to_string())?;
@@ -104,6 +131,10 @@ impl Harness {
                 let target=if args.windows(2).any(|a| a == ["--batch-file", "-"]) {
                     batch=std::io::read_to_string(std::io::stdin()).unwrap(); Some(batch.trim())
                 } else { args.last().map(String::as_str) };
+                if target == Some("https://www.douyin.com/video/7722326767524023579") {
+                    eprintln!("ERROR: [Douyin] 7722326767524023579: Fresh cookies (not necessarily logged in) are needed");
+                    std::process::exit(1);
+                }
                 if target.is_some_and(|url|matches!(url,
                     "http://comparison.example.org/video" |
                     "https://www.douyin.com/video/7000000000000000001" |
@@ -113,7 +144,7 @@ impl Harness {
                     print!("{}",std::fs::read_to_string(std::env::current_exe().unwrap().with_file_name("managed-map.json")).unwrap());
                     return;
                 }
-                if let Some(url)=args.last().filter(|url|url.starts_with("http://www.xiaohongshu.com/explore/68614ad6000000000b01f1a4")) {
+                if let Some(url)=target.filter(|url|url.starts_with("http://www.xiaohongshu.com/explore/68614ad6000000000b01f1a4")) {
                     let code=if url.ends_with("unknown"){ "unknown" }else{ "unsupported" };
                     let log=std::env::current_exe().unwrap().with_file_name("managed-resolve.txt");
                     writeln!(std::fs::OpenOptions::new().create(true).append(true).open(log).unwrap(),"{code}").unwrap();

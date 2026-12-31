@@ -63,8 +63,11 @@ export function canonicalTarget(url, evidence) {
     if (u.port || u.hash || !evidence.bound || evidence.ordinary_vod !== true || !/^[1-9][0-9]{0,23}$/.test(evidence.id || '')) return null;
     if (host === 'www.douyin.com') {
       const ids=u.searchParams.getAll('modal_id');
-      if (ids.length>1 || ids.length && ids[0]!==evidence.id) return null;
-      if (u.pathname==='/jingxuan' ? ids.length!==1 : u.pathname.replace(/[/]$/,'')!=='/video/'+evidence.id) return null;
+      if (BigInt(evidence.id)>18446744073709551615n || ids.length>1 || ids.length && ids[0]!==evidence.id) return null;
+      const channel=/^[/](?:[a-z][a-z0-9_-]*[/]?)?$/.test(u.pathname) && !/^[/](video|live|note|user|search|login)[/]?$/.test(u.pathname);
+      const modal=ids.length===1 && (channel || /^[/](user|search)([/][^/]+)+[/]?$/.test(u.pathname));
+      const foreground=channel && evidence.foreground===true && evidence.page_url===u.href;
+      if (!modal && !foreground && u.pathname.replace(/[/]$/,'')!=='/video/'+evidence.id) return null;
       return {key:'douyin:'+evidence.id,url:u.origin+'/video/'+evidence.id,duration:evidence.duration};
     }
     if (u.pathname.startsWith('/tv/')) {
@@ -117,6 +120,20 @@ export function mediaDelivery(task,exact) {
 }
 
 // Select existing short edges only. The full list and fallback streams stay on the host.
+export function qualityReason(reason, t) {
+  switch (reason) {
+    case 'login_required': return t('需要登录','Sign in first');
+    case 'access_denied': return t('访问受限','Restricted');
+    case 'detail_missing': return t('缺少详情','No details');
+    case 'work_required': return t('请先选片','Select a video');
+    case 'component_unavailable':
+    case 'unavailable': return t('组件未就绪','Not ready');
+    case 'timeout': return t('读取超时','Timed out');
+    case 'failed': return t('读取失败','Check failed');
+    case 'unknown': return t('尺寸未知','Size unknown');
+    default: return '';
+  }
+}
 export function qualityMenuLevels(levels) {
   const unique = new Map();
   for (const row of levels) {

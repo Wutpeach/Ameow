@@ -87,7 +87,7 @@ function menuBridge(mode='ready') {
   return {...f,queries,options:{...f.message,generation:2}};
 }
 
-test('only an open menu may read current-page quality; exact is a single fresh submission',async()=>{
+test('menu reads current-page quality; exact is a single fresh submission',async()=>{
   const f=menuBridge();
   assert.equal((await f.pages.options(f.sender)).cover,true);assert.equal(f.reads(),0);
   const menu=await f.pages.options(f.sender,f.options);
@@ -98,6 +98,23 @@ test('only an open menu may read current-page quality; exact is a single fresh s
   await f.pages.submit({...f.message,quality:undefined,exact_short_edge:1080},f.sender);
   assert.equal(f.queries.length,1);assert.equal(f.writes.length,1);assert.ok(f.reads()>before);
   assert.equal(f.writes[0].submission.exact_short_edge,1080);assert.equal(f.writes[0].submission.quality,null);
+});
+
+test('hover capture requires the active document and matching read, rechecks access after ping',async()=>{
+  const f=menuBridge();const message={...f.options,prefetch:true};
+  globalThis.ameowPageTools.qualityMenu.hidden=true;
+  globalThis.ameowPageTools.qualityRead={generation:2};
+  await assert.rejects(f.pages.options(f.sender,message),/E_PAGE_TARGET/);
+  assert.equal(f.calls.length,0);
+  f.sender.tab.active=true;
+  assert.equal((await f.pages.options(f.sender,message)).levels[0].short_edge,1080);
+  const send=f.pages.api.runtime.sendNativeMessage;
+  f.pages.api.runtime.sendNativeMessage=async(h,m)=>{
+    if(m.operation.operation==='ping')f.pages.api.permissions.contains=async()=>false;
+    return send(h,m);
+  };
+  await assert.rejects(f.pages.options(f.sender,message),/E_PAGE_DISABLED/);
+  assert.equal(f.queries.length,1);assert.equal(f.writes.length,0);
 });
 
 test('lost quality reads never submit; stale or closed menu cannot read body',async()=>{

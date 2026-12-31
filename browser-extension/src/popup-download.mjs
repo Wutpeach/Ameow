@@ -1,5 +1,5 @@
 import { pinterestHost } from './pinterest-player.mjs';
-import { qualityMenuLevels, qualitySize, artifactDelivery, audioStatus } from './page-core.mjs';
+import { qualityReason,qualityMenuLevels, qualitySize, artifactDelivery, audioStatus } from './page-core.mjs';
 import { QUALITY_PRESETS } from './appearance.mjs';
 
 export function setupDownload({tab,host,t,refresh,makeIcon}) {
@@ -135,7 +135,7 @@ export function setupDownload({tab,host,t,refresh,makeIcon}) {
       const {primary,all} = qualityMenuLevels(options.levels || []);
       const presets = QUALITY_PRESETS.filter(p => options.quality?.includes(p));
       if (!all.length) {
-        hint.textContent = presets.length ? t('本次策略 · 未获取到具体画质','Presets only · No resolutions') : t('仅支持默认下载','Default only');
+        hint.textContent = presets.length ? qualityReason(options.reason,t) || t('本次策略 · 未获取到具体画质','Presets only · No resolutions') : t('仅支持默认下载','Default only');
         const limits = [t('最佳可用','Best available'),t('最高 1080p','Up to 1080p'),t('最高 480p','Up to 480p')];
         for (const preset of presets) add(names[preset],limits[QUALITY_PRESETS.indexOf(preset)],preset);
         return;
@@ -154,7 +154,9 @@ export function setupDownload({tab,host,t,refresh,makeIcon}) {
         show(all); hint.nextSibling.focus();
       });
     } catch (error) {
-      if (active()) { close(true); failure(error); }
+      if (!active()) return;
+      if (['E_PAGE_TARGET','E_PAGE_DISABLED','E_PERMISSION'].includes(error.message)) { close(true); failure(error); }
+      else hint.textContent=t('未能读取画质，可按默认下载。','Could not check resolutions. Use default instead.');
     }
   }
   main.onclick = event => {
@@ -179,8 +181,17 @@ export function setupDownload({tab,host,t,refresh,makeIcon}) {
   for (const name of ['pointerdown','focusin']) document.addEventListener(name,event => {
     if (!menu.hidden && !menu.contains(event.target) && !split.contains(event.target)) close();
   });
-  chrome.runtime.onMessage?.addListener(({action,domain}) => {
-    if (action === 'quality-invalidated' && (!domain || host===domain || host.endsWith('.'+domain))) close();
+  chrome.runtime.onMessage?.addListener(({action,domain,reason}) => {
+    if (action!=='quality-invalidated' || menu.hidden || (domain && host!==domain && !host.endsWith('.'+domain))) return;
+    if (reason!=='cookies') return close();
+    generation++;
+    const retry=document.createElement('button');
+    retry.type='button';retry.setAttribute('role','menuitem');
+    retry.textContent=t('会话已变化，重新读取画质','Session changed. Reload resolutions');
+    retry.onclick=event=>{if(event.isTrusted) void open(!event.detail)};
+    const focused=menu.contains(document.activeElement);
+    menu.replaceChildren(retry);
+    if (focused) retry.focus();
   });
   request('popup-binding').then(value => {
     target = value;

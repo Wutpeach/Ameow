@@ -35,6 +35,12 @@ const worker = context.serviceWorkers()[0] || await context.waitForEvent('servic
 const cdp = await context.browser().newBrowserCDPSession();
 const pause = ms => new Promise(r => setTimeout(r, ms));
 function installFixtureResponses(allowedHost) {
+  chrome.runtime.connectNative=host=>{
+    if (host!==allowedHost) throw Error('TEST_NATIVE_HOST_FORBIDDEN');
+    let receive,lost;
+    return {onMessage:{addListener(fn){receive=fn}},onDisconnect:{addListener(fn){lost=fn}},disconnect(){},
+      postMessage(frame){chrome.runtime.sendNativeMessage(host,frame).then(receive,lost)}};
+  };
   const setIcon = chrome.action.setIcon.bind(chrome.action);
   chrome.action.setIcon = async value => { await setIcon(value); await chrome.storage.local.set({fixture_action_icon:value.path}); };
   chrome.runtime.sendNativeMessage = async (host, message) => {
@@ -49,7 +55,7 @@ function installFixtureResponses(allowedHost) {
     if (['submit','submit_cover'].includes(operation)) {
       await chrome.storage.local.set({fixture_submits:[...(fixture.fixture_submits || []),message.operation]});
       if (fixture.fixture_submit_delay_ms) await new Promise(resolve => setTimeout(resolve, fixture.fixture_submit_delay_ms));
-      if (fixture.fixture_submit_error) throw Error(fixture.fixture_submit_error);
+      if (fixture.fixture_submit_error) return {...reply,ok:false,error:fixture.fixture_submit_error};
       return {...reply,accepted:{task_id:'fixture:' + crypto.randomUUID()}};
     }
     if (operation === 'report_extension_identity') return reply;
@@ -95,7 +101,7 @@ try {
     await page.locator('ameow-page-tools').waitFor();
     await page.evaluate(() => { const v = document.querySelector('video'); v.pause(); v.currentTime = 1.25; });
     const host = page.locator('ameow-page-tools'), controls = page.locator('ameow-peek-controls');
-    for (const theme of (entrySmoke ? ['light'] : ['light','dark'])) for (const cat_appearance of (entrySmoke ? ['classic','soot'] : ['classic','ameow_blue','apricot','milk','ginger','soot'])) {
+    for (const theme of (entrySmoke ? ['light'] : ['light','dark'])) for (const cat_appearance of (entrySmoke ? ['classic','soot','huajuan','waipi','jojo','huoguo'] : ['classic','ameow_blue','apricot','milk','ginger','soot','huajuan','waipi','jojo','huoguo'])) {
       await worker.evaluate(value => chrome.storage.local.set({fixture_desktop_appearance:value}),{cat_appearance,theme});
       const popup = await actionPopup();
       // The connection acknowledgement and the desktop appearance reply are independent.
@@ -107,7 +113,7 @@ try {
       }
       (report.popupThemes??=[]).push({site,cat_appearance,theme,initialTheme,renderedTheme});
       assert.equal(renderedTheme,theme);
-      assert.equal(await popup.evaluate('!!document.querySelector(".cat").style.backgroundImage'),true);
+      assert.equal(await popup.evaluate('!!document.querySelector("#download-split") && !document.querySelector(".cat")'),true);
       await popup.screenshot(site + '-' + theme + '-' + cat_appearance + '-popup.png');
       await popup.close(); await page.bringToFront();
       await page.waitForFunction(theme => document.querySelector('ameow-page-tools')?.dataset.theme === theme,theme);

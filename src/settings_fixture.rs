@@ -3,37 +3,119 @@ use serde_json::{Value, json};
 
 #[cfg(any(feature="screen-tools-fixture",feature="notes-fixture"))]
 pub(crate) fn corner_raster(main:Entity<Prototype>,night:bool,output:PathBuf,cx:&mut App) {
-    settings_raster(main, night, output, Page::Features, cx);
+    settings_raster(main, night, output, Page::Features, false, cx);
 }
 #[cfg(any(feature="screen-tools-fixture",feature="notes-fixture"))]
 pub(crate) fn appearance_raster(main:Entity<Prototype>,night:bool,output:PathBuf,cx:&mut App) {
-    settings_raster(main, night, output, Page::General, cx);
+    let menu = output.with_file_name(if night { "cat-menu-dark.png" } else { "cat-menu-light.png" });
+    settings_raster(main.clone(), night, output, Page::General, false, cx);
+    settings_raster(main, night, menu, Page::General, true, cx);
 }
 #[cfg(any(feature="screen-tools-fixture",feature="notes-fixture"))]
-fn settings_raster(main:Entity<Prototype>,night:bool,output:PathBuf,page:Page,cx:&mut App) {
+fn settings_raster(main:Entity<Prototype>,night:bool,output:PathBuf,page:Page,cat_menu:bool,cx:&mut App) {
     let mut projection=Projection::from_main(main.read(cx));
     projection.preview=true;
     projection.night=night;
     projection.desktop_writable=true;
+    let narrow = page == Page::General && night;
+    if page == Page::General {
+        projection.language = if narrow { Language::English } else { Language::Chinese };
+        projection.reduced = narrow;
+    }
+    let dimensions = size(px(if narrow { 520. } else { 580. }), px(440.));
+    let settings = Rc::new(Cell::new(None));
+    let opened = settings.clone();
     let opening=cx.open_window(WindowOptions {
-        window_bounds:Some(WindowBounds::Windowed(Bounds::new(point(px(-3200.),px(100.)),size(px(580.),px(440.))))),
+        window_bounds:Some(WindowBounds::Windowed(Bounds::new(point(px(-3200.),px(100.)),dimensions))),
         titlebar:None,show:false,focus:false,is_resizable:false,
         window_background:WindowBackgroundAppearance::Transparent,..Default::default()
     },move |window,cx| {
-        window.resize(size(px(580.),px(440.)));
+        window.resize(dimensions);
         let view=cx.new(|cx| {
             let mut view=SettingsWindow::new(main,projection,window,cx);
             view.page=page;
-            if page == Page::General { view.scroll.set_offset(point(px(0.),px(-110.))); }
             view
         });
+        opened.set(Some(view.clone()));
         cx.new(|cx|Root::new(view,window,cx).bg(transparent_black()))
     });
     cx.spawn(async move |cx| {
         let handle=opening.await.unwrap();
         cx.background_executor().timer(std::time::Duration::from_millis(180)).await;
-        cx.update_window(handle.into(),|_,window,cx| {window.bounds_changed(cx);let _=window.draw(cx);window.render_to_image().unwrap().save(output).unwrap();window.remove_window();}).unwrap();
+        let view = settings.take().unwrap();
+        let temp = output.with_extension("partial.png");
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.bounds_changed(cx);
+            let _ = window.draw(cx);
+            if cat_menu {
+                let trigger = view.read(cx).acceptance_bounds.borrow()["tray-icon-menu"].center();
+                click_at(trigger, window, cx);
+                let _ = window.draw(cx);
+                let first = view.read(cx).acceptance_snapshot(window, cx);
+                std::fs::write(output.with_extension("first.json"), serde_json::to_vec_pretty(&first).unwrap()).unwrap();
+            }
+        }).unwrap();
+        if cat_menu { cx.background_executor().timer(std::time::Duration::from_millis(220)).await; }
+        cx.update_window(handle.into(), |_, window, cx| {
+            let _ = window.draw(cx);
+            if cat_menu {
+                let state = view.read(cx).acceptance_snapshot(window, cx);
+                std::fs::write(output.with_extension("json"), serde_json::to_vec_pretty(&state).unwrap()).unwrap();
+            }
+            window.render_to_image().unwrap().save(&temp).unwrap();
+        }).unwrap();
+        if cat_menu {
+            let mut trace = Vec::new();
+            for action in ["down", "escape", "trigger", "outside", "trigger", "down", "enter", "enter",
+                           "wheel-top", "pixels", "wheel-end", "wheel-end", "escape", "trigger", "wheel-end", "last"] {
+                cx.update_window(handle.into(), |_, window, cx| {
+                    let _ = window.draw(cx);
+                    let center = |id: &str| view.read(cx).acceptance_bounds.borrow()[id].center();
+                    match action {
+                        "trigger" => click_at(center("tray-icon-menu"), window, cx),
+                        "outside" => click_at(point(px(170.), px(185.)), window, cx),
+                        "wheel-top" | "pixels" | "wheel-end" => {
+                            let position = center("tray-icon-menu") - point(px(0.), px(65.));
+                            let delta = match action {
+                                "pixels" => ScrollDelta::Pixels(point(px(0.), px(-13.))),
+                                "wheel-top" => ScrollDelta::Lines(point(0., 10.)),
+                                _ => ScrollDelta::Lines(point(0., -10.)),
+                            };
+                            window.dispatch_event(PlatformInput::Scroll(ScrollEvent {
+                                position, delta, modifiers: Modifiers::default(),
+                                source: ScrollSource::Pointer, touch_phase: TouchPhase::Moved,
+                            }), cx);
+                        }
+                        "last" => click_at(center(&format!("tray-icon-menu-option-{}", ameow_next::cat_appearance::CatAppearance::ALL.len() - 1)), window, cx),
+                        key => {
+                            let keystroke = Keystroke::parse_with_os(key, cx.platform_info().os).unwrap();
+                            window.dispatch_event(PlatformInput::KeyDown(KeyDownEvent {
+                                keystroke, is_held: false, prefer_character_input: false,
+                            }), cx);
+                        }
+                    }
+                }).unwrap();
+                cx.background_executor().timer(std::time::Duration::from_millis(if night { 40 } else { 180 })).await;
+                cx.update_window(handle.into(), |_, window, cx| {
+                    let _ = window.draw(cx);
+                    let state = view.read(cx).acceptance_snapshot(window, cx);
+                    trace.push(json!({"action":action, "menu":state["selects"][2],
+                        "page_y": f32::from(view.read(cx).scroll.offset().y),
+                        "menu_y": f32::from(view.read(cx).companion_scroll.offset().y)}));
+                }).unwrap();
+            }
+            std::fs::write(output.with_extension("trace.json"), serde_json::to_vec_pretty(&trace).unwrap()).unwrap();
+        }
+        cx.update_window(handle.into(), |_,window,_| window.remove_window()).unwrap();
+        std::fs::rename(temp, output).unwrap();
     }).detach();
+}
+
+#[cfg(any(feature="screen-tools-fixture",feature="notes-fixture"))]
+fn click_at(position: Point<Pixels>, window: &mut Window, cx: &mut App) {
+    window.dispatch_event(PlatformInput::MouseMove(MouseMoveEvent { position, pressed_button: None, modifiers: Modifiers::default() }), cx);
+    window.dispatch_event(PlatformInput::MouseDown(MouseDownEvent { position, button: MouseButton::Left, modifiers: Modifiers::default(), click_count: 1, first_mouse: false }), cx);
+    window.dispatch_event(PlatformInput::MouseUp(MouseUpEvent { position, button: MouseButton::Left, modifiers: Modifiers::default(), click_count: 1 }), cx);
 }
 
 pub(super) fn close_trace(event: &str, window: &Window) {

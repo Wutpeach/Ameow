@@ -299,7 +299,7 @@ impl DownloaderAdapter for YtDlpAdapter {
             })
         })();
         result.map_err(|error: String| {
-            if crate::download::work_identity::WorkKey::parse(&accepted.intent.url).is_none() { let _ = context.write_evidence("adapter-error.log", error.chars().take(65536).collect::<String>().as_bytes()); }
+            if super::anonymous::Target::parse(&accepted.intent.url).is_none() { let _ = context.write_evidence("adapter-error.log", error.chars().take(65536).collect::<String>().as_bytes()); }
             if context.cancelled() {
                 Failure::new(FailureCode::Cancelled, "cleanup")
             } else {
@@ -364,13 +364,18 @@ pub(crate) fn quality_options(accepted:&Accepted,context:&ExecutionContext<'_>)-
     let default=accepted.intent.quality;let mut query=accepted.clone();query.intent.quality=crate::download::request::Quality::Highest;let accepted=&query;
     let route=network::engine_route(&accepted.intent.url).map_err(|_|"E_NETWORK_ENGINE_ROUTE_UNSUPPORTED")?;
     check_generic_destination(accepted,&route)?;
-    let (_,metadata)=resolve_for_inspection(accepted,context,&route,&mut None).map_err(|error| {
-        if context.current_page.is_some_and(|p|p.uses_official()) && !context.cancelled()
-            && official::gap(&diagnostics::classify(&Phase::Resolving,&error)) {
+    let (identity,metadata)=resolve_for_inspection(accepted,context,&route,&mut None).map_err(|error| {
+        let failure = diagnostics::classify(&Phase::Resolving, &error);
+        if super::anonymous::Target::parse(&accepted.intent.url).is_some() && !context.cancelled()
+            && official::gap(&failure) {
             "E_PAGE_RESOLVE_GAP".into()
-        } else { error }
+        } else if failure.engine.is_some() { failure.code } else { error }
     })?;
-    Ok(quality_summary(default,&metadata))
+    let (mut summary, lifetime) = quality_summary(default,&metadata);
+    if matches!(accepted.object, Object::BilibiliShort { .. } | Object::Bilibili { .. }) {
+        summary.work_binding = Some(identity.canonical_key());
+    }
+    Ok((summary, lifetime))
 }
 fn quality_summary(default:crate::download::request::Quality,metadata:&Value)->(crate::download::quality::QualityOptions,std::time::Duration){
     use crate::download::{quality::{QualityOptions,QualityLevel,media_size},current_page::SourceAudio};
@@ -521,6 +526,17 @@ fn apply_output(video: &mut VideoExpectation, actual: &Value, requested: Option<
             _ => return Err("E_MEDIA_UNVERIFIED: missing compatible video codec".into()),
         });
     }
+    if video.height.is_some_and(|height| height != output.height) {
+        return Err("E_MEDIA_INVALID: output policy differs from selected dimensions".into());
+    }
+    // Check selection in encoded coordinates before FFmpeg consumes the display matrix.
+    if facts["autorotate"] == true && output.compatible_mp4 {
+        if matches!(output.rotation, 90 | 270) {
+            std::mem::swap(&mut output.width, &mut output.height);
+        }
+        output.rotation = 0;
+        video.height = Some(output.height);
+    }
     video.output = Some(output);
     Ok(())
 }
@@ -540,7 +556,12 @@ fn output_expectation(actual: &Value) -> Result<crate::download::contract::Video
         return Err("E_MEDIA_INVALID: output policy differs from selected dimensions".into());
     }
     let fps = value["fps"].as_f64().filter(|n| n.is_finite() && *n > 0.);
-    Ok(VideoOutputExpectation { original: None, compatible_mp4: value["compatible_mp4"].as_bool().ok_or_else(missing)?, width, height, fps, audio_channels })
+    let rotation = value.get("rotation").map_or(Some(0), Value::as_i64).ok_or_else(missing)?.rem_euclid(360);
+    let auxiliary = match value.get("auxiliary") {
+        None => Vec::new(),
+        Some(items) => serde_json::from_value(items.clone()).map_err(|_| missing())?,
+    };
+    Ok(VideoOutputExpectation { rotation, auxiliary, original: None, compatible_mp4: value["compatible_mp4"].as_bool().ok_or_else(missing)?, width, height, fps, audio_channels })
 }
 fn check_output_quality(accepted:&Accepted,actual:&Value)->Result<(),String>{
     let measured=&actual["_ameow_output"];

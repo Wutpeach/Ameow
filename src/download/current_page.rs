@@ -174,8 +174,13 @@ impl CurrentPageContext {
                 || !note["video"].is_object() { return Err(invalid()); }
             if !explore && (WorkKey::parse(&wire.document_url).as_ref() != Some(&work)
                 || wire.url != wire.document_url) { return Err(invalid()); }
-        } else if WorkKey::parse(&wire.document_url).as_ref() != Some(&work) {
-            return Err(invalid());
+        } else if WorkKey::from_url(&document).as_ref() != Some(&work) {
+            if !work.matches_douyin_channel(&document) || wire.url != work.canonical(&wire.url) {
+                return Err(invalid());
+            }
+            let video = &value["aweme_detail"]["video"];
+            if !document.query_pairs().any(|(key, _)| key == "modal_id")
+                && !video["duration"].as_f64().is_some_and(|d| d > 0.) { return Err(invalid()); }
         }
         if work.site == WorkSite::Douyin {
             let detail = &value["aweme_detail"];
@@ -276,7 +281,8 @@ impl CurrentPageContext {
         // document was verified separately and remains part of the cache fingerprint.
         let document = url::Url::parse(&wire.document_url).map_err(|_| invalid())?;
         let projected = matches!(document.path().trim_end_matches('/'), "/newlogin" | "/explore")
-            || (self.work.site == WorkSite::Weibo && document.path() == "/");
+            || (self.work.site == WorkSite::Weibo && document.path() == "/")
+            || (self.work.site == WorkSite::Douyin && !self.work.supports_document(&document));
         let snapshot = self.work.canonical(&wire.url);
         let (input, document_url) = if projected { (&snapshot, &snapshot) } else { (&wire.url, &wire.document_url) };
         let value = serde_json::json!({"version":1,"input":input,"current_page":{"document_url":document_url,"content_type":"application/json","body":wire.body},"select_item":null});
@@ -369,6 +375,34 @@ mod tests {
         let (_,page)=CurrentPageContext::validate(w.clone()).unwrap();
         assert!(!page.uses_official());
         assert!(page.official_input().is_err());
+        w.body=w.body.replace(&w.work_id,"7000000000000000002");
+        assert!(CurrentPageContext::validate(w).is_err());
+    }
+    #[test]
+    fn douyin_channel_uses_only_the_bound_work_not_the_pasted_document() {
+        let mut w = wire();
+        w.url = format!("https://www.douyin.com/video/{}", w.work_id);
+        w.body = serde_json::json!({"aweme_detail":{"aweme_id":w.work_id,"video":{"duration":12000,
+            "playAddr":[{"src":"https://example.com/owned.mp4"}]}}}).to_string();
+        for path in ["/follow", "/", "/jingxuan", "/channel-name?tab=1"] {
+            w.document_url = format!("https://www.douyin.com{path}");
+            assert!(WorkKey::parse(&w.document_url).is_none());
+            let (url,page) = CurrentPageContext::validate(w.clone()).unwrap();
+            assert_eq!(url,w.url);
+            assert!(!page.uses_official());
+            let data:serde_json::Value=serde_json::from_slice(&page.request().unwrap().0).unwrap();
+            assert_eq!(data["current_page"]["document_url"],url);
+        }
+        w.document_url = format!("https://www.douyin.com/follow?modal_id={}",w.work_id);
+        assert!(CurrentPageContext::validate(w.clone()).is_ok());
+        for doc in ["http://www.douyin.com/follow", "https://www.douyin.com.evil/follow", "https://user@www.douyin.com/follow",
+            "https://www.douyin.com:444/follow", "https://www.douyin.com/follow#x", "https://www.douyin.com/live",
+            "https://www.douyin.com/video/0", "https://www.douyin.com/follow?modal_id=1", "https://www.douyin.com/follow?modal_id=",
+            "https://www.douyin.com/follow?modal_id=7000000000000000001&modal_id=7000000000000000001"] {
+            w.document_url=doc.into();
+            assert!(CurrentPageContext::validate(w.clone()).is_err(),"{doc}");
+        }
+        w.document_url="https://www.douyin.com/follow".into();
         w.body=w.body.replace(&w.work_id,"7000000000000000002");
         assert!(CurrentPageContext::validate(w).is_err());
     }
