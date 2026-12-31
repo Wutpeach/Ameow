@@ -135,6 +135,7 @@ fn managed_site_session_delivery() -> Result<(), String> {
     let owner = backend.update_test_start_owner();
     let result = (|| -> Result<(), String> {
         let mut results = Vec::new();
+        let mut failed = None;
         for (name, marker, success) in [
             ("missing", 0, false),
             ("granted", 1, true),
@@ -149,7 +150,10 @@ fn managed_site_session_delivery() -> Result<(), String> {
                 "public" => public.store(true, Ordering::Release),
                 _ => {}
             }
-            let job = backend.submit(WORK.into())?;
+            let job = match failed.take() {
+                Some(previous) => backend.retry(previous)?,
+                None => backend.submit(WORK.into())?,
+            };
             let done = wait_until(&backend, |s| {
                 s.jobs.iter().any(|j| {
                     j.job_id == job && j.phase.terminal() && j.resources_released && !j.slot_owned
@@ -157,6 +161,10 @@ fn managed_site_session_delivery() -> Result<(), String> {
             })
             .map_err(|_| "queue timeout")?;
             let row = done.jobs.iter().find(|r| r.job_id == job).unwrap();
+            if !success {
+                assert_eq!(row.phase, JobPhase::Failure);
+                failed = Some(job);
+            }
             let events = std::mem::take(&mut *lock(&hits));
             let code = row.failure.as_ref().map(|f| f.code.as_str());
             let saved = base.join(format!("{name}.mp4"));

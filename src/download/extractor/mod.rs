@@ -10,7 +10,7 @@ use std::{
     fs,
     io::{Read, Write},
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, Mutex, mpsc},
     time::Duration,
 };
 mod offline;
@@ -21,7 +21,7 @@ mod tests;
 const INVALID: &str = "E_EXTRACTOR_IDENTITY";
 const STORAGE: &str = "E_EXTRACTOR_STORAGE";
 const ABSENT: &str = "E_EXTRACTOR_UNCONFIGURED";
-const MISSING: &str = "E_EXTRACTOR_MISSING";
+pub(super) const MISSING: &str = "E_EXTRACTOR_MISSING";
 const STATE: &str = "selection.json";
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ExtractorAction {
@@ -495,6 +495,60 @@ pub fn manage_extractor(
 pub(super) fn cached(root: &Path) -> Result<Arc<OptionalToolLease>, String> {
     Store::configured(root).ok_or(ABSENT)?.cached()
 }
+
+type Prepared = Result<Arc<OptionalToolLease>, String>;
+
+// Only concurrent requests share a result. Later requests must see explicit
+// uninstall/rollback and may retry after a network failure.
+#[derive(Default)]
+pub(super) struct Preparation(Mutex<Option<Vec<mpsc::Sender<Prepared>>>>);
+
+impl Preparation {
+    pub(super) fn run(&self, control: &Control, acquire: impl FnOnce() -> Prepared) -> Prepared {
+        loop {
+            check(control)?;
+            let mut pending = self.0.lock().unwrap_or_else(|e| e.into_inner());
+            let Some(waiters) = pending.as_mut() else {
+                *pending = Some(Vec::new());
+                drop(pending);
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(acquire));
+                let waiters = self
+                    .0
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .take()
+                    .unwrap();
+                let result = result.unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+                let result = result.or_else(|error| {
+                    check(control)?;
+                    Err(error)
+                });
+                for waiter in waiters {
+                    let _ = waiter.send(result.clone());
+                }
+                check(control)?;
+                return result;
+            };
+            let (send, receive) = mpsc::channel();
+            waiters.push(send);
+            drop(pending);
+            loop {
+                check(control)?;
+                match receive.recv_timeout(Duration::from_millis(50)) {
+                    Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                    Err(mpsc::RecvTimeoutError::Disconnected) => return Err(STORAGE.into()),
+                    // Cancellation belongs to the initiating job. A live waiter can take over.
+                    Ok(Err(code)) if code == "E_CANCELLED" => break,
+                    Ok(result) => {
+                        check(control)?;
+                        return result;
+                    }
+                }
+            }
+        }
+    }
+}
+
 pub(super) fn bootstrap(root: &Path, control: &Control) -> Result<Arc<OptionalToolLease>, String> {
     let store = Store::configured(root).ok_or(ABSENT)?;
     store.manage(ExtractorAction::Update, control, true)?;

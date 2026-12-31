@@ -58,7 +58,9 @@ pub(crate) fn douyin_id(url: &Url, video: Option<&str>) -> Result<Option<String>
     if let (Some(path), Some(query)) = (video, modal.as_deref()) && path != query {
         return Err("E_PAGE_TARGET: conflicting Douyin work IDs");
     }
-    video.or(modal.as_deref()).map(|id| decimal(id).ok_or("E_PAGE_TARGET: invalid Douyin work ID")).transpose()
+    video.or(modal.as_deref()).map(|id| {
+        decimal(id).filter(|id| id.parse::<u64>().is_ok()).ok_or("E_PAGE_TARGET: invalid Douyin work ID")
+    }).transpose()
 }
 pub(crate) fn note_id(path: &str) -> Option<&str> {
     let id = path.strip_prefix("/explore/").or_else(|| path.strip_prefix("/discovery/item/"))?;
@@ -80,7 +82,7 @@ impl WorkKey {
         if Self::from_url(url).as_ref() != Some(self) { return false; }
         let path = url.path().trim_end_matches('/');
         match self.site {
-            WorkSite::Douyin if path == "/jingxuan" => false,
+            WorkSite::Douyin => path.starts_with("/video/"),
             WorkSite::Weibo if url.host_str() != Some("m.weibo.cn")
                 && (path == "/newlogin" || path.starts_with("/detail/")) => false,
             _ => true,
@@ -93,13 +95,13 @@ impl WorkKey {
     // Public links may use HTTP. Only normalize for identity comparison, never
     // for session grants, capture validation or choosing a network route.
     pub(crate) fn link_identity(url: &Url) -> Option<Self> {
-        if url.scheme() != "http" { return Self::from_url(url); }
-        let mut identity = url.clone();
-        identity.set_scheme("https").ok()?;
-        Self::from_url(&identity)
+        Self::identify(url, true)
     }
     pub(crate) fn from_url(u: &Url) -> Option<Self> {
-        if u.scheme() != "https"
+        Self::identify(u, false)
+    }
+    fn identify(u: &Url, public_link: bool) -> Option<Self> {
+        if !(u.scheme() == "https" || public_link && u.scheme() == "http")
             || u.port().is_some()
             || !u.username().is_empty()
             || u.password().is_some()
@@ -108,23 +110,35 @@ impl WorkKey {
         }
         if u.fragment().is_some() { return None; }
         let path = u.path().trim_end_matches('/');
-        let (site, id) = match u.host_str()? {
+        let host = match u.host_str()? {
+            "weibo.cn" | "www.weibo.cn" if public_link => "m.weibo.cn",
+            host => host,
+        };
+        let (site, id) = match host {
+            "www.iesdouyin.com" | "iesdouyin.com" if public_link => {
+                let id = path.strip_prefix("/share/video/").or_else(|| path.strip_prefix("/video/"))?;
+                (WorkSite::Douyin, douyin_id(u, Some(id)).ok()??)
+            }
             "www.douyin.com" | "douyin.com" => {
-                let video = if path == "/jingxuan" && u.host_str() == Some("www.douyin.com") {
-                    None
-                } else {
-                    Some(path.strip_prefix("/video/")?)
-                };
+                let video = path.strip_prefix("/video/");
+                if video.is_none() {
+                    let featured = path == "/jingxuan" && (public_link || host == "www.douyin.com");
+                    let modal_page = host == "www.douyin.com" && u.scheme() == "https"
+                        && (u.path() == "/" || path.starts_with("/user/") || path.starts_with("/search/"));
+                    if !featured && !modal_page { return None; }
+                }
                 (WorkSite::Douyin, douyin_id(u, video).ok()??)
             }
             "www.xiaohongshu.com" => {
                 (WorkSite::Xiaohongshu, note_id(path)?.into())
             }
-            "weibo.com" | "www.weibo.com" => {
+            "weibo.com" | "www.weibo.com" | "m.weibo.cn" => {
                 let mut layers = u.query_pairs().filter(|(k, _)| k == "layerid");
                 let layer = layers.next().map(|(_, v)| v);
                 if layers.next().is_some() { return None; }
-                let id = if path == "/newlogin" {
+                let id = if host == "m.weibo.cn" {
+                    weibo_id(path.strip_prefix("/status/").or_else(|| path.strip_prefix("/detail/"))?)?
+                } else if path == "/newlogin" {
                     decimal(layer.as_deref().filter(|v| v.len() == 16)?)?
                 } else {
                     let (user, id) = path.strip_prefix('/')?.split_once('/')?;
@@ -132,10 +146,6 @@ impl WorkKey {
                 };
                 if layer.is_some_and(|v| v != id) { return None; }
                 (WorkSite::Weibo, id)
-            }
-            "m.weibo.cn" => {
-                let id = path.strip_prefix("/status/").or_else(|| path.strip_prefix("/detail/"))?;
-                (WorkSite::Weibo, weibo_id(id)?)
             }
             _ => return None,
         };
@@ -176,15 +186,38 @@ impl WorkKey {
     }
 }
 pub(crate) fn alias(input: &str) -> Option<String> {
-    WorkKey::parse(input).map(|key| key.alias())
+    WorkKey::link_identity(&Url::parse(input).ok()?).map(|key| key.alias())
 }
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]fn quality_jingxuan_identity_is_shared_and_conflicts_reject(){
-        let detail="https://www.douyin.com/video/7723916434111253770";
-        assert_eq!(alias(detail),alias("https://www.douyin.com/jingxuan?modal_id=7723916434111253770"));
-        for url in ["https://www.douyin.com/jingxuan","https://www.douyin.com/jingxuan?modal_id=01","https://www.douyin.com/jingxuan?modal_id=7723916434111253770&modal_id=7723916434111253770","https://www.douyin.com/video/7723916434111253770?modal_id=7723916434111253771"]{assert!(WorkKey::parse(url).is_none());}
+    #[test]
+    fn quality_jingxuan_identity_is_shared_and_conflicts_reject() {
+        let id = "7723916434111253770";
+        let detail = Url::parse(&format!("https://www.douyin.com/video/{id}")).unwrap();
+        let work = WorkKey::from_url(&detail).unwrap();
+        assert!(work.supports_document(&detail));
+        for path in ["/", "/jingxuan", "/user/example", "/search/%E7%8C%AB"] {
+            let page = format!("https://www.douyin.com{path}");
+            let document = Url::parse(&format!("{page}?modal_id={id}")).unwrap();
+            assert_eq!(WorkKey::from_url(&document).as_ref(), Some(&work));
+            assert!(!work.supports_document(&document));
+            assert!(WorkKey::parse(&page).is_none());
+            for invalid in ["", "0", "01", "abc", "18446744073709551616", "42&modal_id=42"] {
+                assert!(WorkKey::parse(&format!("{page}?modal_id={invalid}")).is_none());
+            }
+        }
+        for url in [
+            "https://www.douyin.com/user/?modal_id=42",
+            "https://www.douyin.com/search/?modal_id=42",
+            "https://www.douyin.com/other?modal_id=42",
+            "https://www.douyin.com/video/42?modal_id=43",
+            "https://www.douyin.com/video/42?modal_id=42&modal_id=42",
+            "https://douyin.com/user/example?modal_id=42",
+            "http://www.douyin.com/search/example?modal_id=42",
+        ] {
+            assert!(WorkKey::parse(url).is_none(), "{url}");
+        }
     }
     #[test]
     fn aliases_ignore_share_secrets_and_weibo_spelling() {

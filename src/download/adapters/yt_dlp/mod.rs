@@ -299,7 +299,7 @@ impl DownloaderAdapter for YtDlpAdapter {
             })
         })();
         result.map_err(|error: String| {
-            if crate::download::work_identity::WorkKey::parse(&accepted.intent.url).is_none() { let _ = context.write_evidence("adapter-error.log", error.chars().take(65536).collect::<String>().as_bytes()); }
+            if super::anonymous::Target::parse(&accepted.intent.url).is_none() { let _ = context.write_evidence("adapter-error.log", error.chars().take(65536).collect::<String>().as_bytes()); }
             if context.cancelled() {
                 Failure::new(FailureCode::Cancelled, "cleanup")
             } else {
@@ -364,13 +364,18 @@ pub(crate) fn quality_options(accepted:&Accepted,context:&ExecutionContext<'_>)-
     let default=accepted.intent.quality;let mut query=accepted.clone();query.intent.quality=crate::download::request::Quality::Highest;let accepted=&query;
     let route=network::engine_route(&accepted.intent.url).map_err(|_|"E_NETWORK_ENGINE_ROUTE_UNSUPPORTED")?;
     check_generic_destination(accepted,&route)?;
-    let (_,metadata)=resolve_for_inspection(accepted,context,&route,&mut None).map_err(|error| {
-        if context.current_page.is_some_and(|p|p.uses_official()) && !context.cancelled()
-            && official::gap(&diagnostics::classify(&Phase::Resolving,&error)) {
+    let (identity,metadata)=resolve_for_inspection(accepted,context,&route,&mut None).map_err(|error| {
+        let failure = diagnostics::classify(&Phase::Resolving, &error);
+        if super::anonymous::Target::parse(&accepted.intent.url).is_some() && !context.cancelled()
+            && official::gap(&failure) {
             "E_PAGE_RESOLVE_GAP".into()
-        } else { error }
+        } else if failure.engine.is_some() { failure.code } else { error }
     })?;
-    Ok(quality_summary(default,&metadata))
+    let (mut summary, lifetime) = quality_summary(default,&metadata);
+    if matches!(accepted.object, Object::BilibiliShort { .. } | Object::Bilibili { .. }) {
+        summary.work_binding = Some(identity.canonical_key());
+    }
+    Ok((summary, lifetime))
 }
 fn quality_summary(default:crate::download::request::Quality,metadata:&Value)->(crate::download::quality::QualityOptions,std::time::Duration){
     use crate::download::{quality::{QualityOptions,QualityLevel,media_size},current_page::SourceAudio};

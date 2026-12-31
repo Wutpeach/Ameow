@@ -813,6 +813,10 @@ mod tests {
 
     #[cfg(windows)]
     fn managed_queue_fixture(authorized: bool) -> Result<(tempfile::TempDir, DownloadCoordinator, tempfile::TempDir, Arc<RuntimeLease>, Arc<RuntimeLease>), String> {
+        managed_queue_with_component(authorized, true)
+    }
+    #[cfg(windows)]
+    fn managed_queue_with_component(authorized: bool, installed: bool) -> Result<(tempfile::TempDir, DownloadCoordinator, tempfile::TempDir, Arc<RuntimeLease>, Arc<RuntimeLease>), String> {
         let (tools,mut lease)=super::super::adapters::yt_dlp::route_tests::dispatch_fixture()?;
         let root=tempfile::tempdir().unwrap();let mut backend=DownloadCoordinator::update_test_queue(root.path());
         {let shared=Arc::get_mut(&mut backend.shared).unwrap();shared.services.runtime=shared.manager.clone();}
@@ -821,7 +825,7 @@ mod tests {
         let verified=manager.prepare_cached_observed(&requirements,&Control::default(),Arc::new(|_|{}),|_|{}).map_err(|_|"cache validation")?.ok_or("no verified tools")?;
         fs::write(tools.path().join("managed-real-ytdlp.txt"),verified.file("yt-dlp.exe")?.to_string_lossy().as_bytes()).unwrap();
         let files=&mut Arc::get_mut(&mut lease).unwrap().files;files.remove("aria2c.exe");for name in ["ffmpeg.exe","ffprobe.exe"]{files.insert(name.into(),verified.file(name)?);}
-        backend.provision_local_extractor(std::path::Path::new(&std::env::var_os("AMEOW_TEST_EXTRACTOR").ok_or("component input required")?),&std::env::var("AMEOW_TEST_EXTRACTOR_SHA256").map_err(|_|"component hash")?)?;
+        if installed { provision_fixture_component(&backend)?; }
         if authorized {
             let store=crate::browser_sessions::Store::new(&backend.shared.manager.root);
             store.apply(crate::browser_sessions::Operation::Authorize{site:"xiaohongshu.com".into(),source_id:"a".repeat(32),source_name:"Owned synthetic".into(),grant_id:"b".repeat(32),replaces:None,cookies:vec![crate::browser_sessions::Cookie{domain:".xiaohongshu.com".into(),path:"/".into(),name:"fixture_secret".into(),value:"OWNED_SYNTHETIC_ONLY".into(),secure:false,http_only:true,host_only:false,expires:None}],skipped_partitioned:0})?;
@@ -829,7 +833,21 @@ mod tests {
         Ok((root,backend,tools,lease,verified))
     }
     #[cfg(windows)]
+    fn provision_fixture_component(backend: &DownloadCoordinator) -> Result<(), String> {
+        backend.provision_local_extractor(std::path::Path::new(&std::env::var_os("AMEOW_TEST_EXTRACTOR").ok_or("component input required")?),&std::env::var("AMEOW_TEST_EXTRACTOR_SHA256").map_err(|_|"component hash")?)
+    }
+    #[cfg(windows)]
     fn converge_delivery_case(page_site:Option<super::super::work_identity::WorkSite>,comparison:bool)->Result<(),String>{
+        converge_delivery(page_site, comparison, false)
+    }
+    #[cfg(windows)]
+    #[test]
+    #[ignore="requires verified offline Extractor, runtime and synthetic local media"]
+    fn douyin_first_order_resumes_once_after_component_becomes_ready() -> Result<(),String> {
+        converge_delivery(Some(super::super::work_identity::WorkSite::Douyin), false, true)
+    }
+    #[cfg(windows)]
+    fn converge_delivery(page_site:Option<super::super::work_identity::WorkSite>,comparison:bool, cold:bool)->Result<(),String>{
         use std::{io::{Read,Write},net::TcpListener,sync::atomic::{AtomicBool,Ordering}};
         const WORK:&str="http://www.xiaohongshu.com/explore/68614ad6000000000b01f1a4";
         let media_url:&str=match page_site{Some(super::super::work_identity::WorkSite::Douyin)=>"http://v3.douyinvod.com/managed-owned-fixture.mp4",Some(super::super::work_identity::WorkSite::Weibo)=>"http://video.weibocdn.com/managed-owned-fixture.mp4",_=>"http://v.xhscdn.com/managed-owned-fixture.mp4"};
@@ -851,17 +869,17 @@ mod tests {
         struct OwnedProxy(Arc<AtomicBool>,Option<std::thread::JoinHandle<()>>);
         impl Drop for OwnedProxy{fn drop(&mut self){self.0.store(true,Ordering::Release);if let Some(owner)=self.1.take(){let _=owner.join();}}}
         let proxy_owner=OwnedProxy(stopped.clone(),Some(server));
-        let route=super::super::network::test_support::managed_fixture(vec![WORK.into(),format!("{WORK}?case=unknown"),media_url.into(),"http://comparison.example.org/video".into()],format!("http://{address}"));
-        let (root,backend,tools,lease,verified)=managed_queue_fixture(page_site.is_some() || comparison)?;
+        let route=super::super::network::test_support::managed_fixture(vec![WORK.into(),format!("{WORK}?case=unknown"),media_url.into(),"http://comparison.example.org/video".into(),"https://www.douyin.com/video/7722326767524023579".into()],format!("http://{address}"));
+        let (root,backend,tools,lease,verified)=managed_queue_with_component(page_site.is_some() || comparison, !cold)?;
         let requirements=backend.shared.services.adapter.requirements().subset(&["yt-dlp.exe","ffmpeg.exe","ffprobe.exe"]);
         let site=page_site.unwrap_or(super::super::work_identity::WorkSite::Xiaohongshu);
         let is_douyin=site==super::super::work_identity::WorkSite::Douyin;
         let is_weibo=site==super::super::work_identity::WorkSite::Weibo;
-        let work_id=if is_douyin{"7000000000000000001"}else if is_weibo{"5000000000000001"}else{"68614ad6000000000b01f1a4"};
+        let work_id=if cold{"7722326767524023579"}else if is_douyin{"7000000000000000001"}else if is_weibo{"5000000000000001"}else{"68614ad6000000000b01f1a4"};
         let url=if is_douyin{format!("https://www.douyin.com/video/{work_id}")}else if is_weibo{format!("https://weibo.com/detail/{work_id}")}else{format!("https://www.xiaohongshu.com/explore/{work_id}")};
         let body=if is_douyin{serde_json::json!({"aweme_detail":{"aweme_id":work_id,"video":{"width":1280,"height":720,"play_addr":{"url_list":[media_url]},"has_audio":true}}}).to_string()}else if is_weibo{serde_json::json!({"idstr":work_id,"mid":work_id,"page_info":{"type":"video","object_type":"video","media_info":{"playback_list":[{"play_info":{"url":media_url,"width":1280,"height":720,"video_codec":"h264","audio_codec":"aac"}}]}}}).to_string()}else{String::from_utf8(current_document).unwrap()};
         // This owned fixture exercises supplemental parsing, so use real projection shapes.
-        let document_url=if is_douyin {format!("https://www.douyin.com/jingxuan?modal_id={work_id}")}
+        let document_url=if cold {url.clone()} else if is_douyin {format!("https://www.douyin.com/jingxuan?modal_id={work_id}")}
             else if is_weibo {"https://weibo.com/".into()} else {"https://www.xiaohongshu.com/explore".into()};
         let wire=super::super::current_page::CaptureWire{site,work_id:work_id.into(),tab_id:1,document_id:"owned-converge-fixture".into(),page_epoch:1,url,document_url,body};
         if comparison {
@@ -870,7 +888,22 @@ mod tests {
             let discovered=super::super::adapters::current_page::discover(&page,tools.path(),requirements.environment(tools.path())?,&Control::default(),Arc::new(|_|{}))?;
             fs::write(tools.path().join("managed-map.json"),serde_json::to_vec(&discovered.comparison_metadata("http://comparison.example.org/video")).unwrap()).unwrap();
         }
-        let job=if comparison{backend.submit("http://comparison.example.org/video".into())?}else if page_site.is_some(){backend.submit_current_page(super::super::current_page::PageSubmission{capture:wire,quality:None,exact_short_edge:None,cache_context:None})?}else{backend.submit(WORK.into())?};publish_available(&backend.shared,lease);let shared=backend.shared.clone();let owner=thread::spawn(move||dispatch(shared));
+        publish_available(&backend.shared,lease);
+        let query = page_site.is_none() && !comparison;
+        if query {
+            let before = backend.snapshot();
+            let summary = backend.quality_options(WORK.into(), None, &Control::default())?;
+            assert_eq!(summary.levels.iter().map(|level| level.short_edge).collect::<Vec<_>>(), [720]);
+            assert_eq!(backend.snapshot().revision, before.revision);
+            assert!(backend.snapshot().jobs.is_empty());
+        }
+        let job=if comparison{backend.submit("http://comparison.example.org/video".into())?}else if page_site.is_some(){backend.submit_current_page(super::super::current_page::PageSubmission{capture:wire,quality:None,exact_short_edge:None,cache_context:None})?}else{backend.submit_exact(WORK.into(),None,None,None,Some(720))?};
+        if cold {
+            assert!(lock(&backend.shared.model).records[&job].input.page().unwrap().uses_official());
+            assert!(!backend.current_page_ready());
+            provision_fixture_component(&backend)?;
+        }
+        let shared=backend.shared.clone();let owner=thread::spawn(move||dispatch(shared));
         let done=wait_until(&backend,|snapshot|snapshot.jobs[0].phase.terminal()&&snapshot.jobs[0].resources_released&&!snapshot.jobs[0].slot_owned);
         let next=backend.submit(format!("{WORK}?case=unknown"));let unknown=if let Ok(id)=next{wait_until(&backend,|snapshot|snapshot.jobs.iter().any(|j|j.job_id==id&&j.phase.terminal()&&j.resources_released))}else{Err("counterexample admission failed".into())};
         backend.stop();let settled=wait_until(&backend,|snapshot|snapshot.stopped);owner.join().map_err(|_|"owned dispatcher")?;drop(proxy_owner);drop(route);settled?;
@@ -878,7 +911,7 @@ mod tests {
         let delivered=row.delivered.as_ref().ok_or("single verified file missing")?;assert_eq!((delivered.width,delivered.height),(Some(1280),Some(720)));assert_eq!(fs::metadata(&delivered.path).unwrap().len(),delivered.bytes);assert!(super::super::runtime::hash(fs::File::open(&delivered.path).unwrap())?.eq_ignore_ascii_case(&delivered.sha256));
         let decode=super::super::process_supervisor::run(super::super::process_supervisor::ProcessSpec{executable:verified.file("ffmpeg.exe")?,args:vec!["-v".into(),"error".into(),"-protocol_whitelist".into(),"file,pipe".into(),"-i".into(),delivered.path.to_string_lossy().into_owned(),"-map".into(),"0:v:0".into(),"-map".into(),"0:a:0".into(),"-f".into(),"null".into(),"-".into()],cwd:root.path().into(),env:requirements.environment(root.path())?,stdout_limit:1024,stderr_limit:16384,timeout:Some(Duration::from_secs(20))},&Control::default(),Arc::new(|_|{}))?;assert_eq!(decode.exit_code,0);assert!(decode.facts.resources_releasable());
         let unknown=unknown?;assert_eq!(unknown.jobs[1].failure.as_ref().unwrap().code,"E_ENGINE_FAILED");
-        let negative=unknown.jobs[1].failure.as_ref().unwrap().engine.as_ref().unwrap();assert_eq!(negative.report,crate::download::diagnostics::EngineReport::Unknown);assert_eq!(negative.output,crate::download::diagnostics::EngineOutput::CompleteLines);assert_eq!(negative.exit_code,1);assert_eq!(*lock(&stats),(usize::from(page_site.is_none()&&!comparison),1,false));assert_eq!(backend.quality_parse_count(),0);assert!(lock(&backend.shared.model).records[&job].input.page().is_none_or(|page|page.request().is_err()));
+        let negative=unknown.jobs[1].failure.as_ref().unwrap().engine.as_ref().unwrap();assert_eq!(negative.report,crate::download::diagnostics::EngineReport::Unknown);assert_eq!(negative.output,crate::download::diagnostics::EngineOutput::CompleteLines);assert_eq!(negative.exit_code,1);assert_eq!(*lock(&stats),(2 * usize::from(query),1,false));assert_eq!(backend.quality_parse_count(),usize::from(query));assert!(lock(&backend.shared.model).records[&job].input.page().is_none_or(|page|page.request().is_err()));
         if let Some(evidence)=std::env::var_os("AMEOW_MANAGED_EVIDENCE_ROOT"){
             let evidence=std::path::PathBuf::from(evidence).join(if comparison{"controlled-formats"}else if is_douyin{"douyin-current"}else if is_weibo{"weibo-current"}else if page_site.is_some(){"xhs-current"}else{"anonymous"});let allowed=std::env::current_dir().unwrap().join("evidence/phase5/converge/host");
             assert!(evidence.is_absolute()&&evidence.starts_with(&allowed));fs::create_dir_all(&evidence).unwrap();let saved=evidence.join("queue-delivered.mp4");assert!(!saved.exists());fs::copy(&delivered.path,&saved).unwrap();
@@ -3423,6 +3456,7 @@ struct Record {
     running: Option<RunningAttempt>,
     unverified_owner: Option<Arc<Coordinator>>,
     frozen_identity: Option<String>,
+    share_target: Arc<std::sync::OnceLock<String>>,
     history: Vec<Failure>,
     cancelled: bool,
 }
@@ -3708,6 +3742,7 @@ impl Model {
                 running: None,
                 unverified_owner: None,
                 frozen_identity: frozen,
+                share_target: Default::default(),
                 history: Vec::new(),
                 cancelled: false,
             },
@@ -4146,22 +4181,26 @@ impl DownloadCoordinator {
         self.submit_clip(url, quality, output_dir, None)
     }
     pub fn submit_clip(&self, url: String, quality: Option<Quality>, output_dir: Option<PathBuf>, clip: Option<super::request::ClipRange>) -> Result<u64, String> {
-        self.submit_kind(url, quality, output_dir, clip, false, super::request::RequestedArtifact::Media,None)
+        self.submit_kind(url, quality, output_dir, clip, false, super::request::RequestedArtifact::Media,None,None)
     }
     pub fn submit_exact(&self,url:String,quality:Option<Quality>,output_dir:Option<PathBuf>,clip:Option<super::request::ClipRange>,exact:Option<u64>)->Result<u64,String>{
+        self.submit_bound(url,quality,output_dir,clip,exact,None)
+    }
+    pub(crate) fn submit_bound(&self, url: String, quality: Option<Quality>, output_dir: Option<PathBuf>,
+        clip: Option<super::request::ClipRange>, exact: Option<u64>, binding: Option<String>) -> Result<u64,String> {
         super::quality::validate(quality,exact,clip.is_some())?;
-        self.submit_kind(url,quality,output_dir,clip,false,super::request::RequestedArtifact::Media,exact)
+        self.submit_kind(url,quality,output_dir,clip,false,super::request::RequestedArtifact::Media,exact,binding)
     }
     pub fn inspect(&self, url: String, quality: Quality) -> Result<u64, String> {
-        self.submit_kind(url, Some(quality), None, None, true, super::request::RequestedArtifact::Media,None)
+        self.submit_kind(url, Some(quality), None, None, true, super::request::RequestedArtifact::Media,None,None)
     }
     pub fn submit_audio(&self, url: String) -> Result<u64, String> {
-        self.submit_kind(url, Some(Quality::Highest), None, None, false, super::request::RequestedArtifact::Audio,None)
+        self.submit_kind(url, Some(Quality::Highest), None, None, false, super::request::RequestedArtifact::Audio,None,None)
     }
     pub fn submit_cover(&self, url: String) -> Result<u64, String> {
-        self.submit_kind(url, Some(Quality::Highest), None, None, false, super::request::RequestedArtifact::Cover,None)
+        self.submit_kind(url, Some(Quality::Highest), None, None, false, super::request::RequestedArtifact::Cover,None,None)
     }
-    fn submit_kind(&self, url: String, quality: Option<Quality>, output_dir: Option<PathBuf>, clip: Option<super::request::ClipRange>, inspect_only: bool, artifact: super::request::RequestedArtifact, exact:Option<u64>) -> Result<u64, String> {
+    fn submit_kind(&self, url: String, quality: Option<Quality>, output_dir: Option<PathBuf>, clip: Option<super::request::ClipRange>, inspect_only: bool, artifact: super::request::RequestedArtifact, exact:Option<u64>, binding:Option<String>) -> Result<u64, String> {
         let _ordered = lock(&self.shared.command_gate);
         let settings = lock(&self.shared.model).settings.clone();
         if inspect_only { super::runtime::safe_dir(&self.shared.manager.root)?; }
@@ -4185,7 +4224,14 @@ impl DownloadCoordinator {
             return Err("E_COVER_UNSUPPORTED: cover requires one supported video work".into());
         }
         if inspect_only && matches!(accepted.object, super::request::Object::Gallery { .. }) { return Err("E_OBJECT_UNSUPPORTED: inspection requires one yt-dlp work".into()); }
-        let job = model.accept(accepted, None)?;
+        let binding = if let Some(expected) = binding {
+            if !super::quality_cache::valid_binding(&accepted, &expected) { return Err("E_INVALID_REQUEST".into()); }
+            Some(expected)
+        } else if !inspect_only && artifact.is_media() && (exact.is_some() || quality.is_some()) {
+            self.shared.quality_cache.summary(super::quality_cache::share_key(&accepted))
+                .and_then(|summary| summary.work_binding)
+        } else { None };
+        let job = model.accept(accepted, binding)?;
         model.records.get_mut(&job).ok_or("E_RUNTIME")?.view.inspect_only = inspect_only;
         let requirements = record_requirements(&self.shared.services, &model.records[&job]);
         if !model.preparing && available_lease(&self.shared, &requirements).is_none()
@@ -4281,7 +4327,6 @@ impl DownloadCoordinator {
             .records
             .get(&failed_job)
             .ok_or("E_RETRY: Unknown Job")?;
-        if old.input.page().is_some() { return Err("E_PAGE_CONTEXT_REQUIRED: Click the current work again".into()); }
         if old.view.inspect_only { return Err("E_RETRY: Submit a new inspection explicitly".into()); }
         if !matches!(old.view.phase, JobPhase::Failure | JobPhase::Partial) {
             return Err("E_RETRY: Only failed or partially completed downloads can retry".into());
@@ -4301,12 +4346,21 @@ impl DownloadCoordinator {
             self.shared.publish(&model);
             return Ok(failed_job);
         }
+        // A manual retry starts a URL attempt. The execution owner reads the current
+        // site grant then, without replaying a capture or its prepared streams.
         let accepted = old.view.accepted.clone();
+        if let Some(page) = old.input.page()
+            && super::work_identity::WorkKey::parse(&accepted.intent.url).as_ref() != Some(&page.work)
+        {
+            return Err("E_PAGE_CONTEXT_REQUIRED: Click the current work again".into());
+        }
         let frozen = old
             .frozen_identity
             .clone()
             .or_else(|| old.view.identity.as_ref().map(Identity::canonical_key));
+        let share_target = old.share_target.clone();
         let job = model.accept(accepted, frozen)?;
+        model.records.get_mut(&job).ok_or("E_RUNTIME")?.share_target = share_target;
         self.shared.publish(&model);
         Ok(job)
     }
@@ -4964,6 +5018,15 @@ fn prepare_available(
     lock(&shared.available).first().cloned().ok_or_else(|| PreparationFailure::new(RuntimeComponent::Runtime, PreparationStage::Cache, ErrorCategory::Hash))
 }
 fn dispatch(shared: Arc<Shared>) {
+    // Desktop composition supplies a root source. Headless queues and fixtures do not.
+    let extractor_control = Control::default();
+    let mut extractor_owner = if shared.manager.root_source != super::preparation::RuntimeRootSource::Unknown {
+        let manager = shared.manager.clone();
+        let control = extractor_control.clone();
+        thread::Builder::new().name("extractor-preparation".into()).spawn(move || {
+            let _ = manager.require_extractor(&control);
+        }).ok()
+    } else { None };
     // Background-only bounded read. Never restore Jobs or infer a live preparation from disk.
     if let Ok(file) = std::fs::File::open(shared.manager.root.join("preparation-history.json")) {
         use std::io::Read;
@@ -5476,6 +5539,7 @@ fn dispatch(shared: Arc<Shared>) {
                     attempt as u64,
                     PreparedAttempt {
                         input: record.input.clone(),
+                        share_target: record.share_target.clone(),
                         bandwidth: shared.bandwidth.clone(),
                         connections_per_task,
 
@@ -5518,7 +5582,13 @@ fn dispatch(shared: Arc<Shared>) {
                     && preparation.is_none(),
             )
         };
-        if stopping && no_ownership {
+        if stopping { extractor_control.cancel(); }
+        if extractor_owner.as_ref().is_some_and(JoinHandle::is_finished)
+            && let Some(owner) = extractor_owner.take()
+        {
+            let _ = owner.join();
+        }
+        if stopping && no_ownership && extractor_owner.is_none() {
             drop(prepared.take());
             lock(&shared.available).clear();
             let mut model = lock(&shared.model);
@@ -5656,7 +5726,7 @@ fn assert_first_snapshot_query(queue: &DownloadCoordinator) {
  let retry=queue.retry(job).unwrap();assert_eq!(queue.snapshot().jobs.iter().find(|j|j.job_id==retry).unwrap().accepted.exact_short_edge,Some(2160));
  assert!(queue.submit_exact("https://youtu.be/00000000001".into(),Some(Quality::Saver),None,None,Some(1080)).is_err());
 }
-#[test]fn quality_xhs_share_query_without_capture_is_policy_only_and_keeps_download_semantics(){
+#[test]fn quality_xhs_share_query_without_runtime_keeps_policy_and_download_semantics(){
  let root=tempfile::tempdir().unwrap();let queue=DownloadCoordinator::update_test_queue(root.path());
  let url="https://www.xiaohongshu.com/explore/68614ad6000000000b01f1a4?xsec_token=SYNTHETIC_SHARE&xsec_source=pc_feed";
  let result=queue.quality_options(url.into(),None,&Control::default()).unwrap();assert_eq!(result.reason.as_deref(),Some("policy"));assert!(result.levels.is_empty());
@@ -5672,13 +5742,32 @@ fn assert_first_snapshot_query(queue: &DownloadCoordinator) {
  assert!(queue.submit("https://www.douyin.com/video/7000000000000000001".into()).unwrap_err().starts_with("E_DUPLICATE"));
 }
 fn capture()->CaptureWire{CaptureWire{site:WorkSite::Douyin,work_id:"7000000000000000001".into(),tab_id:1,document_id:"doc-1".into(),page_epoch:1,url:"https://www.douyin.com/video/7000000000000000001?secret=SYNTHETIC_CAPTURE".into(),document_url:"https://www.douyin.com/video/7000000000000000001".into(),body:r#"{"aweme_detail":{"aweme_id":"7000000000000000001","video":{}}}"#.into()}}
-#[test]fn current_page_waiting_expiry_releases_capture_and_retry_requires_click(){
+#[test]
+fn modal_capture_and_paste_bind_the_same_foreground_work() {
+    for path in ["/", "/jingxuan", "/user/self", "/search/example"] {
+        let mut wire = capture();
+        wire.url = format!("https://www.douyin.com/video/{}", wire.work_id);
+        wire.document_url = format!("https://www.douyin.com{path}?modal_id={}", wire.work_id);
+        let (url, page) = CurrentPageContext::validate(wire.clone()).unwrap();
+        assert_eq!(url, wire.url);
+        assert!(!page.uses_official());
+        let request: serde_json::Value = serde_json::from_slice(&page.request().unwrap().0).unwrap();
+        assert_eq!(request["current_page"]["document_url"], wire.url);
+        assert_eq!(crate::download::work_identity::alias(&wire.document_url), Some(page.work.alias()));
+        wire.document_url = wire.document_url.replace(&wire.work_id, "7000000000000000002");
+        assert!(CurrentPageContext::validate(wire).is_err());
+    }
+}
+#[test]fn current_page_waiting_expiry_releases_capture_and_retry_uses_work_url(){
  let root=tempfile::tempdir().unwrap();let queue=DownloadCoordinator::update_test_queue(root.path());
  let(canonical,mut page)=CurrentPageContext::validate(capture()).unwrap();Arc::get_mut(&mut page).unwrap().expire_for_test();
  let job=queue.submit(canonical).unwrap();let mut model=lock(&queue.shared.model);
  model.records.get_mut(&job).unwrap().input=AttemptInput::CurrentPage(page.clone());
  model.expire_current_pages();assert_eq!(model.records[&job].view.phase,JobPhase::Failure);assert!(model.records[&job].view.resources_released);assert!(page.request().is_err());drop(model);
- assert!(queue.retry(job).unwrap_err().starts_with("E_PAGE_CONTEXT_REQUIRED"));
+ let retry=queue.retry(job).unwrap();
+ let model=lock(&queue.shared.model);
+ assert!(model.records[&retry].input.page().is_none());
+ assert_eq!(model.records[&retry].view.accepted.intent.url,"https://www.douyin.com/video/7000000000000000001");
 }
 #[test]
 fn signed_extractor_waits_for_execution_before_installing() {

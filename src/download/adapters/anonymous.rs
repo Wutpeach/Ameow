@@ -5,6 +5,7 @@ use crate::download::{
     diagnostics::{self, Failure},
     network::{self, Route},
     public_transfer as http,
+    request::{Object, recognize},
     sensitive::SensitiveBytes,
     work_identity::{WorkKey, WorkSite},
 };
@@ -49,30 +50,7 @@ impl Target {
                 url,
             });
         }
-        let canonical = match host {
-            "www.iesdouyin.com" | "iesdouyin.com" => {
-                let id = path
-                    .strip_prefix("share/video/")
-                    .or_else(|| path.strip_prefix("video/"))?;
-                format!("https://www.douyin.com/video/{id}")
-            }
-            "weibo.cn" | "www.weibo.cn" => {
-                let id = path
-                    .strip_prefix("status/")
-                    .or_else(|| path.strip_prefix("detail/"))?;
-                let id = crate::download::work_identity::weibo_id(id)?;
-                format!("https://m.weibo.cn/status/{id}")
-            }
-            _ => return None,
-        };
-        let mut canonical = Url::parse(&canonical).ok()?;
-        canonical.set_query(url.query());
-        let work = WorkKey::from_url(&canonical)?;
-        Some(Self {
-            site: work.site,
-            work: Some(work),
-            url,
-        })
+        None
     }
     fn follow(&self, url: Url) -> Result<Self, String> {
         if self.url.scheme() == "https" && url.scheme() != "https" {
@@ -123,8 +101,7 @@ pub(crate) fn is_short_link(input: &str) -> bool {
 }
 pub(crate) fn target_for(request: &ExecutionRequest) -> Option<Target> {
     if request.resume.is_some() || !request.accepted.artifact.is_media()
-        || request.accepted.intent.clip.is_some() || (request.accepted.exact_short_edge.is_some()
-            && WorkKey::parse(&request.accepted.intent.url).is_none())
+        || request.accepted.intent.clip.is_some()
     {
         return None;
     }
@@ -155,102 +132,148 @@ fn offline_spec(context: &ExecutionContext<'_>, executable: std::path::PathBuf)
 }
 pub(super) fn execute(target: Target, request: &ExecutionRequest, context: &ExecutionContext<'_>, component: &crate::download::runtime::OptionalToolLease) -> AdapterResult {
     let run = || -> Result<_, String> {
-        if context.current_page.is_some() {
-            return Err("E_IDENTITY".into());
-        }
-        let (executable, _guard) = component.file()?;
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .map_err(|_| "E_DOCUMENT_NETWORK")?;
-        let document = runtime.block_on(fetch_with(
-            target,
-            context,
-            |url| network::resolve(url.as_str()).map_err(|_| "E_MEDIA_PROXY_UNSUPPORTED".into()),
-            |url| http::resolve(url, context),
-            http::client_builder,
-        ))?;
-        let source = if document.used_session { "authorized_document" } else { "anonymous_document" };
-        let receipt = serde_json::json!({"schema":1,"source":source,"browser_authorization":document.used_session,"request_count":document.requests,"routing":if document.any_proxy{"system_proxy_trusted_routing"}else{"direct_pinned"},"extractor_protocol":1});
-        // Only host-generated facts are retained, even when the upstream attempt had authentication.
-        std::fs::write(
-            context.workspace.join("anonymous-document.json"),
-            serde_json::to_vec(&receipt).map_err(|_| "E_STORAGE")?,
-        )
-        .map_err(|_| "E_STORAGE")?;
-        let (_offline, spec) = offline_spec(context, executable)?;
-        if context.cancelled() { return Err("E_CANCELLED".into()); }
-        let outcome = crate::download::process_supervisor::run_sensitive(
-            spec,
-            document.request(&request.accepted.intent.url)?,
-            context.control,
-            context.observer.clone(),
-        )
-        .map_err(|_| "E_ANONYMOUS_DOCUMENT")?;
-        if context.cancelled() {
-            return Err("E_CANCELLED".into());
-        }
-        if !outcome.facts.resources_releasable()
-            || outcome.facts.stdout_truncated
-            || outcome.facts.stderr_truncated
-            || !outcome.stderr.is_empty()
-        {
-            return Err("E_PAGE_RESPONSE".into());
-        }
-        if outcome.exit_code != 0 {
-            let value: serde_json::Value =
-                serde_json::from_slice(&outcome.stdout).map_err(|_| "E_PAGE_RESPONSE")?;
-            if value["version"] != 1 || value["ok"] != false || !value["result"].is_null() {
-                return Err("E_PAGE_RESPONSE".into());
-            }
-            return Err(match value["error"]["code"].as_str() {
-                Some("login_required") => "E_LOGIN_REQUIRED",
-                Some("verification_required" | "access_denied") => {
-                    "E_ACCESS_DENIED"
-                }
-                Some("media_unavailable") => "E_UNAVAILABLE",
-                _ => "E_ANONYMOUS_DOCUMENT",
-            }
-            .into());
-        }
-        let work = document.target.work.as_ref().ok_or("E_IDENTITY")?.clone();
-        let json = serde_json::from_str::<serde_json::Value>(&document.body).ok();
-        let discovery =
-            super::current_page::parse_anonymous(&outcome.stdout, &work, json.as_ref())?;
-        drop(json);
-        drop(outcome);
-        drop(document);
-        if context.cancelled() { return Err("E_CANCELLED".into()); }
+        let (work, discovery, source) = discover(target, &request.accepted.intent.url, context, component)?;
         let mut media = context.with_workspace(context.workspace());
         media.authentication = None;
         super::current_page::execute_discovery(
-            request,
-            &work,
-            discovery,
-            component.sha256(),
-            source,
-            &media,
+            request, &work, discovery, component.sha256(), source, &media,
         )
     };
-    run().map_err(|code| {
-        diagnostics::known(
-            &code,
-            if code == "E_STORAGE" {
-                "verify"
-            } else {
-                "resolve"
-            },
-        )
-    })
+    run().map_err(|code| diagnostics::known(&code, if code == "E_STORAGE" { "verify" } else { "resolve" }))
 }
-async fn fetch_with(
-    mut target: Target,
+
+pub(crate) fn discover(
+    target: Target,
+    input: &str,
     context: &ExecutionContext<'_>,
+    component: &crate::download::runtime::OptionalToolLease,
+) -> Result<(WorkKey, super::current_page::Discovery, &'static str), String> {
+    if context.current_page.is_some() {
+        return Err("E_IDENTITY".into());
+    }
+    let (executable, _guard) = component.file()?;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|_| "E_DOCUMENT_NETWORK")?;
+    let document = runtime.block_on(fetch_with(
+        target,
+        context,
+        |url| network::resolve(url.as_str()).map_err(|_| "E_MEDIA_PROXY_UNSUPPORTED".into()),
+        |url| http::resolve(url, context),
+        http::client_builder,
+    ))?;
+    let source = if document.used_session { "authorized_document" } else { "anonymous_document" };
+    let receipt = serde_json::json!({"schema":1,"source":source,"browser_authorization":document.used_session,"request_count":document.requests,"routing":if document.any_proxy{"system_proxy_trusted_routing"}else{"direct_pinned"},"extractor_protocol":1});
+    // Only host-generated facts are retained, even when the upstream attempt had authentication.
+    std::fs::write(
+        context.workspace.join("anonymous-document.json"),
+        serde_json::to_vec(&receipt).map_err(|_| "E_STORAGE")?,
+    )
+    .map_err(|_| "E_STORAGE")?;
+    let (_offline, spec) = offline_spec(context, executable)?;
+    if context.cancelled() { return Err("E_CANCELLED".into()); }
+    let outcome = crate::download::process_supervisor::run_sensitive(
+        spec,
+        document.request(input)?,
+        context.control,
+        context.observer.clone(),
+    )
+    .map_err(|_| "E_ANONYMOUS_DOCUMENT")?;
+    if context.cancelled() {
+        return Err("E_CANCELLED".into());
+    }
+    if !outcome.facts.resources_releasable()
+        || outcome.facts.stdout_truncated
+        || outcome.facts.stderr_truncated
+        || !outcome.stderr.is_empty()
+    {
+        return Err("E_PAGE_RESPONSE".into());
+    }
+    if outcome.exit_code != 0 {
+        let value: serde_json::Value =
+            serde_json::from_slice(&outcome.stdout).map_err(|_| "E_PAGE_RESPONSE")?;
+        if value["version"] != 1 || value["ok"] != false || !value["result"].is_null() {
+            return Err("E_PAGE_RESPONSE".into());
+        }
+        return Err(match value["error"]["code"].as_str() {
+            Some("login_required") => "E_LOGIN_REQUIRED",
+            Some("verification_required" | "access_denied") => {
+                "E_ACCESS_DENIED"
+            }
+            Some("media_unavailable") => "E_UNAVAILABLE",
+            Some("identity_conflict") => "E_IDENTITY",
+            Some("target_not_found" | "invalid_document") if document.target.site == WorkSite::Douyin => "E_DOUYIN_DETAIL",
+            _ => "E_ANONYMOUS_DOCUMENT",
+        }
+        .into());
+    }
+    let work = document.target.work.as_ref().ok_or("E_IDENTITY")?.clone();
+    let json = serde_json::from_str::<serde_json::Value>(&document.body).ok();
+    let discovery =
+        super::current_page::parse_anonymous(&outcome.stdout, &work, json.as_ref())?;
+    drop(json);
+    drop(outcome);
+    drop(document);
+    if context.cancelled() { return Err("E_CANCELLED".into()); }
+    Ok((work, discovery, source))
+}
+// Resolve only the public redirect chain. The ordinary attempt owns the final
+// work's authorization until publication and never passes it to the short host.
+pub(crate) fn resolve_share(
+    accepted: &mut crate::download::request::Accepted,
+    context: &ExecutionContext<'_>,
+    binding: Option<&std::sync::OnceLock<String>>,
+) -> Result<(), String> {
+    if !is_short_link(&accepted.intent.url) && !matches!(accepted.object, Object::BilibiliShort { .. }) { return Ok(()); }
+    let target = http::public_url(&accepted.intent.url)?;
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()
+        .map_err(|_| "E_DOCUMENT_NETWORK")?;
+    let (work, _) = runtime.block_on(follow_with(
+        target, context, true,
+        |url| network::resolve(url.as_str()).map_err(|_| "E_MEDIA_PROXY_UNSUPPORTED".into()),
+        |url| http::resolve(url, context), http::client_builder,
+    ))?;
+    if work.scheme() != "https" { return Err("E_URL_UNSAFE".into()); }
+    let mut intent = accepted.intent.clone();
+    intent.url = work.to_string();
+    let resolved = crate::download::request::Accepted::new(intent)?;
+    if let Some(binding) = binding { bind_share(binding, &resolved.object)?; }
+    accepted.intent.url = resolved.intent.url;
+    accepted.object = resolved.object;
+    Ok(())
+}
+
+// A work can require login before the engine has media metadata to admit.
+pub(crate) fn bind_share(binding: &std::sync::OnceLock<String>, object: &Object) -> Result<(), String> {
+    let key = object.provisional_key();
+    if binding.get_or_init(|| key.clone()) != &key { return Err("E_IDENTITY".into()); }
+    Ok(())
+}
+
+async fn fetch_with(
+    target: Target,
+    context: &ExecutionContext<'_>,
+    route_for: impl FnMut(&Url) -> Result<Route, String>,
+    addresses_for: impl FnMut(&Url) -> Result<Vec<SocketAddr>, String>,
+    builder: impl FnMut(&Url, &Route, &[SocketAddr]) -> Result<reqwest::ClientBuilder, String>,
+) -> Result<Document, String> {
+    follow_with(target.url, context, false, route_for, addresses_for, builder).await?.1.ok_or_else(|| "E_IDENTITY".into())
+}
+
+async fn follow_with(
+    mut url: Url,
+    context: &ExecutionContext<'_>,
+    stop_at_work: bool,
     mut route_for: impl FnMut(&Url) -> Result<Route, String>,
     mut addresses_for: impl FnMut(&Url) -> Result<Vec<SocketAddr>, String>,
     mut builder: impl FnMut(&Url, &Route, &[SocketAddr]) -> Result<reqwest::ClientBuilder, String>,
-) -> Result<Document, String> {
-    let page_session = target.work.as_ref().and(context.authentication);
+) -> Result<(Url, Option<Document>), String> {
+    let bili = match recognize(&url) {
+        Ok(Object::BilibiliShort { part, .. }) if stop_at_work => Some(part),
+        _ => None,
+    };
+    let page_session = if stop_at_work || is_short_link(url.as_str()) { None } else { context.authentication };
     let deadline = Instant::now() + DOCUMENT_BUDGET;
     let mut visited = std::collections::HashSet::new();
     let mut any_proxy = false;
@@ -259,12 +282,23 @@ async fn fetch_with(
         if context.cancelled() {
             return Err("E_CANCELLED".into());
         }
-        if !visited.insert(target.url.as_str().to_owned()) {
+        let target = Target::parse(url.as_str());
+        if let Some(requested) = bili {
+            match recognize(&url).map_err(|_| "E_IDENTITY")? {
+                Object::BilibiliShort { part, .. } if part.is_none() || part == requested => {}
+                Object::Bilibili { part, .. } if requested.is_none() || part == requested => return Ok((url, None)),
+                _ => return Err("E_IDENTITY".into()),
+            }
+        } else {
+            let work = &target.as_ref().ok_or("E_IDENTITY")?.work;
+            if stop_at_work && work.is_some() { return Ok((url, None)); }
+        }
+        if !visited.insert(url.as_str().to_owned()) {
             return Err("E_DOCUMENT_INVALID".into());
         }
-        let route = route_for(&target.url)?;
+        let route = route_for(&url)?;
         let addresses = if route == Route::Direct {
-            let addresses = addresses_for(&target.url)?;
+            let addresses = addresses_for(&url)?;
             http::validate_addresses(&addresses.iter().map(SocketAddr::ip).collect::<Vec<_>>())?;
             addresses
         } else {
@@ -272,18 +306,17 @@ async fn fetch_with(
             Vec::new()
         };
         // Target parsing admits only exact platform work/share hosts for both routes.
-        let client = builder(&target.url, &route, &addresses)?
+        let client = builder(&url, &route, &addresses)?
             .build()
             .map_err(|_| "E_DOCUMENT_NETWORK")?;
-        let mut request = client.get(target.url.clone())
+        let mut request = client.get(url.clone())
             .header("Accept", "text/html,application/json")
             .header("Accept-Encoding", "identity")
             .header("User-Agent", "Ameow/0.5 work-document");
-        // Do not upgrade a short-link job to an authenticated one on redirect.
         if let Some(auth) = page_session
-            && target.work.is_some()
-            && target.url.path().trim_end_matches('/') != "/newlogin"
-            && let Some(cookie) = auth.work_page_cookie(&target.url)?
+            && target.as_ref().is_some_and(|t| t.work.is_some())
+            && url.path().trim_end_matches('/') != "/newlogin"
+            && let Some(cookie) = auth.work_page_cookie(&url)?
         {
             request = request.header(reqwest::header::COOKIE, cookie);
             used_session = true;
@@ -311,22 +344,29 @@ async fn fetch_with(
                 .headers()
                 .get(reqwest::header::LOCATION)
                 .and_then(|value| value.to_str().ok())
-                .and_then(|value| target.url.join(value).ok())
+                .and_then(|value| url.join(value).ok())
                 .ok_or("E_URL_UNSAFE")?;
             if used_session && page_session.is_some_and(|auth| auth.contains_page_cookie(next.as_str())) {
                 return Err("E_URL_UNSAFE".into());
             }
-            target = target.follow(next)?;
+            url = if let Some(target) = target {
+                target.follow(next)?.url
+            } else {
+                let next = http::public_url(next.as_str())?;
+                if url.scheme() == "https" && next.scheme() != "https" { return Err("E_URL_UNSAFE".into()); }
+                next
+            };
             continue;
         }
         match response.status().as_u16() {
             200 => {}
-            401 if target.work.is_some() => return Err("E_LOGIN_REQUIRED".into()),
+            401 if target.as_ref().is_some_and(|t| t.work.is_some()) => return Err("E_LOGIN_REQUIRED".into()),
             401 | 403 => return Err("E_ACCESS_DENIED".into()),
             407 => return Err("E_MEDIA_PROXY_UNSUPPORTED".into()),
             429 => return Err("E_RATE_LIMIT".into()),
             _ => return Err("E_DOCUMENT_HTTP".into()),
         }
+        let target = target.ok_or("E_IDENTITY")?;
         if target.work.is_none() {
             return Err("E_IDENTITY".into());
         }
@@ -378,14 +418,14 @@ async fn fetch_with(
         if used_session && page_session.is_some_and(|auth| auth.contains_page_cookie(&body)) {
             return Err("E_DOCUMENT_INVALID".into());
         }
-        return Ok(Document {
+        return Ok((url, Some(Document {
             target,
             body,
             content_type,
             requests: hop + 1,
             any_proxy,
             used_session,
-        });
+        })));
     }
     Err("E_DOCUMENT_INVALID".into())
 }

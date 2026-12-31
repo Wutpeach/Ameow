@@ -304,7 +304,7 @@ fn failure(code: &str) -> Failure {
         | "E_MEDIA_TOO_LARGE" => diagnostics::known(code, "transfer"),
         "E_FORMAT_UNAVAILABLE" => diagnostics::known(code, "resolve"),
         "E_PAGE_CONTEXT_EXPIRED" | "E_PAGE_CONTEXT_REQUIRED" => diagnostics::known(code, "resolve"),
-        "E_EXTRACTOR_UNCONFIGURED" | "E_EXTRACTOR_IDENTITY" => diagnostics::known(code, "runtime"),
+        code if code.starts_with("E_EXTRACTOR_") => diagnostics::known(code, "runtime"),
         "E_PAGE_AUDIO_UNSUPPORTED" | "E_PAGE_CANDIDATE_LIMIT" | "E_PAGE_CANDIDATES_EXHAUSTED" => {
             diagnostics::known(code, "transfer")
         }
@@ -328,9 +328,7 @@ pub(crate) fn execute(
         if page.component().is_err() && !page.uses_official() {
             if page.expired() { return Err("E_PAGE_CONTEXT_EXPIRED".into()); }
             let manager = context.extractor.ok_or("E_EXTRACTOR_UNCONFIGURED")?;
-            page.attach_component(manager.require_extractor(context.control).map_err(|_| {
-                if context.cancelled() { "E_CANCELLED" } else { "E_RUNTIME" }
-            })?);
+            page.attach_component(manager.require_extractor(context.control)?);
         }
         let component=page.component()?;let (_path,_guard)=component.file()?;
         let discovery=match page.take_prepared(){
@@ -366,10 +364,7 @@ pub(super) fn small_browser_mp4(input_source: &str, stream: &Value) -> bool {
 fn transfer_discovery(request:&crate::download::contract::ExecutionRequest,work:&crate::download::work_identity::WorkKey,discovery:Discovery,extractor_sha:&str,input_source:&str,context:&ExecutionContext<'_>,candidate_failure:&mut Option<CurrentPageCandidateFailure>)->Result<crate::download::contract::ProducedArtifact,String>{
     use sha2::Digest;
         let identity = Identity {
-            id: format!(
-                "{:x}",
-                sha2::Sha256::digest(request.accepted.intent.url.as_bytes())
-            ),
+            id: work.alias(),
             title: work.id.clone(),
             site: Site::Generic,
             part: None,

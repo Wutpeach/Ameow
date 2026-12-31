@@ -77,6 +77,102 @@ impl Source for Fixture {
         Ok(bytes)
     }
 }
+
+fn wait_for_subscriber(preparation: &Preparation) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while !preparation
+        .0
+        .lock()
+        .unwrap()
+        .as_ref()
+        .is_some_and(|v| !v.is_empty())
+    {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "download did not join startup"
+        );
+        std::thread::yield_now();
+    }
+}
+
+#[test]
+fn first_download_joins_startup_and_shares_failure_then_retries() {
+    let tmp = tempfile::tempdir().unwrap();
+    let preparation = &Preparation::default();
+    let control = Control::default();
+    let fixture = Fixture::new(vec![vec![1]]);
+    let store = Store {
+        offline: None,
+        dir: tmp.path().join("extractor-v1"),
+        trust: Trust::Signed(release::PRODUCTION.unwrap(), &fixture),
+    };
+    std::thread::scope(|scope| {
+        let result = preparation.run(&control, || {
+            scope.spawn(|| {
+                let download = preparation.run(&Control::default(), || panic!("duplicate install"));
+                assert_eq!(download.err().as_deref(), Some("E_EXTRACTOR_SIGNATURE"));
+            });
+            wait_for_subscriber(preparation);
+            assert!(matches!(store.cached(), Err(e) if e == MISSING));
+            assert!(!store.manage(Status, &control, false).unwrap().ready);
+            assert!(!store.dir.exists());
+            store.manage(Update, &control, true)?;
+            store.cached()
+        });
+        assert_eq!(result.err().as_deref(), Some("E_EXTRACTOR_SIGNATURE"));
+    });
+    assert_eq!(fixture.hits.get(), 2);
+    assert!(!store.dir.join(STATE).exists());
+
+    std::thread::scope(|scope| {
+        let tool = preparation
+            .run(&control, || {
+                scope.spawn(|| {
+                    let download = preparation
+                        .run(&Control::default(), || panic!("duplicate install"))
+                        .unwrap();
+                    download.file().unwrap();
+                });
+                wait_for_subscriber(preparation);
+                let path = store.dir.join("test-only");
+                fs::write(&path, [1]).unwrap();
+                lease(&path, &super::super::hash(&[1u8][..])?)
+            })
+            .unwrap();
+        tool.file().unwrap();
+    });
+}
+
+#[test]
+fn cancelling_waiter_leaves_owner_running_and_cancelled_owner_allows_takeover() {
+    let preparation = Preparation::default();
+    let owner = Control::default();
+    let waiter = Control::default();
+    std::thread::scope(|scope| {
+        let result = preparation.run(&owner, || {
+            let joined = scope.spawn(|| preparation.run(&waiter, || panic!("duplicate install")));
+            wait_for_subscriber(&preparation);
+            waiter.cancel();
+            assert_eq!(joined.join().unwrap().err().as_deref(), Some("E_CANCELLED"));
+            assert!(!owner.is_cancelled());
+            Err(INVALID.into())
+        });
+        assert_eq!(result.err().as_deref(), Some(INVALID));
+    });
+    std::thread::scope(|scope| {
+        let result = preparation.run(&owner, || {
+            scope.spawn(|| {
+                let takeover = preparation.run(&Control::default(), || Err(INVALID.into()));
+                assert_eq!(takeover.err().as_deref(), Some(INVALID));
+            });
+            wait_for_subscriber(&preparation);
+            owner.cancel();
+            check(&owner)?;
+            unreachable!()
+        });
+        assert_eq!(result.err().as_deref(), Some("E_CANCELLED"));
+    });
+}
 #[test]
 fn production_status_is_read_only_and_rejects_fixture_trust() {
     let tmp = tempfile::tempdir().unwrap();
@@ -135,7 +231,24 @@ fn signed_release_offline_and_managed_install() {
     let source = SignedFiles(root.join("extractor"));
     store.offline = None;
     store.trust = Trust::Signed(release::PRODUCTION.unwrap(), &source);
-    let installed = store.manage(Update, &control, true).unwrap();
+    let preparation = Preparation::default();
+    std::thread::scope(|scope| {
+        let tool = preparation
+            .run(&control, || {
+                scope.spawn(|| {
+                    let download = preparation
+                        .run(&Control::default(), || panic!("duplicate install"))
+                        .unwrap();
+                    assert_eq!(download.sha256(), release.digest);
+                });
+                wait_for_subscriber(&preparation);
+                store.manage(Update, &control, true)?;
+                store.cached()
+            })
+            .unwrap();
+        assert_eq!(tool.sha256(), release.digest);
+    });
+    let installed = store.manage(Status, &control, false).unwrap();
     assert!(installed.ready && !installed.local);
     assert_eq!(installed.version.as_deref(), Some(release.version.as_str()));
     let reopened = Store::configured(temp.path()).unwrap();

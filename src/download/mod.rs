@@ -345,6 +345,7 @@ impl Coordinator {
     }
 }
 struct PreparedAttempt {
+    share_target: Arc<std::sync::OnceLock<String>>,
     input: current_page::AttemptInput,
     bandwidth: Arc<bandwidth::Bandwidth>,
     connections_per_task: u8,
@@ -601,13 +602,11 @@ fn execute(
                 }
             }
         });
-        authentication = if prepared.input.page().is_some() || adapters::anonymous::is_short_link(&accepted.intent.url) { None } else { crate::browser_sessions::Store::new(&manager.root).snapshot(&accepted.intent.url, working)? };
-        if let Some(auth) = &authentication { authorization_watch = Some(auth.watch(control.clone())?); }
-        let context = ExecutionContext { extractor: Some(&manager), current_page: prepared.input.page(),
+        let mut context = ExecutionContext { extractor: Some(&manager), current_page: prepared.input.page(),
             bandwidth: Some((&prepared.bandwidth, job)),
             connections_per_task: prepared.connections_per_task,
             media_observations: &media_observations,
-            authentication: authentication.as_ref(),
+            authentication: None,
             workspace: working,
             lease: runtime,
             requirements: &prepared.requirements,
@@ -616,6 +615,16 @@ fn execute(
             admission: admit,
             events,
         };
+        let mut accepted = accepted.clone();
+        if prepared.input.page().is_none() {
+            adapters::anonymous::resolve_share(&mut accepted, &context, Some(&prepared.share_target)).map_err(|code| {
+                adapter_failure = Some(diagnostics::known(&code, "resolve"));
+                code
+            })?;
+            authentication = crate::browser_sessions::Store::new(&manager.root).snapshot(accepted.session_url(), working)?;
+            if let Some(auth) = &authentication { authorization_watch = Some(auth.watch(control.clone())?); }
+            context.authentication = authentication.as_ref();
+        }
         if prepared.inspect_only {
             let result = services.adapter.inspect(&ExecutionRequest { accepted: accepted.clone(), resume: None }, &context)
                 .map_err(|failure| {

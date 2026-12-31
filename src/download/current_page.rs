@@ -276,7 +276,8 @@ impl CurrentPageContext {
         // document was verified separately and remains part of the cache fingerprint.
         let document = url::Url::parse(&wire.document_url).map_err(|_| invalid())?;
         let projected = matches!(document.path().trim_end_matches('/'), "/newlogin" | "/explore")
-            || (self.work.site == WorkSite::Weibo && document.path() == "/");
+            || (self.work.site == WorkSite::Weibo && document.path() == "/")
+            || (self.work.site == WorkSite::Douyin && !self.work.supports_document(&document));
         let snapshot = self.work.canonical(&wire.url);
         let (input, document_url) = if projected { (&snapshot, &snapshot) } else { (&wire.url, &wire.document_url) };
         let value = serde_json::json!({"version":1,"input":input,"current_page":{"document_url":document_url,"content_type":"application/json","body":wire.body},"select_item":null});

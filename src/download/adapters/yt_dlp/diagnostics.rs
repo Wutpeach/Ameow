@@ -227,7 +227,13 @@ pub fn classify(phase: &Phase, evidence: &str) -> Failure {
         // DouyinIE emits this whenever aweme_detail is absent, even if cookies
         // were supplied. It establishes neither a login failure nor a format gap.
         if *phase == Phase::Resolving && cause.starts_with("error: [douyin] ") {
-            "E_DOUYIN_DETAIL"
+            if cause.split_once("] ").and_then(|(_, rest)| rest.split_once(": "))
+                .is_some_and(|(id, message)| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit())
+                    && matches!(message.trim_end_matches('.'), "fresh cookies (not necessarily logged in) are needed" | "fresh cookies needed")) {
+                "E_DOUYIN_DETAIL"
+            } else {
+                "E_ENGINE_FAILED"
+            }
         } else {
             "E_SITE_COOKIES_REQUIRED"
         }

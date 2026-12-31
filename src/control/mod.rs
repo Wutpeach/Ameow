@@ -234,6 +234,8 @@ pub enum Command {
     Submit {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         exact_short_edge: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        work_binding: Option<String>,
         url: String,
         quality: Option<Quality>,
         output_dir: Option<PathBuf>,
@@ -886,6 +888,7 @@ impl Server {
                 Ok(json!({"task_id":format!("{}:{id}",self.instance_id),"job_id":id,"artifact":if audio { "audio" } else { "cover" }}))
             }
             Command::Submit {
+                work_binding,
                 exact_short_edge,
                 url,
                 quality,
@@ -903,7 +906,7 @@ impl Server {
                     ));
                 }
                 if !allowed {return Err(ControlError::new("E_APP_UPDATE_BUSY","Ameow is draining or updating"));}
-                let id=queue.submit_exact(url.clone(),*quality,output_dir.clone(),*clip,*exact_short_edge).map_err(|code|ControlError::new(if code.starts_with("E_QUALITY_") || code=="E_INVALID_REQUEST" {code.as_str()}else{"E_REQUEST_REJECTED"},"Submission was not accepted"))?;
+                let id=queue.submit_bound(url.clone(),*quality,output_dir.clone(),*clip,*exact_short_edge,work_binding.clone()).map_err(|code|ControlError::new(if code.starts_with("E_QUALITY_") || code=="E_INVALID_REQUEST" {code.as_str()}else{"E_REQUEST_REJECTED"},"Submission was not accepted"))?;
                 let reply=CommandReply::Accepted(id);
                 let CommandReply::Accepted(id) = reply else {
                     return Err(ControlError::new(

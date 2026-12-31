@@ -27,7 +27,7 @@ enum PageOperation {
     QualityOptions {url:String,capture:Option<crate::download::current_page::CaptureWire>,cache_context:Option<String>},
     CurrentPageReady {},
     SubmitCurrentPage { submission: crate::download::current_page::PageSubmission },
-    Submit { url: String, clip: Option<crate::download::request::ClipRange>, quality: Option<crate::download::request::Quality>, exact_short_edge: Option<u64> },
+    Submit { url: String, clip: Option<crate::download::request::ClipRange>, quality: Option<crate::download::request::Quality>, exact_short_edge: Option<u64>, work_binding: Option<String> },
     Appearance {},
     SubmitAudio { url: String },
     SubmitCover { url: String },
@@ -119,6 +119,8 @@ mod page_protocol_tests {
             assert!(clip.is_none());
             assert_eq!(actual, quality.map(|quality| match quality { "Highest" => Quality::Highest, "Balanced" => Quality::Balanced, _ => Quality::Saver }));
         }
+        let bound = serde_json::json!({"operation":"submit","url":"https://b23.tv/short","exact_short_edge":720,"work_binding":"bilibili:BV17x411w7KC:2"});
+        assert!(matches!(serde_json::from_value::<PageOperation>(bound), Ok(PageOperation::Submit { work_binding: Some(key), .. }) if key == "bilibili:BV17x411w7KC:2"));
         for extra in [serde_json::json!({"quality":"1080p"}), serde_json::json!({"format_id":"137"}), serde_json::json!({"output_path":"private"})] {
             let mut operation = serde_json::json!({"operation":"submit","url":"https://example.com/video"});
             operation.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
@@ -260,7 +262,7 @@ fn serve_with_identity_directory(input: &mut impl Read, output: &mut impl Write,
                     },
                     operation => {
                         let result = match operation {
-                            PageOperation::Submit { url, clip, quality,exact_short_edge } => crate::control::cli::browser_submit_exact(instance.clone(), url, clip, quality,exact_short_edge, message.request_id.clone()),
+                            PageOperation::Submit { url, clip, quality,exact_short_edge,work_binding } => crate::control::cli::browser_submit_exact(instance.clone(), url, clip, quality,exact_short_edge, work_binding, message.request_id.clone()),
                             PageOperation::SubmitCurrentPage { submission } => if bytes.len()>crate::download::current_page::MAX_WIRE {Err("E_PAGE_TOO_LARGE".into())}else{crate::control::cli::browser_submit_current_page(instance.clone(),submission,message.request_id.clone())},
                             PageOperation::SubmitCover { url } => crate::control::cli::browser_artifact(instance.clone(), crate::control::Command::SubmitCover { url }, message.request_id.clone()),
                             PageOperation::SubmitAudio { url } => crate::control::cli::browser_artifact(instance.clone(), crate::control::Command::SubmitAudio { url }, message.request_id.clone()),

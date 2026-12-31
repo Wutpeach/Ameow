@@ -49,6 +49,7 @@ fn request(instance: &str, id: &str, command: Command) -> Request {
 
 fn submit() -> Command {
     Command::Submit {
+        work_binding: None,
         exact_short_edge:None,
         clip: None,
         url: "https://youtu.be/jNQXAC9IVRw".into(),
@@ -220,7 +221,7 @@ fn error(response: Response) -> String {
 fn fill_normal_receipts(server: &mut Server, queue: &DownloadCoordinator) {
     while server.cache.len() < MAX_MUTATIONS {
         let req = request("instance_current", &format!("ordinary_rejection_{:04}", server.cache.len()),
-            Command::Submit { exact_short_edge:None,url: String::new(), quality: None, output_dir: None, clip: None });
+            Command::Submit { work_binding:None,exact_short_edge:None,url: String::new(), quality: None, output_dir: None, clip: None });
         assert_eq!(error(server.handle(&req, queue, true).0), "E_REQUEST_REJECTED");
     }
 }
