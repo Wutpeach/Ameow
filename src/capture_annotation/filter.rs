@@ -194,6 +194,18 @@ pub(super) fn paint(image: &mut ImageData, object: &Annotation) -> Result<(), St
     if output.width() == 0 || output.height() == 0 {
         return Ok(());
     }
+    if object.style.mask == Mask::Rectangle
+        && object.style.filter == Filter::Blur
+        && output.width() == image.width as usize
+        && output.height() == image.height as usize
+    {
+        return blur(
+            &mut image.rgba,
+            output.width(),
+            output.height(),
+            blur_radii(object),
+        );
+    }
     let mask = if object.style.mask == Mask::Stroke {
         Some(stroke_mask(object, output)?)
     } else {
@@ -289,6 +301,7 @@ fn pixelate_stroke(
 }
 
 fn blur(bytes: &mut [u8], width: usize, height: usize, radii: [usize; 3]) -> Result<(), String> {
+    let mut scratch = buffer(bytes.len())?;
     for pixel in bytes.chunks_exact_mut(4) {
         if pixel[3] == 255 {
             continue;
@@ -297,7 +310,6 @@ fn blur(bytes: &mut [u8], width: usize, height: usize, radii: [usize; 3]) -> Res
             pixel[channel] = ((u32::from(pixel[channel]) * u32::from(pixel[3]) + 127) / 255) as u8;
         }
     }
-    let mut scratch = buffer(bytes.len())?;
     for radius in radii {
         horizontal_pass(bytes, &mut scratch, width, radius);
         vertical_pass(&scratch, bytes, width, height, radius);
@@ -649,6 +661,31 @@ mod tests {
         annotation.style.brush_size = 512;
         paint(&mut actual, &annotation).unwrap();
         assert_eq!(actual, original);
+    }
+
+    #[test]
+    fn full_blur_matches_overlapping_partial_blurs() {
+        let mut original = image(31, 17);
+        for alpha in original.rgba.iter_mut().skip(3).step_by(12) {
+            *alpha = 80;
+        }
+        let mut full = original.clone();
+        let rect = |left, right| object(Mask::Rectangle, Filter::Blur, &[(left, 0.), (right, 17.)]);
+        paint(&mut full, &rect(-1., 32.)).unwrap();
+        for (left, right) in [(0, 20), (11, 31)] {
+            let mut partial = original.clone();
+            paint(&mut partial, &rect(left as f32, right as f32)).unwrap();
+            for y in 0..17 {
+                for x in 0..31 {
+                    let expected = if (left..right).contains(&x) {
+                        &full
+                    } else {
+                        &original
+                    };
+                    assert_eq!(pixel(&partial, x, y), pixel(expected, x, y));
+                }
+            }
+        }
     }
 
     #[test]
