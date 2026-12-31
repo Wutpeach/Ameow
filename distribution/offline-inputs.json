@@ -8,7 +8,7 @@
     },
     "supplement": {
       "bytes": 1096533,
-      "sha256": "e4ca7c911c24d13731fbbae4bdea9f304a9b6675798f00b423358500dfd6bf5c"
+      "sha256": "d364f786337305cc6f08a8cfc2e7e217c5fad9bf1bf6b74f374d42a47eba215b"
     },
     "extractor": {
       "ameow-extractor-windows-x86_64.exe": {
@@ -36,7 +36,7 @@
     },
     "supplement": {
       "bytes": 1120447,
-      "sha256": "85629f77948dfaf98498e7c097c90b67627b730f11b9cfe58fe686c8c7734b37"
+      "sha256": "bbabe1d1547329eb812963ff7ec5c96ef04599c97d0b76cf3e5ddc492fc14e2f"
     },
     "extractor": {
       "ameow-extractor-macos-aarch64": {
