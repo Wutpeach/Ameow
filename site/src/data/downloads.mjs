@@ -1,5 +1,5 @@
 // Match the public release assets, independently of the version being built.
-const version = '0.6.0';
+const version = '0.6.1';
 const base = `https://github.com/Wutpeach/Ameow/releases/download/v${version}`;
 
 export const downloads = {
