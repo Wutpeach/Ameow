@@ -73,7 +73,8 @@ impl Mascot {
                 self.prepared = Some((Pose::default(),night,scale,prepared_pixels(&source)));
             }
             // Crayon Compact has no entrance or idle deformation.
-            return frame.compose(self.prepared.as_ref().map(|(_,_,_,p)|p), alpha, night, scale);
+            let offset_y = if self.appearance == CatAppearance::Jojo { 3. } else { 0. };
+            return frame.compose_offset(self.prepared.as_ref().map(|(_,_,_,p)|p), alpha, night, scale, offset_y);
         }
         let resting = scene == crate::mascot_reveal::scene(1.) && frame.surface <= 60.;
         if alpha > 0. && resting && !self.prepared.as_ref().is_some_and(|(pose, n, s, _)| *pose == self.pose && *n == night && *s == scale) {
@@ -171,12 +172,15 @@ impl SurfaceFrame {
         Bounds::new(carrier.origin + point(origin, origin), size(px(self.surface), px(self.surface)))
     }
     pub(crate) fn compose(self, art: Option<&Pixmap>, alpha: f32, night: bool, scale: f32) -> Pixmap {
+        self.compose_offset(art, alpha, night, scale, 0.)
+    }
+    fn compose_offset(self, art: Option<&Pixmap>, alpha: f32, night: bool, scale: f32, offset_y: f32) -> Pixmap {
         let mut pixels = self.background(night, scale);
         if let Some(art) = art.filter(|_| alpha > 0.) {
             let factor = self.surface * scale / (art.width() - 4) as f32;
             let origin = (self.native - self.surface) * 0.5;
             let offset = origin * scale - 2. * factor;
-            pixels.draw_pixmap(0, 0, art.as_ref(), &tiny_skia::PixmapPaint { opacity: alpha, quality: tiny_skia::FilterQuality::Bilinear, ..Default::default() }, Transform::from_row(factor, 0., 0., factor, offset, offset), None);
+            pixels.draw_pixmap(0, 0, art.as_ref(), &tiny_skia::PixmapPaint { opacity: alpha, quality: tiny_skia::FilterQuality::Bilinear, ..Default::default() }, Transform::from_row(factor, 0., 0., factor, offset, offset + offset_y * scale), None);
         }
         self.apply_mask(&mut pixels, scale);
         pixels
