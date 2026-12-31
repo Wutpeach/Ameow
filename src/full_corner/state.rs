@@ -827,6 +827,9 @@ mod tests {
             CatAppearance::Ginger,
             CatAppearance::Soot,
             CatAppearance::Huajuan,
+            CatAppearance::Waipi,
+            CatAppearance::Jojo,
+            CatAppearance::Huoguo,
         ] {
             let mut p = visible(3);
             p.set_appearance(appearance, 0, false);

@@ -101,7 +101,7 @@ try {
     await page.locator('ameow-page-tools').waitFor();
     await page.evaluate(() => { const v = document.querySelector('video'); v.pause(); v.currentTime = 1.25; });
     const host = page.locator('ameow-page-tools'), controls = page.locator('ameow-peek-controls');
-    for (const theme of (entrySmoke ? ['light'] : ['light','dark'])) for (const cat_appearance of (entrySmoke ? ['classic','soot','huajuan'] : ['classic','ameow_blue','apricot','milk','ginger','soot','huajuan'])) {
+    for (const theme of (entrySmoke ? ['light'] : ['light','dark'])) for (const cat_appearance of (entrySmoke ? ['classic','soot','huajuan','waipi','jojo','huoguo'] : ['classic','ameow_blue','apricot','milk','ginger','soot','huajuan','waipi','jojo','huoguo'])) {
       await worker.evaluate(value => chrome.storage.local.set({fixture_desktop_appearance:value}),{cat_appearance,theme});
       const popup = await actionPopup();
       // The connection acknowledgement and the desktop appearance reply are independent.

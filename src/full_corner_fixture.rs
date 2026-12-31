@@ -251,6 +251,8 @@ pub(super) fn run(root: PathBuf) {
                         "command_ms":command_ms, "download_label":view.live_label(), "stage":format!("{:?}",view.model.stage),
                         "settings":view.downloads.as_ref().and_then(|ui|ui.settings()),
                         "settings_pending":view.downloads.as_ref().is_some_and(|ui|ui.settings_pending),
+                        "classic_when_collapsed":view.desktop_preferences.classic_when_collapsed,
+                        "compact_appearance":view.desktop_preferences.compact_appearance(view.cat_appearance()),
                         "mascot_pose":format!("{:?}",view.mascot.pose),
                         "mascot_next_wake_ms":view.fixture_mascot_wake,
                         "visible":view.native.as_ref().is_some_and(native::Native::visible),

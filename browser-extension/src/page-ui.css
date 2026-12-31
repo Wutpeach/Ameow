@@ -20,7 +20,7 @@ svg { fill:none; stroke:currentColor; stroke-width:1.8; stroke-linecap:round; st
   filter:drop-shadow(.7px 0 0 var(--cat-edge)) drop-shadow(-.7px 0 0 var(--cat-edge))
     drop-shadow(0 .7px 0 var(--cat-edge)) drop-shadow(0 -.7px 0 var(--cat-edge)) drop-shadow(0 1px 1.5px #13213052);
 }
-.toolbar:not([data-expanded]) .download-icon:is([data-cat-key="soot"],[data-cat-key="huajuan"]) {
+.toolbar:not([data-expanded]) .download-icon:is([data-cat-key="soot"],[data-cat-key="huajuan"],[data-cat-key="waipi"],[data-cat-key="jojo"]) {
   --cat-edge:#ffffffca;
 }
 .toolbar[data-small] .download-icon { transform:scale(.75); }

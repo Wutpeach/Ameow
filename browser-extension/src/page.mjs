@@ -321,7 +321,7 @@ class PageVideoTools {
     if (this.download) this.renderCat();
   }
   renderCat() {
-    const family = ['milk','ginger','soot','huajuan'].includes(this.appearance.cat_appearance) ? 'crayon' : 'classic';
+    const family = ['milk','ginger','soot','huajuan','waipi','jojo','huoguo'].includes(this.appearance.cat_appearance) ? 'crayon' : 'classic';
     const art = this.download.querySelector('.download-icon'), key=catAssetName(this.appearance);
     const existing = family==='classic' ? art.querySelector('.classic-cat') : art.querySelector('img');
     if (art.dataset.catKey===key && existing) return;

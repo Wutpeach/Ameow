@@ -20,7 +20,7 @@ fn settings_raster(main:Entity<Prototype>,night:bool,output:PathBuf,page:Page,ca
     let narrow = page == Page::General && night;
     if page == Page::General {
         projection.language = if narrow { Language::English } else { Language::Chinese };
-        projection.reduced = true;
+        projection.reduced = narrow;
     }
     let dimensions = size(px(if narrow { 520. } else { 580. }), px(440.));
     let settings = Rc::new(Cell::new(None));
@@ -50,9 +50,12 @@ fn settings_raster(main:Entity<Prototype>,night:bool,output:PathBuf,page:Page,ca
             if cat_menu {
                 let trigger = view.read(cx).acceptance_bounds.borrow()["tray-icon-menu"].center();
                 click_at(trigger, window, cx);
+                let _ = window.draw(cx);
+                let first = view.read(cx).acceptance_snapshot(window, cx);
+                std::fs::write(output.with_extension("first.json"), serde_json::to_vec_pretty(&first).unwrap()).unwrap();
             }
         }).unwrap();
-        if cat_menu { cx.background_executor().timer(std::time::Duration::from_millis(120)).await; }
+        if cat_menu { cx.background_executor().timer(std::time::Duration::from_millis(220)).await; }
         cx.update_window(handle.into(), |_, window, cx| {
             let _ = window.draw(cx);
             if cat_menu {
@@ -63,14 +66,27 @@ fn settings_raster(main:Entity<Prototype>,night:bool,output:PathBuf,page:Page,ca
         }).unwrap();
         if cat_menu {
             let mut trace = Vec::new();
-            for action in ["down", "escape", "trigger", "outside", "trigger", "down", "enter", "enter", "last"] {
+            for action in ["down", "escape", "trigger", "outside", "trigger", "down", "enter", "enter",
+                           "wheel-top", "pixels", "wheel-end", "wheel-end", "escape", "trigger", "wheel-end", "last"] {
                 cx.update_window(handle.into(), |_, window, cx| {
                     let _ = window.draw(cx);
                     let center = |id: &str| view.read(cx).acceptance_bounds.borrow()[id].center();
                     match action {
                         "trigger" => click_at(center("tray-icon-menu"), window, cx),
                         "outside" => click_at(point(px(170.), px(185.)), window, cx),
-                        "last" => click_at(center("tray-icon-menu-option-6"), window, cx),
+                        "wheel-top" | "pixels" | "wheel-end" => {
+                            let position = center("tray-icon-menu") - point(px(0.), px(65.));
+                            let delta = match action {
+                                "pixels" => ScrollDelta::Pixels(point(px(0.), px(-13.))),
+                                "wheel-top" => ScrollDelta::Lines(point(0., 10.)),
+                                _ => ScrollDelta::Lines(point(0., -10.)),
+                            };
+                            window.dispatch_event(PlatformInput::Scroll(ScrollEvent {
+                                position, delta, modifiers: Modifiers::default(),
+                                source: ScrollSource::Pointer, touch_phase: TouchPhase::Moved,
+                            }), cx);
+                        }
+                        "last" => click_at(center(&format!("tray-icon-menu-option-{}", ameow_next::cat_appearance::CatAppearance::ALL.len() - 1)), window, cx),
                         key => {
                             let keystroke = Keystroke::parse_with_os(key, cx.platform_info().os).unwrap();
                             window.dispatch_event(PlatformInput::KeyDown(KeyDownEvent {
@@ -79,10 +95,13 @@ fn settings_raster(main:Entity<Prototype>,night:bool,output:PathBuf,page:Page,ca
                         }
                     }
                 }).unwrap();
-                cx.background_executor().timer(std::time::Duration::from_millis(40)).await;
+                cx.background_executor().timer(std::time::Duration::from_millis(if night { 40 } else { 180 })).await;
                 cx.update_window(handle.into(), |_, window, cx| {
+                    let _ = window.draw(cx);
                     let state = view.read(cx).acceptance_snapshot(window, cx);
-                    trace.push(json!({"action":action, "menu":state["selects"][2]}));
+                    trace.push(json!({"action":action, "menu":state["selects"][2],
+                        "page_y": f32::from(view.read(cx).scroll.offset().y),
+                        "menu_y": f32::from(view.read(cx).companion_scroll.offset().y)}));
                 }).unwrap();
             }
             std::fs::write(output.with_extension("trace.json"), serde_json::to_vec_pretty(&trace).unwrap()).unwrap();

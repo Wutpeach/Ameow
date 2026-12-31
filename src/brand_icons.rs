@@ -33,6 +33,8 @@ pub fn cat_resource(appearance: ameow_next::cat_appearance::CatAppearance, night
     match appearance {
         CatAppearance::Milk => 105, CatAppearance::Ginger => 106, CatAppearance::Soot => 107,
         CatAppearance::Huajuan => 108,
+        CatAppearance::Waipi => 109,
+        CatAppearance::Jojo => 110, CatAppearance::Huoguo => 111,
         classic => tray_resource(classic.tray_icon(), night),
     }
 }
@@ -72,6 +74,9 @@ pub fn load(resource: u16, size: i32) -> windows::core::Result<HICON> {
                 106 => Some(ameow_next::cat_appearance::CatAppearance::Ginger),
                 107 => Some(ameow_next::cat_appearance::CatAppearance::Soot),
                 108 => Some(ameow_next::cat_appearance::CatAppearance::Huajuan),
+                109 => Some(ameow_next::cat_appearance::CatAppearance::Waipi),
+                110 => Some(ameow_next::cat_appearance::CatAppearance::Jojo),
+                111 => Some(ameow_next::cat_appearance::CatAppearance::Huoguo),
                 _ => None,
             } {
                 let icon = CreateIconFromResourceEx(cat.preview_png(false), true, 0x00030000, size, size, LR_DEFAULTCOLOR)?;
@@ -119,7 +124,7 @@ mod tests {
     #[cfg(target_os = "windows")]
     fn native_cache_keeps_requested_sizes_for_the_same_resource() {
         use windows::Win32::Graphics::Gdi::{DeleteObject, GetObjectW, BITMAP, HGDIOBJ};
-        for resource in [1, 101, 102, 103, 104, 105, 106, 107, 108] {
+        for resource in [1, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111] {
             for size in [16, 32, 20, 24, 40, 48, 64] {
                 let handle = load(resource, size).expect("embedded brand icon");
                 assert_eq!(handle, load(resource, size).unwrap());
