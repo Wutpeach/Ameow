@@ -15,6 +15,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       metadata: ${{ steps.descriptor.outputs.artifact-id }}
+      windows: ${{ steps.paths.outputs.windows }}
       units: ${{ steps.paths.outputs.units }}
       native: ${{ steps.paths.outputs.native }}
     steps:
@@ -104,9 +105,10 @@ jobs:
           if-no-files-found: error
           retention-days: 1
       - id: paths
-        run: python3 -B scripts/pr_checks.py --base HEAD~1 --downloader-scope >> "$GITHUB_OUTPUT"
+        run: python3 -B scripts/pr_checks.py --base HEAD~1 --ci-scope >> "$GITHUB_OUTPUT"
   checks:
     needs: scope
+    if: needs.scope.outputs.windows == 'true'
     runs-on: windows-2025
     timeout-minutes: 45
     steps:
@@ -131,7 +133,9 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         if: steps.scope.outputs.rust == 'true'
         with:
-          key: windows-pr-tests
+          shared-key: windows-2025-msvc-dev
+          key: ${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', 'Cargo.toml', '.cargo/**') }}
+          save-if: 'false'
           cache-bin: false
       - run: python -B scripts/pr_checks.py --base HEAD~1
   downloader-native:
