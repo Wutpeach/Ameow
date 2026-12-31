@@ -34,6 +34,12 @@ enum Gesture {
 }
 
 impl Viewer {
+    pub(super) fn begin_switch(&mut self, w: &Window, previous: Option<Lens>) {
+        self.switching.get_or_insert(PreviousView {
+            viewport: w.viewport_size(),
+            lens: previous,
+        });
+    }
     pub(super) fn sync_light(&mut self, w: &Window) {
         #[cfg(not(test))]
         let thumbnail = self
@@ -227,10 +233,7 @@ impl CaptureEditor {
             self.viewer.lens = Some(lens);
             small
         };
-        self.viewer.switching.get_or_insert(PreviousView {
-            viewport: w.viewport_size(),
-            lens: previous,
-        });
+        self.viewer.begin_switch(w, previous);
         self.resize_pin(next, false, cx);
     }
     pub(super) fn pin_press(&mut self, e: &MouseDownEvent, w: &mut Window, cx: &mut Context<Self>) {

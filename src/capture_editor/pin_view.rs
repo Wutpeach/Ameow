@@ -309,6 +309,14 @@ impl CaptureEditor {
             } else {
                 e.position
             };
+            // A burst can arrive before the HWND reaches the pending bounds.
+            // Keep the screen anchor fixed across those client origins.
+            #[cfg(windows)]
+            let at = if self.plain_pin() && self.viewer.pending.is_some() {
+                at + (native::pin_bounds(w).origin - b.origin)
+            } else {
+                at
+            };
             (wheel_scale(r, b.size, dpi, step), at)
         } else {
             (1. / dpi, point(b.size.width / 2., b.size.height / 2.))
@@ -343,6 +351,12 @@ impl CaptureEditor {
                 );
                 target = inside(target, area);
             }
+        }
+        // As for R, prepare the shadow before WM_SIZE and paint the resized
+        // image in the same turn, once GPUI has the matching viewport.
+        #[cfg(windows)]
+        if scroll.is_some() && self.plain_pin() && target.size != b.size {
+            self.viewer.begin_switch(w, self.viewer.lens);
         }
         if let Some(lens) = self.viewer.lens {
             if scroll.is_some() {

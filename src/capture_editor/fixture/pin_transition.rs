@@ -1,4 +1,4 @@
-//! Exercise R across a real hidden HWND resize, including a competing paint.
+//! Exercise R and wheel zoom across real hidden HWND resizes.
 use super::*;
 use windows::Win32::{
     Foundation::{HWND, LPARAM, LRESULT, WPARAM},
@@ -147,6 +147,94 @@ pub(super) async fn run(view: &Entity<CaptureEditor>, out: &Path, cx: &mut Async
         .unwrap();
     assert_eq!(full.dimensions(), (width, height));
     full.save(out.join("full.png")).unwrap();
+    if std::env::args().any(|a| a == "--wheel") {
+        let mut rows = Vec::new();
+        for (index, (delta, count)) in [
+            (-1., 1),
+            (-1., 1),
+            (-1., 1),
+            (1., 1),
+            (-1., 3),
+            (1., 3),
+            (-1., 1),
+            (1., 1),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let snapshot = index < 6;
+            let (prior, at) = cx
+                .update(|w, cx| {
+                    let b = native::pin_bounds(w);
+                    let at = point(b.size.width * 0.73, b.size.height * 0.29);
+                    TRACE.set(Some(Trace {
+                        hwnd,
+                        start: Instant::now(),
+                        events: Vec::new(),
+                        snapshot,
+                        resized: None,
+                    }));
+                    for _ in 0..count {
+                        w.dispatch_event(
+                            ScrollEvent {
+                                position: at,
+                                delta: ScrollDelta::Lines(point(0., delta)),
+                                ..Default::default()
+                            }
+                            .to_platform_input(),
+                            cx,
+                        );
+                    }
+                    assert!(view.read(cx).viewer.pending.is_some());
+                    mark("wheel-return");
+                    (b, at)
+                })
+                .unwrap();
+            cx.background_executor()
+                .timer(Duration::from_millis(if index < 2 { 120 } else { 8 }))
+                .await;
+            pulse(hwnd);
+            let trace = TRACE.take().unwrap();
+            let (after, end) = cx
+                .update(|w, cx| {
+                    assert!(view.read(cx).viewer.pending.is_none());
+                    (native::pin_bounds(w), w.render_to_image().unwrap())
+                })
+                .unwrap();
+            let err = after.origin
+                + point(
+                    at.x * (after.size.width / prior.size.width),
+                    at.y * (after.size.height / prior.size.height),
+                )
+                - (prior.origin + at);
+            let matches = trace.resized.as_ref().map(|image| image == &end);
+            if let Some(image) = trace.resized {
+                image
+                    .save(out.join(format!("{index}-retained.png")))
+                    .unwrap();
+                end.save(out.join(format!("{index}-end.png"))).unwrap();
+            }
+            let rect = |b: Bounds<Pixels>| {
+                [b.left(), b.top(), b.size.width, b.size.height].map(|v| v.as_f32())
+            };
+            let anchor = [err.x.as_f32() * dpi, err.y.as_f32() * dpi];
+            rows.push(serde_json::json!({
+                "index": index, "steps": count, "delta": delta,
+                "prior": rect(prior), "after": rect(after), "anchor_px": anchor,
+                "retainedMatchesTarget": matches, "events_us": trace.events
+            }));
+            std::fs::write(
+                out.join("wheel.json"),
+                serde_json::to_vec_pretty(&rows).unwrap(),
+            )
+            .unwrap();
+            assert_eq!(matches, snapshot.then_some(true));
+            let event = |name| trace.events.iter().position(|e| e.0 == name).unwrap();
+            assert!(event("size") < event("scene") && event("scene") < event("placed"));
+            assert!(anchor.into_iter().all(|v| v.abs() <= 0.51), "{anchor:?}");
+        }
+        return;
+    }
     let side = (60. * dpi).round() as u32;
     let mut results = vec![];
     let timed = std::env::args().any(|a| a == "--timing");
