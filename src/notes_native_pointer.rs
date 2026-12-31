@@ -15,9 +15,54 @@ pub(in crate::notes_window) struct Pointer {
     inside: Cell<bool>,
     tracking_nonclient: Cell<Option<bool>>,
     drag: Cell<Option<Bounds<Pixels>>>,
+    movement: Cell<MoveLoop>,
+    defer_moves: Cell<bool>,
     releasing_button: Cell<bool>,
     cancelled_press: Cell<bool>,
     changed: Box<dyn Fn(bool, bool)>,
+}
+
+#[derive(Clone, Copy, Default)]
+enum MoveLoop {
+    #[default]
+    Idle,
+    Entered,
+    Moving(Option<LPARAM>),
+}
+
+#[derive(Debug, PartialEq)]
+enum MoveAction {
+    Pass,
+    Defer,
+    Flush(LPARAM),
+}
+
+impl MoveLoop {
+    // Windows moves the HWND and the shadow follows WM_WINDOWPOSCHANGED.
+    // GPUI refreshes the entire editor on every WM_MOVE, even at fixed size.
+    fn handle(state: &Cell<Self>, message: u32, lp: LPARAM, draggable: bool) -> MoveAction {
+        match message {
+            WM_ENTERSIZEMOVE => state.set(Self::Entered),
+            WM_MOVING if draggable && matches!(state.get(), Self::Entered) => {
+                state.set(Self::Moving(None));
+            }
+            WM_MOVE if matches!(state.get(), Self::Moving(_)) => {
+                if !draggable {
+                    state.set(Self::Idle);
+                    return MoveAction::Pass;
+                }
+                state.set(Self::Moving(Some(lp)));
+                return MoveAction::Defer;
+            }
+            WM_EXITSIZEMOVE | WM_CANCELMODE | WM_SIZE | WM_DPICHANGED | WM_SHOWWINDOW | WM_CLOSE => {
+                if let Self::Moving(Some(origin)) = state.take() {
+                    return MoveAction::Flush(origin);
+                }
+            }
+            _ => {}
+        }
+        MoveAction::Pass
+    }
 }
 
 struct PopupPress {
@@ -110,6 +155,8 @@ impl Pointer {
             inside: Cell::new(false),
             tracking_nonclient: Cell::new(None),
             drag: Cell::new(None),
+            movement: Cell::default(),
+            defer_moves: Cell::new(false),
             releasing_button: Cell::new(false),
             cancelled_press: Cell::new(false),
             changed: Box::new(move |inside, cancelled| {
@@ -144,7 +191,13 @@ impl Pointer {
         }
     }
 
-    pub(in crate::notes_window) fn set_drag(&self, drag: Option<Bounds<Pixels>>) {
+    pub(in crate::notes_window) fn pending_origin(&self, scale: f32) -> Option<Point<Pixels>> {
+        let MoveLoop::Moving(Some(lp)) = self.movement.get() else { return None };
+        Some(point(px(lp.0 as i16 as f32 / scale), px((lp.0 >> 16) as i16 as f32 / scale)))
+    }
+
+    pub(in crate::notes_window) fn set_drag(&self, drag: Option<Bounds<Pixels>>, defer_moves: bool) {
+        self.defer_moves.set(drag.is_some() && defer_moves);
         self.drag.set(drag);
     }
 
@@ -267,8 +320,45 @@ unsafe extern "system" fn notes_pointer(
         WM_NCDESTROY => {
             let _ = unsafe { RemoveWindowSubclass(hwnd, Some(notes_pointer), id) };
             drop(unsafe { Rc::from_raw(data as *const Pointer) });
+            return unsafe { DefSubclassProc(hwnd, message, wp, lp) };
         }
         _ => {}
     }
+    match MoveLoop::handle(&pointer.movement, message, lp, pointer.defer_moves.get()) {
+        MoveAction::Defer => return LRESULT(0),
+        MoveAction::Flush(origin) => {
+            // Deliver the last actual client origin, never reposition the HWND.
+            unsafe { SendMessageW(hwnd, WM_MOVE, None, Some(origin)) };
+        }
+        MoveAction::Pass => {}
+    }
     unsafe { DefSubclassProc(hwnd, message, wp, lp) }
+}
+
+#[cfg(test)]
+#[::core::prelude::v1::test]
+fn notes_move_coalesces_only_native_moves_and_flushes_once() {
+    use MoveAction::*;
+    let state = Cell::default();
+    let send = |message, origin| MoveLoop::handle(&state, message, LPARAM(origin), true);
+    assert_eq!(send(WM_MOVE, 1), Pass);
+    assert_eq!(send(WM_ENTERSIZEMOVE, 0), Pass);
+    assert_eq!(send(WM_SIZING, 0), Pass);
+    assert_eq!(send(WM_MOVE, 2), Pass);
+    assert_eq!(send(WM_EXITSIZEMOVE, 0), Pass);
+    send(WM_ENTERSIZEMOVE, 0);
+    send(WM_MOVING, 0);
+    assert_eq!(send(WM_MOVE, 3), Defer);
+    assert_eq!(MoveLoop::handle(&state, WM_MOVE, LPARAM(4), false), Pass);
+    assert_eq!(send(WM_EXITSIZEMOVE, 0), Pass);
+    for end in [WM_EXITSIZEMOVE, WM_CANCELMODE, WM_SIZE, WM_DPICHANGED, WM_SHOWWINDOW, WM_CLOSE] {
+        assert_eq!(send(WM_ENTERSIZEMOVE, 0), Pass);
+        for x in [3, 4, -5] {
+            assert_eq!(send(WM_MOVING, 0), Pass);
+            assert_eq!(send(WM_MOVE, x), Defer);
+        }
+        assert_eq!(send(end, 0), Flush(LPARAM(-5)));
+        assert_eq!(send(WM_EXITSIZEMOVE, 0), Pass);
+        assert_eq!(send(WM_MOVE, 6), Pass);
+    }
 }

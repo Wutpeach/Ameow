@@ -643,6 +643,9 @@ impl NotesWindow {
     }
     fn remember_bounds(&mut self, window: &Window) {
         let b = window.bounds();
+        // A hotkey or capture can hide Notes before Windows ends the move loop.
+        #[cfg(windows)]
+        let b = self.pending_origin(window).map_or(b, |origin| Bounds::new(origin, b.size));
         self.workspace.bounds = Some([
             b.origin.x.into(),
             b.origin.y.into(),
@@ -650,6 +653,10 @@ impl NotesWindow {
             b.size.height.into(),
         ]);
         self.workspace_dirty = true;
+    }
+    #[cfg(windows)]
+    fn pending_origin(&self, window: &Window) -> Option<Point<Pixels>> {
+        self.native_pointer.as_ref()?.pending_origin(window.scale_factor())
     }
     fn remember_position(&mut self) {
         let y = f32::from(self.scroll.offset().y);
