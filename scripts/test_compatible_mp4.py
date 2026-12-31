@@ -32,6 +32,17 @@ class OutputPolicy(unittest.TestCase):
         self.assertIn('-enc_time_base:v:0', args)
         self.assertEqual(args[args.index('-enc_time_base:v:0') + 1], 'demux')
 
+    def test_full_range_avc_preserves_video_only_when_compatible(self):
+        full = dict(self.video, pix_fmt='yuvj420p', color_range='pc', color_space='bt709')
+        for encoder in ('libx264', 'h264_nvenc'):
+            self.assertEqual(policy._options([full, self.audio], encoder=encoder), ('mp4', ['-c', 'copy'], False))
+        self.assertEqual(policy._encoding_kind(policy._options([full, dict(self.audio, codec_name='opus')])[1]), 'audio')
+        for change in [dict(color_range='tv'), dict(color_range=None), dict(pix_fmt='yuvj444p'),
+                       dict(pix_fmt='yuv420p10le'), dict(profile='High 10'), dict(codec_name='hevc', profile='Main')]:
+            self.assertEqual(policy._encoding_kind(policy._options([dict(full, **change)])[1]), 'video')
+        for transfer in ('smpte2084', 'arib-std-b67'):
+            self.assertEqual(policy._options([dict(full, color_transfer=transfer)])[0], 'mkv')
+
     def test_hevc_whole_file_only_preserves_main_and_repairs_risky_audio(self):
         video = dict(self.video, codec_name='hevc', profile='Main', codec_tag_string='hvc1')
         for audio in [[], [self.audio]]:

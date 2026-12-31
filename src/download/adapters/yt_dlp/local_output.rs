@@ -281,6 +281,12 @@ mod tests {
                 {"codec_type":"audio","codec_name":"aac","profile":"LC","channels":2}]});
         let eligible = |info: &Value, required| unchanged_mp4(info, &info["streams"][0], info["streams"].as_array().unwrap(),1280,720,required,1080).is_some();
         assert!(eligible(&source, true));
+        let mut full = source.clone();
+        full["streams"][0]["pix_fmt"] = json!("yuvj420p");
+        full["streams"][0]["color_range"] = json!("pc");
+        assert!(eligible(&full, true));
+        full["streams"][1]["codec_name"] = json!("opus");
+        assert!(!eligible(&full, true));
         let mut hevc = source.clone();
         hevc["streams"][0]["codec_name"] = json!("hevc");
         hevc["streams"][0]["profile"] = json!("Main");
@@ -346,10 +352,12 @@ mod tests {
         let live = std::env::var_os("AMEOW_EXPECT_LIVE_PROGRESS").is_some();
         let mut accepted = Accepted::new(DownloadIntent {
             url: "https://youtu.be/jNQXAC9IVRw".into(), output_dir: workspace.clone(),
-            quality: Quality::Highest, clip: None,
+            quality: if std::env::var_os("AMEOW_LOCAL_BALANCED").is_some() { Quality::Balanced } else { Quality::Highest }, clip: None,
             encoding: if live || skip { crate::download::encoding::EncodingPreference::Cpu } else { Default::default() },
         })?;
         accepted.exact_short_edge = std::env::var("AMEOW_LOCAL_EDGE").ok().map(|s| s.parse().unwrap());
+        accepted.quality_source = Some(crate::download::quality::QualitySource::selected(None, accepted.exact_short_edge));
+        println!("quality {:?} {:?} {:?}", accepted.intent.quality, accepted.quality_source, accepted.exact_short_edge);
         let request = ExecutionRequest { accepted, resume: None };
         let identity = Identity { id: "owned".into(), title: "owned".into(), site: Site::Generic, part: None };
         let audio = AudioContract { source: SourceAudio::Unknown, selected: SourceAudio::Unknown };
@@ -363,7 +371,7 @@ mod tests {
             let VerificationRequirements::Video(plan) = &artifact.verification else { panic!("missing skip verification"); };
             assert!(plan.output.as_ref().unwrap().original.is_some());
         }
-        let verified = VerifierRegistry::video("ffprobe.exe").verify(&artifact, &workspace, &lease,
+        let mut verified = VerifierRegistry::video("ffprobe.exe").verify(&artifact, &workspace, &lease,
             &control, Arc::new(|_| {}))?;
         println!("verified {:?} {:?} {:?}", started.elapsed(), verified.path, verified.facts);
         let mut encoding = false;
@@ -390,6 +398,14 @@ mod tests {
         }
         assert!(!encoding);
         assert_eq!(saw_encoding, std::env::var_os("AMEOW_EXPECT_ENCODING").is_some());
+        if let Ok(destination) = env_path("AMEOW_LOCAL_DESTINATION") {
+            fs::create_dir(&destination).map_err(|e| e.to_string())?;
+            let mut stage = crate::download::output::DestinationStage::create_owned(&mut verified, &destination, 1)?;
+            stage.fill(&verified)?;
+            let saved = stage.publish(&destination, &identity.title)?;
+            assert!(saved.is_file());
+            println!("published {saved:?}");
+        }
         Ok(())
     }
 }

@@ -400,11 +400,26 @@ pub(in crate::download) fn facts(info: &Value, expected: &VideoExpectation) -> R
         extension: actual_extension(info),
     })
 }
+// Match compatible_mp4.py's HDR exclusions for full-range AVC. Rotation and
+// other unrelated side data do not change the pixel format.
+fn full_range_sdr(video: &Value) -> bool {
+    let transfer = video["color_transfer"].as_str();
+    video["color_range"] == "pc"
+        && !matches!(transfer, Some("smpte2084" | "arib-std-b67"))
+        && (video["color_primaries"] != "bt2020" || matches!(transfer, Some(
+            "bt709" | "smpte170m" | "smpte240m" | "gamma22" | "gamma28" |
+            "iec61966-2-1" | "iec61966-2-4" | "bt1361e" | "bt2020-10" | "bt2020-12")))
+        && !video["side_data_list"].as_array().is_some_and(|items| items.iter().any(|item| {
+            let kind = item["side_data_type"].as_str().unwrap_or_default().to_ascii_lowercase();
+            ["mastering display", "content light", "dovi", "hdr"].iter().any(|word| kind.contains(word))
+        }))
+}
 pub(crate) fn copy_codec(video: &Value) -> Option<VideoCodec> {
-    if video["pix_fmt"] != "yuv420p" { return None; }
+    let pixels = video["pix_fmt"].as_str()?;
     match (video["codec_name"].as_str()?, video["profile"].as_str()?) {
-        ("h264", "Baseline" | "Constrained Baseline" | "Main" | "High") => Some(VideoCodec::H264),
-        ("hevc", "Main") => Some(VideoCodec::Hevc),
+        ("h264", "Baseline" | "Constrained Baseline" | "Main" | "High")
+            if pixels == "yuv420p" || (pixels == "yuvj420p" && full_range_sdr(video)) => Some(VideoCodec::H264),
+        ("hevc", "Main") if pixels == "yuv420p" => Some(VideoCodec::Hevc),
         _ => None,
     }
 }
@@ -635,6 +650,18 @@ mod tests {
             original: None, compatible_mp4: true, width: 64, height: 48, fps: Some(60000. / 1001.), audio_channels: vec![6],
         });
         assert!(facts(&info, &plan).is_ok());
+        info["streams"][0]["pix_fmt"] = json!("yuvj420p");
+        info["streams"][0]["color_range"] = json!("pc");
+        assert!(facts(&info, &plan).is_ok());
+        for (key, value) in [("color_range", json!("tv")), ("color_range", Value::Null),
+            ("color_transfer", json!("smpte2084")), ("color_transfer", json!("arib-std-b67")),
+            ("side_data_list", json!([{"side_data_type":"Mastering display metadata"}])),
+            ("color_primaries", json!("bt2020")), ("pix_fmt", json!("yuvj422p"))] {
+            let mut invalid = info.clone();
+            invalid["streams"][0][key] = value;
+            assert!(facts(&invalid, &plan).is_err(), "{key}");
+        }
+        assert!(copy_codec(&json!({"codec_name":"hevc","profile":"Main","pix_fmt":"yuvj420p","color_range":"pc"})).is_none());
         for (key, value) in [("codec_name", json!("vp9")), ("pix_fmt", json!("yuv420p10le")),
             ("profile", json!("High 4:4:4 Predictive")), ("width", json!(32)), ("avg_frame_rate", json!("30/1"))] {
             let mut invalid = info.clone();

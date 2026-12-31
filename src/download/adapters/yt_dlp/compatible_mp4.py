@@ -361,7 +361,9 @@ def _options(streams, preserve_hdr=False, encoder='libx264', whole=True):
             if _keep_hevc(streams, whole):
                 options += ['-tag:v:0', 'hvc1']
                 changed |= stream.get('codec_tag_string') != 'hvc1'
-            elif (stream.get('codec_name') != 'h264' or stream.get('pix_fmt') != 'yuv420p'
+            elif (stream.get('codec_name') != 'h264'
+                    or not (stream.get('pix_fmt') == 'yuv420p'
+                            or (stream.get('pix_fmt') == 'yuvj420p' and stream.get('color_range') == 'pc'))
                     or stream.get('profile') not in ('Baseline', 'Constrained Baseline', 'Main', 'High')):
                 options += [*_video_options(encoder, f':v:{video_index}'),
                             f'-pix_fmt:v:{video_index}', 'yuv420p']
