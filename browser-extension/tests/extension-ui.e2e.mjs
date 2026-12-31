@@ -95,7 +95,7 @@ try {
     await page.locator('ameow-page-tools').waitFor();
     await page.evaluate(() => { const v = document.querySelector('video'); v.pause(); v.currentTime = 1.25; });
     const host = page.locator('ameow-page-tools'), controls = page.locator('ameow-peek-controls');
-    for (const theme of (entrySmoke ? ['light'] : ['light','dark'])) for (const cat_appearance of (entrySmoke ? ['classic','soot'] : ['classic','ameow_blue','apricot','milk','ginger','soot'])) {
+    for (const theme of (entrySmoke ? ['light'] : ['light','dark'])) for (const cat_appearance of (entrySmoke ? ['classic','soot','huajuan'] : ['classic','ameow_blue','apricot','milk','ginger','soot','huajuan'])) {
       await worker.evaluate(value => chrome.storage.local.set({fixture_desktop_appearance:value}),{cat_appearance,theme});
       const popup = await actionPopup();
       // The connection acknowledgement and the desktop appearance reply are independent.
@@ -107,7 +107,7 @@ try {
       }
       (report.popupThemes??=[]).push({site,cat_appearance,theme,initialTheme,renderedTheme});
       assert.equal(renderedTheme,theme);
-      assert.equal(await popup.evaluate('!!document.querySelector(".cat").style.backgroundImage'),true);
+      assert.equal(await popup.evaluate('!!document.querySelector("#download-split") && !document.querySelector(".cat")'),true);
       await popup.screenshot(site + '-' + theme + '-' + cat_appearance + '-popup.png');
       await popup.close(); await page.bringToFront();
       await page.waitForFunction(theme => document.querySelector('ameow-page-tools')?.dataset.theme === theme,theme);

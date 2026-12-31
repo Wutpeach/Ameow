@@ -174,12 +174,16 @@ fn resolve<T>(
     let services = catalogue.services();
     let root = &services.runtime.root;
     let saving = destination.is_some();
-    if url.bytes().any(|b| b.is_ascii_control() || b == b' ')
-        || super::quality::share_query_policy_only(&url)
+    if url.bytes().any(|b| b.is_ascii_control() || b == b' ') {
+        return Err(UNAVAILABLE);
+    }
+    let parsed = request::validate_public_url(&url).map_err(|_| UNAVAILABLE)?;
+    // Signed share queries are for the video extractor, not the subtitle probe.
+    if parsed.host_str() == Some("www.xiaohongshu.com")
+        && parsed.query().is_some_and(|query| !query.is_empty())
     {
         return Err(UNAVAILABLE);
     }
-    request::validate_public_url(&url).map_err(|_| UNAVAILABLE)?;
     super::runtime::safe_dir(root).map_err(|_| UNAVAILABLE)?;
     let accepted = Accepted::new(DownloadIntent {
         url,

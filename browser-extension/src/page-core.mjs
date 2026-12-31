@@ -118,6 +118,20 @@ export function mediaDelivery(task,exact) {
 }
 
 // Select existing short edges only. The full list and fallback streams stay on the host.
+export function qualityReason(reason, t) {
+  switch (reason) {
+    case 'login_required': return t('需要登录','Sign in first');
+    case 'access_denied': return t('访问受限','Restricted');
+    case 'detail_missing': return t('缺少详情','No details');
+    case 'work_required': return t('请先选片','Select a video');
+    case 'component_unavailable':
+    case 'unavailable': return t('组件未就绪','Not ready');
+    case 'timeout': return t('读取超时','Timed out');
+    case 'failed': return t('读取失败','Check failed');
+    case 'unknown': return t('尺寸未知','Size unknown');
+    default: return '';
+  }
+}
 export function qualityMenuLevels(levels) {
   const unique = new Map();
   for (const row of levels) {

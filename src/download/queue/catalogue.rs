@@ -402,6 +402,7 @@ fn resolve(
             "E_LOGIN_REQUIRED" => "login_required",
             "E_ACCESS_DENIED" | "E_HTTP_FORBIDDEN" | "E_RATE_LIMIT" => "access_denied",
             "E_DOUYIN_DETAIL" => "detail_missing",
+            "E_CURRENT_PAGE_UNAVAILABLE" => "component_unavailable",
             value if value.starts_with("E_PAGE_TARGET:") => "work_required",
             value if value.starts_with("E_EXTRACTOR_") => "component_unavailable",
             _ => "failed",
@@ -430,6 +431,17 @@ mod tests {
         assert!(first.levels.is_empty());
         assert_eq!(first.reason.as_deref(), Some("failed"));
         assert_eq!(first.default_quality, Some(Quality::Balanced));
+        let id = "7000000000000000001";
+        let url = format!("https://www.douyin.com/video/{id}");
+        let capture = CaptureWire {
+            site: crate::download::current_page::WorkSite::Douyin,
+            work_id: id.into(), tab_id: 1, document_id: "doc-1".into(), page_epoch: 1,
+            url: url.clone(), document_url: format!("https://www.douyin.com/jingxuan?modal_id={id}"),
+            body: serde_json::json!({"aweme_detail":{"aweme_id":id,"video":{}}}).to_string(),
+        };
+        let missing = reader.query(url, Some(capture), None).unwrap();
+        assert_eq!(missing.reason.as_deref(), Some("component_unavailable"));
+        assert!(missing.levels.is_empty());
         assert!(!root.join("settings.json").exists());
         std::fs::write(
             root.join("settings.json"),

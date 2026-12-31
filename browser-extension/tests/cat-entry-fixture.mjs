@@ -72,7 +72,13 @@ export function createCatEntryFixture({worker,context,root,pause}) {
   async function keyboardEnter(page){for(let i=0;i<25;i++){await page.keyboard.press('Tab');if(await page.evaluate(()=>window.ameowReadCatState().focused))return;}assert.fail('Tab must reach the primary action');}
   async function basic(page,host,{site,theme,cat_appearance}) {
     await page.emulateMedia({reducedMotion:'no-preference'});await waitArt(host);await reset(page,host);
-    const idle=await catState(host);assert(!idle.highlighted);assert.equal(idle.cue,0);assert.equal(idle.children,2);
+    const idle=await catState(host);assert(!idle.highlighted);assert.equal(idle.cue,0);assert.equal(idle.children,3);
+    assert.equal(await host.locator('.download > .queue-receipt').count(),1);
+    const collapsed=await host.locator('.capsule').evaluate(node=>[getComputedStyle(node).backgroundColor,getComputedStyle(node).boxShadow]);
+    assert.deepEqual(collapsed,['rgba(0, 0, 0, 0)','none']);
+    assert.equal(idle.key,cat_appearance==='classic'?'classic-'+theme:cat_appearance);
+    const filter=await host.locator('.download-icon').evaluate(node=>getComputedStyle(node).filter);
+    assert.match(filter,/drop-shadow/);
     await startCatTrace(page);await move(page,host);await pause(55);
     const opening=await catState(host);assert(opening.highlighted);assert.equal(opening.animations.length,0,'first open must not animate any artwork track');
     await waitPlaying(page);const hovered=await catState(host);
@@ -82,7 +88,7 @@ export function createCatEntryFixture({worker,context,root,pause}) {
     await pause(2300);const settled=await catState(host);assert.equal(settled.animations.length,0,'long hover must not repeat');
     const trace=await stopCatTrace(page);
     await writeFile(join(root,site+'-'+theme+'-'+cat_appearance+'-trace.json'),JSON.stringify(trace,null,2));
-    checkCatTrace(trace,['milk','ginger','soot'].includes(cat_appearance));
+    checkCatTrace(trace,['milk','ginger','soot','huajuan'].includes(cat_appearance));
     await host.locator('.toolbar').screenshot({path:join(root,site+'-'+theme+'-'+cat_appearance+'-capsule.png')});
     await reset(page,host);await page.emulateMedia({reducedMotion:'reduce'});await move(page,host);await pause(60);
     const reduced=await catState(host);assert(reduced.highlighted);assert.equal(reduced.animations.length,0);assert.equal(reduced.toolbarAnimations,0);assert.equal(reduced.toolbarWidth,177);

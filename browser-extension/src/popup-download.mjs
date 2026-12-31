@@ -1,5 +1,5 @@
 import { pinterestHost } from './pinterest-player.mjs';
-import { qualityMenuLevels, qualitySize, artifactDelivery, audioStatus } from './page-core.mjs';
+import { qualityReason,qualityMenuLevels, qualitySize, artifactDelivery, audioStatus } from './page-core.mjs';
 import { QUALITY_PRESETS } from './appearance.mjs';
 
 export function setupDownload({tab,host,t,refresh,makeIcon}) {
@@ -135,7 +135,7 @@ export function setupDownload({tab,host,t,refresh,makeIcon}) {
       const {primary,all} = qualityMenuLevels(options.levels || []);
       const presets = QUALITY_PRESETS.filter(p => options.quality?.includes(p));
       if (!all.length) {
-        hint.textContent = presets.length ? t('本次策略 · 未获取到具体画质','Presets only · No resolutions') : t('仅支持默认下载','Default only');
+        hint.textContent = presets.length ? qualityReason(options.reason,t) || t('本次策略 · 未获取到具体画质','Presets only · No resolutions') : t('仅支持默认下载','Default only');
         const limits = [t('最佳可用','Best available'),t('最高 1080p','Up to 1080p'),t('最高 480p','Up to 480p')];
         for (const preset of presets) add(names[preset],limits[QUALITY_PRESETS.indexOf(preset)],preset);
         return;

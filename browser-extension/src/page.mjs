@@ -1,4 +1,4 @@
-import { qualityMenuLevels, qualitySize, clipRange, formatTime, artifactDelivery, audioStatus } from "./page-core.mjs";
+import { qualityReason,qualityMenuLevels, qualitySize, clipRange, formatTime, artifactDelivery, audioStatus } from "./page-core.mjs";
 import { mediaForPage, sitePlayers } from './player.mjs';
 import styles from "./page-ui.css";
 import cat from "../../assets/brand/tray/macos/ameow-menu-bar-white.svg";
@@ -287,7 +287,7 @@ class PageVideoTools {
     if (this.download) this.renderCat();
   }
   renderCat() {
-    const family = ['milk','ginger','soot'].includes(this.appearance.cat_appearance) ? 'crayon' : 'classic';
+    const family = ['milk','ginger','soot','huajuan'].includes(this.appearance.cat_appearance) ? 'crayon' : 'classic';
     const art = this.download.querySelector('.download-icon'), key=catAssetName(this.appearance);
     const existing = family==='classic' ? art.querySelector('.classic-cat') : art.querySelector('img');
     if (art.dataset.catKey===key && existing) return;
@@ -441,7 +441,7 @@ class PageVideoTools {
       const heading=document.createElement('div');heading.className='quality-heading';
       heading.textContent=levels.length?t('本次指定','This download'):strategies.length?t('本次策略','This download'):t('点击猫头按默认画质下载','Click the cat for default quality');
       const hint=document.createElement('span');
-      hint.textContent=levels.length?(mixed?t('音轨','Audio'):''):strategies.length?({timeout:t('读取超时','Timed out'),unavailable:t('组件未就绪','Not ready'),failed:t('读取失败','Check failed'),unknown:t('尺寸未知','Size unknown')}[options.reason] || t('仅支持策略','Presets only')):'';
+      hint.textContent=levels.length?(mixed?t('音轨','Audio'):''):strategies.length?(qualityReason(options.reason,t) || t('仅支持策略','Presets only')):'';
       heading.append(hint); menu.insertBefore(heading,output);
       if (levels.length) {
         const showLevels = rows => {

@@ -1,4 +1,4 @@
-// From repository root: node browser-extension/tests/popup-download.e2e.mjs <fresh-dir> <12s mp4> [isolated-host-directory]
+// From repository root: node browser-extension/tests/popup-download.e2e.mjs <fresh-dir> <12s mp4> [isolated-host-directory] [versioned-bin-directory]
 import {chromium} from 'playwright-core';
 import {mkdir,readFile,writeFile} from 'node:fs/promises';
 import {join,resolve} from 'node:path';
@@ -99,7 +99,7 @@ try {
   report.checks.push('early exit, no loop, reduced motion');
   if(process.env.AMEOW_MOTION_EVIDENCE==='1') {
     report.motion={};
-    for (const cat_appearance of ['classic','ameow_blue','apricot','milk','ginger','soot']) {
+    for (const cat_appearance of ['classic','ameow_blue','apricot','milk','ginger','soot','huajuan']) {
       await p.mouse.move(70,180);await worker.evaluate(cat_appearance=>chrome.storage.local.set({appearance:{theme:'light',cat_appearance}}),cat_appearance);
       await p.waitForTimeout(550);await cat.hover();
       const start=performance.now(),times=[];
@@ -117,7 +117,8 @@ try {
   if(cold){
     await wait(()=>worker.evaluate(()=>!!globalThis.forwarded));
     const frame=await worker.evaluate(()=>forwarded);assert.equal(frame.operation.operation,'quality_options');
-    const root=join(cold,'owner'),bin=join(cold,'bin'),run=(exe,args,input)=>spawnSync(join(bin,exe),args,{input,env,windowsHide:true,timeout:30000});
+    // Signed offline components are discovered relative to the actual versioned executable path.
+    const root=join(cold,'owner'),bin=process.argv[5] ? resolve(process.argv[5]) : join(cold,'bin'),run=(exe,args,input)=>spawnSync(join(bin,exe),args,{input,env,windowsHide:true,timeout:30000});
     const stopped=()=>JSON.parse(run('ameow-cli.exe',['--instance-root',root,'list','--json']).stdout).error.code;
     assert.equal(stopped(),'E_NOT_RUNNING');
     const data=Buffer.from(JSON.stringify(frame)),size=Buffer.alloc(4);size.writeUInt32LE(data.length);
