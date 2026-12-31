@@ -26,9 +26,6 @@ pub fn validate(quality: Option<Quality>, exact: Option<u64>, clip: bool) -> Res
     }
     Ok(())
 }
-pub(crate) fn share_query_policy_only(input:&str)->bool {
-    url::Url::parse(input).is_ok_and(|url|url.host_str()==Some("www.xiaohongshu.com") && url.query().is_some_and(|query|!query.is_empty()))
-}
 impl Accepted {
     pub fn quality_cap(&self) -> u64 { if self.exact_short_edge.is_some() { u64::MAX } else { self.intent.quality.cap() } }
     pub fn check_quality(&self, width: Option<u64>, height: Option<u64>) -> Result<(), String> {
@@ -78,6 +75,8 @@ pub struct QualityOptions {
     pub default_quality: Option<Quality>,
     pub levels: Vec<QualityLevel>,
     pub reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub work_binding: Option<String>,
 }
 pub fn audio(value: &Value) -> &'static str {
     match value.as_str().map(str::trim) {
@@ -98,9 +97,9 @@ impl QualityOptions {
         // Callers supply actual candidate order; the first usable representative wins.
         for level in rows { if !levels.iter().any(|old| old.short_edge==level.short_edge) { levels.push(level); } }
         levels.sort_by_key(|level| std::cmp::Reverse(level.short_edge));
-        Self { default_quality: Some(default), reason: levels.is_empty().then(|| "unknown".into()), levels }
+        Self {work_binding:None,  default_quality: Some(default), reason: levels.is_empty().then(|| "unknown".into()), levels }
     }
-    pub fn empty(default: Quality, reason: &str) -> Self { Self {default_quality:Some(default), levels:vec![], reason:Some(reason.into())} }
+    pub fn empty(default: Quality, reason: &str) -> Self { Self {work_binding:None, default_quality:Some(default), levels:vec![], reason:Some(reason.into())} }
     pub fn from_rows(default: Quality, rows: impl IntoIterator<Item=(Option<u64>,Option<u64>,Value)>) -> Self {
         let mut levels: Vec<QualityLevel> = vec![];
         for (width,height,codec) in rows {
@@ -111,7 +110,7 @@ impl QualityOptions {
             } else { levels.push(level); }
         }
         levels.sort_by_key(|level| std::cmp::Reverse(level.short_edge));
-        Self {default_quality:Some(default), reason:levels.is_empty().then(|| "unknown".into()),levels}
+        Self {work_binding:None, default_quality:Some(default), reason:levels.is_empty().then(|| "unknown".into()),levels}
     }
 }
 

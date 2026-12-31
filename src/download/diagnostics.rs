@@ -255,7 +255,13 @@ pub(crate) fn known(code: &str, stage: &str) -> Failure {
         "E_PAGE_CANDIDATE_LIMIT" => ("The current-page candidate resource budget was reached", "Click again for fresh candidates or choose a lower quality"),
         "E_PAGE_CANDIDATES_EXHAUSTED" => ("No eligible candidate produced verified media", "Click the current work again for fresh media candidates"),
         "E_PAGE_CONTEXT_EXPIRED" | "E_PAGE_CONTEXT_REQUIRED" => ("Current-page input is no longer available", "Open the intended work and click download again"),
-        "E_EXTRACTOR_UNCONFIGURED" | "E_EXTRACTOR_IDENTITY" => ("The optional current-page component is unavailable", "Use a configured trusted component; ordinary URL downloads remain available"),
+        "E_EXTRACTOR_UNCONFIGURED" => ("Ameow Extractor is disabled or unavailable", "Enable Ameow Extractor in Components and retry the download"),
+        "E_EXTRACTOR_NETWORK" => ("Could not download Ameow Extractor", "Check the network or proxy and retry in Components"),
+        "E_EXTRACTOR_STORAGE" => ("Could not save Ameow Extractor", "Check free space and write access, then retry in Components"),
+        "E_EXTRACTOR_PROBE" => ("Ameow Extractor failed its startup check", "Update Ameow Extractor in Components and retry"),
+        "E_EXTRACTOR_INCOMPATIBLE" => ("Ameow Extractor is incompatible", "Update Ameow and retry in Components"),
+        "E_EXTRACTOR_BUSY" | "E_EXTRACTOR_MISSING" => ("Ameow Extractor is not ready", "Check Components and retry the download"),
+        "E_EXTRACTOR_IDENTITY" | "E_EXTRACTOR_SIGNATURE" | "E_EXTRACTOR_DOWNGRADE" => ("Ameow Extractor failed verification", "Restore the offline package or update Ameow Extractor in Components and retry"),
         "E_CLIP_UNSUPPORTED" => (
             "The source could not deliver a bounded fast clip",
             "Check the selected range and source format; no whole-video fallback was performed",
@@ -367,7 +373,9 @@ pub(crate) fn known(code: &str, stage: &str) -> Failure {
             | "E_MEDIA_CONTAINER" | "E_MEDIA_TOO_LARGE" | "E_MEDIA_PROBE"
             | "E_MEDIA_LOCAL_OUTPUT" | "E_NETWORK_PINNING_UNAVAILABLE"
             | "E_PAGE_CONTEXT_EXPIRED" | "E_PAGE_CONTEXT_REQUIRED"
-            | "E_EXTRACTOR_UNCONFIGURED" | "E_EXTRACTOR_IDENTITY"
+            | "E_EXTRACTOR_UNCONFIGURED" | "E_EXTRACTOR_IDENTITY" | "E_EXTRACTOR_NETWORK"
+            | "E_EXTRACTOR_STORAGE" | "E_EXTRACTOR_PROBE" | "E_EXTRACTOR_INCOMPATIBLE"
+            | "E_EXTRACTOR_BUSY" | "E_EXTRACTOR_MISSING" | "E_EXTRACTOR_SIGNATURE" | "E_EXTRACTOR_DOWNGRADE"
             | "E_PAGE_AUDIO_UNSUPPORTED" | "E_PAGE_AUDIO_UNVERIFIED"
             | "E_PAGE_CANDIDATE_LIMIT" | "E_PAGE_CANDIDATES_EXHAUSTED"
             | "E_CLIP_UNSUPPORTED"

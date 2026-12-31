@@ -20,7 +20,7 @@ fn accept(listener:&TcpListener)->TcpStream{listener.set_nonblocking(true).unwra
  for code in ["E_ENGINE_FAILED","E_UNKNOWN","E_METADATA_INVALID_JSON","E_ACCESS_DENIED","E_LOGIN_REQUIRED","E_RATE_LIMIT","E_HTTP_FORBIDDEN","E_NETWORK_TEMPORARY","E_STORAGE","E_WAIT_COMPONENTS","E_FORMAT_UNAVAILABLE"]{let mut bad=failure.clone();bad.code=code.into();assert!(!eligible(&bad,false,true,false));}
  for (admitted,settled,cancelled) in [(true,true,false),(false,false,false),(false,true,true)]{assert!(!eligible(&failure,admitted,settled,cancelled));}
  failure.engine.as_mut().unwrap().output=EngineOutput::Truncated;assert!(!eligible(&failure,false,true,false));failure.engine.as_mut().unwrap().output=EngineOutput::CompleteLines;
- request.accepted.exact_short_edge=Some(720);assert!(target_for(&request).is_none());request.accepted.exact_short_edge=None;request.accepted.artifact=crate::download::request::RequestedArtifact::Cover;assert!(target_for(&request).is_none());
+ request.accepted.exact_short_edge=Some(720);assert!(target_for(&request).is_some());request.accepted.exact_short_edge=None;request.accepted.artifact=crate::download::request::RequestedArtifact::Cover;assert!(target_for(&request).is_none());
 }
 #[test]fn managed_target_shortlinks_identity_and_site_labels_are_restricted(){
  for host in ["v.douyin.com", "xhslink.com", "www.xhslink.com", "t.cn"] {
@@ -40,6 +40,58 @@ fn accept(listener:&TcpListener)->TcpStream{listener.set_nonblocking(true).unwra
  let (address,owner)=server(|listener|{let mut first=accept(&listener);let a=head(&mut first);response(&mut first,"302 Found",&format!("Location: {WORK}\r\n"),b"");let mut second=accept(&listener);let b=head(&mut second);response(&mut second,"200 OK","",b"{}");(a,b)});
  let env=Env::new();let doc=env.fetch("http://xhslink.com/a/fixture",address).unwrap();assert_eq!(doc.requests,2);assert!(doc.any_proxy);let data:serde_json::Value=serde_json::from_slice(&doc.request("http://xhslink.com/a/fixture").unwrap().0).unwrap();assert_eq!(data["current_page"]["document_url"],WORK);assert!(data.get("tab_id").is_none());assert!(data["current_page"].get("document_id").is_none());
  let (a,b)=owner.join().unwrap();for request in [a,b]{let lower=request.to_ascii_lowercase();assert!(!lower.contains("cookie:") && !lower.contains("authorization:"));}
+}
+#[test]
+fn b23_resolves_anonymous_before_selecting_the_work_grant() {
+    let env = Env::new();
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    for (destination, valid) in [
+        ("https://www.bilibili.com/video/BV17x411w7KC?p=2", true),
+        ("https://www.bilibili.com/video/BV17x411w7KC?p=1", false),
+        ("https://www.bilibili.com/video/BV17x411w7KC?p=2&p=1", false),
+        ("https://example.com/video/BV17x411w7KC?p=2", false),
+    ] {
+        let (address, owner) = server(move |listener| {
+            let mut socket = accept(&listener);
+            let headers = head(&mut socket);
+            response(&mut socket, "302 Found", &format!("Location: {destination}\r\n"), b"");
+            headers
+        });
+        let result = runtime.block_on(follow_with(
+            Url::parse("http://b23.tv/abc?p=2").unwrap(), &env.context(), true,
+            |url| {
+                assert_eq!(url.host_str(), Some("b23.tv"));
+                Ok(Route::Proxy(format!("http://{address}")))
+            }, |_| panic!("unexpected DNS"), http::client_builder,
+        ));
+        assert_eq!(result.ok().map(|(url, _)| url.to_string()).as_deref(), valid.then_some(destination));
+        let headers = owner.join().unwrap().to_ascii_lowercase();
+        assert!(!headers.contains("cookie:") && !headers.contains("authorization:"));
+    }
+}
+#[test]
+fn short_resolution_stops_before_the_work_and_preserves_its_share_query() {
+    let destination = "https://www.xiaohongshu.com/explore/68614ad6000000000b01f1a4?xsec_token=owned";
+    let (address, owner) = server(move |listener| {
+        let mut socket = accept(&listener);
+        let headers = head(&mut socket);
+        response(&mut socket, "302 Found", &format!("Location: {destination}\r\n"), b"");
+        headers
+    });
+    let env = Env::new();
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    let (target, body) = runtime.block_on(follow_with(
+        Url::parse("http://xhslink.com/a/fixture").unwrap(), &env.context(), true,
+        |url| {
+            assert_eq!(url.host_str(), Some("xhslink.com"));
+            Ok(Route::Proxy(format!("http://{address}")))
+        }, |_| panic!("unexpected DNS"), http::client_builder,
+    )).unwrap();
+    assert!(body.is_none());
+    assert_eq!(target.as_str(), destination);
+    assert_eq!(WorkKey::from_url(&target).unwrap().id, "68614ad6000000000b01f1a4");
+    let headers = owner.join().unwrap().to_ascii_lowercase();
+    assert!(!headers.contains("cookie:") && !headers.contains("authorization:"));
 }
 #[test]fn managed_redirect_wrong_work_cross_site_private_or_auth_never_follows(){
  for next in ["http://www.xiaohongshu.com/explore/68614ad6000000000b01f1a5","http://www.douyin.com/video/7000000000000000001","http://127.0.0.1/private","http://www.xiaohongshu.com/login"]{

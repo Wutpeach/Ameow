@@ -56,14 +56,13 @@ fn managed_document_gap(
         Err(failure)
             if super::anonymous::eligible(&failure, admitted.load(Ordering::Acquire),
                 settled.load(Ordering::Acquire), context.cancelled())
-                && (target.work.is_some() || failure.code == "E_UNSUPPORTED_URL") =>
+                =>
         {
             if context.current_page.is_some_and(|page| page.expired()) { return Err(failure); }
             // Acquisition belongs to the already settled, eligible gap only.
-            let Ok(component) = manager.require_extractor(context.control) else {
-                return Err(failure);
-            };
-            if context.cancelled() { return Err(failure); }
+            let component = manager.require_extractor(context.control)
+                .map_err(|code| crate::download::diagnostics::known(&code, "runtime"))?;
+            if context.cancelled() { return Err(crate::download::diagnostics::known("E_CANCELLED", "runtime")); }
             if let Some(page) = context.current_page {
                 if page.expired() { return Err(failure); }
                 if page.component().is_ok_and(|cached| cached.sha256()!=component.sha256()) {

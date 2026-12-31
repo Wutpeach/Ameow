@@ -21,19 +21,29 @@ pub fn attest(accepted: &Accepted, metadata: &Value) -> Result<Identity, String>
                     return Err("E_IDENTITY: X post or selected attachment changed".into());
                 }
             }
-            if let Some(work) = url::Url::parse(url).ok().as_ref().and_then(WorkKey::link_identity) {
+            let target = super::super::anonymous::Target::parse(url);
+            let work = match target {
+                Some(target) if target.work.is_none() => {
+                    let resolved = metadata["webpage_url"].as_str().and_then(|s| url::Url::parse(s).ok())
+                        .as_ref().and_then(WorkKey::link_identity)
+                        .filter(|work| work.site == target.site).ok_or("E_IDENTITY: unresolved short link")?;
+                    Some(resolved)
+                }
+                other => other.and_then(|target| target.work),
+            };
+            if let Some(work) = &work {
                 let error = match work.site {
                     WorkSite::Weibo => "E_IDENTITY: Weibo status does not match the request",
                     WorkSite::Xiaohongshu => "E_PAGE_TARGET: native Xiaohongshu note identity does not match the request",
                     WorkSite::Douyin => "E_PAGE_TARGET: native Douyin work identity does not match the request",
                 };
-                if metadata["extractor_key"] != work.site.extractor() || metadata["id"] != work.id {
+                if metadata["extractor_key"] != work.site.extractor() || !metadata["id"].as_str().is_some_and(|id| work.matches_id(id)) {
                     return Err(error.into());
                 }
             }
             if is_collection(metadata)
             { return Err("Metadata is a playlist/multiple/indirect object".into()); }
-            let frozen = format!("{:x}", Sha256::digest(url.as_bytes()));
+            let frozen = work.map_or_else(|| format!("{:x}", Sha256::digest(url.as_bytes())), |work| work.alias());
             let id = metadata["id"].as_str().filter(|s| !s.trim().is_empty()).unwrap_or(&frozen);
             let title = metadata["title"].as_str().filter(|s| !s.trim().is_empty()).unwrap_or(id).to_owned();
             return Ok(Identity {
@@ -87,7 +97,13 @@ pub fn attest(accepted: &Accepted, metadata: &Value) -> Result<Identity, String>
                     && (!id.contains("_p") || selected.is_some())
                     && match part {
                         Some(p) => selected == Some(*p),
-                        None => selected.is_none(),
+                        None => selected.is_none_or(|p| {
+                            // A playlist's first entry is not evidence of the short link's destination.
+                            p > 0 && metadata["webpage_url"].as_str()
+                                .and_then(|value| crate::download::request::validate_public_url(value).ok())
+                                .and_then(|url| crate::download::request::recognize(&url).ok())
+                                .is_some_and(|object| matches!(object, Object::Bilibili { id, part: Some(n) } if id == base && n == p))
+                        }),
                     }
             }
             Object::Gallery { .. } => false,
@@ -155,6 +171,13 @@ pub(super) fn transfer_proof(accepted: &Accepted, resolved: &Value, record: &Val
             return proof(accepted, resolved);
         }
     }
+    if (super::super::anonymous::is_short_link(&accepted.intent.url) || matches!(accepted.object, Object::BilibiliShort { .. }))
+        && record.get("webpage_url").is_none() {
+        if is_collection(record) || record["extractor_key"] != resolved["extractor_key"] || record["id"] != resolved["id"] {
+            return Err("Short link transfer changed the selected work".into());
+        }
+        return proof(accepted, resolved);
+    }
     proof(accepted, record)
 }
 pub fn consistent(left: &Value, right: &Value) -> bool {
@@ -171,7 +194,7 @@ pub fn canonical_url(accepted: &Accepted, identity: &Identity) -> String {
     match identity.site {
         Site::Youtube => format!("https://www.youtube.com/watch?v={}", identity.id),
         Site::Bilibili => match &accepted.object {
-            Object::Bilibili { part: None, .. } | Object::BilibiliShort { part: None, .. } => format!("https://www.bilibili.com/video/{}/", identity.id),
+            Object::Bilibili { part: None, .. } => format!("https://www.bilibili.com/video/{}/", identity.id),
             _ => format!("https://www.bilibili.com/video/{}/?p={}", identity.id, identity.part.unwrap_or(1)),
         },
         Site::Imgur | Site::Bluesky => String::new(),
@@ -280,6 +303,35 @@ mod tests {
         let same = generic("https://example.com/short");
         let alias = proof(&same, &base).unwrap();
         assert!(p.aliases.iter().any(|key| key.starts_with("generic-native:") && alias.aliases.contains(key)));
+    }
+
+    #[test]
+    fn short_links_keep_the_resolved_work_and_part() {
+        let short = generic("https://b23.tv/AbCd12");
+        let meta = json!({"extractor_key":"BiliBili","id":"BV17x411w7KC_p2", "webpage_url":"https://www.bilibili.com/video/BV17x411w7KC?p=2"});
+        let mut wrong = meta.clone();
+        wrong["webpage_url"] = json!("https://www.bilibili.com/video/BV17x411w7KC?p=1");
+        assert!(attest(&short, &wrong).is_err());
+        wrong["id"] = json!("BV17x411w7KC_p1");
+        assert!(canonical_url(&short, &attest(&short, &wrong).unwrap()).ends_with("?p=1"));
+        let identity = attest(&short, &meta).unwrap();
+        assert_eq!(canonical_url(&short, &identity), "https://www.bilibili.com/video/BV17x411w7KC/?p=2");
+        assert!(attest(&generic("https://b23.tv/AbCd12?p=1"), &meta).is_err());
+        for (short, url, extractor, id) in [
+            ("https://v.douyin.com/AbC/", "https://www.douyin.com/video/7722326767524023579", "Douyin", "7722326767524023579"),
+            ("https://xhslink.com/a/AbC", "https://www.xiaohongshu.com/explore/68614ad6000000000b01f1a4", "XiaoHongShu", "68614ad6000000000b01f1a4"),
+            ("https://t.cn/AbC", "https://weibo.com/123456/R8EBhczqm", "Weibo", "5320626952996110"),
+        ] {
+            let short = generic(short);
+            let mut meta = json!({"extractor_key":extractor,"id":id,"webpage_url":url});
+            let first = proof(&short, &meta).unwrap();
+            assert_eq!(first.identity.canonical_key(), generic(url).object.provisional_key());
+            let record = json!({"extractor_key":extractor,"id":id});
+            assert!(transfer_proof(&short, &meta, &record).is_ok());
+            assert!(attest(&short, &record).is_err());
+            meta["webpage_url"] = json!("https://example.com/unrelated");
+            assert!(attest(&short, &meta).is_err());
+        }
     }
 
     #[test]

@@ -51,6 +51,7 @@ pub(crate) fn gap(failure: &Failure) -> bool {
                 && matches!(
                     (failure.code.as_str(), &engine.report),
                     ("E_UNSUPPORTED_URL", EngineReport::UnsupportedUrl)
+                        | ("E_DOUYIN_DETAIL", EngineReport::Unknown)
                         | (
                             "E_FORMAT_UNAVAILABLE" | "E_QUALITY_UNAVAILABLE",
                             EngineReport::FormatUnavailable
@@ -64,7 +65,7 @@ pub(super) fn resolve(
     accepted: &Accepted,
     page: Option<&CurrentPageContext>,
 ) -> Result<Option<SensitiveBytes>, String> {
-    let Some(work) = WorkKey::parse(&accepted.intent.url) else {
+    let Some(target) = super::super::anonymous::Target::parse(&accepted.intent.url) else {
         if page.is_some() {
             return Err("E_PAGE_TARGET".into());
         }
@@ -72,14 +73,14 @@ pub(super) fn resolve(
         return Ok(None);
     };
     let mut input = match page {
-        Some(page) if page.work == work => page.official_input()?,
+        Some(page) if Some(&page.work) == target.work.as_ref() => page.official_input()?,
         Some(_) => return Err("E_PAGE_TARGET".into()),
         None => SensitiveBytes(accepted.intent.url.as_bytes().to_vec()),
     };
     let actual = std::str::from_utf8(&input.0).map_err(|_| "E_PAGE_TARGET")?;
     let actual = url::Url::parse(actual).map_err(|_| "E_PAGE_TARGET")?;
     let public = url::Url::parse(&accepted.intent.url).map_err(|_| "E_PAGE_TARGET")?;
-    if WorkKey::from_url(&actual).as_ref() != Some(&work)
+    if WorkKey::link_identity(&actual) != target.work
         || actual.origin() != public.origin()
         || input.0.iter().any(|b| b.is_ascii_control() || *b == b' ')
     {
@@ -180,6 +181,23 @@ mod tests {
         assert!(CurrentPageContext::validate(wire).is_err());
         page.clear();
         assert!(resolve(&mut vec![], &accepted, Some(&page)).is_err());
+    }
+
+    #[test]
+    fn douyin_detail_gap_is_scoped_to_one_settled_work() {
+        let id = "7722326767524023579";
+        for url in [format!("https://www.douyin.com/video/{id}"), format!("https://www.douyin.com/jingxuan?modal_id={id}")] {
+            let accepted = Accepted::new(DownloadIntent { url, quality: Quality::Highest, clip: None,
+                output_dir: std::env::temp_dir(), encoding: Default::default() }).unwrap();
+            let error = format!("resolve engine exit 1: ERROR: [Douyin] {id}: Fresh cookies (not necessarily logged in) are needed");
+            let check = |error| gap(&diagnostics::classify(&Phase::Resolving, &resolve_error(&accepted, error)));
+            assert!(check(error.clone()));
+            assert!(!check(error.replace(id, "7721376887217360137")));
+            assert!(!check(error.replace("resolve", "transfer")));
+            for extra in [" login required", " CAPTCHA", " HTTP Error 403: Forbidden", "\nWARNING: access denied", "\nERROR: unknown", " [truncated stderr]"] {
+                assert!(!check(format!("{error}{extra}")), "{extra}");
+            }
+        }
     }
 
     #[test]

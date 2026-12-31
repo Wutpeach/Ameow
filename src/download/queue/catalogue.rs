@@ -168,11 +168,6 @@ fn resolve(
     let _query = shared.quality_cache.query_guard(control)?;
     let settings = shared.settings()?;
     let default = settings.quality;
-    if capture.is_none() && crate::download::quality::share_query_policy_only(&url) {
-        return Ok(crate::download::quality::QualityOptions::empty(
-            default, "policy",
-        ));
-    }
     let run = || -> Result<_, String> {
         let (url,page) = if let Some(wire) = capture {
             if crate::download::work_identity::WorkKey::parse(&url)
@@ -187,7 +182,7 @@ fn resolve(
         } else {
             (url,None)
         };
-        let accepted = Accepted::new(DownloadIntent {
+        let mut accepted = Accepted::new(DownloadIntent {
             url,
             quality: default,
             output_dir: settings.output_dir,
@@ -208,12 +203,20 @@ fn resolve(
             .tempdir_in(&shared.manager.root)
             .map_err(|_| "E_STORAGE")?;
         let observer: Arc<dyn Fn(ProcessObservation) + Send + Sync> = Arc::new(|_| {});
+        let component = || {
+            // Only the desktop can join its startup acquisition. Standalone Native stays read-only.
+            if shared.owner.is_some() && shared.manager.root_source != crate::download::preparation::RuntimeRootSource::Unknown {
+                shared.manager.require_extractor(control)
+            } else {
+                shared.manager.extractor()
+            }
+        };
         let page_options = |page: &crate::download::current_page::CurrentPageContext| -> Result<_, String> {
             if shared.catalogue.is_some_and(|catalogue| !catalogue.ready()) {
                 return Err("E_CURRENT_PAGE_UNAVAILABLE".into());
             }
             if page.component().is_err() {
-                page.attach_component(shared.manager.extractor()?);
+                page.attach_component(component()?);
             }
             let component = page.component()?;
             let (_path, _guard) = component.file()?;
@@ -274,14 +277,38 @@ fn resolve(
                     .ok()
                     .flatten()
             })
-            .ok_or("E_RUNTIME")?;
+            .ok_or("E_RUNTIME");
+        if lease.is_err() && page.is_none() && url::Url::parse(&accepted.intent.url).is_ok_and(|url|
+            url.host_str() == Some("www.xiaohongshu.com") && url.query().is_some()) {
+            return Ok(QualityOptions::empty(default, "policy"));
+        }
+        let lease = lease?;
+        let observations = crate::download::media_observation::Observations::default();
+        let mut context = crate::download::adapter::ExecutionContext {
+            extractor: Some(shared.manager),
+            current_page: page.as_deref(),
+            bandwidth: None,
+            connections_per_task: 1,
+            media_observations: &observations,
+            authentication: None,
+            workspace: working.path(),
+            lease: &lease,
+            requirements: &requirements,
+            control,
+            observer: observer.clone(),
+            admission: Arc::new(|_| Ok(())),
+            events: Arc::new(|_| {}),
+        };
+        let share = crate::download::quality_cache::share_key(&accepted);
+        crate::download::adapters::anonymous::resolve_share(&mut accepted, &context, None)?;
         let authentication =
-            if page.is_some() || crate::download::adapters::anonymous::is_short_link(&accepted.intent.url) {
+            if page.is_some() {
                 None
             } else {
                 crate::browser_sessions::Store::new(&shared.manager.root)
-                    .snapshot(&accepted.intent.url, working.path())?
+                    .snapshot(accepted.session_url(), working.path())?
             };
+        context.authentication = authentication.as_ref();
         let _watch = authentication
             .as_ref()
             .map(|auth| auth.watch(control.clone()))
@@ -292,7 +319,7 @@ fn resolve(
             )?,
             None => "anonymous".into(),
         };
-        let host = url::Url::parse(&accepted.intent.url)
+        let host = url::Url::parse(accepted.session_url())
             .map_err(|_| "E_INPUT")?
             .host_str()
             .ok_or("E_INPUT")?
@@ -306,8 +333,9 @@ fn resolve(
         let grant_digest = serde_json::to_vec(&grants).map_err(|_| "E_SESSION_STORAGE")?;
         let route = crate::download::network::engine_route(&accepted.intent.url)
             .map_err(|_| "E_NETWORK_ENGINE_ROUTE_UNSUPPORTED")?;
+        // Short links can change destinations and grants between queries.
         let key = crate::download::quality_cache::key(
-            cache_context.as_deref(),
+            cache_context.as_deref().filter(|_| share.is_none()),
             &[
                 page.as_ref().map_or(accepted.intent.url.as_bytes(), |p| p.fingerprint().as_slice()),
                 lease.digest.as_bytes(),
@@ -322,30 +350,20 @@ fn resolve(
         if let Some(summary) = shared.quality_cache.summary(key) {
             return Ok(summary);
         }
-        let observations = crate::download::media_observation::Observations::default();
-        let context = crate::download::adapter::ExecutionContext {
-            extractor: None,
-            current_page: page.as_deref(),
-            bandwidth: None,
-            connections_per_task: 1,
-            media_observations: &observations,
-            authentication: authentication.as_ref(),
-            workspace: working.path(),
-            lease: &lease,
-            requirements: &requirements,
-            control,
-            observer: observer.clone(),
-            admission: Arc::new(|_| Ok(())),
-            events: Arc::new(|_| {}),
-        };
         #[cfg(test)]
         shared
             .quality_cache
             .parses
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        let (summary, lifetime) = match crate::download::adapters::yt_dlp::quality_options(&accepted, &context) {
+        let (mut summary, lifetime) = match crate::download::adapters::yt_dlp::quality_options(&accepted, &context) {
             Err(error) if error == "E_PAGE_RESOLVE_GAP" && !control.is_cancelled() => {
-                return page_options(page.as_deref().ok_or(error)?);
+                if let Some(page) = page.as_deref() { return page_options(page); }
+                let target = crate::download::adapters::anonymous::Target::parse(&accepted.intent.url).ok_or(error)?;
+                let component = component()?;
+                let (_, discovery, _) = crate::download::adapters::anonymous::discover(
+                    target, &accepted.intent.url, &context, &component,
+                )?;
+                (discovery.quality_options(default), discovery.lifetime())
             }
             result => result?,
         };
@@ -353,9 +371,12 @@ fn resolve(
             return Err("E_CANCELLED".into());
         }
         let _guard = shared.check_owner(control)?;
-        shared
-            .quality_cache
-            .store(key, summary.clone(), None, lifetime);
+        if share.is_none() {
+            summary.work_binding = None;
+        } else if summary.work_binding.is_none() {
+            summary.work_binding = crate::download::work_identity::alias(&accepted.intent.url);
+        }
+        shared.quality_cache.store(share.or(key), summary.clone(), None, lifetime);
         Ok(summary)
     };
     match run() {
@@ -371,10 +392,14 @@ fn resolve(
         {
             Err(code)
         }
-        Err(_) => Ok(crate::download::quality::QualityOptions::empty(
-            shared.settings()?.quality,
-            "failed",
-        )),
+        Err(code) => Ok(QualityOptions::empty(shared.settings()?.quality, match code.as_str() {
+            "E_LOGIN_REQUIRED" => "login_required",
+            "E_ACCESS_DENIED" | "E_HTTP_FORBIDDEN" | "E_RATE_LIMIT" => "access_denied",
+            "E_DOUYIN_DETAIL" => "detail_missing",
+            value if value.starts_with("E_PAGE_TARGET:") => "work_required",
+            value if value.starts_with("E_EXTRACTOR_") => "component_unavailable",
+            _ => "failed",
+        })),
     }
 }
 #[cfg(test)]
