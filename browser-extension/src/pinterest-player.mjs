@@ -67,7 +67,9 @@ export class PinterestPlayers {
     } else {
       let players = [...scope.querySelectorAll('video')].filter(visible);
       const direct = pinPath.exec(page.pathname)?.[1];
-      if (direct) {
+      if (tools.qualityMenu?.hidden===false || tools.pending) {
+        players=players.filter(node=>node===tools.video && node.currentSrc===tools.boundSource);
+      } else if (direct) {
         // Recommendations behind an image detail must never become its player.
         players = players.filter(node => node.closest(detail) || !node.closest(card) || ownerId(node,page) === direct);
       } else {

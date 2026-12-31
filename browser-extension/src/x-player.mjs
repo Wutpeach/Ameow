@@ -21,7 +21,7 @@ export function xTarget(page, evidence) {
 }
 const article='article,[data-testid="tweet"]';
 const quote='[data-testid="quoteTweet"],div[role="link"]';
-const blocked='[data-testid="placementTracking"],[data-testid="promotedIndicator"],[data-testid="ad"],[data-testid="liveBroadcast"],[data-is-ad="true"],[data-live="true"],a[href*="/i/broadcasts/"]';
+const blocked='[data-testid="placementTracking"],[data-testid="promotedIndicator"],[data-testid="ad"],[data-testid="liveBroadcast"],[data-is-ad="true"],[data-ad-playing="true"],[data-is-live="true"],[data-live="true"],a[href*="/i/broadcasts/"]';
 function ownerOf(node) {
   const post=node.closest(article);
   const nested=node.closest(quote);
@@ -31,25 +31,40 @@ function permalink(owner,page) {
   const links=[...owner.querySelectorAll('a[href*="/status/"]')].filter(a=>ownerOf(a)===owner);
   const dated=links.filter(a=>a.querySelector('time'));
   const direct=xPost(page.href);
-  const posts=(dated.length?dated:links).map(a=>xPost(a.getAttribute('href'),page.origin)).filter(p=>p && !p.index);
+  const parsed=(dated.length?dated:links).map(a=>xPost(a.getAttribute('href'),page.origin));
+  if (dated.length && parsed.some(p=>!p || p.index)) return null;
+  const posts=parsed.filter(p=>p && !p.index);
   const post=posts[0];
   if (!post || posts.some(p=>p.id!==post.id || p.user.toLowerCase()!==post.user.toLowerCase())) return null;
   // A detail header can omit <time>. Never infer a timeline card from page URL alone.
-  if (!dated.length && direct?.id!==post.id) return null;
+  if (!dated.length && (direct?.id!==post.id || direct.user.toLowerCase()!==post.user.toLowerCase())) return null;
   return post;
 }
-function mediaId(node) {
+function posterId(value) {
   try {
-    const u=new URL(node.poster);
-    if (u.protocol==='https:' && u.hostname==='pbs.twimg.com') return u.pathname.match(/^\/(?:ext_tw_video_thumb|amplify_video_thumb)\/(\d+)\//)?.[1];
+    const u=new URL(value);
+    if (u.origin==='https://pbs.twimg.com' && !u.username && !u.password) return u.pathname.match(/^\/(?:ext_tw_video_thumb|amplify_video_thumb)\/(\d+)\//)?.[1];
   } catch { /* Not a native X video poster. */ }
 }
+function mediaId(node) {
+  const id=posterId(node.poster);
+  if (id) return id;
+  const selector='[data-testid="videoPlayer"],[data-testid="videoComponent"]';
+  for(let player=node.closest(selector);player;player=player.parentElement?.closest(selector)) {
+    if (player.querySelectorAll('video,.ameow-x-slot').length!==1) return null;
+    const ids=new Set([...player.querySelectorAll('img')].map(img=>posterId(img.currentSrc || img.src)).filter(Boolean));
+    if (ids.size) return ids.size===1 ? [...ids][0] : null;
+  }
+  return null;
+}
 function eligible(node) {
-  if (!node.isConnected || node.closest('[aria-hidden="true"],[inert],'+blocked) || !node.checkVisibility({checkVisibilityCSS:true,checkOpacity:true})) return false;
+  if (!node.isConnected || node.closest('[aria-hidden="true"],[inert],[data-preload="true"],[data-preloaded="true"]') || !node.checkVisibility({checkVisibilityCSS:true,checkOpacity:true})) return false;
   const r=node.getBoundingClientRect();
   return Math.min(innerWidth,r.right)-Math.max(0,r.left)>120 && Math.min(innerHeight,r.bottom)-Math.max(0,r.top)>60;
 }
 function identify(video,anchor,viewer,page) {
+  // Resolve the pointed player before rejecting ads so another post never wins by default.
+  if (anchor.closest(blocked)) return null;
   const owner=ownerOf(anchor);
   const direct=xPost(page.href);
   const enlarged=viewer && !owner;
@@ -74,7 +89,9 @@ function identify(video,anchor,viewer,page) {
   // a recycled duplicate is unsafe to count as an array of videos.
   if ([...box.querySelectorAll('a[href*="/photo/"],img[src*="pbs.twimg.com/media/"],[data-testid="tweetPhoto"]')]
     .some(el=>ownerOf(el)===owner && !el.querySelector('video,.ameow-x-slot'))) return null;
-  const ids=elements.map(el=>mediaId(el===anchor ? video : el));
+  // In Peek the sibling thumbnail can remain at the original slot.
+  const poster=mediaId(video) || (anchor!==video && mediaId(anchor));
+  const ids=elements.map(el=>el===anchor ? poster : mediaId(el));
   if (ids.some(id=>!id) || new Set(ids).size!==ids.length) return null;
   let index=slot+1;
   if (enlarged) {
@@ -84,7 +101,7 @@ function identify(video,anchor,viewer,page) {
   const link=anchor.closest('a[href*="/video/"]');
   if (link) {
     const item=xPost(link.getAttribute('href'),page.origin);
-    if (!item || item.id!==post.id || !item.index) return null;
+    if (!item || item.id!==post.id || item.user.toLowerCase()!==post.user.toLowerCase() || !item.index) return null;
     if (!enlarged && elements.length===1) index=item.index;
     else if (item.index!==index) return null;
   } else if (!enlarged) {
@@ -97,14 +114,14 @@ function identify(video,anchor,viewer,page) {
   }
   if (!viewer && direct?.index) return null;
   const url=page.origin+'/'+post.user+'/status/'+post.id+'/video/'+index;
-  return {url,poster:mediaId(video)};
+  return {url,poster:ids[slot]};
 }
 export class XPlayers {
   constructor() { this.seen=new WeakMap(); }
   select(tools) {
     const page=new URL(location.href);
     if (document.hidden || !xHost(page.hostname) || page.protocol!=='https:' || page.port ||
-        !(/^\/(?:[a-zA-Z0-9_]{1,15}(?:\/media)?)?\/?$/.test(page.pathname) || xPost(page.href)) ||
+        !(/^\/(?:[a-zA-Z0-9_]{1,15}(?:\/(?:media|with_replies|likes))?)?\/?$/.test(page.pathname) || xPost(page.href)) ||
         /^\/(?:messages|notifications|settings|chat|i|compose|login|account)(?:\/|$)/i.test(page.pathname)) return null;
     const peek=tools.dialog && tools.placeholder?.isConnected;
     const dialogs=[...document.querySelectorAll('[role="dialog"],dialog[open]')].filter(el=>!el.matches('.ameow-peek') && eligible(el));
@@ -112,7 +129,9 @@ export class XPlayers {
     const viewer=dialogs[0];
     const players=peek ? [tools.video] : [...(viewer||document).querySelectorAll('video')].filter(eligible);
     if (peek && (!tools.video?.isConnected || !tools.dialog.contains(tools.video) || (viewer && !viewer.contains(tools.placeholder)))) return null;
-    const hovered=players.filter(v=>v.parentElement.matches(':hover'));
+    const locked=tools.qualityMenu?.hidden===false || tools.pending;
+    if (locked && (!players.includes(tools.video) || tools.video.currentSrc!==tools.boundSource)) return null;
+    const hovered=locked ? [tools.video] : players.filter(v=>v.parentElement.matches(':hover'));
     const pointed=hovered.length ? hovered : players.filter(v=>v.parentElement.contains(document.activeElement));
     const playing=players.filter(v=>!v.paused && !v.ended);
     const active=pointed.length ? pointed : playing.length ? playing : players;
@@ -121,7 +140,7 @@ export class XPlayers {
     const alreadyBound=tools.binding && tools.video===video && tools.boundSource===video.currentSrc;
     if (!video.currentSrc || video.srcObject || video.readyState<(alreadyBound?1:2) || !Number.isFinite(video.duration) || video.duration<=0) return null;
     const item=identify(video,anchor,viewer,page);
-    if (!item) return null;
+    if (!item || locked && item.url!==tools.binding?.url) return null;
     const source=video.currentSrc,previous=this.seen.get(video);
     if (previous && previous.url!==item.url && (previous.source===source || previous.poster===item.poster)) return null;
     if (previous && previous.url===item.url && previous.poster!==item.poster) return null;

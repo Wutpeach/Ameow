@@ -63,8 +63,9 @@ export function canonicalTarget(url, evidence) {
     if (u.port || u.hash || !evidence.bound || evidence.ordinary_vod !== true || !/^[1-9][0-9]{0,23}$/.test(evidence.id || '')) return null;
     if (host === 'www.douyin.com') {
       const ids=u.searchParams.getAll('modal_id');
-      if (ids.length>1 || ids.length && ids[0]!==evidence.id) return null;
-      if (u.pathname==='/jingxuan' ? ids.length!==1 : u.pathname.replace(/[/]$/,'')!=='/video/'+evidence.id) return null;
+      if (BigInt(evidence.id)>18446744073709551615n || ids.length>1 || ids.length && ids[0]!==evidence.id) return null;
+      const list=/^\/(?:(?:jingxuan|(?:user|search)(?:\/[^/]+)+)\/?)?$/.test(u.pathname);
+      if (list ? ids.length!==1 : u.pathname.replace(/[/]$/,'')!=='/video/'+evidence.id) return null;
       return {key:'douyin:'+evidence.id,url:u.origin+'/video/'+evidence.id,duration:evidence.duration};
     }
     if (u.pathname.startsWith('/tv/')) {

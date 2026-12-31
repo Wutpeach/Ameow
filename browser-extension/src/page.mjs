@@ -12,6 +12,7 @@ import { createClassicCat, CLASSIC_DURATION, CLASSIC_TRACKS } from './classic-ca
 const english = (navigator.language || "").toLowerCase().startsWith("en");
 const t = (zh, en) => english ? en : zh;
 const icons = {
+  subtitle: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="5" width="20" height="14" rx="3"/><path d="M6 11h3m4 0h5M6 15h6m4 0h2"/></svg>',
   audio: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 10v4m4.5-9v14M12 2v20m4.5-15v10M21 9v6"/></svg>',
   cover: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="m5 20 9-9a2 2 0 0 1 3 0l4 4"/></svg>',
   select: scissors,
@@ -29,6 +30,9 @@ const icons = {
   precision: '<svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="2" width="12" height="12" rx="3"/><path class="precision-check" d="m5 8 2 2 4-4"/></svg>',
 };
 const errors = {
+  E_SUBTITLE_UNSUPPORTED:t('请更新桌面应用后下载字幕。','Update Ameow to download subtitles.'),
+  E_SUBTITLE_MISSING:t('没有可单独下载的字幕。','No separate subtitles available.'),
+  E_SUBTITLE_SAVE:t('字幕未保存，请检查下载目录。','Could not save subtitles. Check the download folder.'),
   E_CURRENT_PAGE_UNSUPPORTED: "请更新桌面连接后再下载当前作品。",
   E_CURRENT_PAGE_UNAVAILABLE: "当前作品下载组件尚未就绪，请先在桌面完成连接。",
   E_PAGE_TOO_LARGE: "当前作品数据过大，未提交下载。",
@@ -81,7 +85,9 @@ class PageVideoTools {
     void chrome.storage?.local?.get('appearance').then(value => { if (value.appearance) this.applyAppearance(value.appearance); }).catch(() => {});
     this.onVisibility = () => { this.syncNativeFeedback(); this.syncCatMotion(); if (!document.hidden) void this.refresh(); };
     document.addEventListener("visibilitychange", this.onVisibility);
-    this.onEntryChange = () => {
+    this.onEntryChange = event => {
+      // Players also replace history state to track controls without changing the work.
+      if (event.from?.url===location.href && event.navigationType==='replace') { void this.refresh(); return; }
       if (this.binding) this.unbind();
       if (!document.hidden) void this.refresh();
     };
@@ -100,7 +106,18 @@ class PageVideoTools {
     window.addEventListener("resize", this.onResize);
     this.onStop = message => {
       if (message.action === 'page-stop') this.stop();
-      if (message.action === 'quality-invalidated' && this.qualityMenu?.hidden===false) this.closeQuality();
+      if (message.action === 'quality-invalidated' && this.qualityMenu?.hidden===false) {
+        if (message.reason!=='cookies') return this.closeQuality();
+        if (this.pending) return;
+        this.optionsGeneration++;
+        const retry=document.createElement('button');
+        retry.type='button'; retry.setAttribute('role','menuitem');
+        retry.textContent=t('会话已变化，重新读取画质','Session changed. Reload resolutions');
+        retry.onclick=event=>{if(event.isTrusted){this.closeQuality();void this.openQuality(true,!event.detail)}};
+        const focused=this.qualityMenu.contains(this.root.activeElement);
+        this.qualityMenu.replaceChildren(retry);
+        if (focused) retry.focus({preventScroll:true});
+      }
     };
     chrome.runtime.onMessage.addListener(this.onStop);
     this.schedule();
@@ -135,7 +152,10 @@ class PageVideoTools {
         if (changed) { this.draft = { start_ms: null, end_ms: null }; this.precise = false; }
         this.binding = target; this.video = media.video; this.player = media.player;
         this.boundStream=media.stream; this.boundSource=media.source; this.mount();
-      } else this.binding = target;
+      } else {
+        this.binding = target;
+        if (this.host.parentNode!==this.player) this.player.append(this.host);
+      }
       this.syncNativeFeedback();
     } catch (error) {
       this.unbind();
@@ -152,6 +172,7 @@ class PageVideoTools {
     this.player.append(this.host);
     this.root = shadow(this.host, '<div class="toolbar"><div class="capsule"></div><div class="feedback" role="status" aria-live="polite"></div></div>');
     this.toolbar = this.root.querySelector(".toolbar");
+    this.toolbar.lang=english?'en':'zh';
     for (const event of ["click", "pointerdown"]) this.toolbar.addEventListener(event, e => e.stopPropagation());
     this.select = iconButton(this.toolbar, "peek", "切片", icons.select + '<span>切片</span>', "select");
     this.select.tabIndex = -1; this.select.inert = true;
@@ -164,16 +185,20 @@ class PageVideoTools {
     this.applyAppearance(this.appearance);
     this.select.onclick = () => { this.closeQuality(); this.openPeek(); };
     this.download.onclick = event => { this.closeQuality(); void this.submit(null,undefined,event.isTrusted); };
-    this.quality = iconButton(this.toolbar, "quality", t("选择画质、音频或封面", "Choose quality, audio or cover"), '<span>' + t("画质", "Quality") + '</span><svg viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg>', "quality");
+    this.quality = iconButton(this.toolbar, "quality", t("选择画质、音频、封面或字幕", "Choose quality, audio, cover or subtitles"), '<span>' + t("画质", "Quality") + '</span><svg viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg>', "quality");
     this.quality.setAttribute("aria-expanded", "false");
     this.quality.setAttribute("aria-haspopup", "menu");
     this.quality.inert = true; this.quality.tabIndex = -1;
     this.quality.onclick = event => this.qualityMenu?.hidden === false ? this.closeQuality() : this.openQuality(event.isTrusted,event.detail===0);
+    this.onEscape = event => {
+      if (event.key!=='Escape' || this.qualityMenu?.hidden!==false) return;
+      event.preventDefault();event.stopPropagation();this.closeQuality();this.quality.focus({preventScroll:true});
+    };
+    document.addEventListener('keydown',this.onEscape,true);
     this.onQualityOutside = event => { if (!event.composedPath().includes(this.host)) this.closeQuality(); };
     document.addEventListener("pointerdown", this.onQualityOutside, true);
     this.root.addEventListener("keydown", event => {
       this.catInput = 'keyboard'; queueMicrotask(() => this.syncCatMotion());
-      if (event.key === "Escape" && this.qualityMenu?.hidden === false) { event.preventDefault(); this.closeQuality(); this.quality.focus(); }
       if (event.key === "ArrowLeft" && event.target === this.download) { event.preventDefault(); this.quality.focus(); }
       if (event.key === "ArrowLeft" && event.target === this.quality && !this.select.disabled) { event.preventDefault(); this.select.focus(); }
       if (event.key === "ArrowRight" && event.target === this.select) { event.preventDefault(); this.quality.focus(); }
@@ -208,6 +233,11 @@ class PageVideoTools {
       this.visibilityObserver.observe(node, { attributes:true, attributeFilter:["style","class","hidden"] });
     }
     this.visibilityObserver.observe(this.toolbar, { attributes:true, attributeFilter:["style","class","hidden"] });
+    this.sizeObserver=new ResizeObserver(([entry])=>{
+      const {width,height}=entry.contentRect;
+      this.toolbar?.toggleAttribute('data-small',width<480 || height<260);
+    });
+    this.sizeObserver.observe(this.player);
     this.intersection.observe(this.player); this.rest();
   }
   restoreNativeFeedback() {
@@ -335,7 +365,7 @@ class PageVideoTools {
     this.qualityMenu?.remove(); this.qualityMenu=menu;
     menu.className='quality-menu'; menu.setAttribute('role','menu');
     // Video.js and XGPlayer clip their children. Keep the last menu item reachable.
-    if (/^(weibo|weibo-tv|douyin|xiaohongshu|x|pinterest):/.test(key)) {
+    {
       const box=this.player.getBoundingClientRect();
       menu.style.maxHeight='min(440px, '+Math.max(60,Math.floor(Math.min(innerHeight,box.bottom)-box.top-62))+'px)';
       menu.style.maxWidth=Math.max(100,Math.floor(box.width-20))+'px';
@@ -379,6 +409,7 @@ class PageVideoTools {
       row.innerHTML=icons[kind];row.append(title);
       row.onclick=event=>{
         if (!event.isTrusted || !active()) return;
+        if (kind==='subtitle') return void this.openSubtitles(menu,active,{key,url,epoch,generation});
         artifactRequested=true;
         void this.submitArtifact(kind);
       };
@@ -387,6 +418,7 @@ class PageVideoTools {
     };
     const audio=addArtifact('audio',t('仅下载音频','Download audio only'));
     const cover=addArtifact('cover',t('下载封面','Download cover'));
+    const subtitle=addArtifact('subtitle',t('下载字幕','Download subtitles'));
     this.root.append(menu); this.quality.setAttribute('aria-expanded','true'); this.syncCatMotion();
     if (keyboard) audio.focus({preventScroll:true});
     let timer;
@@ -396,9 +428,11 @@ class PageVideoTools {
         new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('E_TIMEOUT')),50000)})
       ]);
       if (!active()) return;
+      if (menu.dataset.subtitles!==undefined) return;
       const focused=this.root.activeElement;
       if (!options.audio) audio.remove();
       if (!options.cover) cover.remove();
+      if (!options.subtitles) subtitle.remove();
       catalogue=options.catalogue;
       if (!this.pending && !this.artifactTask && !artifactRequested) output.textContent='';
       const {all:levels,primary}=qualityMenuLevels(options.levels || []);
@@ -444,15 +478,69 @@ class PageVideoTools {
         output.textContent=t('也可点击猫头按默认画质下载。','Click the cat to use default quality.');
       }
       if (this.pending) menu.querySelectorAll('button').forEach(button=>{button.disabled=true});
-      if ((focused===audio || focused===cover) && !focused.isConnected) {
+      if ((focused===audio || focused===cover || focused===subtitle) && !focused.isConnected) {
         (menu.querySelector('button:enabled') || this.quality).focus({preventScroll:true});
       }
       if (!artifactRequested && this.artifactTask?.key===key && options[this.artifactTask.kind]) void this.pollArtifact(this.artifactTask);
     } catch (error) {
-      if (!active() || this.pending || this.artifactTask || artifactRequested) return;
+      if (!active() || menu.dataset.subtitles!==undefined || this.pending || this.artifactTask || artifactRequested) return;
       if (['E_PAGE_TARGET','E_PAGE_DISABLED'].includes(error.message)) {this.closeQuality();return;}
       output.textContent=error.message==='E_TIMEOUT' ? t('读取超时，点击猫头按默认画质下载。','Timed out. Click the cat for default quality.') : t('未能读取画质，点击猫头按默认画质下载。','Could not read resolutions. Click the cat for default quality.');
     } finally {clearTimeout(timer)}
+  }
+  subtitleTarget(epoch,generation) {
+    const media=this.sitePlayers ? this.sitePlayers.select(this) : mediaForPage(this.video);
+    return !document.hidden && this.qualityMenu?.hidden===false && this.qualityMenu.dataset.subtitles!==undefined &&
+      epoch===this.bindingEpoch && generation===this.optionsGeneration && media?.video===this.video &&
+      media?.player===this.player && media?.source===this.boundSource && media?.stream===this.boundStream;
+  }
+  async openSubtitles(menu,active,target) {
+    clearTimeout(this.artifactTimer); this.artifactTask=null;
+    menu.dataset.subtitles=''; menu.replaceChildren();
+    const back=document.createElement('button');
+    back.type='button';back.setAttribute('role','menuitem');
+    back.textContent=t('‹ 返回画质菜单','‹ Back to quality');
+    back.onclick=event=>{
+      if (!event.isTrusted || !active()) return;
+      this.closeQuality();void this.openQuality(true,!event.detail);
+    };
+    const status=document.createElement('p');status.setAttribute('role','status');
+    status.textContent=t('正在读取字幕…','Checking subtitles…');
+    menu.append(back,status);back.focus({preventScroll:true});
+    const failure=error=>{
+      if (!active()) return;
+      if (['E_PAGE_TARGET','E_PAGE_DISABLED'].includes(error.message)) return this.closeQuality();
+      status.textContent=errors[error.message] || t('字幕不可用或访问受限。','Subtitles unavailable or access restricted.');
+    };
+    try {
+      const rows=await request('page-subtitles',target);
+      if (!active()) return;
+      status.textContent=rows.length?'':errors.E_SUBTITLE_MISSING;
+      const names=new Intl.DisplayNames([english?'en':'zh'],{type:'language'});
+      for (const {language,automatic} of rows) {
+        const row=document.createElement('button'),kind=document.createElement('small');
+        row.type='button';row.setAttribute('role','menuitem');row.lang=english?'en':'zh';
+        row.title=language;
+        try { row.textContent=names.of(language); } catch { row.textContent=language; }
+        kind.textContent=automatic?t('自动','Auto'):t('人工','Manual');
+        row.append(kind);menu.append(row);
+        row.onclick=async event=>{
+          if (!event.isTrusted || !active() || this.pending) return;
+          const epoch=this.bindingEpoch;
+          this.pending=true;this.quality.focus({preventScroll:true});
+          menu.querySelectorAll('button').forEach(button=>button.disabled=true);
+          status.textContent=t('正在保存字幕…','Saving subtitles…');menu.scrollTop=0;
+          try {
+            const format=await request('page-save-subtitle',{...target,language,automatic});
+            if (active()) status.textContent=t('字幕已保存 · ','Subtitles saved · ')+format.toUpperCase();
+          } catch (error) { failure(error); }
+          finally {
+            if (epoch===this.bindingEpoch) this.pending=false;
+            if (active()) menu.querySelectorAll('button').forEach(button=>button.disabled=false);
+          }
+        };
+      }
+    } catch (error) { failure(error); }
   }
   async submitArtifact(kind) {
     const audio=kind==='audio';
@@ -570,6 +658,7 @@ class PageVideoTools {
     const from = this.player.getBoundingClientRect();
     this.sourceAspect = location.hostname === "www.xiaohongshu.com" && this.video.videoWidth > 0 && this.video.videoHeight > 0 ? this.video.videoWidth / this.video.videoHeight : from.width / from.height;
     this.placeholder = document.createElement("div");
+    if (location.hostname==='www.douyin.com') this.placeholder.className='ameow-douyin-slot';
     if (this.sitePlayers) this.placeholder.className=this.sitePlayers.slotClass || 'ameow-x-slot';
     this.placeholder.style.cssText = "width:" + from.width + "px;height:" + from.height + "px;pointer-events:none";
     this.player.before(this.placeholder);
@@ -1024,9 +1113,10 @@ class PageVideoTools {
     this.closePeek(true);
     clearTimeout(this.artifactTimer); this.artifactTask = null;
     document.removeEventListener("pointerdown", this.onQualityOutside, true);
+    document.removeEventListener('keydown',this.onEscape,true);
     this.qualityMenu = null; this.quality = null;
     this.feedbackObserver?.disconnect(); this.visibilityObserver?.disconnect(); this.restoreNativeFeedback();
-    this.intersection?.disconnect(); this.host?.remove();
+    this.sizeObserver?.disconnect(); this.intersection?.disconnect(); this.host?.remove();
     if (this.positionChanged && this.player) this.player.style.setProperty("position", this.position, this.positionPriority);
     for (const timer of [this.collapseTimer, this.dimTimer, this.ackTimer]) clearTimeout(timer);
     this.host = null; this.root = null; this.toolbar = null; this.download = null; this.select = null;

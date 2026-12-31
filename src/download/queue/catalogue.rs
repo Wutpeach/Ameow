@@ -54,15 +54,13 @@ impl BrowserCatalogue {
         }
         manager.extractor().is_ok_and(|lease| lease.file().is_ok())
     }
-    pub(crate) fn query(
-        &self,
-        url: String,
-        capture: Option<CaptureWire>,
-        context: Option<String>,
-    ) -> Result<QualityOptions, String> {
+    pub(in crate::download) fn services(&self) -> &DownloadServices {
+        &self.services
+    }
+    pub(in crate::download) fn settings(&self, output_dir: PathBuf) -> Result<Settings, String> {
         let fallback = Settings {
             quality: Quality::Balanced,
-            output_dir: self.services.runtime.root.join("output"),
+            output_dir,
             download: Default::default(),
             encoding: Default::default(),
             theme: Default::default(),
@@ -72,7 +70,15 @@ impl BrowserCatalogue {
             shortcut: Default::default(),
             notes_shortcut: crate::shortcut::ShortcutPreference::notes_default(),
         };
-        let mut settings = Settings::load(&self.settings_path, fallback)?;
+        Settings::load(&self.settings_path, fallback)
+    }
+    pub(crate) fn query(
+        &self,
+        url: String,
+        capture: Option<CaptureWire>,
+        context: Option<String>,
+    ) -> Result<QualityOptions, String> {
+        let mut settings = self.settings(self.services.runtime.root.join("output"))?;
         // Accepted validates an existing directory even for inspection. The user may
         // have unplugged their output drive. Never create it or require it for a read.
         crate::download::runtime::safe_dir(&self.services.runtime.root)?;

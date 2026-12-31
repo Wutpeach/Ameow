@@ -1,5 +1,6 @@
 pub mod current_page;
 pub mod quality;
+pub(crate) mod subtitles;
 mod quality_cache;
 pub(crate) mod sensitive;
 pub(crate) mod public_transfer;
