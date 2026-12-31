@@ -651,7 +651,7 @@
         "titlePolicy": "flat navigation, no repeated page title, brand header or outline",
         "rowMinHeight": 38,
         "contentInset": 22,
-        "catCardInset": 4,
+        "catMenu": {"width":192,"height":32,"rowHeight":27,"previewSize":24,"gap":8,"layout":"single-column"},
         "themeSegments": {"width":192,"height":32,"inset":2,"gap":2,"fontSize":12,"transitionMs":170,"order":["light","dark","system"]},
         "scroll": "Interpolate wheel lines like Notes; pixels, dragging and reduced motion apply directly. Stop at edges and reset on page change or close.",
         "menuInset": 4,
@@ -707,7 +707,7 @@
         "iconFeedback": {"restOpacity": 0.81, "hoverOpacity": 1, "scale": 1.16, "liftPx": 0.6, "pressedScale": 0.95, "durationMs": 150, "reducedMotion": "opacity only"},
         "legacySkins": {"Milk": 0, "Ginger": 1, "Soot": 2},
         "defaultAppearance": "classic",
-        "appearances": ["classic", "ameow_blue", "apricot", "milk", "ginger", "soot"],
+        "appearances": ["classic", "ameow_blue", "apricot", "milk", "ginger", "soot", "huajuan"],
         "entry": {"classicMs": 438, "crayonMs": 344, "anchor": "fixed bottom right", "crayonIdle": "static"},
         "actions": ["Screenshot", "Notes", "Recording"],
         "defaultActions": ["Screenshot", "Notes"],
@@ -742,7 +742,7 @@
       "limits": "Native cached film approximates the material; no claim of OS refraction or measured FPS"
     },
     "componentDetails": {
-      "compact-crayon-mascot": {"source": "src/mascot.rs", "appearances": ["milk", "ginger", "soot"], "artSizePx": 44, "surfacePx": 60, "alignment": "center", "motion": "static"},
+      "compact-crayon-mascot": {"source": "src/mascot.rs", "appearances": ["milk", "ginger", "soot", "huajuan"], "artSizePx": 44, "surfacePx": 60, "alignment": "center", "motion": "static"},
       "download-quality": {
         "menuWidth": "216px", "menuWidthWithSize": "274px", "primaryLevels": ["highest", 1080, 720, 480], "estimatedPrefix": "≈", "menuPadding": "6px", "menuRadius": "14px", "itemMinHeight": "36px",
         "defaultAction": "immediate on cat click", "pageMenuDefaultRow": false, "artifactIconSize": "16px", "lookup": "on menu open only", "oneShotExact": "short edge",

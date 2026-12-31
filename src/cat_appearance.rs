@@ -34,6 +34,7 @@ pub enum CatAppearance {
     Milk,
     Ginger,
     Soot,
+    Huajuan,
 }
 
 impl CatAppearance {
@@ -46,9 +47,10 @@ impl CatAppearance {
             Self::Milk => include_bytes!("../assets/cat-appearance/milk.png"),
             Self::Ginger => include_bytes!("../assets/cat-appearance/ginger.png"),
             Self::Soot => include_bytes!("../assets/cat-appearance/soot.png"),
+            Self::Huajuan => include_bytes!("../assets/cat-appearance/huajuan.png"),
         }
     }
-    pub const ALL: [Self; 6] = [Self::Classic, Self::AmeowBlue, Self::Apricot, Self::Milk, Self::Ginger, Self::Soot];
+    pub const ALL: [Self; 7] = [Self::Classic, Self::AmeowBlue, Self::Apricot, Self::Milk, Self::Ginger, Self::Soot, Self::Huajuan];
     pub const fn index(self) -> usize { self as usize }
     pub const fn is_classic(self) -> bool { matches!(self, Self::Classic | Self::AmeowBlue | Self::Apricot) }
     pub const fn tray_icon(self) -> TrayIconPreference {
@@ -74,8 +76,8 @@ impl CatAppearance {
 mod tests {
     use super::*;
     #[test]
-    fn six_wire_choices_are_stable_and_legacy_cat_encoding_stays_numeric() {
-        for (index, (appearance, wire)) in CatAppearance::ALL.into_iter().zip(["classic", "ameow_blue", "apricot", "milk", "ginger", "soot"]).enumerate() {
+    fn all_wire_choices_are_stable_and_legacy_cat_encoding_stays_numeric() {
+        for (index, (appearance, wire)) in CatAppearance::ALL.into_iter().zip(["classic", "ameow_blue", "apricot", "milk", "ginger", "soot", "huajuan"]).enumerate() {
             assert_eq!(appearance.index(), index);
             assert_eq!(serde_json::to_value(appearance).unwrap(), wire);
             assert_eq!(serde_json::from_value::<CatAppearance>(serde_json::json!(wire)).unwrap(), appearance);

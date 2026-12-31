@@ -368,7 +368,7 @@ impl SettingsWindow {
             "selects": self.selects.iter().map(|s| serde_json::json!({
                 "id": s.kind.id(), "value": s.kind.selected(&self.projection),
                 "ack": s.kind.selected(&self.projection), "open": s.open, "cursor": s.cursor,
-                "presentation": if matches!(s.kind, PreferenceKind::Theme | PreferenceKind::TrayIcon) { "choices" } else { "menu" },
+                "presentation": if matches!(s.kind, PreferenceKind::Theme) { "choices" } else { "menu" },
                 "focused": if s.open { s.menu.is_focused(window) } else { s.trigger.is_focused(window) },
             })).collect::<Vec<_>>(),
             "disabled": self.projection.preferences.is_none() || self.projection.pending || self.picker_pending,
@@ -871,8 +871,8 @@ impl SettingsWindow {
             .child(self.reduced_motion_row(cx))
             .child(self.group_separator())
             .child(self.group_heading(l.text("外观", "Appearance")))
-            .child(row(l.text("主题", "Theme"), self.appearance_choices(PreferenceKind::Theme, self.preference_available(PreferenceKind::Theme), cx)))
-            .child(self.appearance_choices(PreferenceKind::TrayIcon, enabled, cx))
+            .child(row(l.text("主题", "Theme"), self.theme_choices(self.preference_available(PreferenceKind::Theme), cx)))
+            .child(row(l.text("猫咪外观", "Cat appearance"), self.preference_select(2, l.text("猫咪外观", "Cat appearance"), enabled, cx)))
             .child(self.group_separator())
             .child(row(l.text("语言", "Language"), self.preference_select(1, l.text("语言", "Language"), enabled, cx)));
         let status = if let Some((message, danger)) = &self.notice {
@@ -928,9 +928,11 @@ impl SettingsWindow {
         // Base Select focuses its content after Confirm; restore the trigger after that dispatch.
         let trigger = self.selects[index].trigger.clone();
         let menu = self.selects[index].menu.clone();
-        window.on_next_frame(move |window, cx| {
+        let restore = move |window: &mut Window, cx: &mut App| {
             if menu.is_focused(window) { window.focus(&trigger, cx); }
-        });
+        };
+        if matches!(kind, PreferenceKind::TrayIcon) { window.defer(cx, restore); }
+        else { window.on_next_frame(restore); }
     }
     fn preference_select(&self, index: usize, label: &'static str, enabled: bool, cx: &mut Context<Self>) -> AnyElement {
         let select = &self.selects[index];
@@ -943,10 +945,23 @@ impl SettingsWindow {
         let option_count = labels.len();
         let selected = select.kind.selected(&self.projection);
         let value_label = select.kind.value_label(&self.projection);
+        let cat = matches!(select.kind, PreferenceKind::TrayIcon);
+        let option_label = |index: Option<usize>, text: String| {
+            if let Some(index) = index.filter(|_| cat) {
+                let appearance = ameow_next::cat_appearance::CatAppearance::ALL[index];
+                div().flex().items_center().gap(px(8.))
+                    .child(crate::cat_preview::element(appearance, p.night, 24.))
+                    .child(text).into_any_element()
+            } else {
+                text.into_any_element()
+            }
+        };
         let id = select.kind.id();
         let open = select.open && enabled;
         let presence = self.motion.presence(format!("select:{id}"), open);
-        let cursor_y = self.motion.value(format!("select-cursor:{id}"), select.cursor as f32 * 31.);
+        // Keep all seven avatars between the window close button and the trigger.
+        let row_height = if cat { 27. } else { 31. };
+        let cursor_y = self.motion.value(format!("select-cursor:{id}"), select.cursor as f32 * row_height);
         self.control_focus.borrow_mut().insert(id.to_owned(), select.trigger.clone());
         let (container, _) = self.control_container(id, enabled, cx);
         let owner = cx.entity(); let confirm = owner.clone();
@@ -957,7 +972,7 @@ impl SettingsWindow {
             .bg(if open { p.badge } else { material.control_fill() })
             .flex().items_center().justify_between().gap(px(8.)).text_size(px(12.))
             .text_color(if enabled { p.primary_text() } else { p.disabled_text() })
-            .child(value_label.clone())
+            .child(option_label(selected, value_label.clone()))
             .child(svg().path("icons/chevron-down.svg").size(px(12.)).text_color(p.neutral))
             .when(enabled, |s| s.cursor_pointer().hover(move |s| s.bg(p.badge)).active(move |s| s.bg(p.border))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -998,16 +1013,16 @@ impl SettingsWindow {
                 .on_action(cx.listener(move |this, _: &gpui_base::actions::SelectUp, _, cx| {
                     if this.selects[index].open { this.selects[index].cursor = (this.selects[index].cursor + option_count - 1) % option_count; cx.notify(); cx.stop_propagation(); }
                 }))
-                .child(div().absolute().left(px(4.)).right(px(4.)).top(px(4. + cursor_y)).h(px(31.)).rounded(px(tokens::MENU_ITEM_RADIUS)).bg(material.control_hover()));
+                .child(div().absolute().left(px(4.)).right(px(4.)).top(px(4. + cursor_y)).h(px(row_height)).rounded(px(tokens::MENU_ITEM_RADIUS)).bg(material.control_hover()));
             for (option, text) in labels.into_iter().enumerate() {
                 let text = if option == 3 && matches!(select.kind, PreferenceKind::RecordingFps | PreferenceKind::RecordingCountdown) { value_label.clone() } else { text.to_owned() };
                 let detail = select.kind.option_detail(option, self.projection.language);
                 let accessible = detail.map_or_else(|| text.clone(), |detail| format!("{text}, {detail}"));
-                menu = menu.child(div().id(("preference-option", option)).relative().h(px(31.)).px(px(9.)).rounded(px(tokens::MENU_ITEM_RADIUS))
+                menu = menu.child(div().id(("preference-option", option)).relative().h(px(row_height)).px(px(9.)).rounded(px(tokens::MENU_ITEM_RADIUS))
                     .flex().items_center().justify_between().text_size(px(12.)).text_color(p.primary_text())
                     .role(Role::ListBoxOption).aria_label(accessible).aria_selected(selected == Some(option))
                     .when(open && select.cursor == option, |s| s.aria_active_descendant())
-                    .child(text).child(div().flex().items_center().gap(px(6.))
+                    .child(option_label(Some(option), text)).child(div().flex().items_center().gap(px(6.))
                         .when_some(detail, |s, detail| s.child(div().text_size(px(10.)).text_color(p.neutral).child(detail)))
                         .child(div().size(px(12.)).when(selected == Some(option), |s| s.child(svg().path("icons/check.svg").size(px(12.)).text_color(p.neutral)))))
                     .when(open, |s| s.cursor_pointer().on_hover(cx.listener(move |this, inside, _, cx| {
@@ -1016,8 +1031,9 @@ impl SettingsWindow {
                         if this.selects[index].open { this.selects[index].cursor = option; this.confirm_preference(index, window, cx); }
                     }))));
             }
-            root = root.child(div().absolute().right_0().top(px(38.)).child(deferred(
-                anchored().anchor(gpui::Anchor::TopRight).snap_to_window_with_margin(Edges::all(px(12.))).child(menu))));
+            let (top, anchor) = if cat { (-4., gpui::Anchor::BottomRight) } else { (38., gpui::Anchor::TopRight) };
+            root = root.child(div().absolute().right_0().top(px(top)).child(deferred(
+                anchored().anchor(anchor).snap_to_window_with_margin(Edges::all(px(12.))).child(menu))));
         }
         container.w(px(tokens::SETTINGS_CONTROL_WIDTH)).child(root).into_any_element()
     }
@@ -1852,14 +1868,13 @@ impl Render for SettingsWindow {
         if let Some(kind) = self.preview_select.take() {
             let trigger = match kind {
                 PreferenceKind::Theme => self.control_focus.borrow().get("theme-light").cloned(),
-                PreferenceKind::TrayIcon => self.control_focus.borrow().get("cat-classic").cloned(),
                 _ => Some(self.selects.iter().find(|s| s.kind.id() == kind.id()).unwrap().trigger.clone()),
             };
             // Dispatch after the trigger exists in the rendered focus tree.
             window.on_next_frame(move |window, cx| {
                 if let Some(trigger) = trigger {
                     trigger.focus(window, cx);
-                    if !matches!(kind, PreferenceKind::Theme | PreferenceKind::TrayIcon) {
+                    if !matches!(kind, PreferenceKind::Theme) {
                         trigger.dispatch_action(&gpui_base::actions::Confirm { secondary: false }, window, cx);
                     }
                 }

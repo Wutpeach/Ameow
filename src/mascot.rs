@@ -220,6 +220,12 @@ pub(crate) fn crayon_pixels(choice: CatAppearance, night: bool) -> image::RgbaIm
     let i = match choice {
         CatAppearance::Milk => 0,
         CatAppearance::Ginger => 1,
+        CatAppearance::Huajuan => {
+            let art = image::load_from_memory(include_bytes!("../assets/cat-appearance/huajuan-art.png"))
+                .expect("embedded Huajuan")
+                .into_rgba8();
+            return if night { dark_coat_outline(&art) } else { art };
+        }
         _ => 2,
     };
     let heads: [&[u8]; 3] = [
@@ -236,7 +242,7 @@ pub(crate) fn crayon_pixels(choice: CatAppearance, night: bool) -> image::RgbaIm
         .expect("embedded crayon")
         .into_rgba8();
     if night && i == 2 {
-        head = soot_outline(&head);
+        head = dark_coat_outline(&head);
     }
     let eyes = image::load_from_memory_with_format(eyes[i], image::ImageFormat::Png)
         .expect("embedded eyes")
@@ -245,9 +251,9 @@ pub(crate) fn crayon_pixels(choice: CatAppearance, night: bool) -> image::RgbaIm
     head
 }
 
-fn soot_outline(head: &image::RgbaImage) -> image::RgbaImage {
+pub(crate) fn dark_coat_outline(head: &image::RgbaImage) -> image::RgbaImage {
     let (width, height) = head.dimensions();
-    let radius = 8;
+    let radius = (width * 8 + 150) / 300;
     let mut horizontal = vec![0_u8; (width * height) as usize];
     for y in 0..height {
         for x in 0..width {
